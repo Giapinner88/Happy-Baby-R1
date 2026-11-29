@@ -17,11 +17,11 @@
     "experiments/r1_object_grounding/p4_search/run.py": "ac0a9edceb663a040d284c03786c6daf8461d4bb461d962df0205cb5fdb74b90",
     "experiments/r1_object_grounding/p4_search/search.py": "88e48e838c6f35926dbe2b1bfb82744460e3f39a744e8079c9651b92aeb09054",
     "experiments/r1_object_grounding/p5_voice_search/server.py": "932f409960396b41f7fb441446637b0580c1e8b4364c2c860c90fc88f5a13eab",
-    "experiments/r1_object_grounding/p5_voice_search/voice_overlay/sitecustomize.py": "ff9be83ee403d488386a95b70d171d91471dc75a139e107fa0a29b38689c381b",
+    "experiments/r1_object_grounding/p5_voice_search/voice_overlay/sitecustomize.py": "c307acd651695111f27744b89aaefcbeb45e666071d1cd0207d4292afd655e73",
     "experiments/r1_object_grounding/p6_onboard/local_bridge.py": "128c4590ccf952930ca308ac287a47fb753c042bd7d7711af679112dc4b4737a",
     "experiments/r1_object_grounding/p6_onboard/preflight.py": "349f90706bb8053d8fda231a993f6eacb3d68af13e277a9bb3049ea2b9ac5386",
     "experiments/r1_object_grounding/p6_onboard/requirements-py38.txt": "81926cfc699d367f4bfa0223a789ad785f1242e10d3b8cc99c786a8e81dd8961",
-    "experiments/r1_target_control/config.json": "45fd46c1baede05b58a7b32208df37a6ef7853d2b2c137fe1de69fb3cfb11786",
+    "experiments/r1_target_control/config.json": "49e42ac1e790085d272f25ec808c06fb2c30d372d7e0ace6b405638a60072a6d",
     "experiments/r1_target_control/control.py": "283f0f0c96094e444998d6eb28d59056a1d8897559e92235805293d43b312335",
     "experiments/r1_target_control/pipeline.py": "bf1d8bb8bb1d464be8a69764c4fc829635e7478b9b55f2a6bad9ef41872f0e7d",
     "experiments/r1_target_control/run.py": "6d9e7ed1f8c19d7fe4a6a466a36cba1d4aa64c93357c972c7d19fd7f85df1937",
@@ -29,14 +29,13 @@
     "experiments/r1_target_control/vision_config.json": "f65017e94fab83e0ddc82297f5c4f20a7062cbc318038e589b30a7177f0465db",
     "experiments/r1_target_control/vision_geometry.py": "7de517c5981271a66d433432646d9c2d1b75131176a284bf3efe8b0aeec5ae6a",
     "runtime/apply_runtime_update.sh": "6f3deb3dc2e6db84efc783bab2052529ebe44cf03e54229dc5672e6dd0da37b4",
-    "runtime/runtime_mode.sh": "e8f5f7a448374ad49c93d0afda185fe4c0262ecbc89120b257cfb96d74a82eee",
-    "runtime/quest-search-mode.conf": "1a211c7b2bd6e305d35af69af1b29d83160c3de5ee8219573ccb2d34bbd6b8e5",
+    "runtime/runtime_mode.sh": "03f826f6168328c5f351f6fd3b04e67a3e74d1a7e847723c6629d7894f626e63",
     "runtime/p6-search-mode.conf": "41d747fee41586f3002ebd2b418fd588c53555a1424e884ed976092bcfd014c3",
     "agent/robot_agent.py": "ce959ad2467f95f9b505a54ae2fa5e21d56bdc74c32615f8313e35d080010444",
     "agent/capture_observation.py": "50db3a64fe316e6ba83ecff35eb15d1245d6b6dcaec749855f5c9f45512c940d",
     "agent/target_control/control.py": "283f0f0c96094e444998d6eb28d59056a1d8897559e92235805293d43b312335",
     "agent/target_control/feedback.py": "00c33ab2d45211d81ef377f154a7880b77485499ef64920f91f46a870f5e64c3",
-    "agent/target_control/config.json": "45fd46c1baede05b58a7b32208df37a6ef7853d2b2c137fe1de69fb3cfb11786"
+    "agent/target_control/config.json": "49e42ac1e790085d272f25ec808c06fb2c30d372d7e0ace6b405638a60072a6d"
   },
   "python": "3.10.12 (main, Aug 31 2026, 10:18:17) [GCC 11.4.0]"
 }

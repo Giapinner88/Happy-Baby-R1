@@ -311,7 +311,7 @@ void Application::AdvancePendingAction(const RobotState& rs) {
     // Normal handover waits for arm retract and four unmasked H4 frames.
     // Emergency/fall paths above remain immediate and never wait here.
     if (h4_teleop_approved_ &&
-        (teleop_.Weight() > 0.0f || h4_history_release_s_ > 0.0f ||
+        (StreamWeight() > 0.0f || h4_history_release_s_ > 0.0f ||
          h4_head_release_s_ > 0.0f))
         return;
     settle_timer_ += spec::kLoopDt;
@@ -402,7 +402,7 @@ void Application::AdvanceDanceAnnounce(const RobotState& rs) {
     }
     proceed = proceed && entry_settled &&
         (!h4_teleop_approved_ ||
-         (teleop_.Weight() <= 0.0f && h4_history_release_s_ <= 0.0f &&
+         (StreamWeight() <= 0.0f && h4_history_release_s_ <= 0.0f &&
           h4_head_release_s_ <= 0.0f));
 
     if (proceed) {

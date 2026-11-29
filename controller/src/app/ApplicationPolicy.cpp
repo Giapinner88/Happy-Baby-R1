@@ -161,7 +161,7 @@ void Application::AdvanceLocoModeSwap(const RobotState& rs) {
     PolicyController* next = LocomotionFor(loco_swap_target_);
     const bool same_ctrl = next == locomotion_;
     const bool upper_idle = arm_gesture_.Idle() && gesture_history_release_s_ <= 0.0f &&
-                            teleop_.Weight() <= 0.0f && h4_history_release_s_ <= 0.0f &&
+                            StreamWeight() <= 0.0f && h4_history_release_s_ <= 0.0f &&
                             h4_head_release_s_ <= 0.0f;
     bool stable = rs.gyro.norm() <= tuning_.gait_stability_gyro_norm &&
                   JointVelocityRms(rs) <= tuning_.gait_stability_joint_velocity_rms;
@@ -263,7 +263,7 @@ void Application::RunPolicy(const InputCommand& cmd) {
     if (arms_from_reference) arm_desired_q_ = active_->default_q();
     std::array<float, spec::kNumJoints>& overlay_q = arms_from_reference ? arm_desired_q_ : send_q;
     if (ub.active && (caps.gesture || caps.h4)) {
-        if (ub.use_teleop) teleop_.BlendInto(overlay_q);
+        if (ub.use_teleop) (ub.use_assist ? assist_ : teleop_).BlendInto(overlay_q);
         else               arm_gesture_.BlendInto(overlay_q);
     }
     if (tuning_.state_motion_guard) {
@@ -276,6 +276,10 @@ void Application::RunPolicy(const InputCommand& cmd) {
             StopForMotionFault("invalid_command"); return;
         }
     }
+    // Trần vận tốc/gia tốc tay khi teleop/gesture cầm tay (U10 đã lọc trong policy).
+    if (state_ == AppState::kLocomotion && !arms_from_reference)
+        arm_overlay_limiter_.Process(send_q, ub.active && (caps.gesture || caps.h4), tick_,
+                                     spec::kLoopDt);
     sender_.Send(send_q, kp_eff, kd_eff,
                  tuning_.policy_rate_limit, rs.mode_machine, ub.head);
 
@@ -340,9 +344,13 @@ void Application::UpdateBaseCommand(const InputCommand& cmd, const PolicyOverlay
     // Manual walking has priority over search yaw while START is active.
     const bool history_gesture_holds_base = history_gesture_contract &&
         (!arm_gesture_.Idle() || gesture_history_release_s_ > 0.0f);
-    float requested_vx = cmd.vx, requested_vy = cmd.vy, requested_yaw = cmd.yaw;
-    const bool manual_motion = std::abs(cmd.vx) > .05f || std::abs(cmd.vy) > .05f ||
-                               std::abs(cmd.yaw) > .05f;
+    // Policy có FSM tự ramp (multigait) nhận lệnh cần thô, đúng như lúc train.
+    const bool unshaped = locomotion_ && locomotion_->WantsUnshapedCommand();
+    float requested_vx = unshaped ? cmd.target_vx : cmd.vx;
+    float requested_vy = unshaped ? cmd.target_vy : cmd.vy;
+    float requested_yaw = unshaped ? cmd.target_yaw : cmd.yaw;
+    const bool manual_motion = std::abs(requested_vx) > .05f || std::abs(requested_vy) > .05f ||
+                               std::abs(requested_yaw) > .05f;
     // Keep the R2+X policy and Quest stream untouched. Drain the search socket
     // even in X so a queued packet cannot be replayed after switching to A.
     search_yaw_.Apply(
@@ -382,7 +390,8 @@ Application::UpperBodyCommand Application::UpdateUpperBody(
     const bool gesture_overlay_supported = caps.gesture;
     // --- Thân trên: legacy 83-D dùng overlay; FlatPlus từ chối bằng capability. ---
     bool  ub_active = false;      // có override tay cho ctx/obs không
-    bool  use_teleop = false;     // nguồn active là teleop?
+    bool  use_teleop = false;     // nguồn active là một stream H4/UDP (Quest hoặc trợ lý)?
+    bool  use_assist = false;     // ... và stream đó là trợ lý tìm vật
     float ub_mask_keep = 1.0f, ub_lean = 0.0f;
     float ub_slot_grav = 0.0f, ub_slot_vx = 0.0f;   // bù riêng của slot đang phát
     HeadTarget head_tgt{};
@@ -400,12 +409,22 @@ Application::UpperBodyCommand Application::UpdateUpperBody(
 
         const bool h4_operator_ready = state_fresh_ &&
             input_.gamepad().InputActive() && input_.gamepad().packet_valid();
-        bool h4_packet_authorized = h4_overlay_supported && teleop_runtime_on_ &&
+        bool quest_authorized = h4_overlay_supported && teleop_runtime_on_ &&
             teleop_.H4Authorized();
+        // Trợ lý tìm vật: cổng riêng, không cần START (xem UpperBodyArbitration.hpp).
+        bool assist_authorized = h4_overlay_supported && tuning_.assist_enabled &&
+            assist_.H4Authorized();
         if (h4_overlay_supported && (!loco || guard_bad || !h4_operator_ready)) {
             teleop_.BeginH4Session();
-            h4_packet_authorized = false;
+            assist_.BeginH4Session();
+            quest_authorized = false;
+            assist_authorized = false;
         }
+        const UpperBodyStreamGrant stream_grant = ArbitrateUpperBodyStreams(
+            {quest_authorized, assist_authorized, loco && !guard_bad && h4_operator_ready,
+             arm_gesture_.Idle(), teleop_.Weight(), assist_.Weight()});
+        // Bất kỳ stream nào đã bắt tay H4 đều lấy tay khỏi gesture (gesture thu trước).
+        const bool h4_packet_authorized = quest_authorized || assist_authorized;
         if (h4_packet_authorized && !arm_gesture_.Idle())
             arm_gesture_.RetractSafety();
 
@@ -414,18 +433,21 @@ Application::UpperBodyCommand Application::UpdateUpperBody(
         // nguyên ~1 và BlendInto ngừng đột ngột -> tay GIẬT về tư thế policy.
         if (tuning_.teleop_enabled && (legacy_arm_overlay_supported || h4_overlay_supported)) {
             const bool legacy_grant = legacy_arm_overlay_supported && teleop_runtime_on_;
-            const bool h4_grant = h4_packet_authorized && h4_operator_ready &&
-                                  arm_gesture_.Idle();
-            teleop_.Update(spec::kLoopDt, (legacy_grant || h4_grant) && loco && !guard_bad,
+            teleop_.Update(spec::kLoopDt,
+                           (legacy_grant || stream_grant.quest) && loco && !guard_bad,
                            h4_overlay_supported);
         }
+        // Mất quyền (Quest chen vào, rời LOCOMOTION, nghiêng...) -> weight tự ramp về 0.
+        if (tuning_.assist_enabled)
+            assist_.Update(spec::kLoopDt, h4_overlay_supported && stream_grant.assist,
+                           /*require_explicit_deadman=*/true);
         if (h4_overlay_supported) {
-            if (teleop_.Weight() > 0.0f)
+            if (StreamWeight() > 0.0f)
                 h4_history_release_s_ = 4.0f * spec::kPolicyDt;
             else if (h4_history_release_s_ > 0.0f)
                 h4_history_release_s_ = std::max(0.0f,
                     h4_history_release_s_ - spec::kLoopDt);
-            if (teleop_.HeadValid())
+            if (teleop_.HeadValid() || assist_.HeadValid())
                 h4_head_release_s_ =
                     std::max(tuning_.teleop_head_yaw_max,
                              tuning_.teleop_head_pitch_max) /
@@ -445,9 +467,12 @@ Application::UpperBodyCommand Application::UpdateUpperBody(
                           << "s — kiểm tra bộ phát (scripts/teleop_send_test.py).\n";
             }
         }
-        use_teleop = tuning_.teleop_enabled && teleop_.Active() &&
+        const bool use_quest = tuning_.teleop_enabled && teleop_.Active() &&
             ((legacy_arm_overlay_supported && teleop_runtime_on_ && loco && !guard_bad) ||
              (h4_overlay_supported && teleop_runtime_on_ && state_ == AppState::kLocomotion));
+        use_assist = !use_quest && tuning_.assist_enabled && h4_overlay_supported &&
+            state_ == AppState::kLocomotion && assist_.Active();
+        use_teleop = use_quest || use_assist;
         const float block_at = std::max(0.0f, tuning_.gesture_voice_move_threshold);
         const float resume_below = std::clamp(
             tuning_.gesture_voice_resume_threshold, 0.0f, block_at);
@@ -521,14 +546,15 @@ Application::UpperBodyCommand Application::UpdateUpperBody(
         arm_gesture_.Update(spec::kLoopDt);
 
         if (use_teleop) {
+            TeleopReceiver& stream = use_assist ? assist_ : teleop_;
             // Head-only packets may own the head but must not mask/override arms.
-            if (teleop_.ArmValid()) {
+            if (stream.ArmValid()) {
                 ub_active = true;
-                ub_mask_keep = 1.0f - teleop_.Weight();
-                ub_lean = teleop_.LeanPitchProxy();
+                ub_mask_keep = 1.0f - stream.Weight();
+                ub_lean = stream.LeanPitchProxy();
             }
-            if (teleop_.HeadValid())
-                head_tgt = {true, teleop_.HeadYaw(), teleop_.HeadPitch(),
+            if (stream.HeadValid())
+                head_tgt = {true, stream.HeadYaw(), stream.HeadPitch(),
                             tuning_.teleop_head_rate_limit_rad_s};
         } else if (loco && gesture_overlay_supported && arm_gesture_.Active()) {
             ub_active = true;
@@ -566,7 +592,8 @@ Application::UpperBodyCommand Application::UpdateUpperBody(
             }
         }
     }
-    return {ub_active, use_teleop, ub_mask_keep, ub_lean, ub_slot_grav, ub_slot_vx, head_tgt};
+    return {ub_active, use_teleop, ub_mask_keep, ub_lean, ub_slot_grav, ub_slot_vx, head_tgt,
+            use_assist};
 }
 
 // Một bước policy (mỗi kPolicyDecimation tick). false = đã EnterIdle vì ONNX lỗi.

@@ -267,9 +267,13 @@ void Tuning::Apply(const std::string& key, const std::string& value, bool& known
     else if (key == "teleop_h4_enabled")      teleop_h4_enabled = ToBool(value);
     else if (key == "teleop_h4_model_sha256") teleop_h4_model_sha256 = value;
     else if (key == "teleop_udp_port")        teleop_udp_port = i();
+    else if (key == "assist_enabled")         assist_enabled = ToBool(value);
+    else if (key == "assist_udp_port")        assist_udp_port = i();
     else if (key == "teleop_timeout_ms")      teleop_timeout_ms = f();
     else if (key == "teleop_blend_in_s")      teleop_blend_in_s = f();
     else if (key == "teleop_retract_s")       teleop_retract_s = f();
+    else if (key == "arm_overlay_max_vel_rad_s")  arm_overlay_max_vel_rad_s = f();
+    else if (key == "arm_overlay_max_acc_rad_s2") arm_overlay_max_acc_rad_s2 = f();
     else if (key == "teleop_smooth_hz")       teleop_smooth_hz = f();
     else if (key == "teleop_head_yaw_max")    teleop_head_yaw_max = f();
     else if (key == "teleop_head_pitch_max")  teleop_head_pitch_max = f();
@@ -278,6 +282,8 @@ void Tuning::Apply(const std::string& key, const std::string& value, bool& known
     else if (key == "teleop_max_rate_rad_s")   teleop_max_rate_rad_s = f();
     else if (key == "teleop_head_rate_limit_rad_s") teleop_head_rate_limit_rad_s = f();
     else if (key == "teleop_lock_base")       teleop_lock_base = ToBool(value);
+    else if (key == "teleop_quest_base_enabled") teleop_quest_base_enabled = ToBool(value);
+    else if (key == "teleop_quest_base_deadzone") teleop_quest_base_deadzone = f();
     else if (key == "teleop_lock_others_enabled") teleop_lock_others_enabled = ToBool(value);
     else if (key == "teleop_lock_kp")          teleop_lock_kp = f();
     else if (key == "teleop_lock_kd")          teleop_lock_kd = f();
@@ -508,6 +514,11 @@ bool Tuning::Validate() const {
             "gait_stability_filter_tau_s must be finite and in [0.001, 10]");
     require(teleop_udp_port >= 1024 && teleop_udp_port <= 65535,
             "teleop_udp_port must be in [1024, 65535]");
+    require(assist_udp_port >= 1024 && assist_udp_port <= 65535 &&
+                assist_udp_port != teleop_udp_port,
+            "assist_udp_port must be in [1024, 65535] and differ from teleop_udp_port");
+    require(!assist_enabled || (teleop_enabled && teleop_h4_enabled),
+            "assist_enabled requires teleop_enabled and teleop_h4_enabled (H4 handshake)");
     require(finite_in(teleop_timeout_ms, 20.0f, 2000.0f),
             "teleop_timeout_ms must be finite and in [20, 2000]");
     require(finite_in(teleop_blend_in_s, 0.05f, 5.0f),
@@ -516,6 +527,10 @@ bool Tuning::Validate() const {
             "teleop_retract_s must be finite and in [0.05, 5.0]");
     require(finite_in(teleop_smooth_hz, 0.1f, 50.0f),
             "teleop_smooth_hz must be finite and in [0.1, 50.0]");
+    require(finite_in(arm_overlay_max_vel_rad_s, 0.0f, 4.0f),
+            "arm_overlay_max_vel_rad_s must be finite and in [0, 4.0]");
+    require(finite_in(arm_overlay_max_acc_rad_s2, 0.0f, 14.0f),
+            "arm_overlay_max_acc_rad_s2 must be finite and in [0, 14.0]");
     require(finite_in(teleop_head_yaw_max, 0.05f, 2.0f),
             "teleop_head_yaw_max must be finite and in [0.05, 2.0]");
     require(finite_in(teleop_head_pitch_max, 0.05f, 1.5f),
@@ -528,6 +543,8 @@ bool Tuning::Validate() const {
             "teleop_max_rate_rad_s must be finite and in [0.05, 2.0]");
     require(finite_in(teleop_head_rate_limit_rad_s, 0.05f, 4.0f),
             "teleop_head_rate_limit_rad_s must be finite and in [0.05, 4.0]");
+    require(finite_in(teleop_quest_base_deadzone, 0.0f, 0.5f),
+            "teleop_quest_base_deadzone must be finite and in [0, 0.5]");
     require(finite_in(teleop_lock_kp, 1.0f, 100.0f),
             "teleop_lock_kp must be finite and in [1.0, 100.0]");
     require(finite_in(teleop_lock_kd, 0.1f, 10.0f),

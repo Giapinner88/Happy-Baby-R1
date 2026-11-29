@@ -11,22 +11,26 @@
 # đối chiếu ở nhánh phase command-gated và legs12, nơi khác đặt lệch được.
 # Khoá trần gait_period_s chỉ thuộc route cũ flat_model, đặt ở đây là lỗi config.
 
-# T1 train: vx [-1.0,1.2], vy ±0.6 m/s, yaw ±1.0 rad/s.
-# Các giới hạn lệnh bên dưới có thể vượt miền train.
-slow_vx: 0.6
+# Giới hạn cần gạt (m/s, rad/s). Có thể vượt miền train của policy: multigait
+# tự kẹp lệnh thô về miền train (vx [-1,2.0], vy ±0.6, yaw ±1.5) trong controller.
+slow_vx: 0.4
 slow_vy: 0.8
 slow_yaw: 1.0
-slow_vx_back: 0.6
+slow_vx_back: 0.4
 fast_vx: 1.5
 fast_vy: 0.8
 fast_yaw: 1.5
 fast_vx_back: 0.8
 
 # decel nên nhỏ hơn accel (hãm buông phím mượt hơn).
+# Multigait KHÔNG dùng 6 khoá cmd_accel_*/cmd_decel_* này: FSM của nó tự ramp lệnh
+# thô như lúc train (WantsUnshapedCommand). Chúng chỉ áp cho các policy khác.
 cmd_accel_vx: 2.5
 cmd_accel_vy: 2.0
 cmd_accel_yaw: 3.0
-cmd_decel_vx: 1.2
+# 2026-11-26: cmd_decel_vx 1.2 -> 0.8 (mô phỏng U14a, Happy-Baby-R1-loco experiments/r1_loco/u14c/runs/isaac/base_u14a_lm_*);
+# chưa thử trên robot.
+cmd_decel_vx: 0.8
 cmd_decel_vy: 1.2
 cmd_decel_yaw: 1.5
 
@@ -55,8 +59,8 @@ heading_hold_relatch_gyro: 0.3
 # docs/policies.md §3. Đổi xong: ./hb preflight (robot) / ./hb deploy policy (máy dev).
 # Route cũ flat_model + flat_policy_contract vẫn dùng được (bỏ hai dòng dưới) để rollback.
 # ============================================================================
-walk_policy: multigait/v2574_armtight_c_iter24900
-teleop_policy: u14a_seed42
+walk_policy: flat_plus_gait_0917_armfree
+teleop_policy: u14c_seed42
 # Đổi nóng walk <-> teleop: đứng yên ổn định liên tục dwell rồi mới đổi; quá timeout thì huỷ.
 policy_swap_dwell_s: 0.5
 policy_swap_timeout_s: 6.0

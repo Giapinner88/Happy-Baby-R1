@@ -66,7 +66,7 @@ Service trên robot: `hb_high_level` (controller), `hb_integration`, `hb_voice`,
 | [docs/safety.md](docs/safety.md)                       | Quy tắc an toàn, DISARMED trước khi dừng/restart, giới hạn đầu —**đọc trước tiên** |
 | [docs/controls.md](docs/controls.md)                   | Nút R3 (nhóm theo modifier), phím, cổng/giao diện, lệnh`./hb`                                   |
 | [docs/operation.md](docs/operation.md)                 | Vận hành chi tiết: bàn giao, đi bộ, nhảy, ngồi, nằm/đứng, an toàn tự động, sự cố       |
-| [docs/deploy.md](docs/deploy.md)                       | Đồng bộ từ máy trạm, xác thực, rollback, calibration                                            |
+| [docs/deploy.md](docs/deploy.md)                       | Đồng bộ từ máấyy trạm, xác thực, rollback, calibration                                         |
 | [docs/policies.md](docs/policies.md)                   | Bundle policy đi bộ, contract, đưa kết quả từ nhánh khác vào                                  |
 | [docs/teleop.md](docs/teleop.md)                       | Teleop Quest 3 trên robot và các cổng phần cứng còn mở                                          |
 | [docs/voice.md](docs/voice.md)                         | Vận hành OpenAI + ElevenLabs                                                                          |

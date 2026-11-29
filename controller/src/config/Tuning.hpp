@@ -405,9 +405,17 @@ struct Tuning {
     bool  teleop_h4_enabled       = false;
     std::string teleop_h4_model_sha256;
     int   teleop_udp_port         = 5560;
+    // Nguồn thân trên thứ hai: trợ lý tìm vật (r1-p5-agent) gửi cùng gói UTL1/H4
+    // vào cổng loopback RIÊNG. Không cần START; Quest đã được cấp quyền (START + cò)
+    // luôn thắng, gesture nhường. Chỉ dùng với policy có H4 (teleop_h4_enabled).
+    bool  assist_enabled          = false;
+    int   assist_udp_port         = 5561;
     float teleop_timeout_ms       = 300.0f; // mất gói quá lâu -> thu tay về policy
     float teleop_blend_in_s       = 0.4f;
     float teleop_retract_s        = 0.5f;
+    // Trần target tay khi teleop/gesture cầm tay trong LOCOMOTION; <= 0 = tắt.
+    float arm_overlay_max_vel_rad_s  = 0.0f;
+    float arm_overlay_max_acc_rad_s2 = 0.0f;
     float teleop_smooth_hz        = 8.0f;    // làm mượt tới hạn target tay/đầu giữa các gói
     float teleop_head_yaw_max     = 1.0f;    // rad: clamp góc đầu (an toàn)
     float teleop_head_pitch_max   = 0.6f;    // rad
@@ -422,6 +430,11 @@ struct Tuning {
     // Trong walk_policy (R2+A), khi teleop ARMED thì bỏ qua cần analog
     // (vx/vy/yaw = 0). teleop_policy (R2+X) luôn cho phép vừa đi vừa teleop.
     bool  teleop_lock_base        = true;
+    // Cần Quest điều khiển base trong LOCOMOTION khi teleop H4 đang ACTIVE (START +
+    // giữ cò deadman). Cần R3 khác 0 luôn được ưu tiên. Giá trị chuẩn hóa [-1, 1]
+    // được nhân với giới hạn slow/fast như cần R3. Bị bỏ qua khi teleop_lock_base.
+    bool  teleop_quest_base_enabled = false;
+    float teleop_quest_base_deadzone = 0.15f;  // [0, 0.5], có rescale sau deadzone
     // Pilot Mode Z trên giá treo: giữ chân và eo tại encoder chốt khi teleop
     // bắt đầu active. Mặc định tắt để giữ nguyên hành vi zero-torque hiện tại.
     bool  teleop_lock_others_enabled = false;

@@ -6,13 +6,13 @@ Tài liệu cho người vận hành và người phát triển. Phần voice ch
 
 ## 1. Trạng thái (cập nhật 27/11/2026)
 
-| Phần | Trạng thái |
-|---|---|
-| Mã trong repo (`develop`, commit `d94f18a`) | Có đủ |
-| Tính năng trên robot bằng stack thử nghiệm `r1_assistant` | Đã chạy thật ngày 21/11 |
+| Phần                                                               | Trạng thái                                                                              |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Mã trong repo (`develop`, commit `d94f18a`)                    | Có đủ                                                                                  |
+| Tính năng trên robot bằng stack thử nghiệm `r1_assistant`   | Đã chạy thật ngày 21/11                                                              |
 | **Cùng tính năng chạy từ `~/HB` theo tài liệu này** | **Chưa chạy trên robot.** `install_assistant.sh` mới thử với thư mục giả |
-| Giọng ElevenLabs | Đã cấu hình; chưa thử vì chưa có key. Thiếu key thì dùng giọng OpenAI |
-| `~/HB/assistant` trên robot ngày 27/11 | Chưa deploy; robot đang chạy `r1_assistant` |
+| Giọng ElevenLabs                                                   | Đã cấu hình; chưa thử vì chưa có key. Thiếu key thì dùng giọng OpenAI        |
+| `~/HB/assistant` trên robot ngày 27/11                          | Chưa deploy; robot đang chạy `r1_assistant`                                          |
 
 Lần bật đầu tiên trên HB là lần kiểm chứng: làm đủ mục 4, có người giữ E-stop, và ghi lại kết quả.
 
@@ -20,15 +20,15 @@ Lần bật đầu tiên trên HB là lần kiểm chứng: làm đủ mục 4, 
 
 Giữ `SELECT` trên tay cầm, nói một câu, rồi nhả.
 
-| Bạn nói (ví dụ) | Robot làm | Robot trả lời (ví dụ) |
-|---|---|---|
-| "Đi tới bình cứu hỏa" | Quét đầu ±25°, chưa thấy thì quay thân 180°; quay về phía vật; đi tới khi mép thân cách vật khoảng 30 cm | "Tới nơi rồi nè." / "Mình tới gần rồi." |
-| "Đi tới bình nước" (có hai bình) | Hỏi lại, bạn trả lời "bên trái"/"bên phải" | "Bạn muốn bình bên trái hay bên phải?" |
-| (vật bị dời khi robot đang đi) | Nhìn lại, tìm lại, đổi hướng, đi tới chỗ mới (tối đa 2 lần) | "Mình tìm lại được rồi, tới nơi rồi nè." |
-| "Tìm và chỉ vào số 9" | Quét tìm rồi chỉ tay | "Nó ở đằng kia nè." |
-| "Bạn thấy gì trước mặt?" | Chụp một ảnh và mô tả | Mô tả ngắn |
-| "Vẫy tay" | Cử chỉ có sẵn của HB | |
-| "Dừng lại" | Hủy tác vụ đang chạy | "Mình dừng rồi." |
+| Bạn nói (ví dụ)                     | Robot làm                                                                                             | Robot trả lời (ví dụ)                           |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
+| "Đi tới bình cứu hỏa"              | Quét đầu ±25°, chưa thấy thì quay thân 180°; quay về phía vật; đi tới khi mép thân cách vật khoảng 30 cm | "Tới nơi rồi nè." / "Mình tới gần rồi."     |
+| "Đi tới bình nước" (có hai bình) | Hỏi lại, bạn trả lời "bên trái"/"bên phải"                                                    | "Bạn muốn bình bên trái hay bên phải?"       |
+| (vật bị dời khi robot đang đi)     | Nhìn lại, tìm lại, đổi hướng, đi tới chỗ mới (tối đa 2 lần)                             | "Mình tìm lại được rồi, tới nơi rồi nè." |
+| "Tìm và chỉ vào số 9"              | Quét tìm rồi chỉ tay                                                                               | "Nó ở đằng kia nè."                            |
+| "Bạn thấy gì trước mặt?"          | Chụp một ảnh và mô tả                                                                            | Mô tả ngắn                                       |
+| "Vẫy tay"                              | Cử chỉ có sẵn của HB                                                                              |                                                     |
+| "Dừng lại"                            | Hủy tác vụ đang chạy                                                                              | "Mình dừng rồi."                                 |
 
 "Tới nơi rồi nè." chỉ dùng khi camera nhìn lại thấy vật ở trước mặt. "Mình tới gần rồi." nghĩa là robot dừng
 theo ước lượng quãng đi và chưa nhìn lại được. Cả hai đều không phải phép đo khoảng cách đã kiểm chứng.
@@ -47,13 +47,13 @@ SELECT + giọng nói
   -> hb_high_level  (owner duy nhất gửi rt/lowcmd)
 ```
 
-| Đường dẫn trong repo | Nội dung |
-|---|---|
-| `assistant/` | Mã chạy (xuất từ VLA, **không sửa tay**), `config/`, `EXPORT.json` (hash, commit nguồn) |
-| `integration/scripts/install_assistant.sh` | `prepare` / `pin` / `check` / `enable` / `disable` |
-| `integration/systemd/hb_assistant.service.in` | Unit của dịch vụ điều phối |
-| `integration/scripts/run_voice.sh` | Nạp công cụ assistant khi có `/etc/hb/assistant_enabled` |
-| `voice/config/tuning.yaml`, `voice/hb_voice/config.py` | ElevenLabs và tự chuyển giọng OpenAI khi thiếu key |
+| Đường dẫn trong repo                                   | Nội dung                                                                                                |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `assistant/`                                             | Mã chạy (xuất từ VLA, **không sửa tay**), `config/`, `EXPORT.json` (hash, commit nguồn) |
+| `integration/scripts/install_assistant.sh`               | `prepare` / `pin` / `check` / `enable` / `disable`                                             |
+| `integration/systemd/hb_assistant.service.in`            | Unit của dịch vụ điều phối                                                                         |
+| `integration/scripts/run_voice.sh`                       | Nạp công cụ assistant khi có `/etc/hb/assistant_enabled`                                           |
+| `voice/config/tuning.yaml`, `voice/hb_voice/config.py` | ElevenLabs và tự chuyển giọng OpenAI khi thiếu key                                                  |
 
 ## 4. Cài đặt lần đầu
 
@@ -86,10 +86,10 @@ A=$(cat /etc/r1-assistant/enabled)
 R=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]+"/rollback.json"))["release"])' "$A")
 sudo python3 "$R/bin/r1-assistant" rollback --activation "$A"
 
-# 3. Chế độ search (chạy r1-p5-agent). Chế độ này TẮT tự khởi động teleop Quest.
+# 3. Chế độ search (chạy r1-p5-agent). Teleop Quest vẫn chạy song song (cổng riêng, xem teleop.md §2).
 sudo bash ~/HB/object_search/runtime/runtime_mode.sh search
 
-# 4. Kiểm tra (chỉ đọc), rồi bật
+# 4. Kiểm tra (chỉ đọc; gồm cổng assist 5561 của run_r1 và agent), rồi bật
 bash ~/HB/integration/scripts/install_assistant.sh check
 sudo bash ~/HB/integration/scripts/install_assistant.sh enable --operator-ready
 ```
@@ -100,8 +100,9 @@ sudo bash ~/HB/integration/scripts/install_assistant.sh enable --operator-ready
 
 ### 4.3 Dùng hằng ngày
 
-1. Đặt robot xuống, bàn giao và ARM theo [controls.md](controls.md), chọn đi bộ (R2+A). Tìm vật cần quyền đầu/tay
-   (START); nếu thân bị khóa thì owner từ chối lệnh đi.
+1. Đặt robot xuống, bàn giao và ARM theo [controls.md](controls.md), chọn đi bộ (R2+A). Tìm vật không cần START: đầu/tay
+   đi qua cổng riêng 5561. Nếu Quest đang START và bóp cò thì Quest giữ tay, tác vụ tìm vật thất bại; nhả cò rồi nói
+   lại. Nếu thân bị khóa thì owner từ chối lệnh đi.
 2. Giữ `SELECT`, nói lệnh.
 3. Dừng: nói "dừng lại", hoặc dùng tay cầm / E-stop. Chạm cần điều khiển là bộ điều khiển lấy lại quyền và tác vụ
    dừng, không tự chạy lại.
@@ -136,7 +137,7 @@ Thiếu key: log in "using the OpenAI voice" và robot vẫn nói. Quay lại gi
 
 ```bash
 sudo bash ~/HB/integration/scripts/install_assistant.sh disable          # DISARMED
-sudo bash ~/HB/object_search/runtime/runtime_mode.sh quest               # nếu cần teleop Quest
+sudo bash ~/HB/object_search/runtime/runtime_mode.sh quest               # tắt hẳn search (Quest không cần bước này)
 ```
 
 ## 8. Chẩn đoán
@@ -149,25 +150,24 @@ curl -s -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:559
 
 Dữ liệu mỗi lượt ở `~/hb_assistant/runs/`:
 
-| Đường dẫn | Dùng để |
-|---|---|
-| `<task-id>/task.json` | Kết quả cả tác vụ: `status`, `approach_rounds`, `camera_confirmed`, `object_moved` |
-| `search/<lượt>/events.jsonl`, `result.json` | Bước tìm: góc quét, quay thân, nhận diện |
-| `approach/<id>/control.jsonl`, `observations.jsonl`, `result.json` | Bước đi: pha, khoảng cách đo, lệnh, tracker |
-| `approach/<id>/tracker_lost/` | 8 ảnh và số liệu khi mất tracker |
-| `approach/<id>/owner_status_trace.json` | Trạng thái owner khi lệnh bị từ chối |
+| Đường dẫn                                                            | Dùng để                                                                                      |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| `<task-id>/task.json`                                                  | Kết quả cả tác vụ: `status`, `approach_rounds`, `camera_confirmed`, `object_moved` |
+| `search/<lượt>/events.jsonl`, `result.json`                        | Bước tìm: góc quét, quay thân, nhận diện                                                |
+| `approach/<id>/control.jsonl`, `observations.jsonl`, `result.json` | Bước đi: pha, khoảng cách đo, lệnh, tracker                                              |
+| `approach/<id>/tracker_lost/`                                          | 8 ảnh và số liệu khi mất tracker                                                           |
+| `approach/<id>/owner_status_trace.json`                                | Trạng thái owner khi lệnh bị từ chối                                                      |
 
-| Thông báo / hiện tượng | Xử lý |
-|---|---|
-| `... r1_assistant stack is installed` | Làm bước 2 ở mục 4.2 |
-| `r1-p5-agent is not running` | Chọn chế độ search (bước 3) |
-| `depth model missing` | Chép `dac01` vào `~/HB/assistant/models/` hoặc build lại, rồi `prepare` |
-| `policy pin out of date` | Đã đổi `walk_policy`: `bash ~/HB/integration/scripts/install_assistant.sh pin` |
-| `lacks the approach receiver` | `./hb deploy controller` (đổi controller/policy đang chạy: xem kỹ `./hb diff` trước) |
-| `Read-only file system: '/run/hb-approach/camera.lock'` (robot nói "chưa nhìn rõ") | Thiếu `/etc/tmpfiles.d/hb-approach.conf` (bản `enable` cũ): chạy lại `enable`, hoặc tạo file đó rồi `sudo systemctl restart hb_voice` |
-| Robot nói "Mình chưa nghe rõ" | Chốt camera không nhận được câu nói rõ; giữ SELECT và nói lại |
-| `head target not tracking` trong log tìm | Kiểm tra quyền đầu/tay (START) trong R2+A |
-| Dừng vì "tay cầm vừa lấy lại quyền" | Kiểm tra cần điều khiển/chế độ, rồi ra lệnh lại |
+| Thông báo / hiện tượng                 | Xử lý                                                                                         |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `... r1_assistant stack is installed`     | Làm bước 2 ở mục 4.2                                                                       |
+| `r1-p5-agent is not running`              | Chọn chế độ search (bước 3)                                                               |
+| `depth model missing`                     | Chép `dac01` vào `~/HB/assistant/models/` hoặc build lại, rồi `prepare`              |
+| `policy pin out of date`                  | Đã đổi `walk_policy`: `bash ~/HB/integration/scripts/install_assistant.sh pin`          |
+| `lacks the approach receiver`             | `./hb deploy controller` (đổi controller/policy đang chạy: xem kỹ `./hb diff` trước) |
+| Robot nói "Mình chưa nghe rõ"           | Chốt camera không nhận được câu nói rõ; giữ SELECT và nói lại                      |
+| `head target not tracking` trong log tìm | R2+A? Quest đang bóp cò? `journalctl -u hb_high_level \| grep Assist`                       |
+| Dừng vì "tay cầm vừa lấy lại quyền"  | Kiểm tra cần điều khiển/chế độ, rồi ra lệnh lại                                      |
 
 ## 9. Phát triển tiếp
 

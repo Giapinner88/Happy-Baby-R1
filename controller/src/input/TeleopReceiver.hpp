@@ -16,6 +16,15 @@
 //
 // AN TOÀN: mất gói > timeout HOẶC enable=0 -> weight ramp về 0 (thu tay về policy),
 //          head_valid=false. weight==0 -> BlendInto/MaskObs là NO-OP.
+//
+// Gói cần Quest UTB1 (20 byte, tùy chọn, cùng cổng) — sidecar gửi ngay sau mỗi
+// frame UTL1 enabled có deadman H4:
+//   uint32 magic('UTB1'=0x31425455), uint32 seq (= seq của frame UTL1 đi kèm),
+//   float vx, vy, yaw  (chuẩn hóa [-1, 1], quy ước như cần R3: +vx tiến,
+//                       +vy sang trái, +yaw quay trái).
+// UTL1 giữ nguyên ABI 60 byte. Cần chỉ có hiệu lực (BaseStickValid) khi frame
+// UTL1 mới nhất đang ACTIVE trong H4 (START + cò deadman), gói UTB1 còn tươi và
+// seq của nó cách frame UTL1 không quá kBaseSeqSlack. Ngoài ra luôn trả về 0.
 // ============================================================================
 
 #include <array>
@@ -29,6 +38,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <arpa/inet.h>
@@ -40,6 +50,8 @@
 class TeleopReceiver {
 public:
     static constexpr uint32_t kMagic  = 0x314C5455u;   // "UTL1"
+    static constexpr uint32_t kBaseMagic = 0x31425455u; // "UTB1"
+    static constexpr int32_t  kBaseSeqSlack = 2;
     static constexpr int kNumJoints   = 24;
     static constexpr int kArmBegin    = 14;
     static constexpr int kNumArm      = 10;
@@ -59,7 +71,22 @@ public:
 #pragma pack(pop)
     static_assert(sizeof(Packet) == 60, "UTL1 packet ABI must stay exactly 60 bytes");
 
+#pragma pack(push, 1)
+    struct BasePacket {
+        uint32_t magic;
+        uint32_t seq;
+        float    vx;
+        float    vy;
+        float    yaw;
+    };
+#pragma pack(pop)
+    static_assert(sizeof(BasePacket) == 20, "UTB1 packet ABI must stay exactly 20 bytes");
+
     ~TeleopReceiver() { Stop(); }
+
+    // Tiền tố log. Cùng lớp này phục vụ hai nguồn trên hai cổng riêng: Quest
+    // ("Teleop", teleop_udp_port) và trợ lý tìm vật ("Assist", assist_udp_port).
+    void SetName(std::string name) { name_ = std::move(name); }
 
     // enabled=false -> không mở socket (teleop tắt hoàn toàn). head_*_max = clamp (rad).
     void Init(const std::array<float, kNumArm>& default_arm, bool enabled, int port,
@@ -82,7 +109,7 @@ public:
     void Start() {
         if (running_.load()) return;
         fd_ = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
-        if (fd_ < 0) { std::perror("[Teleop] socket"); return; }
+        if (fd_ < 0) { std::perror(("[" + name_ + "] socket").c_str()); return; }
         int one = 1;
         setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
         sockaddr_in addr{};
@@ -92,7 +119,7 @@ public:
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         addr.sin_port = htons(static_cast<uint16_t>(port_));
         if (bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-            std::perror("[Teleop] bind");
+            std::perror(("[" + name_ + "] bind").c_str());
             close(fd_); fd_ = -1; return;
         }
         running_.store(true);
@@ -109,8 +136,9 @@ public:
     // armed=false (nút toggle tắt) -> coi như không tươi -> weight ramp về 0 (nhả quyền).
     void Update(float dt, bool armed = true, bool require_explicit_deadman = false) {
         Packet p;
-        int64_t recv_ns;
-        bool have;
+        BasePacket base;
+        int64_t recv_ns, base_recv_ns;
+        bool have, have_base;
         bool h4_grant;
         {
             std::lock_guard<std::mutex> lk(mtx_);
@@ -118,6 +146,9 @@ public:
             recv_ns = last_recv_ns_;
             have = have_packet_;
             h4_grant = h4_authorized_;
+            base = latest_base_;
+            base_recv_ns = base_recv_ns_;
+            have_base = have_base_;
         }
         int64_t now_ns = NowNs();
         const bool fresh = armed && have && p.enable &&
@@ -129,7 +160,7 @@ public:
         if (fresh != stream_fresh_) {
             const float age_ms = have ? static_cast<float>(now_ns - recv_ns) / 1e6f : -1.0f;
             if (fresh) {
-                std::cout << "\n[Teleop] stream ACTIVE seq=" << p.seq
+                std::cout << "\n[" << name_ << "] stream ACTIVE seq=" << p.seq
                           << " age_ms=" << age_ms << "\n";
             } else {
                 const bool expired =
@@ -139,11 +170,22 @@ public:
                                    : !p.enable   ? "explicit_stop"
                                    : expired     ? "udp_watchdog"
                                                  : "h4_deadman_not_authorized";
-                std::cout << "\n[Teleop] stream INACTIVE reason=" << reason
+                std::cout << "\n[" << name_ << "] stream INACTIVE reason=" << reason
                           << " seq=" << p.seq << " age_ms=" << age_ms << "\n";
             }
             stream_fresh_ = fresh;
         }
+
+        // Cần Quest: chỉ trong H4 (deadman tường minh), chỉ khi frame UTL1 đang
+        // tươi và gói UTB1 đi kèm frame gần nhất. Mọi trường hợp khác -> 0.
+        const int32_t base_lag = static_cast<int32_t>(p.seq - base.seq);
+        base_valid_ = fresh && require_explicit_deadman && have_base &&
+                      (now_ns - base_recv_ns) < static_cast<int64_t>(timeout_ms_ * 1e6f) &&
+                      base_lag >= 0 && base_lag <= kBaseSeqSlack;
+        base_vx_  = base_valid_ ? base.vx  : 0.0f;
+        base_vy_  = base_valid_ ? base.vy  : 0.0f;
+        base_yaw_ = base_valid_ ? base.yaw : 0.0f;
+        last_update_ns_ = now_ns;
 
         // Weight chỉ biểu diễn quyền của KÊNH TAY. Gói head-only không được làm
         // tay có gain hoặc khiến lần arm_valid kế tiếp nhảy thẳng lên weight=1.
@@ -228,6 +270,15 @@ public:
         return lean * weight_;
     }
 
+    // Cần Quest đã chuẩn hóa [-1, 1]. Hết hạn nếu Update() không được gọi trong
+    // 50 ms (ví dụ policy không hỗ trợ H4 nên Application ngừng cập nhật teleop).
+    bool BaseStickValid() const {
+        return base_valid_ && (NowNs() - last_update_ns_) < 50'000'000;
+    }
+    float BaseStickVx() const  { return BaseStickValid() ? base_vx_  : 0.0f; }
+    float BaseStickVy() const  { return BaseStickValid() ? base_vy_  : 0.0f; }
+    float BaseStickYaw() const { return BaseStickValid() ? base_yaw_ : 0.0f; }
+
     bool  HeadValid() const { return head_valid_; }
     float HeadYaw() const   { return head_yaw_; }
     float HeadPitch() const { return head_pitch_; }
@@ -243,9 +294,23 @@ private:
     }
 
     void ThreadFn() {
+        // Lớn hơn mọi gói hợp lệ để datagram sai kích thước bị nhận diện, không bị cắt.
+        alignas(4) unsigned char raw[sizeof(Packet) + 4];
         Packet buf;
         while (running_.load()) {
-            ssize_t n = recv(fd_, &buf, sizeof(buf), 0);
+            ssize_t n = recv(fd_, raw, sizeof(raw), 0);
+            if (n == static_cast<ssize_t>(sizeof(BasePacket))) {
+                BasePacket base;
+                std::memcpy(&base, raw, sizeof(base));
+                if (base.magic == kBaseMagic && ValidBase(base)) {
+                    std::lock_guard<std::mutex> lk(mtx_);
+                    latest_base_ = base;
+                    base_recv_ns_ = NowNs();
+                    have_base_ = true;
+                }
+                continue;
+            }
+            if (n == static_cast<ssize_t>(sizeof(buf))) std::memcpy(&buf, raw, sizeof(buf));
             if (n == static_cast<ssize_t>(sizeof(buf)) && buf.magic == kMagic && Valid(buf)) {
                 std::lock_guard<std::mutex> lk(mtx_);
                 // Bỏ gói cũ (seq lùi) — chống đảo thứ tự.
@@ -292,14 +357,24 @@ private:
                std::fabs(p.head_pitch) <= head_pitch_max_;
     }
 
+    static bool ValidBase(const BasePacket& b) {
+        for (float v : {b.vx, b.vy, b.yaw})
+            if (!std::isfinite(v) || std::fabs(v) > 1.0f) return false;
+        return true;
+    }
+
     std::array<float, kNumArm> default_arm_{};
     std::array<float, kNumArm> cur_arm_{};
     std::array<float, kNumArm> tgt_arm_{};
     float weight_ = 0.0f;
     bool  stream_fresh_ = false;
     bool  head_valid_ = false;
+    bool  base_valid_ = false;
+    float base_vx_ = 0.0f, base_vy_ = 0.0f, base_yaw_ = 0.0f;
+    int64_t last_update_ns_ = 0;
     float head_yaw_ = 0.0f, head_pitch_ = 0.0f;
 
+    std::string name_ = "Teleop";
     bool  enabled_ = false;
     int   port_ = 0;
     float timeout_ms_ = 300.0f, blend_in_s_ = 0.4f, retract_s_ = 0.5f, smooth_hz_ = 8.0f;
@@ -312,6 +387,9 @@ private:
     Packet latest_{};
     int64_t last_recv_ns_ = 0;
     bool have_packet_ = false;
+    BasePacket latest_base_{};
+    int64_t base_recv_ns_ = 0;
+    bool have_base_ = false;
     bool h4_saw_stop_ = false;
     bool h4_authorized_ = false;
 };

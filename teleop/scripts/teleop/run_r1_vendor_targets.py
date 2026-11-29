@@ -279,6 +279,10 @@ def main() -> int:
                         "solution_kind": SOLVER_ID,
                         "arm_tracking": arm_tracking,
                     }
+                    # Normalized Quest base stick rides only on enabled targets;
+                    # the sidecar validates it and run_r1 owns the m/s scaling.
+                    if isinstance(newest.get("base_stick"), dict):
+                        wire["base_stick"] = newest["base_stick"]
                     try:
                         print(json.dumps(wire, separators=(",", ":")), flush=True)
                     except BrokenPipeError:

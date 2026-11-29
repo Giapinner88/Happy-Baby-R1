@@ -24,9 +24,11 @@
 #include "../input/SearchYawReceiver.hpp"
 #include "../input/ApproachReceiver.hpp"
 #include "../input/TeleopReceiver.hpp"
+#include "UpperBodyArbitration.hpp"
 #include "../input/VoiceGestureOwner.hpp"
 #include "../logging/MimicTelemetryLogger.hpp"
 #include "../motion/ArmGesturePlayer.hpp"
+#include "../motion/ArmOverlayLimiter.hpp"
 #include "../motion/GestureHandoverGuard.hpp"
 #include "../motion/JointTrajectory.hpp"
 #include "../motion/MotionData.hpp"
@@ -174,6 +176,7 @@ private:
         float mask_keep = 1.0f, lean = 0.0f;
         float slot_grav = 0.0f, slot_vx = 0.0f;
         HeadTarget head{};
+        bool  use_assist = false;   // stream đang dùng là trợ lý tìm vật (ngược lại: Quest)
     };
     PolicyOverlayCaps PolicyCaps() const;
     bool UpdateHistoryGestureDwell(const RobotState& rs, bool history_gesture_contract,
@@ -331,7 +334,11 @@ private:
                                          bool teleop_owns_upper_body);
 
     // Teleop thân trên (tay + đầu) qua UDP — nguồn override ưu tiên hơn gesture.
-    TeleopReceiver teleop_;
+    TeleopReceiver teleop_;     // Quest (teleop_udp_port), START + cò deadman
+    TeleopReceiver assist_;     // trợ lý tìm vật (assist_udp_port), không cần START
+    // Weight tay lớn nhất của hai stream: chờ cả hai thu xong trước khi chuyển trạng thái.
+    float StreamWeight() const { return std::max(teleop_.Weight(), assist_.Weight()); }
+    ArmOverlayLimiter arm_overlay_limiter_;   // trần vận tốc/gia tốc tay khi có overlay
     // Artifact gate của cả walk_policy và teleop_policy đã qua lúc khởi động
     // (dùng cho cả Mode Z và hai mode LOCOMOTION).
     bool h4_teleop_approved_ = false;

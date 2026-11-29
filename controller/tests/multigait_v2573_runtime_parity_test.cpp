@@ -7,6 +7,11 @@
 // simulate_cpp/tests/fixtures/multigait_v257/generate_trace.py with
 // AUDIT_NS=armfree0917_multigait_run25_v2573_push_4096 (model_27999); see the
 // header lines of the trace for the env subset.
+// Optional second argument selects the training source of the trace:
+//   "v2572"      v2572_narrowstand19 (model_19999): no turnabduct deltas, isotropic urgency.
+//   "turnabduct" v2573_turnabduct_smoothstand19 (model_24999): turnabduct deltas,
+//                isotropic urgency.
+//   (none)       v2573_push (model_27999): turnabduct deltas, anisotropic urgency.
 // Row: env step request raw[3] timing gyro[3] gravity[3] q[24] dq[24] |
 //      cond[23] scheduled[3] phase hold mode substate speed confident.
 #include <cstdio>
@@ -22,7 +27,10 @@
 #include "../src/gait/MultiGaitV257Runtime.hpp"
 
 int main(int argc, char** argv) {
-    if (argc < 2) throw std::runtime_error("usage: multigait_v2573_runtime_parity_test trace.txt.gz");
+    if (argc < 2) throw std::runtime_error("usage: multigait_v2573_runtime_parity_test trace.txt.gz [v2572|turnabduct]");
+    const std::string source = argc > 2 ? argv[2] : "push";
+    if (source != "push" && source != "v2572" && source != "turnabduct")
+        throw std::runtime_error("unknown trace source " + source);
     std::stringstream buffer;
     std::unique_ptr<FILE, int (*)(FILE*)> pipe(
         popen(("gzip -dc '" + std::string(argv[1]) + "'").c_str(), "r"), pclose);
@@ -33,7 +41,8 @@ int main(int argc, char** argv) {
 
     MultiGaitV257Runtime::Variant variant;
     variant.v2573 = true;
-    variant.anisotropic = true;
+    variant.turn_abduct = source != "v2572";
+    variant.anisotropic = source == "push";
     LegFK fk;
     fk.UseNarrowStance190();
     std::map<int, MultiGaitV257Runtime> envs;

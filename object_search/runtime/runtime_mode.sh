@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Select exactly one upper-body sender stack; never restart the motor owner.
+# Enable or disable object search; never restart the motor owner.
+# Search and Quest no longer exclude each other: r1-p5-agent sends on HB's
+# assist_udp_port (5561), Quest on teleop_udp_port (5560), and run_r1 arbitrates
+# (Quest with START + trigger > search > gesture). Search mode leaves Quest alone.
 set -euo pipefail
 mode="${1:-}"
 case "$mode" in search|quest|check) ;; *) echo "Usage: sudo bash $0 search|quest|check" >&2; exit 2;; esac
@@ -32,13 +35,13 @@ for name in hb_teleop_runtime r1-p6-search; do
 done
 if [[ -e /etc/hb/object_search_enabled ]]; then touch "$backup_dir/object_search_enabled"; fi
 check_disarmed
-systemctl stop r1-p6-search.service hb_teleop_runtime.service
-install -d -m 0755 /etc/systemd/system/hb_teleop_runtime.service.d /etc/systemd/system/r1-p6-search.service.d
-install -m 0644 "$APP/runtime/quest-search-mode.conf" /etc/systemd/system/hb_teleop_runtime.service.d/object-search-mode.conf
+systemctl stop r1-p6-search.service
+install -d -m 0755 /etc/systemd/system/r1-p6-search.service.d
 install -m 0644 "$APP/runtime/p6-search-mode.conf" /etc/systemd/system/r1-p6-search.service.d/object-search-mode.conf
+# Older search mode blocked Quest with this condition; it is obsolete now.
+rm -f /etc/systemd/system/hb_teleop_runtime.service.d/object-search-mode.conf
 if [[ "$mode" == search ]]; then
   touch /etc/hb/object_search_enabled
-  systemctl disable hb_teleop_runtime.service
   systemctl enable r1-p5-agent.service r1-p6-search.service
 else
   if [[ -e /etc/hb/object_search_enabled ]]; then

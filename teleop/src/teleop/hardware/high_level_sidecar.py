@@ -19,6 +19,7 @@ import threading
 import time
 from typing import Any, NamedTuple
 
+from teleop.hardware.base_stick import encode_base, parse_base_stick
 from teleop.hardware.stream_io import (
     AsyncFileLog, ControlInputError, LatestControlInbox, control_batch, read_control_stream,
 )
@@ -50,6 +51,8 @@ class H4Target(NamedTuple):
     enabled: bool
     positions_rad: list[float] | None
     arm_tracking: tuple[bool, bool] = (True, True)
+    # Normalized Quest base stick (vx, vy, yaw); None = not supplied.
+    base_stick: tuple[float, float, float] | None = None
 
 
 class SourceSequenceWatchdog:
@@ -274,13 +277,14 @@ def parse_h4_target(line: str, previous_sequence: int) -> H4Target | None:
         if (not isinstance(mask, dict) or any(type(mask.get(side)) is not bool for side in ("left", "right"))
                 or not mask["right"]):
             return None
+        stick = parse_base_stick(payload.get("base_stick"))
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         return None
     if names != JOINT_NAMES or len(positions) != len(MOTOR_INDICES):
         return None
     if not all(math.isfinite(value) for value in positions):
         return None
-    return H4Target(sequence, upstream_sequence, True, positions, (mask["left"], mask["right"]))
+    return H4Target(sequence, upstream_sequence, True, positions, (mask["left"], mask["right"]), stick)
 
 
 def encode_target(sequence: int, positions: list[float], *, explicit_deadman: bool = False) -> bytes:
@@ -536,6 +540,14 @@ def run_h4_stream(args: argparse.Namespace, states: LatestLowState,
                 last_sent_at = sent_at
             fields = PACKET.unpack(packet)
             enabled = bool(fields[2])
+            # The base stick is bound to this exact enabled UTL1 frame. A STOP
+            # frame never carries one, so run_r1 drops to zero on release.
+            base_stick = pump.latest.base_stick if (enabled and pump.latest) else None
+            if sent and base_stick is not None:
+                try:
+                    client.send(encode_base(fields[1], base_stick))
+                except ConnectionRefusedError:
+                    pass
             if (sample_index % max(1, round(args.send_hz / 10.0)) == 0 or
                     enabled != previous_enabled or pump.last_stop_reason != previous_stop_reason):
                 record = {
@@ -552,6 +564,7 @@ def run_h4_stream(args: argparse.Namespace, states: LatestLowState,
                     "max_send_gap_s": max_send_gap_s,
                     "compacted_input_samples": getattr(lines, 'compacted', 0),
                     "arm_tracking": list(pump.latest.arm_tracking) if pump.latest else None,
+                    "base_stick": list(base_stick) if base_stick is not None else None,
                     "observed_q": observed_q,
                     "target_q": list(fields[6:]) if fields[2] else None,
                 }

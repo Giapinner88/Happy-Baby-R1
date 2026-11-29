@@ -28,6 +28,11 @@ struct InputCommand {
     float vx = 0.0f;
     float vy = 0.0f;
     float yaw = 0.0f;
+    // Lệnh cần TRƯỚC khi làm mượt (cmd_accel_*/cmd_decel_*). Dùng cho policy có
+    // FSM tự ramp lệnh (xem PolicyController::WantsUnshapedCommand).
+    float target_vx = 0.0f;
+    float target_vy = 0.0f;
+    float target_yaw = 0.0f;
 
     bool is_active = true;
 };

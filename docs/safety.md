@@ -40,7 +40,7 @@ E-stop (`L2+B`) là damping, vẫn armed. `L2+B+Y` đồng thời kết thúc �
 | Pitch (IDL 29) | −0.14 rad | +0.64 rad |
 | Yaw (IDL 30) | −0.65 rad | +0.44 rad |
 
-Làm tròn vào trong từ 66 774 frame encoder đã ghi; **chưa** phải giới hạn cơ khí/nhiệt/tải đã chứng nhận. Mọi nguồn lệnh đầu (gesture, teleop, Mode Z) đi qua cùng bộ giới hạn trong `LowCmdSender`.
+Làm tròn vào trong từ 66 774 frame encoder đã ghi; **chưa** phải giới hạn cơ khí/nhiệt/tải đã chứng nhận. Mọi nguồn lệnh đầu (gesture, teleop, tìm vật, Mode Z) đi qua cùng bộ giới hạn trong `LowCmdSender`.
 
 ## 5. Dừng ngay khi
 
@@ -57,6 +57,7 @@ Làm tròn vào trong từ 66 774 frame encoder đã ghi; **chưa** phải giớ
 - Không đổi đồng thời logic điều khiển và cấu hình mạng trong cùng một lần thử nếu chưa có kế hoạch rollback (`./hb rollback` từ máy trạm — xem [deploy.md](deploy.md)).
 - Đổi policy theo [policies.md](policies.md); không chạy policy chưa có checksum trong manifest/`policy.yaml`.
 - Khi `walk_policy` và `teleop_policy` là hai model **khác nhau**, lần đầu đổi chế độ R2+A ↔ R2+X phải làm trên giá treo, có người giữ E-stop.
+- Tác vụ tìm vật cử động đầu/tay qua `assist_udp_port` **không cần START** (chỉ cần ARMED, R2+A, R3 sống, robot ổn định). Lần đầu chạy bản có hai cổng (tìm vật + Quest) phải thử trên giá treo, có E-stop: tìm vật một mình, rồi bóp cò Quest giữa lúc tìm vật đang chỉ tay (tay phải thu về rồi Quest mới nhận). Tắt luồng này: `assist_enabled: false`.
 
 ## 7. Chưa được nghiệm thu trên phần cứng
 

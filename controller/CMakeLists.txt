@@ -210,9 +210,23 @@ if(BUILD_TESTING)
     target_link_libraries(state_estimator_test unitree_sdk2 pthread)
     add_test(NAME state_estimator_test COMMAND state_estimator_test)
 
+    add_executable(arm_overlay_limiter_test tests/arm_overlay_limiter_test.cpp)
+    add_test(NAME arm_overlay_limiter_test COMMAND arm_overlay_limiter_test)
+
+    add_executable(input_quest_stick_test tests/input_quest_stick_test.cpp
+        src/config/Tuning.cpp src/input/KeyboardX11.cpp)
+    target_link_libraries(input_quest_stick_test unitree_sdk2 ${X11_LIBRARIES} pthread)
+    add_test(NAME input_quest_stick_test COMMAND input_quest_stick_test)
+
     add_executable(teleop_receiver_test tests/teleop_receiver_test.cpp)
     target_link_libraries(teleop_receiver_test pthread)
     add_test(NAME teleop_receiver_test COMMAND teleop_receiver_test)
+
+    add_executable(upper_body_streams_test tests/upper_body_streams_test.cpp)
+    target_include_directories(upper_body_streams_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_options(upper_body_streams_test PRIVATE -UNDEBUG)
+    target_link_libraries(upper_body_streams_test pthread)
+    add_test(NAME upper_body_streams_test COMMAND upper_body_streams_test)
 
     add_executable(fall_detector_test
         tests/fall_detector_test.cpp
@@ -283,6 +297,10 @@ if(BUILD_TESTING)
         tests/multigait_v2573_runtime_parity_test.cpp src/gait/LegFK.cpp)
     add_test(NAME multigait_v2573_runtime_parity_test COMMAND multigait_v2573_runtime_parity_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/multigait_v2573_push_runtime_trace.txt.gz)
+    add_test(NAME multigait_v2572_runtime_parity_test COMMAND multigait_v2573_runtime_parity_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/multigait_v2572_runtime_trace.txt.gz v2572)
+    add_test(NAME multigait_v2573_turnabduct_runtime_parity_test COMMAND multigait_v2573_runtime_parity_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/multigait_v2573_turnabduct_runtime_trace.txt.gz turnabduct)
     add_executable(multigait_v2573_controller_test tests/multigait_v2573_controller_test.cpp
         src/policy/OnnxPolicy.cpp src/gait/LegFK.cpp)
     target_link_libraries(multigait_v2573_controller_test ${ONNXRUNTIME_LIB} unitree_sdk2 pthread)
@@ -402,6 +420,16 @@ if(BUILD_TESTING)
         HB_WB_LEGS_GAIT_TRACE="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/wb_legs_gait_u14a_golden_trace.txt"
         HB_WB_LEGS_GAIT_ACTION_DIM=12)
     add_test(NAME wb_legs_gait_u14a_golden_test COMMAND wb_legs_gait_u14a_golden_test)
+
+    # U14c: cùng contract U4 (fine-tune U14a: hãm theo ramp, lệnh slew, tay nhanh hơn; KHÔNG đạt tiêu chí mô phỏng, chỉ để thử robot).
+    add_executable(wb_legs_gait_u14c_golden_test tests/wb_legs_gait_golden_test.cpp
+        src/policy/OnnxPolicy.cpp)
+    target_link_libraries(wb_legs_gait_u14c_golden_test unitree_sdk2 ${ONNXRUNTIME_LIB})
+    target_compile_definitions(wb_legs_gait_u14c_golden_test PRIVATE
+        HB_WB_LEGS_GAIT_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/policies/locomotion/u14c_seed42/policy.onnx"
+        HB_WB_LEGS_GAIT_TRACE="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/wb_legs_gait_u14c_golden_trace.txt"
+        HB_WB_LEGS_GAIT_ACTION_DIM=12)
+    add_test(NAME wb_legs_gait_u14c_golden_test COMMAND wb_legs_gait_u14c_golden_test)
 
     # r1_wb_legs_armres_gait_h4_v1_ref (U10): 22 action (chân + residual tay), obs 408 với
     # tham chiếu tay qua ArmReferenceFilter, g và clamp soft limit.

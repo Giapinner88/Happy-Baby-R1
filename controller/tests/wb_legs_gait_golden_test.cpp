@@ -131,6 +131,18 @@ int main() {
     row = first;
     steps = 0;
     run_step();
+
+    // Lệnh vượt miền train phải được kẹp trước FSM và obs (contract waist giữ nguyên).
+    // Obs: 4 x gyro[3], 4 x gravity[3], rồi 4 x command[3]; bước mới nhất ở cuối.
+    const bool clamped = kActionDim != 14;
+    for (const float sign : {1.0f, -1.0f}) {
+        ctrl.Reset(rs);
+        ControlContext ctx{rs, sign * 1.5f, sign * 0.8f, sign * 1.5f, {0.0f, 0.0f}};
+        ctrl.Step(ctx);
+        std::vector<float> want = {ctx.cmd_vx, ctx.cmd_vy, ctx.cmd_yaw};
+        if (clamped) want = {sign > 0 ? 1.2f : -1.0f, sign * 0.6f, sign * 1.0f};
+        Near(want, ctrl.last_obs().data() + 24 + 9, 3, 0.0f, "clamped command");
+    }
     if (failures) return 1;
     std::cout << "wb_legs_gait_golden_test: PASS " << ctrl.Name() << " obs " << obs_dim
               << " (130 steps + reset replay)\n";

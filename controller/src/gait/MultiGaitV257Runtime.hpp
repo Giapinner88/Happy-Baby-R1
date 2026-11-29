@@ -31,7 +31,8 @@ struct MultiGaitV257Runtime {
     };
     // v2573/v2574 deltas (machine.py, command.py, gather.py, timing.py, conditioning.py).
     struct Variant {
-        bool v2573=false;       // run .95/.75, accel .5/.8/.6/1.0, cap 1.2, grounded duty, tight gather, turn init, gather step, W2S_GATHER quiet code
+        bool v2573=false;       // v2572+: run .95/.75, accel .5/.8/.6/1.0, cap 1.2, grounded duty, W2S_GATHER quiet code
+        bool turn_abduct=false; // v2573+: tight gather gates, turn init phase, gather step, hold needs stance (v2572 lacks them)
         bool anisotropic=false; // v2573_push/v2574: anisotropic tilt/predicted/motion urgency
     };
     // IMU/FK stop proxy (balance.py BalanceState, FSM outputs only).
@@ -177,7 +178,7 @@ struct MultiGaitV257Runtime {
         bool completed=cycles-corrective_cycle>=.5f&&correction_lift&&!lift;
         bool timed_out=gathering&&!old_hold&&corrective_age>=std::min(period+.15f,1.2f)&&!Recovery();
         bool can_hold=gathering&&!lift&&(!gather_need||completed||timed_out);
-        if(variant.v2573)can_hold=can_hold&&(recovery_latched||stance_ok||completed||timed_out);
+        if(variant.turn_abduct)can_hold=can_hold&&(recovery_latched||stance_ok||completed||timed_out);
         bool recovery_landed=!correction_lift||completed;
         if(recovery_latched)can_hold=can_hold&&recovery_calm&&recovery_landed;
         can_hold=can_hold&&gt.stop_ready;
@@ -204,10 +205,10 @@ struct MultiGaitV257Runtime {
         if(m==S2W&&changed){
             start_cycle=cycles;saw_lift=false;
             // v2573 turn_init_phase: the swing leg follows the turn direction.
-            if(variant.v2573&&desired==TURN){phase=scheduled[2]>0?.5f:0.f;next_side=scheduled[2]>0?0:1;}
+            if(variant.turn_abduct&&desired==TURN){phase=scheduled[2]>0?.5f:0.f;next_side=scheduled[2]>0?0:1;}
         }
         // v2573: a GATHER entry with a bad footprint triggers a corrective step immediately.
-        bool trigger_step=(old_hold&&!hold)||(variant.v2573&&entering_gather&&!stance_ok&&m==W2S);
+        bool trigger_step=(old_hold&&!hold)||(variant.turn_abduct&&entering_gather&&!stance_ok&&m==W2S);
         if(trigger_step){
             phase=(m==W2S&&!Recovery()&&correction_side>=0)?.5f*(1-correction_side):next_side*.5f;
             next_side=1-int(phase*2);
@@ -285,7 +286,7 @@ struct MultiGaitV257Runtime {
         auto metrics=fk.Compute(leg_q,g);
         bool stable=tilt<.08727f&&norm3(imu)<.35f&&std::sqrt(v2/12)<.6f;
         bool stance,exit_ok;
-        if(variant.v2573){
+        if(variant.turn_abduct){
             stance=std::abs(metrics.width_err)<.008f&&std::abs(metrics.dx_err)<.025f&&std::abs(metrics.dyaw_err)<.08f;
             exit_ok=std::abs(metrics.width_err)<.030f&&std::abs(metrics.dx_err)<.045f&&std::abs(metrics.dyaw_err)<.14f;
         }else{
