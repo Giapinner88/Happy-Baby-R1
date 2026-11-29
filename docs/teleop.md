@@ -25,6 +25,13 @@ Sidecar không có DDS publisher; `run_r1` là nơi duy nhất ghi `rt/lowcmd`.
 
 `./hb field` cũng làm bước cài này.
 
+**Chạy cùng trợ lý tìm vật.** Quest gửi vào `teleop_udp_port` (5560), agent tìm vật (`r1-p5-agent`) gửi vào cổng
+riêng `assist_udp_port` (5561, `config/gestures.yaml`); `run_r1` phân xử. Quest đã START và đang bóp cò luôn thắng:
+tay của tác vụ tìm vật thu về (`teleop_retract_s`) rồi Quest mới nhận, nên tác vụ đó thất bại và phải ra lệnh lại.
+Nhả cò thì Quest thu tay trước khi tìm vật được dùng lại. Logic: `src/app/UpperBodyArbitration.hpp`, test
+`upper_body_streams_test`. Robot từng ở chế độ tìm vật kiểu cũ có drop-in chặn Quest; bước cài teleop tự gỡ nó khi
+agent trên robot đã dùng cổng 5561 (`./hb deploy object-search` trước). Chưa thử trên phần cứng.
+
 Cấu hình duy nhất: [`teleop/config/teleop.yaml`](../teleop/config/teleop.yaml) (`robot_runtime.*`). Mặc định: chờ Quest và `rt/lowstate` vô hạn sau khi service khởi động (`first_input_timeout_s: 0`, `initial_state_timeout_s: 0`; sidecar chỉ phát STOP cho tới khi có target hợp lệ), `control_hz: 30`, `cpu_affinity: auto` (tách bridge / IK / mapper+sidecar khi có ≥ 4 lõi). Sidecar đọc giới hạn đầu thật của `run_r1` từ `controller/config/tuning.yaml` để không gửi gói bị receiver từ chối.
 `elbow_mode: vendor` (mặc định) là IK gốc của vendor: chỉ bám tư thế tay, khuỷu do solver tự đặt. `elbow_mode: swivel` thêm mục tiêu khuỷu ước lượng từ hướng tay cầm (Quest không đo khuỷu), giữ nguyên trọng số vendor và chỉ thêm term khuỷu; chưa thử trên phần cứng. Kiểm tra mode đang chạy: `journalctl -u hb_teleop_runtime | grep elbow_mode`.
 Bước cài cũng cấu hình mDNS (Avahi `hb-r1.local` trên `wlan0`) và, nếu UFW đang bật, mở cổng WebXR/mDNS/WebRTC cho subnet của Quest. Restart runtime không cần DISARMED: nếu đang ARMED, tay về tư thế nền như khi nhả deadman và phải bóp lại cò sau khi runtime lên.
@@ -43,6 +50,8 @@ Phía `run_r1`: `config/gestures.yaml` phải có `teleop_enabled: true`; cổng
 5. Đưa người điều khiển và robot về tư thế neutral; **đỡ đầu robot ngang** (ở ZERO TORQUE đầu rũ xuống).
 6. **Giữ cò phải** (deadman). Frame đầu tiên được chốt làm `source_zero`, encoder hiện tại làm `start_q`; target sau đó là độ lệch tương đối, bị chặn trong `max_offset_rad` (mặc định 0.15 rad).
 7. Di chuyển chậm. Log `run_r1` in `[Teleop] stream ACTIVE` / `stream INACTIVE reason=...` ở mỗi lần đổi trạng thái.
+
+**Đi bằng cần Quest:** khi stream đã ACTIVE (bước 4 + 6), cần trái Quest = tiến/lùi + sang ngang, cần phải (trục trái/phải) = quay; cần phải trục dọc không dùng. Giá trị chuẩn hóa [-1, 1], `run_r1` nhân với giới hạn slow/fast hiện tại (`R2+Lên/Xuống`) và áp cùng giới hạn tăng/giảm tốc như cần R3; deadzone `teleop_quest_base_deadzone` (0.15). Cần R3 khác 0 luôn được ưu tiên. Nhả cò phải, mất gói, rời LOCOMOTION hoặc thu quyền START → lệnh cần về 0 ngay (rồi giảm tốc theo `cmd_decel_*`). Cần bị bỏ qua khi `teleop_lock_base: true`; tắt hẳn bằng `teleop_quest_base_enabled: false` (`config/gestures.yaml`). Đường dữ liệu: bridge ghi `base_stick` → IK (passthrough) → targets (chỉ trên target enabled) → sidecar gửi gói `UTB1` 20 byte ngay sau frame UTL1 enabled cùng `seq` (xem `teleop/src/teleop/hardware/base_stick.py`); `run_r1` chỉ dùng gói này khi frame UTL1 đi kèm đang ACTIVE. Độ trễ lệnh đi qua tầng IK (tối đa ~`source_timeout_s` 0.3 s trước khi watchdog dừng). Chưa có bằng chứng phần cứng cho việc đi bằng cần Quest; sidecar và `run_r1` cũ/mới vẫn tương thích (UTL1 không đổi, `run_r1` cũ bỏ qua UTB1).
 
 Cò trái không dùng. Nhả cò phải: stream gửi STOP, đầu nhả ngay, tay thu quyền rồi về trạng thái nền. Mặc định `release_debounce_s: 0`: pipeline sống tiếp sau khi nhả cò, bóp lại bất cứ lúc nào mà không khởi động lại. Mất tracking tay cầm trái giữa phiên: tay trái được giữ tại chỗ cho tới khi nhả hẳn cò phải (tay cầm vừa có lại không được tự kéo tay khi cò vẫn giữ). Gói lỗi, timestamp nguồn sai hoặc watchdog nguồn: sidecar gửi STOP và chỉ nhận target mới sau khi nhả hẳn cò.
 

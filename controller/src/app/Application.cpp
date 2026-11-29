@@ -317,6 +317,15 @@ bool Application::Tick() {
     const bool state_ok = estimator_.Update(low);
 
     input_.Update(low, remote_state_fresh_, new_state_sample_, input_sample_dt_s_);
+    // Cần Quest -> vận tốc base. Trạng thái stream lấy từ tick trước (teleop_.Update
+    // chạy sau bước này); BaseStickValid() chỉ đúng khi H4 ACTIVE (START + deadman).
+    {
+        const bool quest_base = tuning_.teleop_enabled && tuning_.teleop_quest_base_enabled &&
+            !tuning_.teleop_lock_base && teleop_runtime_on_ &&
+            state_ == AppState::kLocomotion && teleop_.BaseStickValid();
+        input_.SetQuestStick(quest_base, teleop_.BaseStickVx(), teleop_.BaseStickVy(),
+                             teleop_.BaseStickYaw(), tuning_.teleop_quest_base_deadzone);
+    }
     InputCommand cmd = input_.GetMergedCommand();
 
     if (input_.keyboard().WantExit()) {
@@ -493,6 +502,7 @@ void Application::SyncUpperBodyOwnership() {
         const bool in_locomotion = state_ == AppState::kLocomotion;
         if (in_locomotion && !h4_session_in_locomotion_) {
             teleop_.BeginH4Session();
+            assist_.BeginH4Session();
             h4_history_release_s_ = 0.0f;
             h4_head_release_s_ = 0.0f;
         }
@@ -507,6 +517,11 @@ void Application::SyncUpperBodyOwnership() {
     // Ngoài locomotion, target tay thuộc về state controller (stand/sit/getup...)
     // và không có policy BlendInto để hoàn tất gesture handover. Hủy quyền overlay
     // để player không giữ pose cũ rồi phát lại khi locomotion được bật lần nữa.
+    // Trợ lý chỉ sở hữu tay trong LOCOMOTION; ở state khác không ai BlendInto nên
+    // phải tự ramp weight về 0, để lần vào LOCOMOTION sau không mang weight cũ.
+    if (tuning_.assist_enabled && state_ != AppState::kLocomotion &&
+        state_ != AppState::kMimic)
+        assist_.Update(spec::kLoopDt, false);
     if (tuning_.gesture_enabled && state_ != AppState::kLocomotion &&
         state_ != AppState::kMimic) {
         arm_gesture_.Cancel();

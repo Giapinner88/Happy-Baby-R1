@@ -1,0 +1,8 @@
+# Locomotion policy bundle — chọn bằng walk_policy / teleop_policy trong
+# controller/config/locomotion.yaml. run_r1 kiểm sha256 và metadata ONNX lúc khởi động.
+contract: r1_armfree0917_multigait_h4_v2573
+sha256: f5805b9bd5fff3e06818995b651d2c473accacf208486ba0e0f57e3318de2a89
+# Contract này không có chu kỳ gait cố định: policy tự phát chu kỳ mỗi bước qua
+# action index 24, nên không có gait_period_s để chép từ metadata.
+# Nguồn: policy.onnx, thêm ngày 2026-11-12. Ghi provenance huấn luyện
+# (nhánh, run, checkpoint, đánh giá) vào README.md cạnh file này.

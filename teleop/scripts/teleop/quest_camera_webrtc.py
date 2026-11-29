@@ -170,6 +170,8 @@ def build_camera_wrapper(tv_wrapper_module, config, **kwargs):
                 getattr(self, side + "_ctrl_trigger_shared").value = False
                 getattr(self, side + "_ctrl_triggerValue_shared").value = 0.0
                 getattr(self, side + "_ctrl_aButton_shared").value = False
+                # Released tracking must not leave a held base stick behind.
+                getattr(self, side + "_ctrl_thumbstickValue_shared")[:] = [0.0, 0.0]
 
         def input_diagnostics(self):
             now = time.monotonic()

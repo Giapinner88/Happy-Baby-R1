@@ -53,6 +53,18 @@ void SendPacket(int fd, int port, const TeleopReceiver::Packet& packet) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
 }
 
+void SendBase(int fd, int port, uint32_t sequence, float vx, float vy, float yaw) {
+    TeleopReceiver::BasePacket base{TeleopReceiver::kBaseMagic, sequence, vx, vy, yaw};
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst.sin_port = htons(static_cast<uint16_t>(port));
+    const ssize_t sent = sendto(fd, &base, sizeof(base), 0,
+                                reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+    if (sent != static_cast<ssize_t>(sizeof(base))) std::abort();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+}
+
 TeleopReceiver::Packet Packet(uint32_t sequence) {
     TeleopReceiver::Packet packet{};
     packet.magic = TeleopReceiver::kMagic;
@@ -187,6 +199,61 @@ int main() {
     receiver.Update(0.01f, true, /*require_explicit_deadman=*/true);
     REQUIRE(!receiver.ArmValid());
     REQUIRE(!receiver.HeadValid());
+    REQUIRE(!receiver.BaseStickValid());
+
+    // UTB1 base stick: only valid alongside a fresh, authorized H4 frame.
+    // Receiver timeout is 30 ms and every send sleeps 10 ms, so each check
+    // re-sends the UTL1 frame first.
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    receiver.BeginH4Session();
+    h4_stop.seq = 20;
+    SendPacket(tx, port, h4_stop);
+    uint32_t seq = 21;
+    auto frame = [&]() { h4.seq = seq++; SendPacket(tx, port, h4); return h4.seq; };
+    // Out-of-range or non-finite sticks are dropped whole.
+    SendBase(tx, port, frame(), 1.5f, 0.0f, 0.0f);
+    receiver.Update(0.01f, true, true);
+    REQUIRE(receiver.ArmValid());
+    REQUIRE(!receiver.BaseStickValid());
+    SendBase(tx, port, frame(), std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f);
+    receiver.Update(0.01f, true, true);
+    REQUIRE(!receiver.BaseStickValid());
+    SendBase(tx, port, frame(), 0.5f, -0.25f, 0.75f);
+    receiver.Update(0.01f, true, true);
+    REQUIRE(receiver.BaseStickValid());
+    REQUIRE(receiver.BaseStickVx() == 0.5f);
+    REQUIRE(receiver.BaseStickVy() == -0.25f);
+    REQUIRE(receiver.BaseStickYaw() == 0.75f);
+    // Not honoured on the legacy (non-H4) path.
+    receiver.Update(0.01f, true, /*require_explicit_deadman=*/false);
+    REQUIRE(!receiver.BaseStickValid());
+    // Operator not ready (START revoked / guard) -> zero.
+    receiver.Update(0.01f, /*armed=*/false, true);
+    REQUIRE(!receiver.BaseStickValid());
+    REQUIRE(receiver.BaseStickVx() == 0.0f);
+    // A stick bound to an older frame expires once the UTL1 stream moves on.
+    const uint32_t old_seq = frame();
+    SendBase(tx, port, old_seq, 0.5f, 0.0f, 0.0f);
+    seq += 3;                 // sidecar skipped ahead: lag > kBaseSeqSlack
+    frame();
+    receiver.Update(0.01f, true, true);
+    REQUIRE(receiver.ArmValid());
+    REQUIRE(!receiver.BaseStickValid());
+    // Deadman release (explicit STOP) zeroes the stick immediately.
+    SendBase(tx, port, frame(), 0.5f, 0.0f, 0.0f);
+    receiver.Update(0.01f, true, true);
+    REQUIRE(receiver.BaseStickValid());
+    h4_stop.seq = seq++;
+    SendPacket(tx, port, h4_stop);
+    receiver.Update(0.01f, true, true);
+    REQUIRE(!receiver.BaseStickValid());
+    REQUIRE(receiver.BaseStickVx() == 0.0f);
+    // Stale Update (no call for >50 ms) also invalidates the stick.
+    SendBase(tx, port, frame(), 0.5f, 0.0f, 0.0f);
+    receiver.Update(0.01f, true, true);
+    REQUIRE(receiver.BaseStickValid());
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    REQUIRE(!receiver.BaseStickValid());
 
     close(tx);
     receiver.Stop();

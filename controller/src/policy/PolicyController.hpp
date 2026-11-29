@@ -172,6 +172,9 @@ public:
     // Separate from gestures and legacy 83-D. Never infer teleop compatibility
     // from an observation length or a shared history layout.
     virtual bool SupportsH4TeleopOverlay() const { return false; }
+    // true: policy có FSM tự ramp lệnh và lúc train nhận lệnh thô dạng bậc thang.
+    // Application khi đó đưa lệnh cần chưa làm mượt (bỏ cmd_accel_*/cmd_decel_*).
+    virtual bool WantsUnshapedCommand() const { return false; }
     // Policy tự xuất target tay quanh tham chiếu (ctx.arm_desired): teleop/gesture
     // chỉ cấp tham chiếu, KHÔNG được ghi đè target tay ở bước gửi lệnh.
     virtual bool ArmsFromReference() const { return false; }

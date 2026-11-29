@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 
@@ -62,11 +63,21 @@ public:
 
         auto scale_vx = [&](float in) { return in * (in < 0.0f ? lim_back : lim_vx); };
 
+        // Cần Quest chỉ được dùng cho tick này (Application đặt lại mỗi tick).
+        const bool quest_valid = quest_valid_;
+        const float qvx = quest_vx_, qvy = quest_vy_, qyaw = quest_yaw_;
+        quest_valid_ = false;
+        quest_vx_ = quest_vy_ = quest_yaw_ = 0.0f;
+
         float raw_vx, raw_vy, raw_yaw;
         if (std::abs(g.vx) > 0.05f || std::abs(g.vy) > 0.05f || std::abs(g.yaw) > 0.05f) {
             raw_vx = scale_vx(g.vx);
             raw_vy = g.vy * lim_vy;
             raw_yaw = g.yaw * lim_yaw;
+        } else if (quest_valid && (qvx != 0.0f || qvy != 0.0f || qyaw != 0.0f)) {
+            raw_vx = scale_vx(qvx);
+            raw_vy = qvy * lim_vy;
+            raw_yaw = qyaw * lim_yaw;
         } else {
             raw_vx = scale_vx(k.vx);
             raw_vy = k.vy * lim_vy;
@@ -94,10 +105,29 @@ public:
         m.vx = vx_;
         m.vy = vy_;
         m.yaw = yaw_;
+        m.target_vx = raw_vx;
+        m.target_vy = raw_vy;
+        m.target_yaw = raw_yaw;
         return m;
     }
 
     void ZeroVelocity() { vx_ = vy_ = yaw_ = 0.0f; }
+
+    // Cần Quest (chuẩn hóa [-1, 1], quy ước như cần R3) cho lần GetMergedCommand
+    // kế tiếp. Không gọi = không có. Áp deadzone có rescale; giá trị lỗi -> 0.
+    void SetQuestStick(bool valid, float vx, float vy, float yaw, float deadzone) {
+        auto shape = [deadzone](float v) {
+            if (!std::isfinite(v)) return 0.0f;
+            v = std::max(-1.0f, std::min(1.0f, v));
+            const float a = std::abs(v);
+            if (a <= deadzone || deadzone >= 1.0f) return 0.0f;
+            return std::copysign((a - deadzone) / (1.0f - deadzone), v);
+        };
+        quest_valid_ = valid;
+        quest_vx_  = valid ? shape(vx)  : 0.0f;
+        quest_vy_  = valid ? shape(vy)  : 0.0f;
+        quest_yaw_ = valid ? shape(yaw) : 0.0f;
+    }
 
     bool IsFastMode() const { return is_fast_; }
 
@@ -107,5 +137,7 @@ private:
     KeyboardX11 keyboard_;
     bool is_fast_ = false;
     float vx_ = 0.0f, vy_ = 0.0f, yaw_ = 0.0f;
+    bool  quest_valid_ = false;
+    float quest_vx_ = 0.0f, quest_vy_ = 0.0f, quest_yaw_ = 0.0f;
     std::chrono::steady_clock::time_point last_update_;
 };

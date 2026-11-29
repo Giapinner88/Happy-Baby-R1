@@ -35,6 +35,7 @@ TELEVUER_SOURCE = ROOT / "third_party" / "xr_teleoperate" / "teleop" / "televuer
 sys.path.insert(0, str(ROOT))
 
 from teleop.r1 import BridgeConfig, QuestCommandBridge, QuestTransportSample  # noqa: E402
+from teleop.hardware.base_stick import quest_base_stick  # noqa: E402
 
 
 DEADMAN_SOURCES = ("right_trigger", "left_trigger", "either_trigger")
@@ -458,6 +459,12 @@ def main() -> int:
                 try:
                     record = command.as_dict()
                     record["arm_tracking"] = arm_tracking
+                    # Normalized thumbsticks for run_r1 base velocity. Only used
+                    # downstream while this same frame holds the H4 deadman.
+                    record["base_stick"] = quest_base_stick(
+                        getattr(telemetry, "left_ctrl_thumbstickValue", None),
+                        getattr(telemetry, "right_ctrl_thumbstickValue", None),
+                    )
                     print(json.dumps(record, sort_keys=True), flush=True)
                 except BrokenPipeError:
                     # A downstream deadman/watchdog stop is a normal foreground

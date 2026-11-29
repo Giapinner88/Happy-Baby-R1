@@ -2,7 +2,7 @@
   "policy_bundle": "multigait/v2574_armtight_c_iter24900",
   "policy_contract": "r1_armfree0917_multigait_h4_v2573",
   "policy_sha256": "ef5d3873216e20969003dc6e338b67b94d7447e5cf7fc0599999fcf0f2f01400",
-  "udp_port": 5560,
+  "udp_port": 5561,
   "stream_hz": 30.0,
   "hold_s": 2.0,
   "ramp_min_s": 1.0,

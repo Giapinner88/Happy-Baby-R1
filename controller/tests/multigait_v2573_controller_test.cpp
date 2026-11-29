@@ -100,7 +100,17 @@ int main(int argc, char** argv) {
     Need(!c.StandReady(), "no swap during recovery");
     Need(tilted[kCond + 17] >= 0.5f, "latched recovery context input");
 
-    // 6. Identity gate: another 355/25 multigait export (V2 stub bundle) is refused.
+    // 6. Command path: unshaped stick command, clamped to the trained raw range.
+    Need(c.WantsUnshapedCommand(), "multigait takes the unshaped stick command");
+    c.Reset(s);
+    step(2.5f, 0.8f, 2.0f);
+    Need(c.runtime().raw[0] == 2.0f && c.runtime().raw[1] == 0.6f && c.runtime().raw[2] == 1.5f,
+         "raw command clamped to vx<=2.0, |vy|<=0.6, |yaw|<=1.5");
+    step(-1.4f, -0.8f, -2.0f);
+    Need(c.runtime().raw[0] == -1.0f && c.runtime().raw[1] == -0.6f && c.runtime().raw[2] == -1.5f,
+         "negative raw command clamped to vx>=-1, vy>=-0.6, yaw>=-1.5");
+
+    // 7. Identity gate: another 355/25 multigait export (V2 stub bundle) is refused.
     bool refused = false;
     try {
         MultiGaitV2573Controller other;
@@ -112,6 +122,6 @@ int main(int argc, char** argv) {
     Need(refused, "multigait V2 export refused by the v2573 identity gate");
 
     std::cout << "MULTIGAIT_V2573_CONTROLLER_OK identity, layout, raw sensors, FSM command/phase, "
-                 "timing clock, reset, recovery\n";
+                 "timing clock, reset, recovery, command clamp\n";
     return 0;
 }

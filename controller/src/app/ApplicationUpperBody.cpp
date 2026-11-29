@@ -148,6 +148,17 @@ void Application::InitTeleop() {
     std::array<float, 10> def_arm;
     const auto& dq = locomotion_->default_q();
     for (int j = 0; j < 10; ++j) def_arm[j] = dq[14 + j];
+    if (tuning_.assist_enabled) {
+        // Cùng giới hạn/timeout với Quest: hai nguồn chỉ khác cổng và cách cấp quyền.
+        assist_.SetName("Assist");
+        assist_.Init(def_arm, /*enabled=*/true, tuning_.assist_udp_port,
+                     tuning_.teleop_timeout_ms, tuning_.teleop_blend_in_s,
+                     tuning_.teleop_retract_s, tuning_.teleop_smooth_hz,
+                     tuning_.teleop_head_yaw_max, tuning_.teleop_head_pitch_max);
+        std::cout << "[Assist] Lang nghe LOOPBACK 127.0.0.1:" << tuning_.assist_udp_port
+                  << " (tro ly tim vat, tay+dau). Khong can START; Quest (START + co) "
+                     "luon uu tien.\n";
+    }
     teleop_.Init(def_arm, /*enabled=*/true, tuning_.teleop_udp_port,
                  tuning_.teleop_timeout_ms, tuning_.teleop_blend_in_s,
                  tuning_.teleop_retract_s, tuning_.teleop_smooth_hz,

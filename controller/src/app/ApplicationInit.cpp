@@ -362,6 +362,8 @@ void Application::InitControllers() {
               << (teleop_ctrl_ ? " (hai policy rieng, doi nong khi dung yen)" : " (chung policy)")
               << "\n";
 
+    arm_overlay_limiter_.Init(tuning_.arm_overlay_max_vel_rad_s,
+                              tuning_.arm_overlay_max_acc_rad_s2);
     InitGestures();
 
     for (int i = 0; i < Tuning::kMaxDances; ++i) {

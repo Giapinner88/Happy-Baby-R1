@@ -27,8 +27,15 @@
 // no low-pass) and as in simulate_cpp. HB obs83 uses the filtered state, which
 // is identical only while imu_gyro_lpf_hz/joint_vel_lpf_hz are 0.
 // Gestures and H4 teleop are not supported by this contract.
+//
+// Command: training feeds the FSM a step command (sampler.py) and the FSM ramps
+// it itself (Schedule, 0.5/0.8 m/s^2). This controller therefore asks for the
+// unshaped stick command (WantsUnshapedCommand) and clamps it to the trained
+// raw range before the FSM: vx [-1, 2.0], vy +-0.6, yaw +-1.5 (sampler.py,
+// command.py:125). The raw command also enters conditioning[18:21].
 // ============================================================================
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
@@ -50,36 +57,43 @@ public:
     static constexpr int kObsSize = kNormalizedPrefixDim + kConditioningDim;  // 355
     static constexpr int kTimingActionIndex = spec::kNumJoints;  // 24
 
-    // Accepted training sources. All share the stopfix stop gates and the
-    // v2573 FSM deltas; `anisotropic` selects the elliptic recovery urgency of
-    // v2573_push (v2574 resumes from it).
+    // Accepted training sources. All share the stopfix stop gates, the 0.190 m
+    // stance and the v2572 command/clock rules. `turn_abduct` adds the v2573
+    // gather/turn deltas (v2572 predates them); `anisotropic` selects the
+    // elliptic recovery urgency of v2573_push (v2574 resumes from it).
     struct Source {
         const char* task;
         const char* source_sha256;
         const char* config_sha256;
         const char* contract;
+        bool turn_abduct;
         bool anisotropic;
     };
     static constexpr Source kSources[] = {
+        {"Unitree-R1-ArmFree0917-MultiGait-Run25-v2572-NarrowStand19-Run20-2048",
+         "58fb002cf28fa8aa93e9ececa35caffdb1d58cd64144aee77316f6d0bfb631e3",
+         "2e2ef2a37ec4571d7967e598f8a57d57ef96eafb2f61a10111701ef83d1e5921",
+         "r1_armfree0917_multigait_h4_v2572_control_narrowstand19_run20_v1", false, false},
         {"Unitree-R1-ArmFree0917-MultiGait-Run25-v2573-TurnAbduct-SmoothStand19-2048",
          "a7ffce237fa5fc4cab4dc4738d0b047bfb099a3a3a208fdb145bed518a8b8532",
          "6f9f43eaf2d4a611f537b710f0908653788d0057443514d77ec23f484dd47f7c",
-         "r1_armfree0917_multigait_h4_v2573_control_turnabduct_smoothstand19_v1", false},
+         "r1_armfree0917_multigait_h4_v2573_control_turnabduct_smoothstand19_v1", true, false},
         {"Unitree-R1-ArmFree0917-MultiGait-Run25-v2573-Push-Run20-4096",
          "dbd6da2bf2f4b23c0efb367939d8e52b945faba704a28f0efbd5b5f013cff24f",
          "4f97857c636ff7cd97dc9ef0fcbb57b68e04ee6cc945451a7678030a235c9cd9",
-         "r1_armfree0917_multigait_h4_v2573_control_push_4096_v1", true},
+         "r1_armfree0917_multigait_h4_v2573_control_push_4096_v1", true, true},
         {"Unitree-R1-ArmFree0917-MultiGait-Run25-v2574-ArmTight-B-28k-2048",
          "1c9b29ce8601ed08b7f5b50ada70559d4a92f66cffd0c01a5929a8b8a8a993d3",
          "28b22c96caa477393ef639d465c1f316c3e33cdca55f687641a467628bf9c022",
-         "r1_armfree0917_multigait_h4_v2574_control_armtight_b_28k_2048_v1", true},
+         "r1_armfree0917_multigait_h4_v2574_control_armtight_b_28k_2048_v1", true, true},
         {"Unitree-R1-ArmFree0917-MultiGait-Run25-v2574-ArmTight-C-23k-2048",
          "9358dea4fe1295186ac5a6aa593ffbd40fe367069995dbec437aab61d4b783df",
          "5490bbe6959abc49273c647835ef34dbf8617de3e1304041833388aa849b9ff2",
-         "r1_armfree0917_multigait_h4_v2574_control_armtight_c_23k_2048_v1", true},
+         "r1_armfree0917_multigait_h4_v2574_control_armtight_c_23k_2048_v1", true, true},
     };
 
     std::string Name() const override { return "MultiGaitV2573"; }
+    bool WantsUnshapedCommand() const override { return true; }
     int ObsSize() const override { return kObsSize; }
     int ActionSize() const override { return spec::kNumJoints; }
     int OutputSize() const override { return spec::kNumJoints + 1; }
@@ -156,6 +170,7 @@ protected:
         runtime_.gate = MultiGaitV257Runtime::StopGate::StopFix();
         runtime_.variant = MultiGaitV257Runtime::Variant{};
         runtime_.variant.v2573 = true;
+        runtime_.variant.turn_abduct = source_->turn_abduct;
         runtime_.variant.anisotropic = source_->anisotropic;
         fk_ = LegFK{};
         fk_.UseNarrowStance190();
@@ -169,6 +184,7 @@ protected:
                   << (iteration.empty() ? "<missing>" : iteration)
                   << " deployable=" << (deployable.empty() ? "<missing>" : deployable)
                   << " | 355 -> 24 joints + timing, FSM 8 mode, stance 0.190 m"
+                  << (source_->turn_abduct ? "" : ", v2572 gather/turn rules")
                   << (source_->anisotropic ? ", anisotropic recovery urgency" : "") << "\n"
                   << "[" << Name() << "] CANH BAO: export tu khai deployable=" << deployable
                   << "; chi bang chung mo phong (simulate_cpp). Chay thu tren gia treo, "
@@ -186,7 +202,8 @@ protected:
 
         // FSM inputs: operator command, IMU, absolute joint angles (policy order).
         MultiGaitV257Runtime::Inputs in;
-        in.raw = {ctx.cmd_vx, ctx.cmd_vy, ctx.cmd_yaw};
+        in.raw = {std::clamp(ctx.cmd_vx, -1.0f, 2.0f), std::clamp(ctx.cmd_vy, -0.6f, 0.6f),
+                  std::clamp(ctx.cmd_yaw, -1.5f, 1.5f)};
         for (int i = 0; i < 3; ++i) {
             in.gyro[i] = frame[r1::obs83::kAngVelOffset + i];
             in.gravity[i] = frame[r1::obs83::kGravityOffset + i];

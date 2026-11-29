@@ -109,6 +109,23 @@ check() {
     # The owner build must contain the approach receiver (HB develop controller has it; an old build does not).
     grep -aq R1_APPROACH_ALLOW_NONZERO "$HB_ROOT/controller/build/run_r1" 2>/dev/null \
         || die "controller/build/run_r1 lacks the approach receiver; run ./hb deploy controller from develop"
+    # Search moves the head/arms on run_r1's own assist port; Quest keeps teleop_udp_port (no shared sender).
+    grep -aq assist_udp_port "$HB_ROOT/controller/build/run_r1" 2>/dev/null \
+        || die "controller/build/run_r1 lacks the search arm/head port (assist_udp_port); run ./hb deploy controller"
+    python3 - "$HB_ROOT" <<'PY' || die "search agent port does not match controller assist_udp_port"
+import json, sys
+from pathlib import Path
+hb = Path(sys.argv[1])
+cfg = {}
+for line in (hb / "controller/config/gestures.yaml").read_text().splitlines():
+    key, sep, value = line.split("#", 1)[0].partition(":")
+    if sep: cfg[key.strip()] = value.strip()
+assert cfg.get("assist_enabled") == "true", "assist_enabled is not true in controller/config/gestures.yaml"
+port = int(cfg.get("assist_udp_port", "5561"))
+for name in ("object_search/agent/target_control/config.json", "assistant/app/agent/target_control/config.json"):
+    got = json.loads((hb / name).read_text())["udp_port"]
+    assert got == port, "%s udp_port=%s, controller assist_udp_port=%s" % (name, got, port)
+PY
     [[ -x "$HB_ROOT/object_search/.venv/bin/python" ]] || die "object_search venv missing (search uses it); run install_object_search.sh"
     [[ -x "$HB_ROOT/voice/.venv/bin/python" ]] || die "voice venv missing"
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$APP/runtime:$APP/app" "$APPROACH_PYTHON" -c \

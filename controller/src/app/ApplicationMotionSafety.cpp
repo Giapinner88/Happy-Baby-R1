@@ -185,6 +185,7 @@ void Application::StopForMotionFault(const char* reason) {
     active_ = nullptr;
     teleop_runtime_on_ = false;
     teleop_.Update(spec::kLoopDt, false);
+    assist_.Update(spec::kLoopDt, false);
     arm_gesture_.Cancel();
     sender_.Damping(estimator_.state().mode_machine);
 }

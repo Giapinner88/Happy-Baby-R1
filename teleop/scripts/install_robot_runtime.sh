@@ -159,6 +159,20 @@ render() {
 }
 render "$HB_ROOT/teleop/systemd/hb_teleop_cert.service.in" /etc/systemd/system/hb_teleop_cert.service
 render "$HB_ROOT/teleop/systemd/hb_teleop_runtime.service.in" /etc/systemd/system/hb_teleop_runtime.service
+# Chế độ tìm vật cũ chặn Quest bằng drop-in này vì r1-p5-agent gửi vào cùng cổng
+# UDP với sidecar. Agent mới gửi vào assist_udp_port riêng của run_r1, nên chỉ gỡ
+# drop-in khi agent đã deploy trên robot thật sự dùng cổng khác 5560.
+SEARCH_BLOCK=/etc/systemd/system/hb_teleop_runtime.service.d/object-search-mode.conf
+if [[ -e "$SEARCH_BLOCK" ]]; then
+    agent_port="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["udp_port"])' \
+        "$HB_ROOT/object_search/agent/target_control/config.json" 2>/dev/null || echo unknown)"
+    if [[ "$agent_port" =~ ^[0-9]+$ && "$agent_port" != 5560 ]]; then
+        rm -f "$SEARCH_BLOCK"
+        echo "[INSTALL] removed obsolete search-mode block on Quest (agent port=$agent_port)"
+    else
+        echo "[INSTALL] Quest stays blocked: object_search agent still sends on port ${agent_port}; run ./hb deploy object-search" >&2
+    fi
+fi
 systemctl daemon-reload
 systemctl enable hb_teleop_cert.service hb_teleop_runtime.service
 if (( START )); then

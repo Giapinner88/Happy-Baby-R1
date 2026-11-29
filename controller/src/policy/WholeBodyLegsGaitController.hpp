@@ -43,6 +43,11 @@ public:
     static constexpr const char* kGaitContract = "r1_wb_legs_gait_h4_v1_blind";
     static constexpr const char* kWaistGaitContract = "r1_wb_legs_waist_gait_h4_v1_blind";
     static constexpr const char* kArmResGaitContract = "r1_wb_legs_armres_gait_h4_v1_ref";
+    // Miền lệnh lúc train (loco/r1/protocols.py GAIT_RANGES, mọi bundle U4..U14 12 action và
+    // U10): vx [-1, 1.2], vy ±0.6 m/s, yaw ±1.0 rad/s. locomotion.yaml có thể cho cần vượt
+    // miền này (fast_*, slow_vy), nên FSM và obs chỉ nhận lệnh đã kẹp. Không áp cho contract
+    // waist (U7 train tới 1.5 m/s, ONNX không ghi miền lệnh).
+    static constexpr float kCmdVxMin = -1.0f, kCmdVxMax = 1.2f, kCmdVyMax = 0.6f, kCmdYawMax = 1.0f;
     static constexpr float kArmSoftLimitFactor = 0.9f;  // Isaac soft_joint_pos_limit_factor (U10 env.yaml)
 
     explicit WholeBodyLegsGaitController(int action_dim = kLegActionDim)
@@ -91,7 +96,13 @@ public:
     const std::vector<float>& last_obs() const { return last_obs_; }
 
 protected:
-    void BuildObservation(const ControlContext& ctx, std::vector<float>& obs) override {
+    void BuildObservation(const ControlContext& raw_ctx, std::vector<float>& obs) override {
+        ControlContext ctx = raw_ctx;
+        if (!waist_in_policy()) {
+            ctx.cmd_vx = std::clamp(ctx.cmd_vx, kCmdVxMin, kCmdVxMax);
+            ctx.cmd_vy = std::clamp(ctx.cmd_vy, -kCmdVyMax, kCmdVyMax);
+            ctx.cmd_yaw = std::clamp(ctx.cmd_yaw, -kCmdYawMax, kCmdYawMax);
+        }
         const std::array<float, 3> gyro = {
             ctx.state.gyro_raw.x(), ctx.state.gyro_raw.y(), ctx.state.gyro_raw.z()};
         const std::array<float, 3> gravity = {

@@ -112,10 +112,19 @@ teleop_enabled: true
 # khởi động. teleop_h4_model_sha256 chỉ dùng cho route cũ flat_model.
 teleop_h4_enabled: true
 teleop_udp_port: 5560
+# Trợ lý tìm vật (r1-p5-agent) gửi tay/đầu vào cổng RIÊNG này, không chung cổng Quest.
+# Không cần START (tác vụ do giọng nói bật); Quest đã START + bóp cò luôn thắng, trợ lý
+# thu tay trước khi Quest nhận. Cần teleop_h4_enabled. false = không mở cổng.
+assist_enabled: true
+assist_udp_port: 5561
 teleop_timeout_ms: 300
 teleop_blend_in_s: 0.4
 teleop_retract_s: 0.5
 teleop_smooth_hz: 8.0
+# Trần target tay khi teleop HOẶC gesture cầm tay trong LOCOMOTION (mọi policy trừ U10, đã
+# lọc sẵn). 0 = tắt. Tối đa 4 / 14 (trần ArmReferenceFilter). Tay vung nhanh sẽ bám chậm hơn.
+arm_overlay_max_vel_rad_s: 4.0
+arm_overlay_max_acc_rad_s2: 14.0
 teleop_head_yaw_max: 0.65
 teleop_head_pitch_max: 0.64
 # Mode Z (robot treo/được đỡ) — chỉ tay nhận PD.
@@ -129,6 +138,12 @@ teleop_head_rate_limit_rad_s: 1.5
 # true = teleop ARMED khoá base (START cần cần điều khiển về 0); false = vừa đi vừa
 # teleop. Áp như nhau cho R2+A và R2+X.
 teleop_lock_base: false
+# Cần Quest điều khiển đi bộ trong LOCOMOTION (R2+A/R2+X), chỉ khi teleop H4 ACTIVE
+# (đã START + đang giữ cò phải). Cần trái: tiến/lùi + sang ngang; cần phải (trái/phải):
+# quay. Cần R3 khác 0 luôn thắng. Tốc độ theo giới hạn slow/fast hiện tại (R2+Lên/Xuống).
+# Bị bỏ qua khi teleop_lock_base: true. Chưa có bằng chứng phần cứng.
+teleop_quest_base_enabled: true
+teleop_quest_base_deadzone: 0.15
 
 # Chỉ bật khi robot đã treo + có người giữ E-stop (cấp dòng chân+eo, không đỡ trên sàn).
 teleop_lock_others_enabled: false

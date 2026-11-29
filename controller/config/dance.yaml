@@ -33,13 +33,13 @@ dance_speed_4: 1.0
 dance_volume_4: 0.7
 dance_trim_deg_4: 0.0
 
-dance_5: moonwalk_final_meta_friction08to15_20261031
+dance_5: 
 dance_home_exit_5: on
 dance_speed_5: 1.0
 dance_volume_5: 0.7
 dance_trim_deg_5: 0.0
 
-dance_6: moonwalk_final_goc_friction08to15_20261031
+dance_6: 
 dance_home_exit_6: on
 dance_speed_6: 1.0
 dance_volume_6: 0.7
