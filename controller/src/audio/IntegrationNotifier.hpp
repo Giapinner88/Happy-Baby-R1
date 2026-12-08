@@ -27,8 +27,9 @@ public:
     IntegrationNotifier(const IntegrationNotifier&) = delete;
     IntegrationNotifier& operator=(const IntegrationNotifier&) = delete;
 
+    // teleop: -1 = không gửi (tin audio-only), 0/1 = trạng thái START teleop.
     void Send(bool busy, bool armed, const std::string& state = "",
-              const std::string& mode = "") {
+              const std::string& mode = "", int teleop = -1) {
         if (fd_ < 0 || path_.size() >= sizeof(((sockaddr_un*)nullptr)->sun_path)) return;
         std::string token = state;
         std::replace_if(token.begin(), token.end(),
@@ -37,6 +38,7 @@ public:
                               " armed=" + std::to_string(armed ? 1 : 0);
         if (!token.empty()) message += " state=" + token;
         if (!mode.empty()) message += " mode=" + mode;
+        if (teleop >= 0) message += " teleop=" + std::to_string(teleop ? 1 : 0);
 
         sockaddr_un addr{};
         addr.sun_family = AF_UNIX;

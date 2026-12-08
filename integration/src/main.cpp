@@ -194,6 +194,7 @@ void SendDatagram(int fd, const std::string& path, const std::string& message) {
 void WriteStatus(const Options& options, const GateInputs& in,
                  const GateOutputs& out, bool high_armed,
                  const std::string& high_state, const std::string& high_mode,
+                 const std::string& high_teleop,
                  bool gesture_dev_ready, bool preset_busy) {
   const std::string tmp = options.status_file + ".tmp";
   std::ofstream file(tmp, std::ios::trunc);
@@ -204,6 +205,9 @@ void WriteStatus(const Options& options, const GateInputs& in,
        << "high_armed=" << high_armed << "\n"
        << "high_state=" << high_state << "\n"
        << "high_mode=" << high_mode << "\n"
+       // START teleop của run_r1: 1/0; "unknown" khi controller chưa báo (bản cũ).
+       // Trợ lý chỉ cho tìm/chỉ/đi tới khi giá trị đúng bằng 0.
+       << "high_teleop=" << high_teleop << "\n"
        << "gesture_dev_ready=" << gesture_dev_ready << "\n"
        << "remote_alive=" << in.remote_alive << "\n"
        << "ptt=" << in.ptt << "\n"
@@ -504,6 +508,7 @@ int main(int argc, char** argv) {
     bool require_release = false;
     std::string high_state = "UNKNOWN";
     std::string high_mode = "none";
+    std::string high_teleop = "unknown";
     std::string previous_message;
     std::string previous_preset_message;
     uint64_t sequence = 0;
@@ -533,6 +538,8 @@ int main(int argc, char** argv) {
           high_state = ParseStringToken(message, "state", "UNKNOWN");
           high_mode = high_state == "LOCOMOTION" ?
               ParseStringToken(message, "mode", "none") : "none";
+          const std::string teleop = ParseStringToken(message, "teleop", "unknown");
+          high_teleop = teleop == "0" || teleop == "1" ? teleop : "unknown";
         }
         last_high_ms = NowMs();
       }
@@ -630,6 +637,7 @@ int main(int argc, char** argv) {
       }
       if (now - last_status_ms >= 250) {
         WriteStatus(options, in, out, high_armed, high_state, high_mode,
+                    in.high_alive ? high_teleop : "unknown",
                     gesture_dev_ready, in.preset_busy);
         last_status_ms = now;
       }

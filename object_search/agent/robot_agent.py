@@ -36,8 +36,10 @@ def check_runtime_processes(runtime_root,proc_root=Path('/proc')):
     """Preflight only: inspect process metadata; never stop another controller."""
     expected=(Path(runtime_root)/'controller/build/run_r1').resolve()
     owners=[];senders=[]
-    conflicts={'run_r1_vendor_targets.py','run_r1_vendor_ik_stream.py',
-               'run_r1_policy_rollout.py','run_r1_upstream_ik_stream.py'}
+    # Quest teleop (vendor IK stream/targets) only sends UDP to run_r1 and acts
+    # only while START is on; require_walk_search_mode gates that via status.env
+    # high_teleop. These experimental senders have no START gate, so keep them out.
+    conflicts={'run_r1_policy_rollout.py','run_r1_upstream_ik_stream.py'}
     for proc in proc_root.iterdir():
         if not proc.name.isdigit():continue
         try:
@@ -67,6 +69,9 @@ def require_walk_search_mode(path=Path('/run/hb/status.env'), now_s=None):
         values.get('remote_alive')!='1' or values.get('high_state')!='LOCOMOTION' or
         values.get('high_mode')!='walk'):
         raise RuntimeError('object search requires armed R2+A locomotion; release R2+X/Quest')
+    # START on = Quest owns arms/head/base. Missing or unknown (older owner) blocks too.
+    if values.get('high_teleop')!='0':
+        raise RuntimeError('Quest teleop START is on (high_teleop='+values.get('high_teleop','missing')+'); press START to turn teleop off')
     return values
 
 
@@ -275,7 +280,7 @@ def main():
         allow_reuse_address=True
         daemon_threads=True
     server=Server(('127.0.0.1',a.port),Handler)
-    print('P4 agent listening on loopback; arm owner manually with R2+A then START.',flush=True)
+    print('P4 agent listening on loopback; arm owner manually with R2+A; Quest START must be off.',flush=True)
     def shutdown(*_):raise KeyboardInterrupt()
     signal.signal(signal.SIGTERM,shutdown)
     try:server.serve_forever(poll_interval=.1)

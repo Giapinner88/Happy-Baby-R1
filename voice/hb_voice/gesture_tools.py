@@ -74,6 +74,9 @@ GESTURE_TOOL_INSTRUCTIONS = """
   Chưa gọi được tool hoặc tool báo lỗi thì không được nói đang làm hay đã làm động tác.
 - Nếu tool báo shadow, chưa thực hiện chuyển động; hãy nói rõ là robot chưa làm cử chỉ.
 - Nếu tool từ chối, giải thích tự nhiên bằng tiếng Việt, không đọc mã lỗi nội bộ.
+- Nếu tool báo busy hoặc gesture_busy (robot còn đang làm động tác/việc trước): nói như người
+  thật theo câu answer nếu có, ví dụ "Đợi mình vẫy tay xong đã nhé, rồi mình bắt tay bạn liền!".
+  Không nói "bận", "tác vụ", "việc khác", "dừng tác vụ hiện tại" hay bảo người dùng ra lệnh dừng.
 - Mọi lời nói sau tool result bắt buộc bằng tiếng Việt. Không chuyển sang tiếng Anh
   vì tên hàm, gesture_id, status hoặc reason dùng token tiếng Anh.
 """.strip()

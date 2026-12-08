@@ -588,7 +588,8 @@ void Application::PublishIntegrationStatus(bool force) {
     integration_last_tick_ = tick_;
     integration_notifier_.Send(audio_busy_.load(), armed_.load(), StateName(),
         state_ == AppState::kLocomotion ?
-            (loco_mode_ == LocoMode::kWalk ? "walk" : "teleop") : "none");
+            (loco_mode_ == LocoMode::kWalk ? "walk" : "teleop") : "none",
+        teleop_runtime_on_ ? 1 : 0);
 }
 
 void Application::UpdateSafeStop(InputCommand& cmd) {
