@@ -14,6 +14,62 @@ import uuid
 from .config import GESTURES, write
 
 
+# Spoken answers for a request that arrives while another one is running. The model repeats `answer`
+# almost verbatim, so it must already sound like a person: name what the robot is doing and what it
+# will do next, never "bận", "tác vụ" or "yêu cầu dừng" (people found those robotic).
+GESTURE_PHRASES = {
+    "wave": "vẫy tay", "heart": "tạo hình trái tim", "handshake": "bắt tay",
+    "cool_pose": "tạo dáng ngầu", "determined": "giơ nắm tay cố lên", "give_gift": "tặng quà",
+}
+
+
+def _doing(action, query="", gesture=None):
+    """Vietnamese verb phrase for one task, e.g. 'đi tới bình nước'."""
+    if action == "gesture":
+        return GESTURE_PHRASES.get(gesture, "làm động tác này")
+    if action == "find_and_point":
+        return f"tìm {query}".strip() if query else "tìm đồ vật"
+    if action == "approach":
+        return f"đi tới {query}".strip() if query else "đi tới chỗ đó"
+    if action == "inspect_camera":
+        return "nhìn xung quanh"
+    return "làm việc này"
+
+
+OWNER_STATUS = Path("/run/hb/status.env")
+TELEOP_ON_ANSWER = ("Mình đang ở chế độ điều khiển bằng kính nên chưa {doing} được. "
+                    "Bạn nhấn START để tắt điều khiển bằng kính rồi nói lại giúp mình nhé.")
+TELEOP_UNKNOWN_ANSWER = ("Mình chưa kiểm tra được chế độ điều khiển bằng kính nên chưa {doing} được. "
+                         "Bạn thử lại sau ít giây giúp mình nhé.")
+
+
+def teleop_start_state(path=OWNER_STATUS, now_s=None):
+    """'off' / 'on' / 'unknown' from run_r1's START flag (status.env high_teleop).
+
+    Quest teleop owns arms, head and base only while START is on; find/approach must not
+    start then. A missing, stale or unparsable status is 'unknown' and refuses too.
+    """
+    try:
+        values = dict(line.split("=", 1) for line in Path(path).read_text().splitlines() if "=" in line)
+        stamp = int(values["updated_monotonic_ms"])
+    except (OSError, ValueError, KeyError):
+        return "unknown"
+    now_ms = int(1000 * (time.monotonic() if now_s is None else now_s))
+    if stamp > now_ms + 100 or now_ms - stamp > 2000 or values.get("high_alive") != "1":
+        return "unknown"
+    return {"0": "off", "1": "on"}.get(values.get("high_teleop"), "unknown")
+
+
+def busy_answer(active_task, action, query="", gesture=None):
+    """What to say when `action` is refused because `active_task` is still running."""
+    current = _doing(active_task.get("action"), active_task.get("query", ""),
+                     active_task.get("gesture_id"))
+    requested = _doing(action, query, gesture)
+    if requested == current:
+        return f"Mình đang {current} đây nè!"
+    return f"Đợi mình {current} xong đã nhé, rồi mình {requested} liền."
+
+
 class Coordinator:
     def __init__(self, config, backends):
         self.config, self.backends = config, backends
@@ -84,6 +140,13 @@ class Coordinator:
         if action == "gesture" and gesture not in GESTURES:
             return 400, {"status": "unknown_gesture"}
         signature = (action, query.strip(), gesture)
+        if action in ("find_and_point", "approach"):
+            teleop = teleop_start_state(self.config.get("owner_status", OWNER_STATUS))
+            if teleop != "off":
+                template = TELEOP_ON_ANSWER if teleop == "on" else TELEOP_UNKNOWN_ANSWER
+                return 409, {"status": "teleop_on" if teleop == "on" else "teleop_unknown",
+                             "ok": False,
+                             "answer": template.format(doing=_doing(action, query.strip()))}
         with self.lock:
             if request_id in self.cancelled_requests:
                 return 409, {"ok": False, "status": "cancelled_before_admission"}
@@ -95,7 +158,8 @@ class Coordinator:
             if self.active:
                 return 409, {"status": "busy", "ok": False,
                              "task_id": self.active["task"]["task_id"],
-                             "answer": "Robot đang có tác vụ khác; hãy chờ hoặc yêu cầu dừng."}
+                             "answer": busy_answer(self.active["task"], action,
+                                                   query.strip(), gesture)}
             task = {"task_id": uuid.uuid4().hex, "request_id": request_id,
                     "action": action, "query": query.strip(), "gesture_id": gesture,
                     "status": "starting", "created_monotonic_s": time.monotonic(),
@@ -206,7 +270,8 @@ class Coordinator:
     def reserve_camera(self):
         with self.lock:
             if self.active:
-                return 409, {"status": "busy", "answer": "Camera hoặc robot đang có tác vụ khác."}
+                return 409, {"status": "busy",
+                             "answer": busy_answer(self.active["task"], "inspect_camera")}
             task = {"task_id": uuid.uuid4().hex, "action": "inspect_camera", "status": "running",
                     "created_monotonic_s": time.monotonic()}
             self.active = {"task": task, "cancel": threading.Event(), "thread": None}

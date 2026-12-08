@@ -48,7 +48,7 @@ Từ STAND LOCK, R2+A / R2+X vào thẳng chế độ tương ứng. Đang đi b
 
 **Đi bằng cần Quest** (`gestures.yaml: teleop_quest_base_enabled`): khi teleop H4 đang ACTIVE (đã START và đang giữ cò phải), cần trái Quest = tiến/lùi + sang ngang, cần phải (trái/phải) = quay; tốc độ theo slow/fast hiện tại. Cần R3 khác 0 luôn thắng; nhả cò phải → lệnh về 0. Bị tắt khi `teleop_lock_base: true`. Chi tiết: [teleop.md](teleop.md) §3.
 
-**Ưu tiên thân trên:** Quest (START + cò) > tác vụ tìm vật bằng giọng nói (R2+A, không cần START, cổng riêng 5561) > gesture. Hai bên chạy song song; bên ưu tiên chỉ nhận tay sau khi bên kia thu xong. Xem [teleop.md](teleop.md) §2.
+**Ưu tiên thân trên:** Quest (START + cò) > tác vụ tìm vật bằng giọng nói (R2+A, không cần START, cổng riêng 5561) > gesture. Hai bên chạy song song; bên ưu tiên chỉ nhận tay sau khi bên kia thu xong. Tìm/chỉ và đi tới chỉ được nhận khi START tắt (`high_teleop=0` trong `/run/hb/status.env`); đang chạy mà bật START thì tác vụ tìm dừng. Xem [teleop.md](teleop.md) §2.
 
 Ở R2+X, gesture double-click và gesture gọi bằng voice vẫn dùng được khi H4 chưa chiếm quyền. Bật START nhưng chưa bóp cò Quest vẫn dùng gesture được. Khi H4 nhận quyền giữa một gesture, tay thu về và hoàn tất handover trước khi H4 chạy. Voice gesture chỉ bắt đầu khi robot không có lệnh di chuyển.
 

@@ -28,7 +28,12 @@ Sidecar không có DDS publisher; `run_r1` là nơi duy nhất ghi `rt/lowcmd`.
 **Chạy cùng trợ lý tìm vật.** Quest gửi vào `teleop_udp_port` (5560), agent tìm vật (`r1-p5-agent`) gửi vào cổng
 riêng `assist_udp_port` (5561, `config/gestures.yaml`); `run_r1` phân xử. Quest đã START và đang bóp cò luôn thắng:
 tay của tác vụ tìm vật thu về (`teleop_retract_s`) rồi Quest mới nhận, nên tác vụ đó thất bại và phải ra lệnh lại.
-Nhả cò thì Quest thu tay trước khi tìm vật được dùng lại. Logic: `src/app/UpperBodyArbitration.hpp`, test
+Nhả cò thì Quest thu tay trước khi tìm vật được dùng lại. Trợ lý chỉ nhận tìm/chỉ/đi tới khi START tắt: `run_r1` báo
+cờ START qua integration thành `high_teleop` (1/0, `unknown` = controller bản cũ hoặc mất heartbeat, coi như bật) trong
+`/run/hb/status.env`; `hb_assistant` từ chối với `teleop_on`, agent tìm vật kiểm tra lại trước mỗi bước. Các tiến trình
+teleop chạy nền không còn chặn tìm vật (khi START tắt `run_r1` bỏ qua stream Quest, cần base và H4 zero-torque); agent
+vẫn chặn `run_r1_policy_rollout.py`/`run_r1_upstream_ik_stream.py`. Test `integration/tests/test_teleop_start_gate.py`,
+`integration_notifier_test`. Logic: `src/app/UpperBodyArbitration.hpp`, test
 `upper_body_streams_test`. Robot từng ở chế độ tìm vật kiểu cũ có drop-in chặn Quest; bước cài teleop tự gỡ nó khi
 agent trên robot đã dùng cổng 5561 (`./hb deploy object-search` trước). Chưa thử trên phần cứng.
 

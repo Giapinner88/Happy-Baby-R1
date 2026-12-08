@@ -77,6 +77,9 @@ Huỷ điệu: **L2+Lên**.
 
 Thứ tự ưu tiên tay: **Quest (START + cò) > tìm vật (R2+A, không cần START) > động tác tay**.
 
+**START bật thì tìm/chỉ và đi tới bằng giọng nói bị từ chối** (robot nói "nhấn START để tắt điều khiển bằng kính").
+Nhấn START lần nữa để tắt là dùng lại được ngay; service teleop cứ chạy nền, không cần dừng.
+
 ## 6. Voice
 
 | Việc | Phím |

@@ -141,9 +141,9 @@ có hạn của pipeline hiện hữu. Tiếp cận hiện chỉ grounding vật
 trong ảnh đầu; nếu chưa thấy, yêu cầu tìm/chỉ trước rồi yêu cầu tiến tới.
 Chưa có chuỗi tự quét toàn phòng rồi đi hoặc tránh người/vật cản động.
 
-Tìm/chỉ cần bật quyền tay/đầu bằng START trong R2+A. Dev gate cho cử chỉ
-và START cho luồng UTL1 là hai quyền riêng. Nếu log báo `[Teleop] TẮT (START)`,
-bấm START một lần để bật trước khi yêu cầu tìm/chỉ; xác nhận log `[Teleop] BẬT`.
+Trên stack HB, tìm/chỉ và đi tới cần R2+A và **START tắt** (START là quyền của Quest;
+trợ lý dùng cổng riêng 5561, xem `docs/teleop.md`). START bật thì `hb_assistant` trả
+`teleop_on`; nhấn START để tắt rồi yêu cầu lại.
 Đầu không bám góc đích sẽ dừng tác vụ trước bước chụp ảnh; đó không phải lỗi
 người dùng giữ vật không ổn định.
 

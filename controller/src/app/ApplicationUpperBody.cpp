@@ -189,6 +189,8 @@ void Application::SetTeleopArmed(bool on, const char* reason) {
     std::cout << "\n[Teleop] " << (on ? "BẬT" : "TẮT") << " (" << reason << ") — "
               << (on ? "nhận điều khiển tay/đầu qua UDP; chân giữ thăng bằng"
                      : "nhả tay/đầu về policy") << "\n";
+    // Báo ngay cho integration/trợ lý: START bật thì tìm/chỉ/đi tới bị chặn.
+    PublishIntegrationStatus(true);
     const std::string& v = on ? tuning_.voice_teleop_on : tuning_.voice_teleop_off;
     if (!v.empty()) music_.Say(v, tuning_.voice_volume, tuning_.voice_speaker_id);
 }
