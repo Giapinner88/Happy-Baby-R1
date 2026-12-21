@@ -45,6 +45,13 @@ Chỉ coordinator cập nhật. Dòng mới nhất cho cùng đợt và ID thay 
 | 2026-12-21 | P4 / S04 sửa lỗ hổng | PASS lab | coordinator | bd77654 → 6454931 | v1 | Đóng S04-G2 và S04-G3 trong assistant/ (D22). Còn G1. 28 ca: 26 PASS, 2 KNOWN_GAP. Chưa thử trên robot | Đưa bản sửa về nguồn VLA trước lần xuất sau |
 | 2026-12-21 | P3 / L05 | PASS sàng lọc train | coordinator | 6454931 → a96ce1d | v1 | Q8 cho trò chuyện và mô tả ảnh, ASR trên CPU. Đỉnh GPU 5,87 GiB, GPU + RAM 8,92 GiB. Chưa rõ trên Jetson. Xem MODEL_BENCHMARKS | L06 |
 | 2026-12-21 | P5 / P02 | PASS lab | hb-vla | 6454931 → xem Git | v1 | Cảnh giả, 308 cảnh held-out. Khoảng cách giả định 1,5 m là nguồn sai số lớn nhất. Xem test/ai_lab/vla/README.md | P03 |
+| 2026-12-21 | P3 / L06 | PASS lab | coordinator | d70e1af → 125cffd | v1 | Cloud 218, hybrid 207, local 140 trên 232 lượt. Giữ cloud (D23). Cắt mạng thật 21/21 đạt. Chưa có tiếng nói, Jetson | Bộ câu mới nếu muốn chỉnh luật |
+| 2026-12-21 | P5 / P03 | PASS lab | hb-vla | d70e1af → b534bf4 | v1 | Không huấn luyện (D24). 54/59 cảnh hỏng với model cloud là do khoảng cách giả định | Đo khoảng cách trên robot |
+| 2026-12-21 | P5 / P04 | NOT_RUN | — | — | v1 | Theo D24, chưa có nhu cầu, dữ liệu và ngân sách được duyệt | — |
+| 2026-12-21 | P1 / V04 | PASS lab, audio NOT_RUN | coordinator | 125cffd → c9921d7 | v1 | Hai cách cắt gửi cùng chữ, `clause` vẫn tắt (D14, D16) | Nghe thử khi có ElevenLabs |
+| 2026-12-21 | P1 / V06 | PASS lab, audio NOT_RUN | coordinator | 125cffd → c9921d7 | v1 | Không cache, quay lui giống hệt, so theo cặp cùng câu | Nghe thử khi có ElevenLabs |
+| 2026-12-21 | P6 / C01–C03 | PASS lab | coordinator | c9921d7 → 627fc44 | v1 | Phiếu ứng viên, so với develop, 100 lượt giả lập, chạy thật qua OpenAI | C04 |
+| 2026-12-21 | P6 / C04, C05 | PASS lab | Astra 6.3 + coordinator | 627fc44 → bf01990 | v1 | Rà soát tìm ra lỗi camera chụp hoặc gửi ảnh sau khi bị từ chối hoặc đã dừng, đã sửa (D25). Kiểm từ worktree sạch. Chưa deploy. Xem CANDIDATE_CHAT_01 | H01, cần robot và quyền |
 
 ## Mẫu chuyển phiên
 

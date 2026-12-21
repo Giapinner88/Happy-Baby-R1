@@ -32,6 +32,7 @@
 - [PHASE_05_VLA](PHASE_05_VLA.md) — P5 • Nghiên cứu VLA độc lập trên train
 - [PHASE_06_INTEGRATION](PHASE_06_INTEGRATION.md) — P6 • Tích hợp trên train, kiểm tra hồi quy và phát hành có phạm vi
 - [PHASE_07_REAL_ROBOT](PHASE_07_REAL_ROBOT.md) — P7 • Khi robot có mặt và được phép
+- [CANDIDATE_CHAT_01](CANDIDATE_CHAT_01.md) — Phiếu bản ứng viên hội thoại, đợt 1
 
 ## Hạ tầng và model
 - [REMOTE_DEVELOPMENT](REMOTE_DEVELOPMENT.md) — Phát triển qua SSH

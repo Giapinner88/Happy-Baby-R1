@@ -21,9 +21,9 @@ Mốc 71f9d1c ngày 21/12/2026. [PROGRESS](../../docs/ai_improvement/PROGRESS.md
 - [X] T006 [US1] V01 · Đối chiếu voice/hb_voice/latency.py, app.py và voice/tools/analyze_latency.py. Áp dụng [Turn.session_id, Turn.turn_id, Turn.generation, Turn.mode, Turn.source, Turn.started_ns, Turn.deadline_ns](data-model.md). [Nghiệm thu](../../docs/ai_improvement/PHASE_01_VOICE.md) · R04 · Cần A05 · PASS
 - [X] T007 [US1] V02 · Theo dõi tts.py và gesture_response.py. Áp dụng [AudioChunk.turn, AudioChunk.seq, AudioChunk.sample_rate_hz, AudioChunk.channels, AudioChunk.format, AudioChunk.pcm, AudioChunk.final](data-model.md). [Nghiệm thu](../../docs/ai_improvement/PHASE_01_VOICE.md) · R03 · Cần V01 · PASS
 - [X] T008 [US1] V03 · Đo PTT drain và auto endpoint độc lập. Giữ PASS phần đo. Đối chiếu tỷ lệ cắt theo cặp trước khi chọn thay đổi. [Nghiệm thu](../../docs/ai_improvement/PHASE_01_VOICE.md) · R04 · Cần V02 · PASS trên train
-- [ ] T009 [US1] V04 · Thử lịch gom chunk và reuse stream khi provider hỗ trợ. Giữ D14, D16. [Nghiệm thu](../../docs/ai_improvement/PHASE_01_VOICE.md) · R04 · Cần V03 · PARTIAL
+- [X] T009 [US1] V04 · Thử lịch gom chunk và reuse stream khi provider hỗ trợ. Giữ D14, D16. [Nghiệm thu](../../docs/ai_improvement/PHASE_01_VOICE.md) · R04 · Cần V03 · PASS lab, audio NOT_RUN
 - [ ] T010 [US1] V05 · Thử cache danh sách câu tĩnh được phép. DROP theo D17, chỉ xét khi mở lại cache. [Nghiệm thu](../../docs/ai_improvement/PHASE_01_VOICE.md) · R03 · Cần V04 · DROP
-- [ ] T011 [US1] V06 · So cloud gốc, từng biến và tổ hợp tốt nhất trên cùng case. D17 kiểm cache tắt, tách logic, text và audio. [Nghiệm thu](../../docs/ai_improvement/PHASE_01_VOICE.md) · R03 R04 R08 · Cần V04 · PARTIAL
+- [X] T011 [US1] V06 · So cloud gốc, từng biến và tổ hợp tốt nhất trên cùng case. D17 kiểm cache tắt, tách logic, text và audio. [Nghiệm thu](../../docs/ai_improvement/PHASE_01_VOICE.md) · R03 R04 R08 · Cần V04 · PASS lab, audio NOT_RUN
 
 ## Nhóm 4 — US2 · P1 · Quyền xem ảnh
 
@@ -39,7 +39,7 @@ Mốc 71f9d1c ngày 21/12/2026. [PROGRESS](../../docs/ai_improvement/PROGRESS.md
 - [X] T018 [US3] L03 · Chọn một ASR và một model 2B/4B khả thi, chạy reference. [Nghiệm thu](../../docs/ai_improvement/PHASE_03_LOCAL_AI.md) · R08 · Cần L01 L02 · PASS
 - [X] T019 [US3] L04 · So bản 4-bit với reference, thêm 8-bit hoặc 5/6-bit khi cần. Tách PASS báo cáo khỏi kết quả từng tác vụ, loại cặp vi phạm Q53. [Nghiệm thu](../../docs/ai_improvement/PHASE_03_LOCAL_AI.md) · R08 · Cần L03 · PASS báo cáo
 - [X] T020 [US3] L05 · Chỉ dùng cặp model/tác vụ đạt điều kiện P3. Chạy integrated model stack ở edge_8gb trước, sau đó theo cây quyết định profile. [Nghiệm thu](../../docs/ai_improvement/PHASE_03_LOCAL_AI.md) · R08 · Cần L04 · PASS sàng lọc train
-- [ ] T021 [US3] L06 · Chạy shadow router theo loại câu. [Nghiệm thu](../../docs/ai_improvement/PHASE_03_LOCAL_AI.md) · R08 · Cần L05 · READY
+- [X] T021 [US3] L06 · Chạy shadow router theo loại câu. [Nghiệm thu](../../docs/ai_improvement/PHASE_03_LOCAL_AI.md) · R08 · Cần L05 · PASS lab
 
 ## Nhóm 6 — US4 · P1 · Tác vụ và hủy
 
@@ -52,16 +52,16 @@ Mốc 71f9d1c ngày 21/12/2026. [PROGRESS](../../docs/ai_improvement/PROGRESS.md
 
 - [X] T026 [P] [US5] P01 · Kiểm kê robot description, extrinsics, timestamp, frame, action representation, dữ liệu hợp lệ và metric thành công. Áp dụng D04, giữ unknown khi thiếu căn cứ. [Nghiệm thu](../../docs/ai_improvement/PHASE_05_VLA.md) · R09 · Cần S01 I04 · PASS kiểm kê
 - [X] T027 [US5] P02 · Dựng đối chứng nhận dạng → chọn mục tiêu → hình học → đề xuất skill trong lab riêng. Áp dụng [PolicyProposal.observation_id, PolicyProposal.contract_id, PolicyProposal.actions, PolicyProposal.dt_s, PolicyProposal.horizon, PolicyProposal.confidence_optional](data-model.md). [Nghiệm thu](../../docs/ai_improvement/PHASE_05_VLA.md) · R09 · Cần P01 · PASS lab
-- [ ] T028 [US5] P03 · Phân loại lỗi do perception, grounding, calibration hay hành vi theo thời gian. [Nghiệm thu](../../docs/ai_improvement/PHASE_05_VLA.md) · R09 · Cần P02 · READY
-- [ ] T029 [US5] P04 · Chỉ khi có nhu cầu, dữ liệu và budget được duyệt mới thử overfit một tập nhỏ, train dev, đánh giá held-out và rollout mô phỏng. [Nghiệm thu](../../docs/ai_improvement/PHASE_05_VLA.md) · R09 · Cần P03 · CONDITIONAL
+- [X] T028 [US5] P03 · Phân loại lỗi do perception, grounding, calibration hay hành vi theo thời gian. [Nghiệm thu](../../docs/ai_improvement/PHASE_05_VLA.md) · R09 · Cần P02 · PASS lab
+- [ ] T029 [US5] P04 · Chỉ khi có nhu cầu, dữ liệu và budget được duyệt mới thử overfit một tập nhỏ, train dev, đánh giá held-out và rollout mô phỏng. [Nghiệm thu](../../docs/ai_improvement/PHASE_05_VLA.md) · R09 · Cần P03 · NOT_RUN (D24)
 
 ## Nhóm 8 — US6 · P2 · Bản tích hợp độc lập
 
-- [ ] T030 [US6] C01 · Tách lab và runtime, chặn nghiệm thu khoảng cách thật theo D04. Chốt manifest ứng viên, chứng cứ từng module và dependency. Thêm I04, S04, L06 theo module được ghép. [Nghiệm thu](../../docs/ai_improvement/PHASE_06_INTEGRATION.md) · R02 R08 · Cần V06 · WAIT
-- [ ] T031 [US6] C02 · Ghép từng seam đã chốt qua cấu hình tương thích. [Nghiệm thu](../../docs/ai_improvement/PHASE_06_INTEGRATION.md) · R02 · Cần C01 · WAIT
-- [ ] T032 [US6] C03 · Chạy test hiện hữu và suite mới. So dấu hiệu từng lỗi gốc theo research.md. [Nghiệm thu](../../docs/ai_improvement/PHASE_06_INTEGRATION.md) · R04 R06 · Cần C02 · WAIT
-- [ ] T033 [US6] C04 · So toàn bộ diff từ ref cá nhân đã công bố, kể cả file mới. [Nghiệm thu](../../docs/ai_improvement/PHASE_06_INTEGRATION.md) · R01 R07 R10 R11 · Cần C03 · WAIT
-- [ ] T034 [US6] C05 · Xác nhận từ worktree sạch ở SHA chốt. [Nghiệm thu](../../docs/ai_improvement/PHASE_06_INTEGRATION.md) · R01 R10 R12 · Cần C04 · WAIT
+- [X] T030 [US6] C01 · Tách lab và runtime, chặn nghiệm thu khoảng cách thật theo D04. Chốt manifest ứng viên, chứng cứ từng module và dependency. Thêm I04, S04, L06 theo module được ghép. [Nghiệm thu](../../docs/ai_improvement/PHASE_06_INTEGRATION.md) · R02 R08 · Cần V06 · PASS lab
+- [X] T031 [US6] C02 · Ghép từng seam đã chốt qua cấu hình tương thích. [Nghiệm thu](../../docs/ai_improvement/PHASE_06_INTEGRATION.md) · R02 · Cần C01 · PASS lab
+- [X] T032 [US6] C03 · Chạy test hiện hữu và suite mới. So dấu hiệu từng lỗi gốc theo research.md. [Nghiệm thu](../../docs/ai_improvement/PHASE_06_INTEGRATION.md) · R04 R06 · Cần C02 · PASS lab
+- [X] T033 [US6] C04 · So toàn bộ diff từ ref cá nhân đã công bố, kể cả file mới. [Nghiệm thu](../../docs/ai_improvement/PHASE_06_INTEGRATION.md) · R01 R07 R10 R11 · Cần C03 · PASS lab
+- [X] T034 [US6] C05 · Xác nhận từ worktree sạch ở SHA chốt. [Nghiệm thu](../../docs/ai_improvement/PHASE_06_INTEGRATION.md) · R01 R10 R12 · Cần C04 · PASS lab
 
 ## Nhóm 9 — US6 · P2 · Phần cứng chờ quyền
 

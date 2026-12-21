@@ -77,6 +77,16 @@ Kiểm bản sửa: 28 cặp chữ phải cho qua và 10 cặp phải chặn đ�
 
 Phần kiểm nhãn chỉ bắt mâu thuẫn rõ. Nhãn đúng mà khung sai vị trí, từ lạ, trái/phải và hai vật cùng loại cùng màu thì không bắt được. `object_search/` (bản cũ) chưa có phần kiểm này.
 
+## Đợt L06, P03, V04, V06, C01–C05
+
+Chạy từ worktree sạch ở `bf01990`.
+
+- Voice 79 PASS. Integration 212 PASS, 4 FAIL có từ trước, cùng assertion như develop. ai_lab 198, vla và vision 201, local, resources và router 124 PASS. Replay 62 PASS, 2 KNOWN_GAP (S04-G1), 0 FAIL.
+- V04, V06, phần chữ: 240 câu trả lời thật của cloud đi qua đường TTS của sản phẩm, chỉ thay socket nhà cung cấp. `sentence` và `clause` gửi đúng cùng số chữ, không mất chữ nào. `clause` bắt đầu sớm hơn ở 45 câu, không câu nào muộn hơn. Trở về `sentence` cho kết quả giống hệt lúc đầu. Không có cache. Độ trễ tới PCM và giọng đọc: NOT_RUN, null.
+- Hands-free: câu mẫu 1696 cần 3,3 giây im lặng thì server mới chốt lượt. Lab từng chỉ gửi 3 giây nên có một lượt hết giờ, gửi 8 giây thì đạt.
+- Ca PIC04 và PIC05 nay gọi thẳng hàm chụp sớm, vì sản phẩm không còn gọi nó (D25). Kỳ vọng của ca giữ nguyên. Ca mới PIC06: chỉ nói thì camera không mở.
+- Phiếu bản ứng viên: [CANDIDATE_CHAT_01](CANDIDATE_CHAT_01.md).
+
 ## Bằng chứng tối thiểu cho mỗi run
 
 ```text
