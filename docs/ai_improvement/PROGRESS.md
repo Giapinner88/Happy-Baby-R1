@@ -53,6 +53,7 @@ Chỉ coordinator cập nhật. Dòng mới nhất cho cùng đợt và ID thay 
 | 2026-12-21 | P6 / C01–C03 | PASS lab | coordinator | c9921d7 → 627fc44 | v1 | Phiếu ứng viên, so với develop, 100 lượt giả lập, chạy thật qua OpenAI | C04 |
 | 2026-12-21 | P6 / C04, C05 | PASS lab | Astra 6.3 + coordinator | 627fc44 → bf01990 | v1 | Rà soát tìm ra lỗi camera chụp hoặc gửi ảnh sau khi bị từ chối hoặc đã dừng, đã sửa (D25). Kiểm từ worktree sạch. Chưa deploy. Xem CANDIDATE_CHAT_01 | H01, cần robot và quyền |
 | 2026-12-21 | Thử MuJoCo trước H04 | PASS mô phỏng | coordinator + Astra 6.3 | fdcc656 → xem Git | v1 | Dừng 1 m (D04), ghim policy (D26), sửa báo hủy nhầm khi đã tới nơi (D27). 30 ca đi tới vật, 10 ca chỉ tay. H01–H04 vẫn cần robot | Đo trên robot khi có quyền |
+| 2026-12-21 | Kế hoạch sửa lỗi | Đề xuất | Astra 6.3 + coordinator | ad6a435 | v1 | Thứ tự xử lý các lỗi còn lại ở [FIX_PLAN](FIX_PLAN.md). Mới xác nhận: micro ngừng gửi sau 1,5 giây làm 2/24 câu không được trả lời | Sửa micro trước |
 
 ## Mẫu chuyển phiên
 

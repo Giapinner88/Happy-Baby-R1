@@ -106,6 +106,7 @@ def main():
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--fault", default="none", choices=["none", "cancel", "stick", "estop", "vision_lost", "runtime_killed"])
     p.add_argument("--fault-after-s", type=float, default=8., help="after the first motion command")
+    p.add_argument("--steer", default="none", help="experiment while walking straight: bias:RAD_S or imu:GAIN")
     a = p.parse_args()
     a.out = a.out.resolve()
     a.out.mkdir(parents=True)
@@ -208,6 +209,8 @@ def main():
             profile["planner"]["controller"]["standoff_m"] = a.standoff
         runtime.validate_config(profile)
         result["standoff_m"] = profile["planner"]["controller"]["standoff_m"]
+        if a.steer != "none":
+            steer(a.steer, truth)
         manager = runtime.Manager(profile)
         began = time.monotonic()
         code, reply = manager.submit({"query": "vật thử", "_test_bbox": [10, 10, 20, 20]})
@@ -317,6 +320,32 @@ def point(truth, scenario, scene):
             "real_pointing_error_deg": round(error, 1), "arm_tracking_error_deg": round(math.degrees(tracking), 1), "ramp_s": round(duration, 1)}
 
 
+def yaw_of(qpos):
+    w, x, y, z = qpos[3:7]
+    return math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+
+
+def steer(mode, truth):
+    """Add a small yaw command to straight segments; the exported planner itself is not changed."""
+    from ai_modules.navigation.visual_segments import VisualSegments
+    kind, value = mode.split(":")
+    original, held = VisualSegments.update, {"yaw": None}
+
+    def update(self, event, now, cancelled=False):
+        status = original(self, event, now, cancelled)
+        walking = self.phase in ("ADVANCE", "BRAKE") and self.vx > 0
+        if not walking:
+            held["yaw"] = None
+            return status
+        yaw = yaw_of(truth.read()["qpos"])
+        held["yaw"] = yaw if held["yaw"] is None else held["yaw"]
+        error = math.remainder(held["yaw"] - yaw, 2 * math.pi)
+        command = float(value) if kind == "bias" else max(-.2, min(.2, float(value) * error))
+        status["proposal"] = dict(status["proposal"], wz_radps=command)
+        return status
+    VisualSegments.update = update
+
+
 def measure(trace, scenario, scene, moving, fault_at, ended):
     """Distances from the simulator's own state, not from what the runtime believes."""
     import mujoco
@@ -344,6 +373,7 @@ def measure(trace, scenario, scene, moving, fault_at, ended):
            "path_m": round(float(np.linalg.norm(rows[-1, 2:4] - rows[0, 2:4])), 3)}
     x, y = visible_point(rows[-1, 2:33], scenario)[:2]
     out["stop_bearing_deg"] = round(math.degrees(math.atan2(y, x)), 1)
+    out["yaw_change_deg"] = round(math.degrees(math.remainder(yaw_of(rows[-1, 2:33]) - yaw_of(rows[0, 2:33]), 2 * math.pi)), 1)
     speed = np.hypot(rows[:, 33], rows[:, 34])
     slow = np.convolve(speed, np.ones(50) / 50, "same")
     if fault_at:
