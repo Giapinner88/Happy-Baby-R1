@@ -40,6 +40,7 @@ from pipecat.transports.base_transport import BaseTransport
 from pipecat.turns.user_stop import BaseUserTurnStopStrategy
 from pipecat.workers.runner import WorkerRunner
 
+from .camera_consent import CameraConsent
 from .config import VoiceConfig
 from .gate import AudioGate, GateSnapshot
 from .gesture_tools import GESTURE_TOOL_INSTRUCTIONS, GestureToolController
@@ -140,6 +141,16 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         # there is.  Off until hands-free mode is confirmed applied.
         self._server_creates_responses = False
         self._suppress_context_response = False
+        self._transcript_observer = None
+
+    def set_transcript_observer(self, observer) -> None:
+        """Receive (text, item_id) of each final transcript before it enters the pipeline."""
+        self._transcript_observer = observer
+
+    async def handle_evt_input_audio_transcription_completed(self, evt):
+        if self._transcript_observer:
+            self._transcript_observer(evt.transcript, evt.item_id)
+        await super().handle_evt_input_audio_transcription_completed(evt)
 
     def set_server_creates_responses(self, enabled: bool) -> None:
         """Track whether the live session has OpenAI creating turns for us."""
@@ -266,7 +277,9 @@ async def run_bot(
         prefetch_ttl_s=config.camera_prefetch_ttl_s,
         latency_tracker=latency_tracker,
     )
-    vision_tools = vision_controller.tools
+    # Every later advertise/bind step uses this gated list, never the raw tools.
+    consent = CameraConsent.for_controller(vision_controller)
+    vision_tools = consent.gate(vision_controller.tools)
     session_tools = list(vision_tools)
     base_system_instruction = config.load_prompt()
     vision_system_instruction = (
@@ -284,6 +297,7 @@ async def run_bot(
             session_properties=_openai_session_properties(config, tools=session_tools),
         ),
     )
+    consent.attach(llm)
     # SessionProperties advertises tools to OpenAI, but Pipecat does not bind
     # their Python handlers until a later tool/context update. Bind the always-on
     # camera handler before the first user turn can call it.
@@ -585,17 +599,9 @@ async def run_bot(
         )
         llm.set_turn_gesture_guard(guard_this_turn)
 
-    def prefetch_camera_turn() -> None:
-        # Camera preambles must be silent too. The guard drops any speculative
-        # text in the tool-call response and opens again as soon as that call is
-        # known, so the post-image answer still streams to ElevenLabs normally.
-        should_guard = vision_controller.prefetch()
-        if should_guard and config.tts_provider == "elevenlabs":
-            llm.set_turn_gesture_guard(True)
-
     gesture_guard_processor = GestureTurnGuardProcessor(
         select_turn_gesture_guard,
-        camera_prefetch=prefetch_camera_turn,
+        on_turn_open=consent.open_turn,
     )
 
     pipeline_steps = [
@@ -712,6 +718,7 @@ async def run_bot(
         if not new.interrupt or old.interrupt:
             return
         logger.warning("Double-tap Select: ngắt lượt hiện tại (interrupt)")
+        consent.revoke()
         try:
             await llm.send_client_event(InputAudioBufferClearEvent())
             # Select is the unconditional voice-stop gesture.  A response can
@@ -779,6 +786,7 @@ async def run_bot(
         llm.set_turn_gesture_guard(False)
         gesture_guard_processor.reset_turn()
         vision_controller.discard_prefetch()
+        consent.note_assistant(message.content or "")
         timestamp = f"[{message.timestamp}] " if message.timestamp else ""
         logger.info(f"Transcript: {timestamp}assistant: {message.content}")
 

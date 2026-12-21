@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "case": "PIC03_REUSE",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "voice",
+  "mode": "base",
+  "events": [
+    {"at_ms": 0, "type": "turn_open", "turn": 1},
+    {"at_ms": 1, "type": "frame", "frame_id": "f1"},
+    {"at_ms": 10, "type": "transcript_final", "text": "Bạn thấy gì?"},
+    {"at_ms": 20, "type": "tool_request", "name": "inspect_camera"},
+    {"at_ms": 300, "type": "tool_request", "name": "inspect_camera"}
+  ],
+  "expect": {"camera_reads": 1, "image_uploads": 1, "tool_results": ["image_attached", "not_requested"], "hardware_calls": 0, "network_calls": 0}
+}

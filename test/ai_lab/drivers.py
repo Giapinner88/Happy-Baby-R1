@@ -29,6 +29,7 @@ from pipecat.utils.asyncio.task_manager import TaskManager, TaskManagerParams
 
 from hb_voice import approach_tools, config as voice_config, gesture_tools, latency, vision_tools
 from hb_voice.app import ServerTurnRealtimeLLMService
+from hb_voice.camera_consent import CameraConsent
 from hb_voice.gate import GateSnapshot
 from hb_voice.input import AlsaMicBridge, RobotMicFallback
 from hb_voice.tts import ResilientElevenLabsTTSService
@@ -188,7 +189,11 @@ class VoiceWorld(AssistantMixin, Driver):
         self.llm.send_client_event = self.client_event
         self.vision = vision_tools.VisionToolController(network_interface="offline", latency_tracker=self.tracker)
         self.vision._capture_frame = self.capture
-        self.guard = latency.GestureTurnGuardProcessor(self.llm.set_turn_gesture_guard, self.prefetch)
+        self.consent = CameraConsent.for_controller(self.vision)
+        self.tools = self.consent.gate(self.vision.tools)
+        self.consent.attach(self.llm)
+        self.turn_item = None
+        self.guard = latency.GestureTurnGuardProcessor(self.llm.set_turn_gesture_guard, self.consent.open_turn)
         self.guard.push_frame = AsyncMock()
         self.tts = await self.setup_processor(ResilientElevenLabsTTSService(
             api_key="offline", reconnect_attempts=3, reconnect_initial_s=0.5,
@@ -196,10 +201,6 @@ class VoiceWorld(AssistantMixin, Driver):
         self.tts.push_frame = self.tts_out
         self.tts._websocket = SimpleNamespace(send=AsyncMock())
         self.tts._create_audio_context_task()
-
-    def prefetch(self):
-        if self.vision.prefetch():
-            self.llm.set_turn_gesture_guard(True)
 
     async def llm_out(self, frame, direction=DOWN):
         if isinstance(frame, LLMTextFrame):
@@ -229,15 +230,18 @@ class VoiceWorld(AssistantMixin, Driver):
     async def on_turn_open(self, event):
         await self.guard.process_frame(UserStartedSpeakingFrame(), DOWN)
         self.tracker.start_turn()
+        self.turn_item = "item-%s" % event["turn"]
 
     async def on_frame(self, event):
         self.frames.append(event["frame_id"])
 
     async def on_transcript_delta(self, event):
-        await self.guard.process_frame(InterimTranscriptionFrame(event["text"], "", ""), UP)
+        await self.llm._handle_evt_input_audio_transcription_delta(SimpleNamespace(delta=event["text"]))
 
     async def on_transcript_final(self, event):
-        await self.guard.process_frame(TranscriptionFrame(event["text"], "", ""), UP)
+        item = "item-%s" % event["turn"] if "turn" in event else self.turn_item
+        await self.llm.handle_evt_input_audio_transcription_completed(
+            SimpleNamespace(transcript=event["text"], item_id=item))
         self.tracker.set_transcript(event["text"])
 
     async def on_text_delta(self, event):
@@ -260,9 +264,10 @@ class VoiceWorld(AssistantMixin, Driver):
         self.llm.set_turn_gesture_guard(False)
         self.guard.reset_turn()
         self.vision.discard_prefetch()
+        self.consent.note_assistant(event.get("text", ""))
 
     async def on_tool_request(self, event):
-        tool = next(t for t in self.vision.tools if t.name == event["name"])
+        tool = next(t for t in self.tools if t.name == event["name"])
 
         async def result(value):
             self.results.append(value.get("status"))

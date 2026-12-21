@@ -25,38 +25,23 @@ _GESTURE_HINT = re.compile(
     re.IGNORECASE,
 )
 
-_CAMERA_HINT = re.compile(
-    r"\b(đây\s+là\s+(?:gì|cái\s+gì|số\s+mấy|màu\s+gì)|"
-    r"(?:cái|vật)\s+gì\s+(?:đây|này)|số\s+mấy|màu\s+gì|"
-    r"(?:bạn|robot|mình)\s+(?:nhìn|thấy|xem)\s+(?:được\s+)?gì|"
-    r"(?:nhìn|xem)\s+(?:giúp|hộ)|trước\s+(?:camera|mặt)|"
-    r"(?:tôi|mình|con|bé)\s+đang\s+(?:cầm|giơ|đưa)|"
-    r"camera|ảnh\s+(?:này|đây)|hình\s+(?:này|đây))\b",
-    re.IGNORECASE,
-)
-
 
 def looks_like_gesture_request(text: str) -> bool:
     """Conservative hint used only to decide whether spoken text is buffered."""
     return bool(_GESTURE_HINT.search(text))
 
 
-def looks_like_camera_request(text: str) -> bool:
-    """Conservative hint for starting one camera capture before the tool call."""
-    return bool(_CAMERA_HINT.search(text))
-
-
 class GestureTurnGuardProcessor(FrameProcessor):
-    """Select the gesture guard and prefetch camera from Realtime transcripts."""
+    """Select the gesture guard from transcripts and announce each new user turn."""
 
     def __init__(
         self,
         callback: Callable[[bool], None],
-        camera_prefetch: Callable[[], None] | None = None,
+        on_turn_open: Callable[[], None] | None = None,
     ) -> None:
         super().__init__()
         self._callback = callback
-        self._camera_prefetch = camera_prefetch
+        self._on_turn_open = on_turn_open
         self._gesture_hint = False
         self._transcript_hint = ""
 
@@ -68,8 +53,6 @@ class GestureTurnGuardProcessor(FrameProcessor):
     def _apply_transcript_hint(self, text: str) -> None:
         self._gesture_hint = self._gesture_hint or looks_like_gesture_request(text)
         self._callback(self._gesture_hint)
-        if self._camera_prefetch and looks_like_camera_request(text):
-            self._camera_prefetch()
 
     def observe_transcript(self, text: str, *, incremental: bool) -> None:
         """Apply one Realtime transcript delta or final transcript."""
@@ -82,9 +65,10 @@ class GestureTurnGuardProcessor(FrameProcessor):
         await super().process_frame(frame, direction)
         if isinstance(frame, UserStartedSpeakingFrame):
             self.reset_turn()
+            if self._on_turn_open:
+                self._on_turn_open()
         elif isinstance(frame, InterimTranscriptionFrame) and frame.text.strip():
-            # Realtime emits incremental deltas upstream. Accumulate them so a
-            # phrase split as "số " + "mấy" can still start capture early.
+            # Accumulate deltas so a phrase split across them is still recognised.
             self.observe_transcript(frame.text, incremental=True)
         elif isinstance(frame, TranscriptionFrame) and frame.text.strip():
             self.observe_transcript(frame.text, incremental=False)

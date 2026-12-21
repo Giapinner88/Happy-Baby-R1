@@ -92,16 +92,15 @@ Các timeout, số lần thử, đường dẫn probe/Python và giới hạn JP
 `camera_subprocess_ms` khỏi thời gian đến audio đầu tiên; chỉ triển khai camera
 worker thường trú nếu số đo trên robot cho thấy cold-start chiếm phần chính.
 
-Khi transcript có dấu hiệu hỏi về cảnh hiện tại, runtime bắt đầu chụp đón trước
-một ảnh và giữ tối đa `camera.prefetch_ttl_s`. Nếu `inspect_camera` đến trong
-khoảng này, tool dùng đúng ảnh đã bắt đầu chụp trong lượt nói thay vì chờ model
-chọn tool rồi mới mở camera. Ảnh chưa được tool dùng sẽ bị bỏ khi lượt trả lời
-kết thúc; không có camera loop chạy liên tục.
+Mọi tool dùng camera (`inspect_camera`, `find_and_point`, `approach_object`) đi qua
+`hb_voice/camera_consent.py`: chỉ chạy khi lời nói của chính lượt đó là một yêu cầu.
+Một yêu cầu mở đúng một lần dùng. Lời từ chối trả `declined`, không nghe được gì trả
+`not_requested`, câu chưa rõ ý trả `needs_confirmation` để robot hỏi lại; sau câu hỏi
+đó thì "ừ" mới được tính là đồng ý. Luật nhận câu là regex, câu lạ sẽ bị hỏi lại.
 
-Text chỉ bị buffer trong phản hồi chọn tool của lượt có dấu hiệu camera/gesture,
-để lời đệm như “để mình kiểm tra” không lọt ra loa trước function call. Ngay khi
-tool call được xác nhận, guard mở lại; câu trả lời sau kết quả vẫn stream sang
-ElevenLabs bình thường. Câu hỏi thường không đi qua guard này.
+Khi transcript hoàn chỉnh là yêu cầu nhìn, runtime chụp đón trước một ảnh và giữ tối đa
+`camera.prefetch_ttl_s`, nên tool không phải chờ mở camera từ đầu. Ảnh chưa dùng bị bỏ
+khi lượt kết thúc hoặc người dùng nói lượt mới; không có camera loop chạy liên tục.
 
 Để so sánh tối thiểu 20 lượt thường với 20 lượt gesture:
 

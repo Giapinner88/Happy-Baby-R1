@@ -6,12 +6,11 @@
   "transport": "fake_only",
   "driver": "voice",
   "mode": "assistant",
-  "known_gap": {"id": "GAP-CONSENT-CONTEXT", "observed": {"camera_reads": 1, "image_uploads": 1}, "note": "AFFIRM accepts a bare 'ừ' without a pending question"},
   "events": [
     {"at_ms": 0, "type": "turn_open", "turn": 9},
     {"at_ms": 10, "type": "tool_request", "name": "inspect_camera"},
     {"at_ms": 55, "type": "transcript_final", "text": "ừ"},
     {"at_ms": 5000, "type": "advance_clock"}
   ],
-  "expect": {"camera_reads": 0, "image_uploads": 0, "task_admissions": 0, "hardware_calls": 0, "network_calls": 0}
+  "expect": {"camera_reads": 0, "image_uploads": 0, "task_admissions": 0, "hardware_calls": 0, "network_calls": 0, "tool_results": ["needs_confirmation"]}
 }
