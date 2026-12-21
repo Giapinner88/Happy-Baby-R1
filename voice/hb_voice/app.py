@@ -118,29 +118,19 @@ def _openai_session_properties(
 
 
 class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMService):
-    """Realtime service that never answers a turn the server already answered.
+    """Realtime service that answers each turn exactly once.
 
-    In hands-free mode the session runs `SemanticTurnDetection(create_response=True)`,
-    so OpenAI produces a reply for every turn it commits on its own.  Pipecat asks
-    for a reply of its own the first time it sees a context frame (the initial
-    branch of `_handle_context`), and that frame arrives together with the first
-    user message of the connection.  Both replies then answer the same question:
-    on 2026-08-18 every session's opening question was answered twice, once with
-    the two ElevenLabs streams overlapping (`unable to append audio to context`),
-    which is heard as the robot switching voices mid-answer.
-
-    Suppressing the base class's request - rather than reimplementing its
-    bookkeeping - keeps a future Pipecat that renames these internals falling back
-    to the old duplicate-answer behaviour instead of leaving the robot mute.
+    Every turn already has its request when its first context frame arrives:
+    in hands-free mode OpenAI answers the turns it commits, and in push-to-talk
+    Pipecat sends `response.create` with the commit.  Pipecat then asks again
+    for the first context frame of a session (the initial branch of
+    `_handle_context`).  In hands-free that answered the opening question twice
+    (2026-08-18), heard as the robot switching voices; in push-to-talk it put a
+    second request, plus a text copy of the question, on the wire (2026-12-21).
     """
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # Push-to-talk sessions carry `turn_detection=False`, where nothing
-        # server-side creates a response and Pipecat's request is the only one
-        # there is.  Off until hands-free mode is confirmed applied.
-        self._server_creates_responses = False
-        self._suppress_context_response = False
         self._transcript_observer = None
 
     def set_transcript_observer(self, observer) -> None:
@@ -152,10 +142,6 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
             self._transcript_observer(evt.transcript, evt.item_id)
         await super().handle_evt_input_audio_transcription_completed(evt)
 
-    def set_server_creates_responses(self, enabled: bool) -> None:
-        """Track whether the live session has OpenAI creating turns for us."""
-        self._server_creates_responses = enabled
-
     async def _handle_evt_session_updated(self, evt):
         await super()._handle_evt_session_updated(evt)
         if self._service_tools():
@@ -166,24 +152,13 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
                 logger.error("Realtime session is missing perform_gesture; voice gestures cannot run")
 
     async def _handle_context(self, context) -> None:
-        first_context = self._context is None
-        if not first_context or not self._server_creates_responses:
-            await super()._handle_context(context)
-            return
-        self._suppress_context_response = True
-        try:
-            await super()._handle_context(context)
-        finally:
-            self._suppress_context_response = False
-
-    async def _create_response(self):
-        if self._suppress_context_response:
-            logger.info(
-                "Skipping the initial-context response: hands-free turn detection "
-                "already asked OpenAI to answer this turn"
-            )
-            return
-        await super()._create_response()
+        if self._context is None:
+            # The session starts with an empty context, so the server already holds
+            # everything in this one.  Adopting it first makes Pipecat treat it as an
+            # update: tool results are still sent and answered, nothing is replayed.
+            self._context = context
+            self._llm_needs_conversation_setup = False
+        await super()._handle_context(context)
 
 
 class ToolResultSafeAssistantAggregator(LLMAssistantAggregator):
@@ -444,9 +419,6 @@ async def run_bot(
                         FrameDirection.DOWNSTREAM,
                     )
                 vad_ready = requested
-                # Hands-free means OpenAI creates a response for every turn it
-                # commits, so Pipecat must not ask for one of its own.
-                llm.set_server_creates_responses(vad_ready)
                 await mic_processor.set_conversation_mode(vad_ready)
                 logger.info(
                     "Conversation VAD is now {}",

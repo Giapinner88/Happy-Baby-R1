@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 HB_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(HB_ROOT / "voice"))
 
+from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService  # noqa: E402
 from pipecat.services.elevenlabs.tts import ElevenLabsTTSService  # noqa: E402
 
@@ -107,13 +108,11 @@ class VoiceTtsPipelineTest(unittest.TestCase):
 
 
 class DuplicateAnswerTest(unittest.IsolatedAsyncioTestCase):
-    """One committed turn must produce exactly one answer.
+    """One committed turn must produce exactly one request for an answer.
 
-    Hands-free sessions ask OpenAI to answer every turn it commits
-    (`SemanticTurnDetection(create_response=True)`).  Pipecat asks for an answer
-    of its own when it first sees a context frame, and that frame arrives with
-    the first user message - so on 2026-08-18 the opening question of every
-    session was answered twice, once with both ElevenLabs streams overlapping.
+    OpenAI answers hands-free turns itself and Pipecat asks along with the
+    push-to-talk commit, so the first context frame of a session must not ask
+    again: on 2026-08-18 the opening question was answered twice.
     """
 
     def _service(self) -> ServerTurnRealtimeLLMService:
@@ -136,56 +135,61 @@ class DuplicateAnswerTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def test_hands_free_first_context_does_not_ask_for_a_second_answer(self):
-        service = self._service()
-        service.set_server_creates_responses(True)
-        context = object()
-        with patch.object(
-            OpenAIRealtimeLLMService, "_create_response", new_callable=AsyncMock
-        ) as create_response, patch.object(
-            OpenAIRealtimeLLMService,
-            "_process_completed_function_calls",
-            new_callable=AsyncMock,
-        ) as process_calls:
-            await service._handle_context(context)
+    async def _sent(self, service, action) -> list[dict]:
+        sent = []
 
-        create_response.assert_not_awaited()
-        # The context still has to be adopted, or every later turn would be
-        # treated as the first one.
+        async def record(message):
+            sent.append(message)
+
+        service._api_session_ready = True
+        with patch.object(service, "_ws_send", record), patch.object(
+            service, "push_frame", new_callable=AsyncMock
+        ):
+            await action()
+        return sent
+
+    async def test_first_context_asks_for_nothing_and_replays_nothing(self):
+        service = self._service()
+        context = LLMContext([{"role": "user", "content": "xin chào"}])
+        self.assertEqual([], await self._sent(service, lambda: service._handle_context(context)))
         self.assertIs(context, service._context)
-        process_calls.assert_awaited_once_with(send_new_results=False)
 
-    async def test_push_to_talk_still_gets_its_only_answer(self):
-        # With turn_detection=False nothing server-side answers, so suppressing
-        # Pipecat's request here would leave the robot mute.
+    async def test_push_to_talk_turn_sends_one_commit_and_one_request(self):
         service = self._service()
-        service.set_server_creates_responses(False)
-        with patch.object(
-            OpenAIRealtimeLLMService, "_create_response", new_callable=AsyncMock
-        ) as create_response, patch.object(
-            OpenAIRealtimeLLMService,
-            "_process_completed_function_calls",
-            new_callable=AsyncMock,
-        ):
-            await service._handle_context(object())
 
-        create_response.assert_awaited_once()
+        async def turn():
+            await service._handle_user_stopped_speaking(None)
+            await service._handle_context(LLMContext([{"role": "user", "content": "xin chào"}]))
 
-    async def test_suppression_lasts_only_for_the_initial_context(self):
-        service = self._service()
-        service.set_server_creates_responses(True)
-        with patch.object(
-            OpenAIRealtimeLLMService, "_create_response", new_callable=AsyncMock
-        ) as create_response, patch.object(
-            OpenAIRealtimeLLMService,
-            "_process_completed_function_calls",
-            new_callable=AsyncMock,
-        ):
-            await service._handle_context(object())
-            # A tool result later in the session legitimately needs a response.
-            await service._create_response()
+        with patch.object(service, "_is_turn_detection_disabled", return_value=True):
+            sent = await self._sent(service, turn)
+        self.assertEqual(
+            ["input_audio_buffer.commit", "response.create"], [m["type"] for m in sent]
+        )
 
-        create_response.assert_awaited_once()
+    async def test_tool_result_is_answered_once_without_replaying_the_conversation(self):
+        question = {"role": "user", "content": "nhìn xem có gì"}
+        call = {
+            "role": "assistant",
+            "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "look", "arguments": "{}"}}
+            ],
+        }
+        result = {"role": "tool", "tool_call_id": "c1", "content": '{"seen": "cái cốc"}'}
+        for earlier in (True, False):  # the result may also be in the very first context
+            with self.subTest(question_context_first=earlier):
+                service = self._service()
+
+                async def turn():
+                    if earlier:
+                        await service._handle_context(LLMContext([question]))
+                    await service._handle_context(LLMContext([question, call, result]))
+
+                sent = await self._sent(service, turn)
+                self.assertEqual(
+                    ["conversation.item.create", "response.create"], [m["type"] for m in sent]
+                )
+                self.assertEqual("function_call_output", sent[0]["item"]["type"])
 
 
 class ElevenLabsRecoveryTest(unittest.IsolatedAsyncioTestCase):
