@@ -166,6 +166,8 @@ Số đo của bản thử W2 và W4 ở trên thay cho ước tính này.
 
 ## 4. Phần B — Tăng tốc hỏi hình ảnh và tìm vật
 
+> Các bước S1–S4 bên dưới được thay bằng [VISION_SPEED_PLAN](VISION_SPEED_PLAN.md).
+
 ### 4.1. So sánh kiến trúc
 
 Ngân sách sau tính bằng giây, là **ước tính để thiết kế thí nghiệm**, chưa phải kết quả chạy thật. Hỏi ảnh tính từ kết thúc lời nói đến âm thanh có nội dung. Tìm vật tính đến quyết định đầu tiên, chưa gồm động tác chỉ tay.
