@@ -116,3 +116,32 @@ Run existing T5/T7 regressions unchanged.
 - Hardware remains disabled and strict. Require ten consecutive supervised passes at each speed, 0.16 → 0.20 → 0.30 → 0.40 m/s.
 
 **Decision scope:** Approved for offline implementation. No tests were run or files changed. Command integration and timed settling remain engineering estimates requiring physical validation.
+
+## Amendment D35 (before the MuJoCo matrix)
+
+
+1. **F1 — Retain the uniform depth-bias matrix.** Keep `measured = bias * true`, with `bias ∈ {0.90, 1.00, 1.10}`, at every range, including stationary re-measurements. Preserve all 118 trials.
+
+2. **Tighten the planner’s stationary acceptance band.**
+   ```python
+   ARRIVAL_MIN_M = 0.88
+   ARRIVAL_MAX_M = 1.08
+   ```
+   Accept inclusively. Keep `STANDOFF_M = 1.00`. The guaranteed true-distance interval is `[0.88/1.10, 1.08/0.90] = [0.80, 1.20]`. Below 0.88, abort `too_close`. Above 1.08, apply existing leg-planning rules.
+
+3. **Cost and scoring.** Both reported ideal-plant examples require at least one additional leg attempt. Preserve all existing leg, minimum-distance, braking and time budgets. Count resulting convergence failures as failures. Require zero false arrivals across all 118 trials, scored against stationary ground truth. Preserve existing success and fault-injection requirements. The hardware gate remains mandatory. The observed 1.50→1.30 measurement fails it.
+
+4. **F2 — Replace C6 with ACK-relative transmission scheduling.** A fixed send-to-send margin cannot prove compliance under unbounded forward-path jitter. Use one outstanding command, its matching acceptance ACK, and the shared monotonic clock. Schedule each positive ADVANCE transmission no earlier than
+   ```python
+   due = max(last_send + 0.050, ack_recv + 0.025)
+   ```
+   At actual dispatch, revalidate safety inputs and compute
+   ```python
+   dt = min(0.050, max(0., now - ack_recv - 0.002))
+   vx = min(target_vx, 0.40, ack_vx + 0.30 * dt)
+   ```
+   Never delay a safety zero. Preserve freshness limits and integrate actual elapsed acknowledged-command time.
+
+5. **Proof.** For consecutive accepted receiver stamps `r0,r1`, causality guarantees `r0 <= ack_recv <= now <= r1`. Therefore `dt <= r1-r0`. With 50 ms ACK latency, nominal transmission spacing becomes 75 ms, increment 0.0069 m/s, reaching 0.40 in 58 increments (~4.35 s).
+
+6. **Regression gate.** Test 0/25/50/100 ms ACK latency with variable forward delay and send jitter. Require zero receiver slew violations, continued ramping while inputs remain fresh, and unchanged fail-safe behavior. Recheck braking and convergence under the slower cadence before hardware use.
