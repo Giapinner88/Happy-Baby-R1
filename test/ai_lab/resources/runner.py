@@ -354,6 +354,7 @@ def run(command, profile, sampler, timeout, out, label, cap_bytes=None):
         "reasons": reasons,
         "exit_code": exit_code,
         "wall_s": round(wall, 3),
+        "clock_start_s": monitor.start,  # t_s in resources.csv counts from here, CLOCK_MONOTONIC
         "timeout_s": timeout,
         "profile": profile,
         "budget_bytes": budget,
