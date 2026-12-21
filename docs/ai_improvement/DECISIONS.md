@@ -1,0 +1,19 @@
+# Nhật ký quyết định
+
+| ID | Trạng thái | Quyết định hoặc câu hỏi | Khi xem lại |
+|---|---|---|---|
+| D01 | Yêu cầu | Phát triển trên train. Laptop là terminal. Đích là R1 tự vận hành không cần PC bên ngoài | H03 kiểm chứng không có endpoint train |
+| D02 | Yêu cầu | Một giọng ElevenLabs. Không tự đổi speaker, kể cả fallback | Khi đổi voice, quyền sử dụng, model hay cache |
+| D03 | Giả định | Orin NX 16 GB dùng chung. Sàng lọc trên Ada theo profile, không quy đổi tốc độ | H01 và H02 có inventory và số đo |
+| D04 | Chưa giải quyết | assistant/HB.md mô tả tiếp cận xấp xỉ 1 m, mô tả tool trong assistant/runtime/r1_assistant/voice.py có khoảng 30 cm. Không chọn một trong hai | Đối chiếu source sinh, cấu hình có hiệu lực, controller và chủ vận hành trước bất kỳ nghiệm thu khoảng cách |
+| D05 | Theo repo | assistant/ sinh từ exporter. Không chỉnh file sinh bằng tay | Khi có đúng revision nguồn, quyền và quy trình export |
+| D06 | Đề xuất | Đo trước, trích adapter, thay từng phần. Có thể tái cấu trúc rộng khi chứng minh tương đương | Sau A05 hoặc khi adapter không còn đủ |
+| D07 | Đề xuất | Ưu tiên inference có sẵn, so quant, baseline hình học trước học VLA | Khi lỗi có dữ liệu cho thấy cần học |
+| D08 | Yêu cầu | Chỉ nhánh cá nhân, giữ develop. Không thêm chặn deploy. Không triển khai trong giai đoạn thiếu robot | Khi chủ dự án yêu cầu thay đổi phạm vi |
+| D09 | Yêu cầu | Không Haiku. Sonnet high, Opus low/medium/high theo loại việc | Mỗi lần đổi CLI hoặc provider |
+| D10 | Chưa xác nhận | Chưa biết ngân sách paid API, quyền lưu audio, quyền tải và giấy phép từng model | Trước thao tác tương ứng. Làm mock trước |
+| D11 | Chưa xác nhận | Mode overlay thực, thiết bị mic, độ trễ, tải nền và version trên R1 | Chờ inventory được phép |
+
+## Ghi quyết định mới
+
+Giữ ID ổn định. Ghi ngày, chủ quyết định theo vai trò, giả thuyết, các phương án cùng tiêu chí, source SHA, bằng chứng run, tác động, cách quay lui và điều kiện mở lại. Thêm dòng supersedes nếu thay đổi. Không chọn phương án từ một số đo đơn hoặc vì worker thích một thư viện.
