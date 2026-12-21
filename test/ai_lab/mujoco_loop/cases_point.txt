@@ -1,0 +1,10 @@
+near --distance 1 --height 0.5 --task point
+mid --distance 1.5 --height 0.5 --task point
+mid_l --distance 1.5 --bearing-deg 25 --height 0.5 --task point
+mid_r --distance 1.5 --bearing-deg -20 --height 0.5 --task point
+far --distance 3 --height 0.5 --task point
+far_l --distance 3 --bearing-deg 25 --height 1.0 --task point
+high --distance 1.5 --height 1.3 --task point
+side_r --distance 1.5 --bearing-deg -35 --height 0.5 --task point
+side_l --distance 1.5 --bearing-deg 45 --height 0.5 --task point
+floor --distance 1.5 --height 0.15 --task point

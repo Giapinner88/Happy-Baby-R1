@@ -17,7 +17,7 @@
   "assistant/app/data/calibration/r1_camera.npz": "b3ae04a2748858a4fcd848aa39bea01c2ff050b4b59202b023599b0ace1e919a",
   "object_search/data/calibration/r1_camera.npz": "b3ae04a2748858a4fcd848aa39bea01c2ff050b4b59202b023599b0ace1e919a",
   "assistant/app/experiments/r1_target_control/vision_config.json": "026ab1c81bc82a95154dfe97f9c99558c41e99c1cc03051df6dbf2275f9c4d23",
-  "assistant/app/experiments/r1_target_control/config.json": "72fd2f2e891fb3ea4d07b83daed3c833b5562ea6e213f5b68bf3dfc7743f8362"
+  "assistant/app/experiments/r1_target_control/config.json": "49e42ac1e790085d272f25ec808c06fb2c30d372d7e0ace6b405638a60072a6d"
  },
  "items": [
   {

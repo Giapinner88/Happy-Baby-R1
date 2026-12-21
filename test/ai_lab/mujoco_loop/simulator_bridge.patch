@@ -1,0 +1,46 @@
+--- a/simulate/src/unitree_sdk2_bridge.h
++++ b/simulate/src/unitree_sdk2_bridge.h
+@@ -1,0 +2,17 @@
++// HB test patch: remote-control bytes come from HB_SIM_REMOTE (40-byte file) and the full
++// physics state is written to HB_SIM_TRUTH; both are memory-mapped files on this machine.
++#include <sys/mman.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <cstring>
++#include <cstdlib>
++inline char* HbMap(const char* env, size_t n) {
++    const char* path = std::getenv(env);
++    if (!path) return nullptr;
++    int fd = ::open(path, O_RDWR | O_CREAT, 0600);
++    if (fd < 0 || ::ftruncate(fd, n) != 0) return nullptr;
++    void* p = ::mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    ::close(fd);
++    return p == MAP_FAILED ? nullptr : static_cast<char*>(p);
++}
++
+@@ -349,0 +367,25 @@
++            static char* hb_remote = HbMap("HB_SIM_REMOTE", 72);
++            if (hb_remote && param::config.robot == "r1")
++                std::memcpy(lowstate->msg_.wireless_remote().data(), hb_remote, 40);
++            // Byte 40 = 1: hold the pelvis at its start pose, as the operator's hoist does while arming.
++            if (hb_remote && param::config.robot == "r1") {
++                static const std::vector<double> q0(mj_data_->qpos, mj_data_->qpos + 7);
++                const bool hold = hb_remote[40] == 1;
++                for (int i = 0; i < 3; ++i) {
++                    mj_data_->qfrc_applied[i] = hold ? 6000 * (q0[i] - mj_data_->qpos[i]) - 600 * mj_data_->qvel[i] : 0;
++                    mj_data_->qfrc_applied[3 + i] = hold ? -800 * mj_data_->qpos[4 + i] - 40 * mj_data_->qvel[3 + i] : 0;
++                }
++            }
++            // Bytes 48..71: x, y, z of the free-standing test object (a mocap body).
++            if (hb_remote && mj_model_->nmocap > 0)
++                std::memcpy(mj_data_->mocap_pos, hb_remote + 48, 3 * sizeof(double));
++            static char* hb_truth = HbMap("HB_SIM_TRUTH", 4096);
++            if (hb_truth) {
++                auto* seq = reinterpret_cast<volatile uint64_t*>(hb_truth);
++                auto* v = reinterpret_cast<double*>(hb_truth + 8);
++                *seq = *seq + 1; __sync_synchronize();
++                v[0] = mj_data_->time;
++                for (int i = 0; i < 31; ++i) v[1 + i] = mj_data_->qpos[i];
++                for (int i = 0; i < 30; ++i) v[32 + i] = mj_data_->qvel[i];
++                __sync_synchronize(); *seq = *seq + 1;
++            }

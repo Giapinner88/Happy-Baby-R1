@@ -87,6 +87,39 @@ Chạy từ worktree sạch ở `bf01990`.
 - Ca PIC04 và PIC05 nay gọi thẳng hàm chụp sớm, vì sản phẩm không còn gọi nó (D25). Kỳ vọng của ca giữ nguyên. Ca mới PIC06: chỉ nói thì camera không mở.
 - Phiếu bản ứng viên: [CANDIDATE_CHAT_01](CANDIDATE_CHAT_01.md).
 
+## MuJoCo khép kín, 2026-12-21
+
+`run_r1` thật, policy `flat_plus_gait_0917_armfree`, vòng đi tới vật thật của `assistant/`. Camera và depth thay bằng khoảng cách mô phỏng có sai số 3% và trễ 0,25 s. Mạng cách ly, chỉ loopback. Cách chạy: [mujoco_loop](../../test/ai_lab/mujoco_loop/README.md). Khoảng cách đo từ tâm thân tới mặt vật, lấy từ trạng thái vật lý chứ không lấy từ ước lượng của robot.
+
+| Nhóm | Ca | Dừng cách vật | Ghi chú |
+|---|---|---|---|
+| Xuất phát 1,5–3 m, lệch 0 đến ±30° | 14 | 0,98–1,26 m | Đều báo tới nơi. Điểm gần nhất của thân cách vật 0,84–1,14 m |
+| Đứng sẵn ở 0,8 và 1,1 m | 2 | Không bước | Báo tới nơi ngay |
+| Depth báo gần hơn thật 10%, 20% | 2 | 1,18 m, 1,28 m | Dừng sớm |
+| Depth báo xa hơn thật 10%, 20%, 40% | 3 | 0,91 m, 0,86 m, 0,82 m | Dừng gần hơn 1 m, chưa chạm |
+| Nhiễu 8%, trễ 0,5 s, sàn trơn (ma sát 0,4), motor trễ 15 ms | 4 | 0,91–1,04 m | |
+| Mất dấu vật giữa chừng | 1 | 1,04 m | Đi nốt theo ước lượng rồi dừng |
+| Hủy, gạt cần tay cầm, tiến trình đi tới vật chết | 3 | — | Trôi thêm 7–11 cm, đứng yên sau 0,9–1,5 s |
+| E-stop khi đang đi | 1 | — | Khớp về damping nên robot ngã, đúng thiết kế. Người vận hành phải đỡ |
+
+- Không ca nào chạm vật. Trừ E-stop, thân nghiêng tối đa 2,7°.
+- Trước bản sửa D27, 8 trong 27 ca tới đúng chỗ nhưng bị báo hủy, vì đi thẳng 1,5 m thì người lệch khoảng 20°. Sau khi sửa: 0 ca.
+- Độ lệch hướng khi đi thẳng vẫn còn: lúc dừng, vật nằm lệch tới 29° so với mặt trước của robot.
+
+Chỉ tay, 10 ca ở tay 5 khớp, vật cách 1–3 m:
+
+| Vật | Lệch thật của tay |
+|---|---|
+| 3 m | 7,3–7,5° |
+| 1,5 m, cao 0,15–0,5 m | 9,8–12,9° |
+| 1,5 m, cao 1,3 m | 16,2° |
+| 1 m | 19,0° |
+| 1,5 m, lệch bên +45° và −35° | Không chỉ, báo ngoài tầm đầu để xoay người (D20) |
+
+- Bộ tính góc cho ra lệch 0°, nhưng trong mô phỏng khớp tay lệch lệnh 5,6–7,4°. Phần còn lại là do giả định vật cách 1,5 m (D19). Ngưỡng 5° của cấu hình chỉ kiểm lời giải, không kiểm tay thật.
+- Robot đứng vững khi chỉ: nghiêng tối đa 1,0°, trôi dưới 2 cm.
+- Chưa mô phỏng: ảnh thật, tracker, sai số gắn camera, khớp đầu, tìm vật, người và vật cản. Không tính là PASS của H03 hay H04.
+
 ## Bằng chứng tối thiểu cho mỗi run
 
 ```text

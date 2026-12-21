@@ -1,0 +1,358 @@
+"""One closed-loop approach trial: real run_r1 + real approach runtime + MuJoCo. Start it with run.sh only.
+
+run.sh puts every process in a private network namespace that has nothing but loopback, so no packet can
+reach a robot. Output: one JSON line, plus logs and the pose trace in --out.
+"""
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+P6 = REPO / "assistant/app/experiments/r1_object_grounding/p6_robot_local"
+START, R1_R2, L2_UP, R2_A, L2_B = 0, 0x0011, 0x1020, 0x0110, 0x0220
+
+SCENE = """<mujoco model="hb approach">
+  <compiler angle="radian" meshdir="assets"/>
+  <include file="unitree_r1/xmls/r1.xml"/>
+  <default><geom friction="{mu} 0.005 0.0001" solimp="0.9 0.95 0.001" solref="0.002 1"/></default>
+  <worldbody>
+    <light pos="0 0 1.5" dir="0 0 -1" directional="true"/>
+    <geom name="floor" size="0 0 0.05" type="plane"/>
+    <body name="hb_object" mocap="true" pos="6 0 0.3"><geom name="hb_object" type="cylinder" size="{r} 0.3" rgba="1 0 0 1"/></body>
+  </worldbody>
+  <keyframe><key name="stand" qpos="0 0 0.734 1 0 0 0 -0.1 0 0 0.3 -0.2 0 -0.1 0 0 0.3 -0.2 0 0 0
+     0.35 0.18 0 0.87 0 0.35 -0.18 0 0.87 0"/></keyframe>
+</mujoco>"""
+
+
+class Status:
+    """Stand-in for the integration daemon: controller heartbeat -> /run/hb/status.env."""
+
+    def __init__(self):
+        self.values = {}
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.sock.bind("/run/hb/integration.sock")
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def loop(self):
+        path = Path("/run/hb/status.env")
+        while True:
+            message = self.sock.recv(1024).decode()
+            fields = dict(item.split("=", 1) for item in message.split() if "=" in item)
+            self.values.update(fields)
+            text = {"high_alive": 1, "high_armed": self.values.get("armed", 0), "remote_alive": 1,
+                    "high_state": self.values.get("state", "UNKNOWN"), "high_mode": self.values.get("mode", ""),
+                    "updated_monotonic_ms": int(time.monotonic() * 1000)}
+            temp = path.with_suffix(".tmp")
+            temp.write_text("".join("%s=%s\n" % item for item in text.items()))
+            temp.replace(path)
+
+    def wait(self, prefix, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.values.get("state", "").startswith(prefix):
+                return
+            time.sleep(.02)
+        raise TimeoutError("controller state %r, expected %s" % (self.values, prefix))
+
+
+HOIST = [1]
+
+
+def remote(buttons=0, ly=0.):
+    """R3 packet, plus one byte that holds the pelvis while arming (the hoist of the real procedure)."""
+    with Path(os.environ["HB_SIM_REMOTE"]).open("r+b") as handle:
+        handle.write(struct.pack("<2sH5f16xB", b"\x55\x51", buttons, 0, 0, 0, 0, ly, HOIST[0]))
+
+
+def place(x, y, z=.3):
+    with Path(os.environ["HB_SIM_REMOTE"]).open("r+b") as handle:
+        handle.seek(48)
+        handle.write(struct.pack("<3d", x, y, z))
+
+
+def tap(buttons, seconds=.3):
+    remote(buttons)
+    time.sleep(seconds)
+    remote()
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--sim", type=Path, required=True, help="patched simulator tree (contains unitree_mujoco/)")
+    p.add_argument("--controller", type=Path, required=True, help="built run_r1")
+    p.add_argument("--project", type=Path, required=True, help="controller project directory for the simulation")
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--task", default="approach", choices=["approach", "point"])
+    p.add_argument("--height", type=float, default=.3, help="object centre above the floor")
+    p.add_argument("--distance", type=float, default=2.)
+    p.add_argument("--bearing-deg", type=float, default=0.)
+    p.add_argument("--standoff", type=float, help="override the configured standoff")
+    p.add_argument("--range-noise", type=float, default=.03)
+    p.add_argument("--range-bias", type=float, default=1.)
+    p.add_argument("--delay-s", type=float, default=.25)
+    p.add_argument("--friction", type=float, default=.9)
+    p.add_argument("--motor-delay-ms", type=int, default=0)
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--fault", default="none", choices=["none", "cancel", "stick", "estop", "vision_lost", "runtime_killed"])
+    p.add_argument("--fault-after-s", type=float, default=8., help="after the first motion command")
+    a = p.parse_args()
+    a.out = a.out.resolve()
+    a.out.mkdir(parents=True)
+    if sorted(os.listdir("/sys/class/net")) != ["lo"] and "HB_SIM_NETNS" not in os.environ:
+        raise SystemExit("start this through run.sh (private network namespace)")
+    links = subprocess.run(["ip", "-br", "link"], capture_output=True, text=True).stdout.split("\n")
+    if [line.split()[0] for line in links if line] != ["lo"]:
+        raise SystemExit("refusing to run: a network interface other than lo is present")
+
+    radius, angle = .06, math.radians(a.bearing_deg)
+    robots = a.sim / "unitree_mujoco/unitree_robots/r1"
+    scene = robots / ("hb_%s_%d.xml" % (a.out.name, os.getpid()))
+    scene.write_text(SCENE.format(mu=a.friction, r=radius))
+    os.environ.update(HB_SIM_REMOTE="/run/hb/remote", HB_SIM_TRUTH="/run/hb/truth", HB_PROJECT_DIR=str(a.project.resolve()),
+                      R1_APPROACH_PORT="5573", R1_APPROACH_ALLOW_NONZERO="1", HOME="/run/hb",
+                      LP_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    Path("/run/hb/remote").write_bytes(bytes(72))
+    Path("/run/hb/truth").write_bytes(bytes(4096))
+    remote()
+    place(6, 0)
+    status = Status()
+    simulate = a.sim / "unitree_mujoco/simulate"
+    config = (simulate / "config.yaml").read_text().replace("sim2real_delay_ms: 0", "sim2real_delay_ms: %d" % a.motor_delay_ms)
+    sysroot = (a.sim / "third_party/sysroot/usr").resolve()
+    graphics = dict(os.environ, PATH=str(sysroot / "bin") + ":" + os.environ["PATH"], CUDA_VISIBLE_DEVICES="",
+                    LIBGL_ALWAYS_SOFTWARE="1", LD_LIBRARY_PATH=str(sysroot / "lib/x86_64-linux-gnu"))
+    run = a.out / "run/build"
+    run.mkdir(parents=True)
+    (run.parent / "config.yaml").write_text(config)
+    children, result = [], {"name": a.out.name, "standoff_override": a.standoff}
+    sys.path[:0] = [str(HERE), str(P6), str(REPO / "assistant/app")]
+    from sim_sensor import Truth, visible_point
+    trace, stop = [], threading.Event()
+    try:
+        children.append(subprocess.Popen(
+            ["xvfb-run", "-a", "-s", "-screen 0 320x240x24", str((simulate / "build/unitree_mujoco").resolve()),
+             "-i", "0", "-n", "lo", "-r", "r1", "-s", str(scene.resolve())],
+            env=graphics, cwd=run, stdout=(a.out / "sim.log").open("w"), stderr=subprocess.STDOUT, start_new_session=True))
+        time.sleep(3)
+        children.append(subprocess.Popen([str(a.controller.resolve()), "lo"], cwd=a.out, stdout=(a.out / "controller.log").open("w"),
+                                         stderr=subprocess.STDOUT, start_new_session=True))
+        status.wait("DISARMED", 25)
+        for attempt in range(4):  # the controller wants a neutral, healthy remote before it accepts R1+R2
+            time.sleep(1.5)
+            remote(R1_R2)
+            try:
+                status.wait("IDLE", 5)
+                break
+            except TimeoutError:
+                remote()
+                if attempt == 3:
+                    raise
+        remote()
+        time.sleep(.5)
+        tap(L2_UP)
+        status.wait("STAND_LOCK", 12)
+        time.sleep(1)
+        HOIST[0] = 0
+        remote()
+        time.sleep(1)
+        tap(R2_A)
+        status.wait("LOCOMOTION", 8)
+        time.sleep(2)
+        truth = Truth()
+        # Put the object at the requested range and bearing from where the robot really stands.
+        x, y = truth.read()["qpos"][:2]
+        w, qx, qy, qz = truth.read()["qpos"][3:7]
+        heading = math.atan2(2 * (w * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz)) + angle
+        centre = x + (a.distance + radius) * math.cos(heading), y + (a.distance + radius) * math.sin(heading)
+        place(*centre, a.height)
+        scenario = {"object": [*centre, .5 if a.task == "approach" else a.height], "radius": radius, "range_noise": a.range_noise, "range_bias": a.range_bias,
+                    "delay_s": a.delay_s, "seed": a.seed, "fault": a.fault}
+        os.environ["HB_SIM_SCENARIO"] = json.dumps(scenario)
+        time.sleep(.2)
+
+        def record():
+            while not stop.is_set():
+                state = truth.read()
+                trace.append([time.monotonic(), state["time"], *state["qpos"], *state["qvel"][:6]])
+                stop.wait(.01)
+        recorder = threading.Thread(target=record, daemon=True)
+        recorder.start()
+
+        if a.task == "point":
+            result.update(point(truth, scenario, scene))
+            stop.set()
+            recorder.join()
+            result.update(measure(trace, scenario, scene, None, None, time.monotonic()), final_state=status.values.get("state"))
+            return
+        import runtime
+        import sim_sensor
+        runtime.perception, runtime.Sensor = sim_sensor.perception, sim_sensor.Sensor
+        profile = json.loads((REPO / "assistant/config/approach.json").read_text())
+        # Same four switches install_assistant.sh turns on for a run with an operator.
+        profile["execute"] = profile["clear_corridor_confirmed"] = True
+        profile["planner"]["corridor"]["operator_confirmed"] = True
+        profile["gait_approach"]["execute_enabled"] = True
+        profile.update(runs_dir=str(a.out / "approach"), active_marker="/run/hb-approach/active", camera_lock="/run/hb-approach/camera.lock")
+        if a.standoff:
+            profile["planner"]["controller"]["standoff_m"] = a.standoff
+        runtime.validate_config(profile)
+        result["standoff_m"] = profile["planner"]["controller"]["standoff_m"]
+        manager = runtime.Manager(profile)
+        began = time.monotonic()
+        code, reply = manager.submit({"query": "vật thử", "_test_bbox": [10, 10, 20, 20]})
+        assert code == 202, reply
+        moving = fault_at = None
+        while manager.active and time.monotonic() - began < 110:
+            state = manager.snapshot()
+            if moving is None and any((state.get("hardware_command") or {}).values()):
+                moving = time.monotonic()
+            if a.fault in ("cancel", "stick", "estop", "runtime_killed") and moving and not fault_at \
+                    and time.monotonic() - moving > a.fault_after_s and state.get("hardware_command", {}).get("vx_mps", 0) > .15:
+                fault_at = time.monotonic()
+                if a.fault == "cancel":
+                    manager.cancel.set()
+                elif a.fault == "stick":
+                    remote(ly=-.3)
+                elif a.fault == "estop":
+                    remote(L2_B)
+                else:
+                    # As if the process died: no STOP, no further command; the lease must expire by itself.
+                    runtime.APV.send = lambda self, *_: (_ for _ in ()).throw(ValueError("simulated process death"))
+            time.sleep(.01)
+        ended = time.monotonic()
+        if a.fault == "stick":
+            time.sleep(.5)
+            remote()
+        time.sleep(3)
+        result.update(manager.snapshot(), seconds=round(ended - began, 2), fault=a.fault, final_state=status.values.get("state"))
+        stop.set()
+        recorder.join()
+        result.update(measure(trace, scenario, scene, moving, fault_at, ended))
+    except Exception as exc:
+        result["harness_error"] = repr(exc)
+    finally:
+        stop.set()
+        for child in reversed(children):
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGTERM)
+        for child in children:
+            try:
+                child.wait(4)
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+        scene.unlink(missing_ok=True)
+        import numpy as np
+        np.save(a.out / "trace.npy", np.array(trace))
+        (a.out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1))
+        print(json.dumps(result, ensure_ascii=False))
+
+
+def point(truth, scenario, scene):
+    """Real pointing planner and UTL1 packets; where the arm really points is read from MuJoCo."""
+    import mujoco
+    import numpy as np
+    sys.path.insert(0, str(REPO / "assistant/app/experiments/r1_target_control"))
+    import control
+    import vision_geometry
+    folder, urdf = REPO / "assistant/app/experiments/r1_target_control", REPO / "assistant/app/assets/R1.urdf"
+    config, vision = (json.loads((folder / name).read_text()) for name in ("config.json", "vision_config.json"))
+    control.runtime_info(REPO, config)
+    model = mujoco.MjModel.from_xml_path(str(scene))
+    data = mujoco.MjData(model)
+    torso = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso_link")
+
+    def state():
+        data.qpos[:] = truth.read()["qpos"]
+        mujoco.mj_forward(model, data)
+        return {name: float(data.joint(name).qpos[0]) for name in control.ARM_JOINTS}
+    q = dict(state(), head_yaw_joint=0., head_pitch_joint=0.)  # the simulated robot has no head joints
+    seen = data.xmat[torso].reshape(3, 3).T @ (np.array(scenario["object"]) - data.xpos[torso])
+    camera = vision_geometry.camera_pose(urdf, [0., 0.], vision)
+    ray = camera[:3, :3].T @ (seen - camera[:3, 3])
+    capture = {"rpc_midpoint_proxy_monotonic_s": 0., "state_near_rpc_midpoint_proxy": {"received_monotonic_s": 0., "q_rad": q}}
+    plan = vision_geometry.combined_target((ray / ray[2]).tolist(), capture, urdf, config, vision)
+    if plan["status"] != "planned":
+        return {"point_status": plan["status"]}
+    side, joints = plan["details"]["selected_arm"], plan["joints_rad"]
+    sock, sequence = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), 0
+
+    def move(end, hold):
+        nonlocal sequence
+        start = [state().get(name, 0.) for name in control.JOINTS] if sequence == 0 else move.last
+        duration, began = control.ramp_duration(start, end, config), time.monotonic()
+        while time.monotonic() - began < .4 + duration + hold:
+            values = control.interpolate(start, end, max(0, time.monotonic() - began - .4), duration)
+            sock.sendto(control.packet(sequence, values, move.on or time.monotonic() - began >= .4), ("127.0.0.1", config["udp_port"]))
+            sequence += 1
+            time.sleep(1 / config["stream_hz"])
+        move.last, move.on = end, True
+        return duration
+    move.on = False
+    rest = dict(q)
+    duration = move([joints.get(name, rest[name]) for name in control.JOINTS], config["hold_s"])
+    reached = state()
+    wrist = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, side + "_wrist_roll_link")
+    axis = data.xmat[wrist].reshape(3, 3)[:, 0]
+    line = np.array(scenario["object"]) - (data.xpos[wrist] + config["ee_offset_m"] * axis)
+    error = math.degrees(math.acos(float(np.clip(axis @ line / np.linalg.norm(line), -1, 1))))
+    tracking = max(abs(reached[name] - joints[name]) for name in joints if name in reached)
+    move(config["default_arm_rad"] + [0., 0.], .4)
+    for _ in range(5):
+        sock.sendto(control.packet(sequence, [0.] * 12, False), ("127.0.0.1", config["udp_port"]))
+        sequence += 1
+        time.sleep(.01)
+    time.sleep(2)
+    return {"point_status": "pointed", "side": side, "plan_error_deg": round(plan["details"]["arm"]["angular_error_deg"], 1),
+            "real_pointing_error_deg": round(error, 1), "arm_tracking_error_deg": round(math.degrees(tracking), 1), "ramp_s": round(duration, 1)}
+
+
+def measure(trace, scenario, scene, moving, fault_at, ended):
+    """Distances from the simulator's own state, not from what the runtime believes."""
+    import mujoco
+    import numpy as np
+    from sim_sensor import visible_point
+    model = mujoco.MjModel.from_xml_path(str(scene))
+    data = mujoco.MjData(model)
+    data.mocap_pos[0] = scenario["object"] if scenario["object"][2] != .5 else [*scenario["object"][:2], .3]
+    target = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "hb_object")
+    robot = [g for g in range(model.ngeom) if g != target and model.geom_bodyid[g] and (model.geom_contype[g] or model.geom_conaffinity[g])]
+    rows = np.array(trace)
+    planar = np.hypot(rows[:, 2] - scenario["object"][0], rows[:, 3] - scenario["object"][1]) - scenario["radius"]
+
+    def gap(row):
+        data.qpos[:] = row[2:33]
+        mujoco.mj_forward(model, data)
+        return min(mujoco.mj_geomDistance(model, data, g, target, 5., None) for g in robot)
+    gaps = [gap(row) for row in rows[::10]] + [gap(rows[-1])]
+    quat = rows[:, 5:9]
+    tilt = np.degrees(np.arccos(np.clip(1 - 2 * (quat[:, 1] ** 2 + quat[:, 2] ** 2), -1, 1)))
+    out = {"start_pelvis_to_surface_m": round(float(planar[0]), 3), "stop_pelvis_to_surface_m": round(float(planar[-1]), 3),
+           "closest_pelvis_to_surface_m": round(float(planar.min()), 3), "stop_body_gap_m": round(gaps[-1], 3),
+           "closest_body_gap_m": round(min(gaps), 3), "contact": bool(min(gaps) <= 0), "max_tilt_deg": round(float(tilt.max()), 1),
+           "min_pelvis_height_m": round(float(rows[:, 4].min()), 3), "real_time_factor": round(float((rows[-1, 1] - rows[0, 1]) / (rows[-1, 0] - rows[0, 0])), 3),
+           "path_m": round(float(np.linalg.norm(rows[-1, 2:4] - rows[0, 2:4])), 3)}
+    x, y = visible_point(rows[-1, 2:33], scenario)[:2]
+    out["stop_bearing_deg"] = round(math.degrees(math.atan2(y, x)), 1)
+    speed = np.hypot(rows[:, 33], rows[:, 34])
+    slow = np.convolve(speed, np.ones(50) / 50, "same")
+    if fault_at:
+        index = int(np.searchsorted(rows[:, 0], fault_at))
+        later = np.nonzero(slow[index:] < .05)[0]
+        out.update(after_fault_travel_m=round(float(np.linalg.norm(rows[-1, 2:4] - rows[index, 2:4])), 3),
+                   after_fault_stop_s=round(float(rows[index + later[0], 0] - fault_at), 2) if len(later) else None)
+    return out
+
+
+if __name__ == "__main__":
+    main()

@@ -35,14 +35,14 @@ Bốn test integration vẫn lỗi như trên develop, cùng assertion. Develop 
 
 ## Ảnh hưởng khi deploy
 
-`voice/` đổi nên `hb_voice` phải khởi động lại. `assistant/` đổi nên phải cài lại qua `install_assistant.sh`. Bộ điều khiển cấp cao và policy không đổi. `assistant/` ghim policy `v2574_armtight_c` trong khi bộ điều khiển chọn `flat_plus_gait_0917_armfree`: có từ trước, cần chủ robot chốt.
+`voice/` đổi nên `hb_voice` phải khởi động lại. `assistant/` đổi nên phải cài lại qua `install_assistant.sh`. Bộ điều khiển cấp cao và policy không đổi. `assistant/` nay ghim cùng policy với bộ điều khiển, `flat_plus_gait_0917_armfree` (D26). Đi tới vật dừng ở khoảng 1 m thay cho 0,55 m (D04).
 
 ## Chưa kiểm
 
 - Âm thanh ElevenLabs, nghe giọng, mic, loa, vọng.
 - Camera, depth và bộ điều khiển thật. RAM và tốc độ trên Jetson.
 - S04-G1: việc đi tới vật được nhận trước khi biết có depth hay không. Di chuyển vẫn bị chặn sau đó.
-- Khoảng cách dừng của D04 chưa chốt.
+- Khoảng dừng 1 m (D04) mới thử trong MuJoCo, chưa đo trên robot. Xem [TEST_RESULTS](TEST_RESULTS.md).
 
 ## Rà soát C04
 

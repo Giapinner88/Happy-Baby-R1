@@ -97,6 +97,8 @@ class VisualSegments:
 
     def begin_look_once(self,look,now):
         distance,bearing=look
+        # Close enough is arrival whatever the heading: a robot that drifted sideways at the goal has not failed.
+        if distance<=self.controller['standoff_m']+self.controller['goal_tolerance_m']:self.terminal=('DONE','estimated_visual_goal');return
         if self.align_tol>0 and abs(bearing)>self.align_tol and distance>self.controller['standoff_m']+self.controller['goal_tolerance_m']:
             if self.align_count>=3:
                 if abs(bearing)>self.gait['arc_heading_rad']:self.terminal=('ABORTED','look_once alignment not converged');return

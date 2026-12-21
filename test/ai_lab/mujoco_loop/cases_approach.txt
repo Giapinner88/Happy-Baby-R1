@@ -1,0 +1,30 @@
+d1.5_b0 --distance 1.5
+d2_b0 --distance 2 --seed 2
+d2.5_b0 --distance 2.5 --seed 3
+d3_b0 --distance 3 --seed 4
+d2_b15 --distance 2 --bearing-deg 15 --seed 5
+d2_b-15 --distance 2 --bearing-deg -15 --seed 6
+d2.5_b30 --distance 2.5 --bearing-deg 30 --seed 7
+d2.5_b-30 --distance 2.5 --bearing-deg -30 --seed 8
+d3_b15 --distance 3 --bearing-deg 15 --seed 9
+d1.5_b-30 --distance 1.5 --bearing-deg -30 --seed 10
+near1.1 --distance 1.1 --seed 11
+near0.8 --distance 0.8 --seed 12
+bias0.8 --distance 2.5 --range-bias 0.8 --seed 13
+bias0.9 --distance 2.5 --range-bias 0.9 --seed 14
+bias1.1 --distance 2.5 --range-bias 1.1 --seed 15
+bias1.2 --distance 2.5 --range-bias 1.2 --seed 16
+bias1.4 --distance 2.5 --range-bias 1.4 --seed 17
+noise8 --distance 2.5 --range-noise 0.08 --seed 18
+delay0.5 --distance 2.5 --delay-s 0.5 --seed 19
+slippery --distance 2.5 --friction 0.4 --seed 20
+motor15ms --distance 2.5 --motor-delay-ms 15 --seed 21
+vision_lost --distance 2.5 --fault vision_lost --seed 22
+cancel --distance 2.5 --fault cancel --fault-after-s 3 --seed 23
+stick --distance 2.5 --fault stick --fault-after-s 3 --seed 24
+estop --distance 2.5 --fault estop --fault-after-s 3 --seed 25
+runtime_killed --distance 2.5 --fault runtime_killed --fault-after-s 3 --seed 26
+rep25_1 --distance 2.5 --seed 51
+rep25_2 --distance 2.5 --seed 52
+rep25_3 --distance 2.5 --seed 53
+rep25_4 --distance 2.5 --seed 54

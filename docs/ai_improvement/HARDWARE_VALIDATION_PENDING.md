@@ -11,7 +11,7 @@ Mọi dòng mặc định BLOCKED_HARDWARE. Không dùng tài liệu này như l
 | H03a | Mic, loa, PTT, auto, ngắt và vọng | Đo âm học, nghe mù, giữ một voice |
 | H03b | Camera, cấp quyền, calibration, depth, timestamp | Proof không chụp sai và đúng frame |
 | H03c | Không phụ thuộc train/laptop | Bằng chứng khởi động nguội khi đã ngắt cả hai máy, không cần tiến trình hay file từ hai máy theo H03. Tách dependency Internet |
-| H04a | Quyền hành động, D04, state stale, cancel, owner | Review runbook và mock trước, bằng chứng hiện trường riêng nếu được phép |
+| H04a | Quyền hành động, D04, state stale, cancel, owner | Review runbook và mock trước, bằng chứng hiện trường riêng nếu được phép. Đã có số mô phỏng ở TEST_RESULTS, mục MuJoCo: đo lại khoảng dừng 1 m, độ lệch hướng và độ lệch tay trên robot |
 | H04b | Từng skill và recovery | Biên bản từng phạm vi. Không gộp nhiều skill thành một PASS |
 
 Mỗi mục chưa có bằng chứng giữ trạng thái chờ. Không đưa thông tin địa chỉ, token, serial, âm thanh, ảnh hoặc dữ liệu riêng vào báo cáo Git.

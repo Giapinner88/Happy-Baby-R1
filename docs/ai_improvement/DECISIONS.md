@@ -5,7 +5,7 @@
 | D01 | Yêu cầu | Phát triển trên train. Laptop là terminal. Đích là R1 tự vận hành không cần PC bên ngoài | H03 kiểm chứng không có endpoint train |
 | D02 | Yêu cầu | Một giọng ElevenLabs. Không tự đổi speaker, kể cả fallback | Khi đổi voice, quyền sử dụng, model hay cache |
 | D03 | Giả định | Orin NX 16 GB dùng chung. Sàng lọc trên Ada theo profile, không quy đổi tốc độ | H01 và H02 có inventory và số đo |
-| D04 | Chưa giải quyết | assistant/HB.md mô tả tiếp cận xấp xỉ 1 m, mô tả tool trong assistant/runtime/r1_assistant/voice.py có khoảng 30 cm. Không chọn một trong hai | Đối chiếu source sinh, cấu hình có hiệu lực, controller và chủ vận hành trước bất kỳ nghiệm thu khoảng cách |
+| D04 | Chủ dự án, 2026-12-21 | Dừng cách vật 1 m, thay mức 0,55 m (mép thân 30 cm) trong `assistant/config/approach.json` và lời mô tả tool. Tính từ tâm thân tới mặt vật nhìn thấy (Astra 6.3 chọn cách hiểu này). Không liên quan khoảng cách giả định khi chỉ tay của D19 | Khi đo được khoảng dừng trên robot, trước H04 |
 | D05 | Theo repo | assistant/ sinh từ exporter. Không chỉnh file sinh bằng tay | Khi có đúng revision nguồn, quyền và quy trình export |
 | D06 | Đề xuất | Đo trước, trích adapter, thay từng phần. Có thể tái cấu trúc rộng khi chứng minh tương đương | Sau A05 hoặc khi adapter không còn đủ |
 | D07 | Đề xuất | Ưu tiên inference có sẵn, so quant, baseline hình học trước học VLA | Khi lỗi có dữ liệu cho thấy cần học |
@@ -27,6 +27,8 @@
 | D23 | Astra 6.3 theo ủy quyền, 2026-12-21 | L06: giữ cloud là đường chính, không nhận hybrid, theo SC-003. Local chỉ là ứng viên dự phòng câu trò chuyện khi mất mạng và chưa nối vào runtime | Có bộ câu mới chưa mở, đo bằng tiếng nói hoặc trên Jetson |
 | D24 | Astra 6.3 theo ủy quyền, 2026-12-21 | P03: không huấn luyện cho chỉ tay, P04 NOT_RUN. Hướng tiếp theo là đo khoảng cách rồi dùng hình học đang có. Lỗi model chọn vật gần giống khi vật vắng mặt (5/24 cảnh giả) là vấn đề riêng, chưa sửa | Có khoảng cách đo được trên robot mà tay vẫn lệch, hoặc có dữ liệu đủ quyền kèm tọa độ vật |
 | D25 | Coordinator, 2026-12-21, sau bốn vòng rà soát của Astra | Camera chỉ mở khi model đã gọi tool và lời nói của lượt cho phép. Bỏ chụp đón trước theo transcript, vì danh sách từ không biết hết cách từ chối. Trên develop đường này vốn chưa từng chạy. Giá phải trả: câu hỏi nhìn chờ thêm thời gian chụp | Đo trên robot thấy thời gian chụp chiếm phần lớn độ trễ, và có cách nhận lời từ chối tốt hơn danh sách từ |
+| D26 | Chủ dự án, 2026-12-21 | Policy là bản đang chọn trong code: `flat_plus_gait_0917_armfree` ở `controller/config/locomotion.yaml`. Hai cấu hình target-control của `assistant/` trước ghim `v2574_armtight_c`, nay ghim theo cùng bản. Lệnh `install_assistant.sh pin` vốn cũng tự làm việc này | Khi đổi `walk_policy` |
+| D27 | Astra 6.3 theo ủy quyền, 2026-12-21 | Sửa `visual_segments.py` trong `assistant/`: đã ở trong khoảng dừng thì tính là tới nơi, dù người robot lệch hướng. Trước đó robot tới đúng chỗ nhưng báo "chưa đi tới được". Giữ phần bù 0,24 m, nên có lúc dừng sớm tới 1,26 m | Khi có phân bố khoảng dừng trên robot thật. Đưa bản sửa về nguồn VLA trước lần xuất sau |
 
 ## Ghi quyết định mới
 
