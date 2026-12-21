@@ -98,9 +98,11 @@ Một yêu cầu mở đúng một lần dùng. Lời từ chối trả `decline
 `not_requested`, câu chưa rõ ý trả `needs_confirmation` để robot hỏi lại; sau câu hỏi
 đó thì "ừ" mới được tính là đồng ý. Luật nhận câu là regex, câu lạ sẽ bị hỏi lại.
 
-Khi transcript hoàn chỉnh là yêu cầu nhìn, runtime chụp đón trước một ảnh và giữ tối đa
-`camera.prefetch_ttl_s`, nên tool không phải chờ mở camera từ đầu. Ảnh chưa dùng bị bỏ
-khi lượt kết thúc hoặc người dùng nói lượt mới; không có camera loop chạy liên tục.
+Camera chỉ mở khi model đã gọi tool và lời nói của lượt đó cho phép. Runtime không chụp
+đón trước theo transcript: đón trước nhanh hơn, nhưng không luật chữ nào biết hết các cách
+từ chối. `camera.prefetch_ttl_s` hiện không có tác dụng. Khi bấm Select hai lần hoặc người
+dùng nói lượt mới, ảnh đang chờ không được chụp và ảnh đang chụp không được gửi. Ảnh đã
+gửi trước đó thì không thu hồi được. Không có camera loop chạy liên tục.
 
 Để so sánh tối thiểu 20 lượt thường với 20 lượt gesture:
 

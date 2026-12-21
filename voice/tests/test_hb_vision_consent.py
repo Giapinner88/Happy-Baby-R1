@@ -148,6 +148,10 @@ Mình không đồng ý cho bạn chụp ảnh
 Tôi không muốn bạn nhìn thấy tôi
 Không cần đọc chữ này
 Mình từ chối chụp ảnh
+Chụp ảnh à? Thôi nhé.
+Chụp ảnh à? Không!
+Chụp ảnh à? Bỏ đi.
+Chụp ảnh à? Dẹp đi.
 Con không thích bạn cứ đứng đó nhìn con"""
 
 # Words about looking that ask for nothing now: ask back, never capture.
@@ -305,18 +309,13 @@ class ConsentTest(unittest.IsolatedAsyncioTestCase):
         consent.observe("Bên trái", "b")
         self.assertEqual(await consent.authorize(task=True), "granted")
 
-    async def test_prefetch_starts_only_for_a_final_look_request(self):
-        for text, expected in (("Đây là gì?", 1), ("Đừng dùng camera nhé", 0),
-                               ("Đừng quan sát tôi", 0), ("Đừng mô tả tôi", 0), ("Camera là gì?", 0),
-                               ("Bạn có thấy mình không?", 1), ("Bạn thấy gì không ạ?", 1),
-                               ("Chẳng ai được phép nhìn mình đâu", 0), ("Chụp ảnh à? Thôi nhé.", 0),
-                               ("Chụp ảnh à? Không!", 0), ("Chụp ảnh hả không", 0), ("Mình từ chối chụp ảnh.", 0),
-                               ("Tìm giúp mình xem quả bóng đâu rồi", 0), ("Kể chuyện đi", 0)):
-            with self.subTest(text=text):
-                hits = []
-                consent = self.consent(on_look_request=lambda: hits.append(1))
-                consent.observe(text, "a")
-                self.assertEqual(len(hits), expected)
+    async def test_words_alone_never_open_the_camera(self):
+        vision = VisionToolController(network_interface="offline")
+        consent = CameraConsent.for_controller(vision)
+        for text in ("Đây là gì?", "Bạn nhìn thấy mình không?", "Chụp ảnh à? Bỏ đi."):
+            consent.open_turn()
+            consent.observe(text, text)
+            self.assertFalse(vision._captures)
 
 
 class RealPipelineTest(unittest.IsolatedAsyncioTestCase):
@@ -371,10 +370,10 @@ class RealPipelineTest(unittest.IsolatedAsyncioTestCase):
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.wait_for(running, 5)
 
-    async def test_request_prefetches_once_and_refusal_never_captures(self):
+    async def test_request_captures_once_and_refusal_never_captures(self):
         for hands_free in (False, True):
             with self.subTest(hands_free=hands_free):
-                self.assertEqual(await self.run_turn(hands_free, "Đây là số mấy?"), (1, 1, "image_attached"))
+                self.assertEqual(await self.run_turn(hands_free, "Đây là số mấy?"), (0, 1, "image_attached"))
                 self.assertEqual(await self.run_turn(hands_free, "Đừng chụp ảnh nhé"), (0, 0, "declined"))
 
 

@@ -5,6 +5,9 @@ unrelated sentence can still end in a capture that is uploaded to OpenAI. This
 gate sits in front of every camera-backed tool, with or without the assistant
 overlay, and reads what the person actually said in the current turn.
 
+Nothing is captured before the model asks for it. An early capture on the words
+alone would save time, but no word list knows every way to say no.
+
 The rules are deliberately simple and fail closed: a phrase they do not know
 makes the robot ask "do you want me to look?", and a plain "ừ" then unlocks it.
 """
@@ -42,6 +45,8 @@ _REFUSAL = re.compile(
     rf"(?:{_VIEW})\b(?!\s+(?:rõ|ra|thấy))"
     rf"|\b{_ACT}\b[^,.!?…]*\b(?:không được|không cần|không nên|bị cấm)(?:\s+(?:đâu|nhé|nha|ạ))*\s*(?:[,.!…]|$)"
     r"|\b(?:đóng|che|cất|bịt|xóa|xoá)\b(?:\s+\w+){0,2}?\s+(?:camera|máy ảnh|ảnh|hình)\b"
+    # "Chụp ảnh à? Không!", but not "Bạn thấy mình không?".
+    r"|[,.!?…]\s*(?:không|thôi|bỏ|dẹp|khỏi)(?:\s+(?:đi|nhé|nha|ạ|mà|đâu|cần))*\s*[.!…]*$"
     # An unwilling verb rules the rest of its clause: "không đồng ý cho bạn chụp ảnh".
     r"|\b(?:không|chẳng|chả|ko|chưa)\s+(?:\w+\s+){0,2}?(?:muốn|đồng ý|cho|cho phép|cần|thích|nên|chịu|bằng lòng)\b"
     rf"[^,.!?…]*\b(?:{_VIEW}|đọc|trông|thấy|ảnh|hình)\b"
@@ -53,13 +58,6 @@ _REFUSAL = re.compile(
 _NOT_ASKED = re.compile(
     r"\b(?:đừng|chớ|cấm)\b(?:(?!\bnữa\b)[^,.!?…])*"
     r"|\b(?:camera|máy ảnh|chụp|chụp ảnh|chụp hình|quan sát|mô tả|miêu tả|ngắm|soi)\s+(?:(?:có\s+)?nghĩa\s+)?là\s+(?:cái\s+|việc\s+)?gì\b"
-)
-
-# Taking a picture early only saves time, so any doubt at all leaves it to the model.
-# "Bạn thấy mình không?" ends in a question tag; "Chụp ảnh à? Không!" ends in a refusal.
-_QUESTION_TAG = re.compile(r"(?<=\w)(?<!\bà)(?<!\bhả)(?<!\bhử)\s+(?:không|chưa)(?:\s+(?:nhỉ|ạ|vậy|thế|bạn|robot))*\s*[?.…]*$")
-_DOUBT = re.compile(
-    r"\b(?:không|chẳng|chả|ko|chưa|đừng|chớ|cấm|thôi|khỏi|ngừng|dừng|ngưng|tắt|hủy|huỷ|sợ|ghét|ngại|miễn|từ chối|phản đối)\b"
 )
 
 _LOOK = re.compile(
@@ -126,10 +124,6 @@ def requests_look(text: str) -> bool:
     return not _REFUSAL.search(text) and bool(_LOOK.search(_NOT_ASKED.sub(" ", text)))
 
 
-def may_prefetch(text: str) -> bool:
-    return requests_look(text) and not requests_task(text) and not _DOUBT.search(_QUESTION_TAG.sub("", _normalise(text)))
-
-
 def requests_task(text: str) -> bool:
     text = _normalise(text)
     return not _REFUSAL.search(text) and bool(_TASK.search(_NOT_ASKED.sub(" ", text)))
@@ -143,13 +137,11 @@ class CameraConsent:
         *,
         wait_s: float = 3.0,
         ttl_s: float = 60.0,
-        on_look_request: Callable[[], object] | None = None,
         on_grant: Callable[[], object] | None = None,
         on_stop: Callable[[], object] | None = None,
     ) -> None:
         self._wait_s = wait_s
         self._ttl_s = ttl_s
-        self._on_look_request = on_look_request
         self._on_grant = on_grant
         self._on_stop = on_stop
         self._turn = 0
@@ -165,7 +157,6 @@ class CameraConsent:
     @classmethod
     def for_controller(cls, controller) -> CameraConsent:
         return cls(
-            on_look_request=controller.prefetch,
             on_grant=controller.hold_permit,
             on_stop=controller.stop_captures,
         )
@@ -174,7 +165,7 @@ class CameraConsent:
         """Listen to the Realtime service itself.
 
         Pipecat's user aggregator consumes transcription frames, so a processor
-        placed before it never sees them; that also left camera prefetch idle.
+        placed before it never sees them.
         """
         llm.set_transcript_observer(self.observe)
 
@@ -223,13 +214,6 @@ class CameraConsent:
         self._text = _normalise(text)
         self._heard_at = time.monotonic()
         self._wake()
-        # A search or approach owns the camera itself, so never compete with it.
-        if (
-            self._on_look_request
-            and not self._used
-            and may_prefetch(self._text)
-        ):
-            self._on_look_request()
 
     def note_assistant(self, text: str) -> None:
         """An offer to look makes a bare "ừ" in the following turn a real answer."""

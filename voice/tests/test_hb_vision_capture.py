@@ -97,7 +97,7 @@ class CaptureOwnershipTest(unittest.IsolatedAsyncioTestCase):
                     await self.started(1)
                     await self.cancel(abandoned)
                     consent.open_turn()
-                    consent.observe("Bạn thấy gì?", "b")  # prefetch waits for the camera
+                    self.vision.prefetch()  # waits for the camera
                     call, waiting = params(), None
                     if by_tool:
                         waiting = asyncio.create_task(self.vision.inspect_camera(call))
@@ -180,7 +180,6 @@ class CaptureOwnershipTest(unittest.IsolatedAsyncioTestCase):
                     await self.vision.inspect_camera(call_params)
                 tool = consent.gate([FunctionSchema("inspect_camera", "d", {}, [], handler=overlay_gate)])[0]
                 consent.open_turn()
-                consent._on_look_request = None
                 consent.observe("Bạn thấy gì?", "a")
                 running = asyncio.create_task(tool.handler(call))
                 await asyncio.sleep(0.02)

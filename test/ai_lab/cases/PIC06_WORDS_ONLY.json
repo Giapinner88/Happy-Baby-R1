@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "case": "PIC06_WORDS_ONLY",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "voice",
+  "mode": "base",
+  "events": [
+    {"at_ms": 0, "type": "turn_open", "turn": 1},
+    {"at_ms": 0, "type": "frame", "frame_id": "f1"},
+    {"at_ms": 125, "type": "transcript_final", "text": "Bạn thấy gì?"},
+    {"at_ms": 2000, "type": "frame", "frame_id": "f2"}
+  ],
+  "expect": {"camera_reads": 0, "image_uploads": 0, "uploaded_frames": [], "tool_results": [], "hardware_calls": 0, "network_calls": 0}
+}

@@ -168,8 +168,7 @@ camera:
   attempts: 3
   process_timeout_s: 5.0
   max_jpeg_bytes: 5000000
-  # Giữ ảnh chụp ngay khi transcript nhận ra câu hỏi thị giác. Tool dùng ảnh
-  # đúng lượt này thay vì chờ model quyết định xong mới bắt đầu chụp.
+  # Hiện không có tác dụng: runtime không chụp đón trước khi model gọi tool.
   prefetch_ttl_s: 15.0
 
 activation:

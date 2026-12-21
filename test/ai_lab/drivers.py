@@ -247,6 +247,9 @@ class VoiceWorld(AssistantMixin, Driver):
             SimpleNamespace(transcript=event["text"], item_id=item))
         self.tracker.set_transcript(event["text"])
 
+    async def on_prefetch(self, event):
+        self.vision.prefetch()  # the product no longer calls it (D25); its own rules are still checked
+
     async def on_text_delta(self, event):
         await self.llm._handle_evt_text_delta(rt.ResponseTextDelta(
             type="response.output_text.delta", event_id="e", response_id=event["response"], item_id="i",
