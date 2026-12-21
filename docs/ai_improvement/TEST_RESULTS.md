@@ -11,6 +11,8 @@ Chưa chạy trên R1. Mọi kết quả trên train là offline, không phải 
 | run.wMHwuwsU | A04 | f18a7bb | source+mock | test/ai_lab | 18 ca / 14 PASS / 0 FAIL / 4 KNOWN_GAP | PASS | Xem lỗ hổng bên dưới |
 | run.wMHwuwsU | V01 | ca5efab | source+mock | voice + integration | 207 / 201 / 6 / 0 | PASS | Tập lỗi trùng baseline, thêm 8 test mới |
 | — | H03 | — | R1 | audio thực | — | BLOCKED | Chưa có robot |
+| run.wMHwuwsU | V02 | xem Git | source+mock | voice + integration | 211 / 207 / 4 / 0 | PASS | 4 lỗi còn lại có trước: test ghim provider openai và require_external_mic true, khác tuning.yaml |
+| run.wMHwuwsU | V02 | xem Git | source+mock | test/ai_lab | 18 ca / 15 PASS / 0 FAIL / 3 KNOWN_GAP | PASS | NET01 đã đạt |
 
 ## Lỗ hổng sản phẩm đã tái hiện
 
@@ -19,7 +21,7 @@ Chưa chạy trên R1. Mọi kết quả trên train là offline, không phải 
 | GAP-CONSENT-NEGATION | PIC02 | Tool gọi trước, người dùng nói "Đừng chụp ảnh nhé" thì ảnh vẫn được chụp và gửi. `consented()` chỉ đếm số từ | assistant/ là file sinh, cần nguồn export (D05) |
 | GAP-CONSENT-CONTEXT | PIC02_FILLER | "ừ" không kèm câu hỏi nào vẫn mở quyền ảnh | Như trên |
 | GAP-CONSENT-BASE | PIC02_BASE | Khi không bật overlay assistant, inspect_camera không có cổng đồng ý | voice/hb_voice/vision_tools.py |
-| GAP-VOICE-IDENTITY | NET01 | Thiếu khóa ElevenLabs thì tự nói bằng giọng OpenAI | voice/hb_voice/config.py, chờ D12 |
+| GAP-VOICE-IDENTITY | NET01 | Thiếu khóa ElevenLabs thì tự nói bằng giọng OpenAI | Đã đóng ở V02 |
 
 ## Bằng chứng tối thiểu cho mỗi run
 

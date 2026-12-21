@@ -5,7 +5,6 @@
   "clock": "virtual",
   "transport": "fake_only",
   "driver": "config",
-  "known_gap": {"id": "GAP-VOICE-IDENTITY", "observed": {"speaker": "openai"}, "note": "missing ElevenLabs keys silently select the OpenAI voice (D02 forbids it)"},
   "events": [
     {"at_ms": 0, "type": "load_config"}
   ],

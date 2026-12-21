@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -193,14 +192,12 @@ class VoiceConfig:
                 if not value or value == placeholder
             ]
             if missing:
-                # Keep the robot talking: use the OpenAI voice until the ElevenLabs keys are in
-                # /etc/hb/stack.env (then restart hb_voice). Set HB_TTS_STRICT=1 to fail instead.
-                message = (", ".join(missing) + " missing/placeholder for tts.provider=elevenlabs; "
-                           "set it in /etc/hb/stack.env")
-                if os.getenv("HB_TTS_STRICT", "").strip() == "1":
-                    raise VoiceConfigError(message)
-                print("[hb_voice] " + message + "; using the OpenAI voice for now", file=sys.stderr, flush=True)
-                tts_provider = "openai"
+                # Never answer in another speaker's voice. Native OpenAI speech is
+                # available only by selecting tts.provider: "openai" explicitly.
+                raise VoiceConfigError(
+                    ", ".join(missing) + " missing/placeholder for tts.provider=elevenlabs; "
+                    "set it in /etc/hb/stack.env"
+                )
 
         elevenlabs_model = _text(tts, "model", path)
         elevenlabs_language = _text(tts, "language", path)

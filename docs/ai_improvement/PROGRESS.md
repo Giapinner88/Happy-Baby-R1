@@ -21,7 +21,8 @@ Chỉ coordinator cập nhật. Dòng mới nhất cho cùng đợt và ID thay 
 | 2026-12-21 | P0 / A03 | PASS | coordinator | 45b1a91 | v1 ánh xạ | Xem INTERFACES | A04 |
 | 2026-12-21 | P0 / A04 | PASS | coordinator | 45b1a91 → f18a7bb | v1 | 18 ca: 14 PASS, 4 KNOWN_GAP; 6 lỗi cài cố ý đều bị bắt | A05 |
 | 2026-12-21 | P0 / A05 | PASS | coordinator | f18a7bb | v1 | Lỗi có trước đã phân loại ở TEST_RESULTS. Độ trễ thật: null | V01, I01, L01, L02, S01 |
-| 2026-12-21 | P1 / V01 | PASS | coordinator | f18a7bb → ca5efab | v1 | Marker nhả nút → PCM đầu, sửa p95. Chế độ auto chưa có mốc cuối lời | V02 chờ D12 |
+| 2026-12-21 | P1 / V01 | PASS | coordinator | f18a7bb → ca5efab | v1 | Marker nhả nút → PCM đầu, sửa p95. Chế độ auto chưa có mốc cuối lời | V02 |
+| 2026-12-21 | P1 / V02 | PASS | coordinator | 772329c → xem Git | v1 | Chặn đổi giọng ở config, launcher (overlay) và lúc đang chạy. HB.md và README trong assistant/ còn mô tả hành vi cũ, chờ export | V03, I01, S01 |
 
 ## Mẫu chuyển phiên
 

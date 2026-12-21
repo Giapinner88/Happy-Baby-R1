@@ -78,6 +78,14 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
         self._retire_context(context_id)
         await super().on_audio_context_completed(context_id)
 
+    async def _update_settings(self, delta):
+        """Refuse a runtime change of speaker; other settings may still be tuned."""
+        voice = getattr(delta, "voice", None)
+        if isinstance(voice, str) and voice != self._settings.voice:
+            logger.error("Rejected a TTS settings update that would change the speaker")
+            return {}
+        return await super()._update_settings(delta)
+
     async def recover_connection(self) -> bool:
         """Try a fresh WebSocket connection while leaving the pipeline alive."""
         async with self._hb_reconnect_lock:

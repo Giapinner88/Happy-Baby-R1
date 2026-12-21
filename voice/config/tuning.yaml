@@ -17,8 +17,8 @@ openai:
 tts:
   # elevenlabs: OpenAI Realtime sinh text, ElevenLabs phát giọng clone.
   # openai: rollback về audio trực tiếp bằng openai.voice ở trên.
-  # Thiếu ELEVENLABS_API_KEY/ELEVENLABS_VOICE_ID trong /etc/hb/stack.env thì tự dùng giọng
-  # OpenAI (log cảnh báo) cho tới khi thêm key và restart hb_voice; HB_TTS_STRICT=1 để báo lỗi.
+  # Thiếu ELEVENLABS_API_KEY/ELEVENLABS_VOICE_ID trong /etc/hb/stack.env thì hb_voice báo lỗi
+  # và không nói; KHÔNG tự đổi sang giọng OpenAI. Muốn dùng giọng đó phải đặt provider "openai".
   provider: "elevenlabs"
 
   # Model streaming độ trễ thấp, hỗ trợ language_code=vi.

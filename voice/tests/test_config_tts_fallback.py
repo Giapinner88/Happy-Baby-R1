@@ -1,4 +1,4 @@
-"""tts.provider=elevenlabs must not take the voice down while the ElevenLabs keys are not set yet."""
+"""tts.provider=elevenlabs requires its keys; the OpenAI voice is only used when selected explicitly."""
 import os
 from pathlib import Path
 import tempfile
@@ -22,11 +22,17 @@ class TtsFallbackTests(unittest.TestCase):
         self.path = tuning_with("elevenlabs")
         self.addCleanup(os.unlink, self.path)
 
-    def test_missing_keys_fall_back_to_openai_voice(self):
+    def test_missing_keys_are_an_error_not_another_voice(self):
         with patch.dict(os.environ, {"ELEVENLABS_API_KEY": "", "ELEVENLABS_VOICE_ID": "", "HB_TTS_STRICT": ""}):
-            self.assertEqual(VoiceConfig.load(self.path).tts_provider, "openai")
+            with self.assertRaises(VoiceConfigError):
+                VoiceConfig.load(self.path)
         with patch.dict(os.environ, {"ELEVENLABS_API_KEY": "your-elevenlabs-api-key-here", "ELEVENLABS_VOICE_ID": "v" * 20}):
-            self.assertEqual(VoiceConfig.load(self.path).tts_provider, "openai")
+            with self.assertRaises(VoiceConfigError):
+                VoiceConfig.load(self.path)
+        explicit = tuning_with("openai")
+        self.addCleanup(os.unlink, explicit)
+        with patch.dict(os.environ, {"ELEVENLABS_API_KEY": "", "ELEVENLABS_VOICE_ID": ""}):
+            self.assertEqual(VoiceConfig.load(explicit).tts_provider, "openai")
 
     def test_keys_present_use_elevenlabs(self):
         with patch.dict(os.environ, {"ELEVENLABS_API_KEY": "k" * 32, "ELEVENLABS_VOICE_ID": "v" * 20}):

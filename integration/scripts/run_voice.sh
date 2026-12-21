@@ -13,6 +13,9 @@ if [[ -r /etc/hb/stack.env ]]; then
     set +a
 fi
 export HB_ROOT
+# One approved voice: stops the assistant overlay from switching to the OpenAI voice when
+# the ElevenLabs keys are missing. Not overridable from stack.env.
+export HB_TTS_STRICT=1
 # Load the optional search tool from the same canonical HB deploy tree.
 OBJECT_SEARCH_OVERLAY="${HB_OBJECT_SEARCH_ROOT:-$HB_ROOT/object_search}/experiments/r1_object_grounding/p5_voice_search/voice_overlay"
 ASSISTANT_DIR="${HB_ASSISTANT_ROOT:-$HB_ROOT/assistant}"

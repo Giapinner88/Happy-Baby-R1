@@ -363,7 +363,7 @@ class VoiceConfigTest(unittest.TestCase):
     def test_invalid_tts_provider_is_rejected(self):
         tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text()
         tuning = tuning.replace(
-            'provider: "openai"',
+            'provider: "elevenlabs"',
             'provider: "unsupported"',
             1,
         )

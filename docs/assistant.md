@@ -11,7 +11,7 @@ Tài liệu cho người vận hành và người phát triển. Phần voice ch
 | Mã trong repo (`develop`, commit `d94f18a`)                    | Có đủ                                                                                  |
 | Tính năng trên robot bằng stack thử nghiệm `r1_assistant`   | Đã chạy thật ngày 21/11                                                              |
 | **Cùng tính năng chạy từ `~/HB` theo tài liệu này** | **Chưa chạy trên robot.** `install_assistant.sh` mới thử với thư mục giả |
-| Giọng ElevenLabs                                                   | Đã cấu hình; chưa thử vì chưa có key. Thiếu key thì dùng giọng OpenAI        |
+| Giọng ElevenLabs                                                   | Đã cấu hình; chưa thử vì chưa có key. Thiếu key thì `hb_voice` báo lỗi, không đổi giọng |
 | `~/HB/assistant` trên robot ngày 27/11                          | Chưa deploy; robot đang chạy `r1_assistant`                                          |
 
 Lần bật đầu tiên trên HB là lần kiểm chứng: làm đủ mục 4, có người giữ E-stop, và ghi lại kết quả.
@@ -53,7 +53,7 @@ SELECT + giọng nói
 | `integration/scripts/install_assistant.sh`               | `prepare` / `pin` / `check` / `enable` / `disable`                                             |
 | `integration/systemd/hb_assistant.service.in`            | Unit của dịch vụ điều phối                                                                         |
 | `integration/scripts/run_voice.sh`                       | Nạp công cụ assistant khi có `/etc/hb/assistant_enabled`                                           |
-| `voice/config/tuning.yaml`, `voice/hb_voice/config.py` | ElevenLabs và tự chuyển giọng OpenAI khi thiếu key                                                  |
+| `voice/config/tuning.yaml`, `voice/hb_voice/config.py` | ElevenLabs; thiếu key thì báo lỗi, không đổi giọng                                                  |
 
 ## 4. Cài đặt lần đầu
 
@@ -128,10 +128,11 @@ sudo bash ~/HB/integration/scripts/install_assistant.sh enable --operator-ready
 
 ```bash
 sudo systemctl restart hb_voice
-journalctl -u hb_voice -n 80 --no-pager | grep -iE "elevenlabs|OpenAI voice"
+journalctl -u hb_voice -n 80 --no-pager | grep -i elevenlabs
 ```
 
-Thiếu key: log in "using the OpenAI voice" và robot vẫn nói. Quay lại giọng OpenAI: bỏ hai dòng key rồi restart.
+Thiếu key: `hb_voice` không khởi động và log ghi tên key bị thiếu; robot không nói bằng giọng khác. Muốn dùng giọng
+OpenAI phải đặt rõ `tts.provider: "openai"` trong `tuning.yaml` rồi restart.
 
 ## 7. Tắt, quay lại như cũ
 
