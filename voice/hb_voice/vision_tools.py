@@ -68,7 +68,8 @@ class _Permit:
             raise CaptureStopped("the turn that asked for this picture is over")
 
 
-# Reaches _capture_frame through whatever runs in between, such as the overlay's camera admission.
+# Follows one tool call through whatever the assistant overlay puts in between: its own gate before
+# inspect_camera, and its camera admission before _capture_frame.
 _PERMIT: ContextVar[_Permit | None] = ContextVar("camera_permit", default=None)
 
 
@@ -142,6 +143,10 @@ class VisionToolController:
         self._prefetch_task = None
         self._prefetch_started_at = 0.0
         self._camera_tool_consumed = False
+
+    def hold_permit(self) -> None:
+        """Bind the running tool call to the turn that was just allowed to look."""
+        _PERMIT.set(self._permit)
 
     def stop_captures(self) -> None:
         """The turn is over: nothing it asked for may still open the camera or send an image."""
@@ -229,7 +234,7 @@ class VisionToolController:
 
     async def inspect_camera(self, params) -> None:
         """Append a fresh JPEG before returning the result that resumes the model."""
-        permit = self._permit
+        permit = _PERMIT.get() or self._permit
         try:
             self._tool_capture_active = True
             self._camera_tool_consumed = True

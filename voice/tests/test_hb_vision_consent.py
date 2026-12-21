@@ -147,6 +147,7 @@ Mình không muốn bạn mô tả mình
 Mình không đồng ý cho bạn chụp ảnh
 Tôi không muốn bạn nhìn thấy tôi
 Không cần đọc chữ này
+Mình từ chối chụp ảnh
 Con không thích bạn cứ đứng đó nhìn con"""
 
 # Words about looking that ask for nothing now: ask back, never capture.
@@ -308,7 +309,8 @@ class ConsentTest(unittest.IsolatedAsyncioTestCase):
         for text, expected in (("Đây là gì?", 1), ("Đừng dùng camera nhé", 0),
                                ("Đừng quan sát tôi", 0), ("Đừng mô tả tôi", 0), ("Camera là gì?", 0),
                                ("Bạn có thấy mình không?", 1), ("Bạn thấy gì không ạ?", 1),
-                               ("Chẳng ai được phép nhìn mình đâu", 0),
+                               ("Chẳng ai được phép nhìn mình đâu", 0), ("Chụp ảnh à? Thôi nhé.", 0),
+                               ("Chụp ảnh à? Không!", 0), ("Chụp ảnh hả không", 0), ("Mình từ chối chụp ảnh.", 0),
                                ("Tìm giúp mình xem quả bóng đâu rồi", 0), ("Kể chuyện đi", 0)):
             with self.subTest(text=text):
                 hits = []

@@ -35,7 +35,7 @@ _ACT = (
 )
 
 _REFUSAL = re.compile(
-    rf"\b(?:đừng|chớ|cấm|khỏi|ngừng|dừng|ngưng|tắt|hủy|huỷ|thôi)\b(?:\s+\w+){{0,3}}?\s+{_ACT}\b"
+    rf"\b(?:đừng|chớ|cấm|khỏi|ngừng|dừng|ngưng|tắt|hủy|huỷ|thôi|từ chối|phản đối)\b(?:\s+\w+){{0,3}}?\s+{_ACT}\b"
     r"|\b(?:đừng|chớ|cấm)(?:\s+(?:nhé|nha|nhá|mà|ạ))*\s*(?:[,.!?…]|$)"
     # "không cần chụp", "không cho quay", but not "không nhìn rõ" or "không biết ...".
     r"|\b(?:không|chẳng|chả|ko)\b(?!\s+(?:biết|hiểu))(?:\s+\w+){0,3}?\s+"
@@ -56,9 +56,10 @@ _NOT_ASKED = re.compile(
 )
 
 # Taking a picture early only saves time, so any doubt at all leaves it to the model.
+# "Bạn thấy mình không?" ends in a question tag; "Chụp ảnh à? Không!" ends in a refusal.
+_QUESTION_TAG = re.compile(r"(?<=\w)(?<!\bà)(?<!\bhả)(?<!\bhử)\s+(?:không|chưa)(?:\s+(?:nhỉ|ạ|vậy|thế|bạn|robot))*\s*[?.…]*$")
 _DOUBT = re.compile(
-    r"\b(?:không|chẳng|chả|ko|chưa|đừng|chớ|cấm|thôi|khỏi|ngừng|dừng|ngưng|tắt|hủy|huỷ|sợ|ghét|ngại)\b"
-    r"(?!(?:\s+(?:nhỉ|ạ|vậy|thế|nha|nhé|bạn|robot))*\s*[?.!…]*$)"
+    r"\b(?:không|chẳng|chả|ko|chưa|đừng|chớ|cấm|thôi|khỏi|ngừng|dừng|ngưng|tắt|hủy|huỷ|sợ|ghét|ngại|miễn|từ chối|phản đối)\b"
 )
 
 _LOOK = re.compile(
@@ -126,7 +127,7 @@ def requests_look(text: str) -> bool:
 
 
 def may_prefetch(text: str) -> bool:
-    return requests_look(text) and not requests_task(text) and not _DOUBT.search(_normalise(text))
+    return requests_look(text) and not requests_task(text) and not _DOUBT.search(_QUESTION_TAG.sub("", _normalise(text)))
 
 
 def requests_task(text: str) -> bool:
@@ -143,11 +144,13 @@ class CameraConsent:
         wait_s: float = 3.0,
         ttl_s: float = 60.0,
         on_look_request: Callable[[], object] | None = None,
+        on_grant: Callable[[], object] | None = None,
         on_stop: Callable[[], object] | None = None,
     ) -> None:
         self._wait_s = wait_s
         self._ttl_s = ttl_s
         self._on_look_request = on_look_request
+        self._on_grant = on_grant
         self._on_stop = on_stop
         self._turn = 0
         self._text: str | None = None
@@ -163,6 +166,7 @@ class CameraConsent:
     def for_controller(cls, controller) -> CameraConsent:
         return cls(
             on_look_request=controller.prefetch,
+            on_grant=controller.hold_permit,
             on_stop=controller.stop_captures,
         )
 
@@ -304,6 +308,8 @@ class CameraConsent:
                     {"ok": False, "status": status, "guidance": guidance, "answer": guidance}
                 )
                 return
+            if self._on_grant:  # before anything else can wait, such as the overlay's own gate
+                self._on_grant()
             if task:
                 deliver = params.result_callback
 

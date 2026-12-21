@@ -166,6 +166,31 @@ class CaptureOwnershipTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(running, 5)
                 self.assertEqual(opened.exists(), not stopped)
 
+    async def test_a_stop_while_the_assistant_gate_waits_sends_nothing(self):
+        from pipecat.adapters.schemas.function_schema import FunctionSchema
+        for stop in (None, "revoke", "open_turn"):
+            with self.subTest(stop=stop):
+                self.setUp()
+                self.camera.release.set()
+                waiting = asyncio.Event()
+                consent, call = CameraConsent.for_controller(self.vision), params()
+
+                async def overlay_gate(call_params):  # gated() in the overlay waits for its own transcript
+                    await waiting.wait()
+                    await self.vision.inspect_camera(call_params)
+                tool = consent.gate([FunctionSchema("inspect_camera", "d", {}, [], handler=overlay_gate)])[0]
+                consent.open_turn()
+                consent._on_look_request = None
+                consent.observe("Bạn thấy gì?", "a")
+                running = asyncio.create_task(tool.handler(call))
+                await asyncio.sleep(0.02)
+                if stop:
+                    getattr(consent, stop)()
+                waiting.set()
+                await asyncio.wait_for(running, 1)
+                self.assertEqual(self.camera.count, 0 if stop else 1)
+                self.assertEqual(call.llm.send_client_event.await_count, 0 if stop else 1)
+
     async def test_the_end_of_a_reply_does_not_drop_a_running_tool_call(self):
         call = params()
         self.vision.prefetch()
