@@ -61,3 +61,14 @@ Kết quả held-out (308 cảnh giả):
 - Từ chối nhầm trong held-out đều ở cảnh che một phần. Cả 30 quả bóng bị che một phần đều bị đọc thành hộp nên bị hỏi lại.
 - Khi góc ngẩng ngoài giới hạn D20, lab từ chối còn runtime cắt góc rồi vẫn chỉ tay (20/20 cảnh).
 - Hiệu chuẩn fisheye không giải được ở hai góc trái của ảnh. Lab từ chối, còn `optical_ray` của runtime vẫn trả về một tia vô nghĩa.
+
+## Phân loại lỗi P03
+
+Đọc kết luận ở `P03_DECISION.md` (D24).
+
+- `cloud_p03.py`: gửi 150 cảnh giả đã khóa hash trong `p03_split.json` tới model cloud thật của runtime. Có trả phí, tối đa 200 lần gọi, đã chạy một lần. Chỉ gửi ảnh vẽ và câu hỏi.
+- `analyse_p03.py`: chấm câu trả lời đã lưu, quét sai số khoảng cách và thời gian, gán một nguyên nhân cho mỗi cảnh hỏng. Không gọi mạng.
+
+```bash
+$HOME/workspace/hb-assets/environments/voice/bin/python test/ai_lab/vla/analyse_p03.py --p02 $HOME/workspace/hb-assets/benchmarks/P02 --out $HOME/workspace/hb-assets/benchmarks/P03
+```

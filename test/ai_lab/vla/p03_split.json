@@ -1,0 +1,8 @@
+{
+ "schema": "hb_vla.p03_split",
+ "schema_version": 1,
+ "seed": 20260301,
+ "n": 150,
+ "rule": "Frozen before the first cloud call. One run, no tuning afterwards.",
+ "spec_sha256": "76ed7bc4e3e395136d0cbdeb0f6e92178632048563776aecfebc69e7c1e4e9b0"
+}

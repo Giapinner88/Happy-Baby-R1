@@ -32,6 +32,11 @@ RANGES = (1.0, 1.5, 2.5)
 # split -> (seed, solvable scenes per type and range, refusal scenes per type)
 SPLITS = {"dev": (20260201, 6, 10), "heldout": (20260202, 14, 20), "unseen": (20260203, 0, 0)}
 UNSEEN = (12, 8)  # solvable per range, refusal per type (absent, ambiguous)
+# P03, for the real cloud model: (type, scenes, style). Range, side and kind are balanced inside each type.
+CLOUD_SEED = 20260301
+CLOUD = (("plain", 18, "seen"), ("distractor", 18, "seen"), ("same_colour", 18, "seen"), ("left_right", 12, "seen"),
+         ("part_hidden", 18, "seen"), ("absent", 18, "seen"), ("ambiguous", 18, "seen"),
+         ("plain", 18, "unseen"), ("absent", 6, "unseen"), ("ambiguous", 6, "unseen"))
 BAD_DATA = ("nan_state", "inf_state", "half_size_image", "portrait_image", "stale_state", "missing_frame",
             "wrong_base_frame", "missing_unit", "float_nan_image", "nan_clock")
 
@@ -240,11 +245,13 @@ def _board(rng, q0, target, hidden):
             "pos": _r(cam + .8*d*u + left*(.8*edge + side*half)), "rot": _r(np.column_stack([u, left, np.cross(u, left)]))}
 
 
-def _try(rng, category, i, distance, style):
+def _try(rng, category, i, distance, style, kind_index=None):
     q0 = [round(rng.uniform(-.08, .35), 6), round(rng.uniform(-.35, .25), 6)]
     colours = list(rng.permutation(list(RGB)))
     kinds = ["ball", "box", "cup"] if style == "unseen" else ["ball", "box"]
     kind, colour = kinds[int(rng.integers(len(kinds)))], str(colours[0])
+    if kind_index is not None:
+        kind = kinds[kind_index % len(kinds)]
     other = kinds[(kinds.index(kind) + 1) % len(kinds)]
     pitch = rng.uniform(-.09, .45)
     yaw = rng.uniform(.10, .40) if i % 2 else rng.uniform(-.59, .02)
@@ -279,7 +286,9 @@ def _try(rng, category, i, distance, style):
             query += " bên trái" if a[0] < b[0] else " bên phải"
     if category == "same_colour" or category in ("absent", "out_of_view") and i % 2:
         ok = ok and scatter(other, colour)
-    for c in colours[1:3 + int(rng.integers(2))]:
+    if category == "distractor":  # the same shape in every other colour
+        ok = all([scatter(kind, str(c), .03) for c in colours[1:]])
+    for c in colours[1:3 + int(rng.integers(2))] if category != "distractor" else ():
         ok = ok and scatter(kinds[int(rng.integers(len(kinds)))], str(c))
     if not ok:
         return None
@@ -336,6 +345,16 @@ def specs(split):
         spec = next(s for s in (_try(rng, category, i, distance, "unseen" if split == "unseen" else "seen")
                                 for _ in range(2000)) if s)
         out.append({"id": f"p02-{split}-{n:03d}", **spec})
+    return out
+
+
+def cloud_specs():
+    out = []
+    for category, count, style in CLOUD:
+        for i in range(count):
+            rng = np.random.default_rng([CLOUD_SEED, len(out)])
+            spec = next(s for s in (_try(rng, category, i, RANGES[i % 3], style, i // 3) for _ in range(4000)) if s)
+            out.append({"id": f"p03-cloud-{len(out):03d}", **spec})
     return out
 
 
