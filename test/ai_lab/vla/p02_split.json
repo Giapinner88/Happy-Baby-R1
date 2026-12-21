@@ -1,0 +1,26 @@
+{
+ "schema": "hb_vla.p02_split",
+ "schema_version": 1,
+ "card": "P02",
+ "rule": "Frozen before the detector was tuned. Tune on dev only, open heldout and unseen once.",
+ "splits": {
+  "dev": {
+   "seed": 20260201,
+   "n": 142,
+   "solvable": 72,
+   "spec_sha256": "33a5004da931461f7d47ef253ded679e77198f49ece78f167d7585495d998c12"
+  },
+  "heldout": {
+   "seed": 20260202,
+   "n": 308,
+   "solvable": 168,
+   "spec_sha256": "68403a0bb3cc445f839a370c5e4995de14fce67f5e875505b2bc5271b8be6f0a"
+  },
+  "unseen": {
+   "seed": 20260203,
+   "n": 52,
+   "solvable": 36,
+   "spec_sha256": "7194c8fba4f1e2b87334affe5bf5ac2c02550f2289e7ab7e340a2a5b777fa0a9"
+  }
+ }
+}
