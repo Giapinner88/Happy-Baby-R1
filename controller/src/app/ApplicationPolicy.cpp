@@ -43,14 +43,17 @@ float YawFromQuat(const Eigen::Quaternionf& q) {
     return std::atan2(2.0f * (w * z + x * y), 1.0f - 2.0f * (y * y + z * z));
 }
 
-/**
- * Giới hạn (bọc) giá trị góc về khoảng (-pi, pi].
- */
-float WrapPi(float a) {
-    constexpr float kPi = static_cast<float>(M_PI);
-    while (a >  kPi) a -= 2.0f * kPi;
-    while (a < -kPi) a += 2.0f * kPi;
-    return a;
+// Heading-hold khi APV1 nắm lệnh đi bộ (đo trong MuJoCo, docs/ai_improvement/FIX_TASKS.md T3):
+// dáng đi chậm 0.1-0.16 m/s trôi hướng nhiều hơn lúc lái tay, nên giữ từ 0.05 m/s,
+// kp lớn hơn, chỉ chốt lại khi bị xô mạnh hoặc IMU nhảy.
+heading_hold::Params ApproachHoldParams(const Tuning& t) {
+    heading_hold::Params p;
+    p.kp = 2.0f;
+    p.max_yaw = t.heading_hold_max_yaw;
+    p.move_min = 0.05f;
+    p.relatch_gyro = 3.0f;
+    p.jump_step = 0.2f;
+    return p;
 }
 
 } // namespace
@@ -59,34 +62,21 @@ void Application::ApplyHeadingHold(const RobotState& rs) {
     const Tuning& t = tuning_;
     // Tắt hẳn / không ở locomotion -> không đụng lệnh, reset cờ.
     if (!t.heading_hold_enabled || state_ != AppState::kLocomotion) {
-        heading_hold_active_ = false;
+        heading_hold_manual_.Release();
+        heading_hold_approach_.Release();
         return;
     }
-    // Chỉ giữ hướng khi ĐANG DI CHUYỂN và người lái KHÔNG bẻ yaw.
-    const float move = std::sqrt(cmd_vx_ * cmd_vx_ + cmd_vy_ * cmd_vy_);
-    const bool steering = std::abs(cmd_yaw_) > 0.05f;
-    if (move < t.heading_hold_move_min || steering) {
-        heading_hold_active_ = false;
-        return;
-    }
-    const float yaw_now = YawFromQuat(rs.quat);
-    // Chốt hướng khi mới vào HOẶC thân còn xoay nhanh (đợi hết quán tính sau cú bẻ lái).
-    // Tick chốt: chưa sửa lệnh (để hết xoay rồi mới bắt đầu kéo giữ).
-    if (!heading_hold_active_ || std::abs(rs.gyro.z()) > t.heading_hold_relatch_gyro) {
-        heading_ref_ = yaw_now;
-        heading_hold_active_ = true;
-        return;
-    }
-    const float err = WrapPi(heading_ref_ - yaw_now);
-    // Lệch quá lớn (IMU nhảy bậc / bị người xoay tay) -> chốt lại, không kéo giật.
-    if (std::abs(err) > 1.0f) {
-        heading_ref_ = yaw_now;
-        return;
-    }
-    // Lệnh sửa: kéo mặt về hướng đã chốt. DẤU: err>0 (lệch một phía) -> cmd_yaw kéo
-    // ngược lại. Nếu bench-test thấy đẩy CÙNG chiều -> đảo thành (yaw_now - heading_ref_).
-    cmd_yaw_ = std::clamp(t.heading_hold_kp * err,
-                          -t.heading_hold_max_yaw, t.heading_hold_max_yaw);
+    // Chỉ giữ hướng khi ĐANG DI CHUYỂN và chủ lệnh KHÔNG bẻ yaw; chốt hướng khi mới vào hoặc
+    // thân còn xoay nhanh (tick chốt chưa sửa lệnh). Mỗi chủ lệnh đi bộ có trạng thái riêng.
+    heading_hold::Params p;
+    p.kp = t.heading_hold_kp;
+    p.max_yaw = t.heading_hold_max_yaw;
+    p.move_min = t.heading_hold_move_min;
+    p.relatch_gyro = t.heading_hold_relatch_gyro;
+    if (approach_walking_) p = ApproachHoldParams(t);
+    heading_hold::State& hold = approach_walking_ ? heading_hold_approach_ : heading_hold_manual_;
+    hold.Apply(p, cmd_vx_, cmd_vy_, YawFromQuat(rs.quat), rs.gyro.z(), cmd_yaw_);
+    if (approach_walking_) approach_hold_s_ += spec::kLoopDt;
 }
 
 PolicyController* Application::LocomotionFor(LocoMode mode) const {
@@ -335,6 +325,26 @@ bool Application::UpdateHistoryGestureDwell(const RobotState& rs,
     return history_gesture_ready;
 }
 
+// Đổi chủ lệnh đi bộ (tay lái <-> APV1): không mang hướng đã chốt của chủ cũ sang chủ mới.
+void Application::OnWalkOwnerChange(bool approach_walking) {
+    heading_hold_manual_.Release();
+    heading_hold_approach_.Release();
+    if (approach_walking) {
+        approach_hold_s_ = 0.0f;
+        heading_hold_approach_.ClearCounts();
+    } else {
+        const auto& n = heading_hold_approach_.counts();
+        using heading_hold::Reset;
+        std::cout << "[Application] Approach heading hold: owned_s=" << approach_hold_s_
+                  << " latch=" << n[static_cast<int>(Reset::kLatch)]
+                  << " gyro=" << n[static_cast<int>(Reset::kGyro)]
+                  << " jump=" << n[static_cast<int>(Reset::kJump)]
+                  << " steer=" << n[static_cast<int>(Reset::kSteer)]
+                  << " stop=" << n[static_cast<int>(Reset::kStop)] << std::endl;
+    }
+    approach_walking_ = approach_walking;
+}
+
 // Lệnh vận tốc cho chân: chỉ theo cần analog khi locomotion không bị giữ.
 void Application::UpdateBaseCommand(const InputCommand& cmd, const PolicyOverlayCaps& caps,
                                     bool holding) {
@@ -362,12 +372,13 @@ void Application::UpdateBaseCommand(const InputCommand& cmd, const PolicyOverlay
         (legacy_arm_overlay_supported || h4_overlay_supported);
     // APV1 is opt-in, zero-only by default. Preserve manual/START/history/
     // emergency gates; never create another LowCmd publisher.
-    approach_receiver_.Apply(requested_vx, requested_vy, requested_yaw,
+    const bool approach_walking = approach_receiver_.Apply(requested_vx, requested_vy, requested_yaw,
         manual_motion,
         state_fresh_ && armed_.load() && cmd.is_active &&
             state_ == AppState::kLocomotion && loco_mode_ == LocoMode::kWalk &&
             !holding && !teleop_locks_base && !history_gesture_holds_base,
         cmd.want_emergency_stop);
+    if (approach_walking != approach_walking_) OnWalkOwnerChange(approach_walking);
     if (state_ == AppState::kLocomotion && !holding && !teleop_locks_base &&
         !history_gesture_holds_base) {
         cmd_vx_ = requested_vx;

@@ -457,6 +457,11 @@ if(BUILD_TESTING)
     target_compile_options(approach_release_test PRIVATE -UNDEBUG)
     add_test(NAME approach_release_test COMMAND approach_release_test)
 
+    add_executable(approach_heading_test tests/approach_heading_test.cpp)
+    target_include_directories(approach_heading_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_options(approach_heading_test PRIVATE -UNDEBUG)
+    add_test(NAME approach_heading_test COMMAND approach_heading_test)
+
     add_executable(gait_scheduler_test tests/gait_scheduler_test.cpp src/config/Tuning.cpp)
     target_compile_definitions(gait_scheduler_test PRIVATE
         HB_TUNING_CONFIG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/config/tuning.yaml")

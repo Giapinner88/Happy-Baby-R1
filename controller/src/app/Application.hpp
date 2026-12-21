@@ -49,6 +49,7 @@
 #include "../safety/FallDetector.hpp"
 #include "../safety/SampleProgress.hpp"
 #include "../safety/DisarmGate.hpp"
+#include "../util/HeadingHold.hpp"
 
 // Trạng thái chính của máy trạng thái điều khiển
 enum class AppState {
@@ -196,7 +197,9 @@ private:
     void UpdateMimicLifecycle(MimicController* mimic, const RobotState& rs);
     // Giữ hướng khi đi thẳng (heading-hold): sửa cmd_yaw_ để kéo mặt về hướng đã chốt.
     // Không làm gì nếu tắt / đang đứng / người lái đang bẻ yaw. Xem tuning heading_hold_*.
+    // Khi APV1 nắm lệnh đi bộ dùng trạng thái và hệ số riêng (hold mạnh hơn).
     void ApplyHeadingHold(const RobotState& rs);
+    void OnWalkOwnerChange(bool approach_walking);
     void RunSafeShutdown();
     void RunGetUp();
     void RunLieDown();
@@ -454,9 +457,11 @@ private:
 
     float cmd_vx_ = 0.0f, cmd_vy_ = 0.0f, cmd_yaw_ = 0.0f;
 
-    // Heading-hold: hướng (yaw) đã chốt và cờ đang giữ.
-    bool  heading_hold_active_ = false;
-    float heading_ref_ = 0.0f;
+    // Heading-hold: hướng đã chốt riêng cho tay lái và cho APV1 (approach_receiver_.Apply() trả true).
+    heading_hold::State heading_hold_manual_;
+    heading_hold::State heading_hold_approach_;
+    bool  approach_walking_ = false;
+    float approach_hold_s_ = 0.0f;
 
     // ── P0-2: dừng êm khi nhận SIGTERM/SIGINT ──
     static std::atomic<bool> s_stop_requested_;
