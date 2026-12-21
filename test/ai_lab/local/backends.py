@@ -197,15 +197,20 @@ def _die_with_parent():
     ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0)
 
 
+FACTS = {"file_type": r"print_info: file type\s+= (.+)", "gpu_layers": r"offloaded (\d+/\d+) layers",
+         "kv": r"llama_kv_cache: size = (.+)", "flash_attention": r"Flash Attention (?:enabled|disabled)|flash attention is \w+",
+         "gpu_buffers": r"CUDA0 +(\w+ buffer size = +[\d.]+ MiB)"}
+
+
 class LlamaServer:
     """`with LlamaServer(...) as server`: started, ready, and always stopped."""
     FLAGS = ("-ngl", "99", "-c", "4096", "-np", "1", "--host", "127.0.0.1", "--offline", "--cache-ram", "0")
 
-    def __init__(self, binary, weights, projector, port, timeout=180, probe=healthy):
+    def __init__(self, binary, weights, projector, port, timeout=180, probe=healthy, flags=FLAGS):
         for role, path in (("weights", weights), ("projector", projector)):
             if not Path(path).is_file():
                 raise LocalAIError("asset_missing", role)
-        self.command = [str(binary), "-m", str(weights), "--mmproj", str(projector), "--port", str(port), *self.FLAGS]
+        self.command = [str(binary), "-m", str(weights), "--mmproj", str(projector), "--port", str(port), *flags]
         self.port, self.timeout, self.probe = port, timeout, probe
         self.load_ms = None
 
@@ -233,6 +238,12 @@ class LlamaServer:
     def output(self):
         # pread: the child shares this file offset, so seeking here would make it overwrite the log
         return os.pread(self.log.fileno(), 1 << 24, 0).decode(errors="replace")
+
+    def facts(self):
+        """What the server says it really did: file type, layers on GPU, KV types, attention, GPU buffers."""
+        log = self.output()
+        found = {k: re.findall(p, log) for k, p in FACTS.items()}
+        return {k: [" ".join(v.split()) for v in seen] for k, seen in found.items()}
 
     def _startup_error(self):
         if re.search(r"failed to load (multimodal|clip) model|mismatch between text model and mmproj", self.output()):

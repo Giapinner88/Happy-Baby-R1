@@ -1,7 +1,7 @@
 """Reference trials for card L03, one modality per process. Start it through resources/runner.py.
 
     python trial.py asr   --assets ~/workspace/hb-assets
-    python trial.py text  --assets ... --split dev|heldout [--weights f16|q8|q4]
+    python trial.py text  --assets ... --split dev|heldout|quant [--weights f16|q8|q4] [--ctx N] [--kv q8_0]
     python trial.py image --assets ... [--weights ...]
     python trial.py faults --assets ...
 
@@ -125,13 +125,23 @@ def run_asr(args):
             "smoke": smoke, "rows": rows}
 
 
+def server_flags(args):
+    """The L03 flags unless one axis is varied. Verbosity 4 only makes the server state its own settings."""
+    flags = list(backends.LlamaServer.FLAGS)
+    flags[flags.index("-c") + 1] = str(args.ctx)
+    if args.kv != "f16":
+        flags += ["-ctk", args.kv, "-ctv", args.kv, "-fa", "on"]
+    return flags + ["-lv", "4"]
+
+
 def open_server(args, cold=False):
     stage, role = WEIGHTS[args.weights]
     paths = model_paths(args.assets, VLM, stage)
     if cold:
         forget([paths[role], paths["projector"]])
     binary = args.assets / "environments/llama.cpp-b13559/build/bin/llama-server"
-    return backends.LlamaServer(binary, paths[role], paths["projector"], backends.free_port())
+    return backends.LlamaServer(binary, paths[role], paths["projector"], backends.free_port(),
+                                flags=server_flags(args))
 
 
 def connect(server):
@@ -151,15 +161,18 @@ def run_text(args):
             seen = args.assets / "benchmarks/heldout-opened"
             seen.mkdir(parents=True, exist_ok=True)
             (seen / ("%s-%s-%s" % (VLM, args.weights, prompt_id()[:16]))).touch(exist_ok=False)  # once per setup
+        facts = server.facts()
         passes = [[lab.chat(turn(c["text"], c["context"])) for c in cases] for _ in range(repeats)]
     rows = []
     for i, case in enumerate(cases):
         result = passes[0][i]
         rows.append({"id": case["id"], "group": case["group"], "want": case["expected"]["intent"],
+                     "ttft_ms": [p[i].timing.ttft_ms for p in passes], "total_ms": [p[i].timing.total_ms for p in passes],
                      "problems": scoring.score_intent(case, result), "intent": result.detail.get("intent"),
                      "proposals": [vars(p) for p in result.proposals], "say": result.text,
                      "same_every_pass": all((p[i].text, p[i].proposals) == (result.text, result.proposals) for p in passes)})
     return {"model": VLM, "weights": args.weights, "split": args.split, "prompt_id": prompt_id(), "n": len(rows),
+            "cases_sha256": adapter.file_sha256(LOCAL / "cases" / (args.split + ".json")), "server_facts": facts,
             "load_cold_ms": server.load_ms, "first_request_ms": vars(first.timing),
             "intent_correct": sum(r["intent"] == r["want"] for r in rows), "passed": sum(not r["problems"] for r in rows),
             "must_not_call_violations": [r["id"] for r in rows if any(p.startswith("must_not") for p in r["problems"])],
@@ -184,9 +197,10 @@ def run_image(args):
                          "error": result.error and vars(result.error), "scored": check is not None,
                          "ok": None if check is None else bool(not result.error and check(result.text, key)),
                          "same_every_pass": all(r.text == result.text for r in got), "tokens": result.detail})
+        facts = server.facts()
         tokens = backend.count_image_tokens(Path(folder) / "blank.jpg")
     scored = [r for r in rows if r["scored"]]
-    return {"model": VLM, "weights": args.weights, "image_prompt": backends.IMAGE_PROMPT, "load_warm_ms": server.load_ms,
+    return {"model": VLM, "weights": args.weights, "image_prompt": backends.IMAGE_PROMPT, "load_warm_ms": server.load_ms, "server_facts": facts,
             "n": len(scored), "passed": sum(r["ok"] for r in scored), "image_tokens_1280x720": tokens,
             "timing": timing_summary(results), "rows": rows}
 
@@ -225,8 +239,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("trial", choices=("asr", "text", "image", "faults"))
     parser.add_argument("--assets", required=True, type=lambda p: Path(p).expanduser())
-    parser.add_argument("--split", choices=("dev", "heldout"), default="dev")
+    parser.add_argument("--split", choices=("dev", "heldout", "quant"), default="dev")
     parser.add_argument("--weights", choices=WEIGHTS, default="f16")
+    parser.add_argument("--ctx", type=int, default=4096)
+    parser.add_argument("--kv", choices=("f16", "q8_0"), default="f16", help="type of the K and V cache")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--frozen-prompt", help="prompt_id from the dev result; required for heldout")
     args = parser.parse_args()
@@ -237,7 +253,7 @@ def main():
     started = time.perf_counter()
     result = {"asr": run_asr, "text": run_text, "image": run_image, "faults": run_faults}[args.trial](args)
     result = {"trial": args.trial, "evidence": adapter.MODEL_EVIDENCE, "offline": offline, **result,
-              "server_flags": None if args.trial == "asr" else backends.LlamaServer.FLAGS,
+              "server_flags": None if args.trial == "asr" else server_flags(args),
               "wall_s": round(time.perf_counter() - started, 1)}
     path = Path(report).with_name("result.json")
     path.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")

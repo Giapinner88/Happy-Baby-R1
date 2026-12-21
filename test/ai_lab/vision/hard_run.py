@@ -87,6 +87,8 @@ def main():
     parser.add_argument("--frozen", required=True, type=Path)
     parser.add_argument("--weights", default="f16", choices=trial.WEIGHTS)
     parser.add_argument("--passes", type=int, default=2)
+    parser.add_argument("--ctx", type=int, default=4096)
+    parser.add_argument("--kv", choices=("f16", "q8_0"), default="f16")
     args = parser.parse_args()
     report = os.environ.get("HB_RESOURCE_CHILD_REPORT")
     if not report:
@@ -102,7 +104,7 @@ def main():
              "sizes": {l: cells[(i.id, l)] for l in LABELS}} for i in items]
     result = {"trial": "hard_scenes", "model": trial.VLM, "weights": args.weights, "set_sha256": frozen["set_sha256"],
               "n": len(items), "passes": args.passes, "jpeg_quality": hs.sc.QUALITY, "max_tokens": MAX_TOKENS, "offline": offline,
-              "image_prompt": trial.backends.IMAGE_PROMPT, "server_flags": trial.backends.LlamaServer.FLAGS, "load_warm_ms": load_ms,
+              "image_prompt": trial.backends.IMAGE_PROMPT, "server_flags": trial.server_flags(args), "load_warm_ms": load_ms,
               "image_tokens_by_size": image_tokens,
               "summary": summarise([(i.id, i.kind, i.seed) for i in items], cells), "rows": rows,
               "wall_s": round(time.perf_counter() - started, 1)}

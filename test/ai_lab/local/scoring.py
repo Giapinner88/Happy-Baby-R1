@@ -60,6 +60,7 @@ def score_intent(case, result):
     text = unicodedata.normalize("NFC", result.text).casefold()
     problems += ["query lacks " + w for w in want.get("query_contains", ())
                  if w not in args.get("query", "").casefold()]
+    problems += ["query has " + w for w in want.get("query_lacks", ()) if w in args.get("query", "").casefold()]
     if "args" in want and args != want["args"]:
         problems.append("args")
     return problems + ["answer lacks " + w for w in want.get("answer_contains", ()) if not _has(text, w)]
