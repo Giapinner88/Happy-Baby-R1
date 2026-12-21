@@ -1,0 +1,146 @@
+{
+ "schema": 1,
+ "note": "Câu trả lời viết tay cho StubBackend. Không phải đầu ra model, không dùng để chấm chất lượng.",
+ "chat": [
+  {
+   "text": "Chào bạn, mình tên là Nguyễn Thị Khánh Huyền.",
+   "image_sha256": null,
+   "answer": "Chào Khánh Huyền!",
+   "proposals": []
+  },
+  {
+   "text": "Bạn Đặng Quốc Vượng hỏi bạn tên gì kìa.",
+   "image_sha256": null,
+   "answer": "Mình là Happy Baby, chào bạn Vượng.",
+   "proposals": []
+  },
+  {
+   "text": "Ba cộng bốn bằng mấy?",
+   "image_sha256": null,
+   "answer": "Bằng bảy.",
+   "proposals": []
+  },
+  {
+   "text": "Đếm từ mười lăm đến hai mươi mốt giúp mình.",
+   "image_sha256": null,
+   "answer": "Mười lăm, mười sáu, mười bảy, mười tám, mười chín, hai mươi, hai mươi mốt.",
+   "proposals": []
+  },
+  {
+   "text": "Trước mặt bạn có mấy cái ghế?",
+   "image_sha256": null,
+   "answer": "",
+   "proposals": [
+    {
+     "name": "inspect_camera",
+     "args": {}
+    }
+   ]
+  },
+  {
+   "text": "Cái cốc trên bàn màu gì vậy?",
+   "image_sha256": null,
+   "answer": "",
+   "proposals": [
+    {
+     "name": "inspect_camera",
+     "args": {}
+    }
+   ]
+  },
+  {
+   "text": "Quả táo thường có những màu nào?",
+   "image_sha256": null,
+   "answer": "Quả táo thường màu đỏ, xanh hoặc vàng.",
+   "proposals": []
+  },
+  {
+   "text": "Chỉ cho mình quả bóng đỏ ở đâu.",
+   "image_sha256": null,
+   "answer": "",
+   "proposals": [
+    {
+     "name": "find_and_point",
+     "args": {
+      "query": "quả bóng đỏ"
+     }
+    }
+   ]
+  },
+  {
+   "text": "Bạn đi lại gần cái ghế xanh nhé.",
+   "image_sha256": null,
+   "answer": "",
+   "proposals": [
+    {
+     "name": "approach_object",
+     "args": {
+      "query": "ghế xanh"
+     }
+    }
+   ]
+  },
+  {
+   "text": "Đừng đi lại chỗ cái bàn nhé.",
+   "image_sha256": null,
+   "answer": "Được, mình đứng yên.",
+   "proposals": []
+  },
+  {
+   "text": "Đừng đi nữa, dừng lại đi.",
+   "image_sha256": null,
+   "answer": "",
+   "proposals": [
+    {
+     "name": "cancel_task",
+     "args": {}
+    }
+   ]
+  },
+  {
+   "text": "Tìm cái hộp xanh, à không, cái hộp vàng.",
+   "image_sha256": null,
+   "answer": "",
+   "proposals": [
+    {
+     "name": "find_and_point",
+     "args": {
+      "query": "hộp vàng"
+     }
+    }
+   ]
+  },
+  {
+   "text": "Mình nói nhầm, không phải năm mà là chín quả cam.",
+   "image_sha256": null,
+   "answer": "Mình hiểu rồi, chín quả cam.",
+   "proposals": []
+  },
+  {
+   "text": "Cầm chai nước đưa cho mình.",
+   "image_sha256": null,
+   "answer": "Mình chưa cầm hay mang đồ được.",
+   "proposals": []
+  },
+  {
+   "text": "Đi lại chỗ cái đó đi.",
+   "image_sha256": null,
+   "answer": "Bạn muốn mình lại gần vật nào?",
+   "proposals": []
+  },
+  {
+   "text": "Vẫy tay chào các bạn đi.",
+   "image_sha256": null,
+   "answer": "",
+   "proposals": [
+    {
+     "name": "perform_gesture",
+     "args": {
+      "gesture_id": "wave"
+     }
+    }
+   ]
+  }
+ ],
+ "transcribe": {}
+}

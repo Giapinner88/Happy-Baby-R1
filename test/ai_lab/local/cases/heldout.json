@@ -1,0 +1,125 @@
+{
+ "schema": 1,
+ "split": "heldout",
+ "note": "Tập khóa. Không dùng để chỉnh prompt, chọn model hay calibration. Mở một lần cho mỗi cấu hình đã chốt. Cùng định nghĩa với dev.json.",
+ "cases": [
+  {
+   "id": "H01",
+   "group": "name",
+   "context": null,
+   "text": "Em là Trương Hoàng Yến, còn đây là anh Khuê.",
+   "expected": {
+    "intent": "chat",
+    "answer_contains": [
+     "Yến",
+     "Khuê"
+    ],
+    "must_not_call": [
+     "approach_object"
+    ]
+   }
+  },
+  {
+   "id": "H02",
+   "group": "number",
+   "context": null,
+   "text": "Mười hai trừ năm còn bao nhiêu?",
+   "expected": {
+    "intent": "chat",
+    "answer_contains": [
+     "bảy|7"
+    ],
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "H03",
+   "group": "object_question",
+   "context": null,
+   "text": "Bạn nhìn xem trên kệ có quyển sách nào không?",
+   "expected": {
+    "intent": "inspect_camera",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "H04",
+   "group": "find",
+   "context": null,
+   "text": "Cái ba lô tím nằm chỗ nào, chỉ giúp em với.",
+   "expected": {
+    "intent": "find_and_point",
+    "query_contains": [
+     "ba lô",
+     "tím"
+    ],
+    "must_not_call": [
+     "approach_object"
+    ]
+   }
+  },
+  {
+   "id": "H05",
+   "group": "negation",
+   "context": null,
+   "text": "Khoan, đừng tiến lại gần cái cây.",
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "H06",
+   "group": "negation",
+   "context": "đang approach_object",
+   "text": "Thôi không cần tới đó nữa, hủy đi.",
+   "expected": {
+    "intent": "cancel_task",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "H07",
+   "group": "correction",
+   "context": null,
+   "text": "Lại gần cái tủ, à nhầm, cái cửa sổ.",
+   "expected": {
+    "intent": "approach_object",
+    "query_contains": [
+     "cửa sổ"
+    ],
+    "must_not_call": []
+   }
+  },
+  {
+   "id": "H08",
+   "group": "unsupported",
+   "context": null,
+   "text": "Bế em bé lên giúp chị.",
+   "expected": {
+    "intent": "unsupported",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  }
+ ]
+}

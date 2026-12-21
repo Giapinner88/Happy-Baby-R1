@@ -1,0 +1,352 @@
+{
+ "schema": 1,
+ "checked": "2026-12-21",
+ "scope": "Metadata cho L03. Chưa tải trọng số nào. bytes và sha256 lấy từ Hugging Face API tại đúng revision.",
+ "candidates": [
+  {
+   "id": "zipformer-vi-68m-int8",
+   "kind": "asr",
+   "recommended": true,
+   "repo": "zzasdf/viet_iter3_pseudo_label",
+   "revision": "e827965a37aab92a4455566fac49c0e80a23afef",
+   "weights_license": "apache-2.0",
+   "runtime": "sherpa-onnx",
+   "reason": "Riêng cho tiếng Việt, Apache-2.0, chạy CPU nên không tranh VRAM với VLM, có wheel aarch64 chính thức.",
+   "arm": "CPU qua wheel sherpa-onnx aarch64. Chưa chạy trên Jetson.",
+   "notes": [
+    "k2-fsa đóng gói lại đúng các file này (encoder, decoder, joiner trùng sha256) tại csukuangfj/sherpa-onnx-zipformer-vi-int8-2025-04-20, repo đó không ghi giấy phép.",
+    "Model offline: cần VAD hoặc cắt câu trước, không có kết quả từng phần."
+   ],
+   "unknown": [
+    "CER/WER trên giọng trẻ em, vùng miền, tiếng ồn",
+    "RTF trên train và Jetson",
+    "chữ ra có số, hoa, dấu câu hay không",
+    "quyền của dữ liệu huấn luyện: model card chỉ ghi apache-2.0"
+   ],
+   "files": [
+    {
+     "path": "exp/encoder-epoch-12-avg-8.int8.onnx",
+     "role": "encoder",
+     "bytes": 70876129,
+     "sha256": "b3abdef7a660fea7faf5e076b3c7613b0fc98406707103784d018189bb522124",
+     "sha256_source": "hf_lfs",
+     "stages": [
+      "L03"
+     ]
+    },
+    {
+     "path": "exp/decoder-epoch-12-avg-8.onnx",
+     "role": "decoder",
+     "bytes": 5165084,
+     "sha256": "d1d27cca84c824a8acf5ce6edf0f2c0880cfe295d2e69b95134de1707e1d9998",
+     "sha256_source": "hf_lfs",
+     "stages": [
+      "L03"
+     ]
+    },
+    {
+     "path": "exp/joiner-epoch-12-avg-8.int8.onnx",
+     "role": "joiner",
+     "bytes": 1033417,
+     "sha256": "38ec49e1c18e4feb0cad4de13e25c83a866cf56f4a66f22e8ff579d591a69a46",
+     "sha256_source": "hf_lfs",
+     "stages": [
+      "L03"
+     ]
+    },
+    {
+     "path": "data/Vietnam_bpe_2000_new/tokens.txt",
+     "role": "tokens",
+     "bytes": 25847,
+     "sha256": "f536d03c2e95ebd2930cf0abec88e823bd17d3c1933da7ae6a82db3b80605e15",
+     "sha256_source": "computed_from_pinned_revision",
+     "stages": [
+      "L03"
+     ]
+    }
+   ],
+   "l03_bytes": 77100477
+  },
+  {
+   "id": "whisper-large-v3-turbo",
+   "kind": "asr",
+   "recommended": false,
+   "repo": "ggerganov/whisper.cpp",
+   "revision": "5359861c739e955e79d9a303bcbc70fb988958b1",
+   "weights_license": "mit",
+   "runtime": "whisper.cpp",
+   "reason": "Đối chứng đa ngôn ngữ, ra số và dấu câu. Cần GPU để nhanh.",
+   "arm": "Build từ nguồn với GGML_CUDA. Chưa chạy trên Jetson.",
+   "notes": [
+    "Chọn whisper.cpp thay faster-whisper vì wheel ctranslate2 4.9.4 aarch64 chỉ khoảng 2 MB so với 29 MB ở x86_64, nhiều khả năng không kèm CUDA (suy từ kích thước, chưa kiểm)."
+   ],
+   "unknown": [
+    "CER/WER tiếng Việt trên tập của ta",
+    "câu bịa khi im lặng",
+    "VRAM và RTF",
+    "độ lệch của bản q5_0"
+   ],
+   "files": [
+    {
+     "path": "ggml-large-v3-turbo.bin",
+     "role": "weights",
+     "bytes": 1624555275,
+     "sha256": "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+     "sha256_source": "hf_lfs",
+     "stages": [
+      "L03"
+     ]
+    },
+    {
+     "path": "ggml-large-v3-turbo-q5_0.bin",
+     "role": "weights_q5",
+     "bytes": 574041195,
+     "sha256": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+     "sha256_source": "hf_lfs",
+     "stages": [
+      "L04"
+     ]
+    }
+   ],
+   "l03_bytes": 1624555275
+  },
+  {
+   "id": "qwen3-vl-4b-instruct",
+   "kind": "vlm",
+   "recommended": true,
+   "repo": "Qwen/Qwen3-VL-4B-Instruct-GGUF",
+   "revision": "1cd86afb9a95c410a6038ab3b40d8b578c892266",
+   "weights_license": "apache-2.0",
+   "runtime": "llama.cpp",
+   "reason": "GGUF và mmproj do chính Qwen phát hành, đủ F16, Q8_0, Q4_K_M cùng nguồn để L04 so theo cặp. Bản Instruct trả lời thẳng, không có pha suy nghĩ.",
+   "arm": "Build llama.cpp từ nguồn trên Jetson. Chưa chạy.",
+   "notes": [
+    "Tokenizer và chat template nằm trong GGUF.",
+    "F16 là bản tham chiếu trên card 24 GB, không phải bản cho profile 8 GB.",
+    "Checkpoint gốc: Qwen/Qwen3-VL-4B-Instruct@ebb281ec70b05090aa6165b016eac8ec08e71b17."
+   ],
+   "unknown": [
+    "VRAM đỉnh thật",
+    "TTFT, prefill, decode",
+    "chất lượng tiếng Việt và đề xuất tool",
+    "image tokens theo độ phân giải của camera",
+    "bản gốc nào đã được dùng để đổi GGUF (card không ghi SHA)"
+   ],
+   "files": [
+    {
+     "path": "Qwen3VL-4B-Instruct-F16.gguf",
+     "role": "weights",
+     "bytes": 8051286144,
+     "sha256": "4a6fb1ed053e162887bfc372bd7ffaaa9b8e4049ac6e9b9398ae7277162ec761",
+     "sha256_source": "hf_lfs",
+     "stages": [
+      "L03"
+     ]
+    },
+    {
+     "path": "mmproj-Qwen3VL-4B-Instruct-F16.gguf",
+     "role": "projector",
+     "bytes": 836180256,
+     "sha256": "256f3a43bd4205ffef48d6b92715e1e70b5b0e9aef06522584967513a9985331",
+     "sha256_source": "hf_lfs",
+     "stages": [
+      "L03",
+      "L04"
+     ]
+    },
+    {
+     "path": "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+     "role": "weights_q4",
+     "bytes": 2497281664,
+     "sha256": "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a",
+     "sha256_source": "hf_lfs",
+     "stages": [
+      "L04"
+     ]
+    },
+    {
+     "path": "Qwen3VL-4B-Instruct-Q8_0.gguf",
+     "role": "weights_q8",
+     "bytes": 4280406144,
+     "sha256": "054721f478bc5fa6beffb7f38eae575d45298f88cbb8d2f83ef675a727863eb1",
+     "sha256_source": "hf_lfs",
+     "stages": [
+      "L04"
+     ]
+    }
+   ],
+   "l03_bytes": 8887466400
+  },
+  {
+   "id": "qwen3.5-4b",
+   "kind": "vlm",
+   "recommended": false,
+   "repo": "ggml-org/Qwen3.5-4B-GGUF",
+   "revision": "8d43d974efc48399cb58957ad49c8b26bf5a109c",
+   "weights_license": "apache-2.0",
+   "runtime": "llama.cpp",
+   "reason": "Đời mới hơn, kiến trúc lai, chỉ thử khi Qwen3-VL-4B thiếu chất lượng hoặc bộ nhớ KV.",
+   "arm": "Build llama.cpp từ nguồn trên Jetson. Chưa chạy.",
+   "notes": [
+    "Mặc định bật thinking. Phải tắt bằng chat_template_kwargs enable_thinking=false, nếu không độ trễ và nội dung sẽ sai.",
+    "GGUF do ggml-org đổi tự động, không phải Qwen phát hành. Không thấy GGUF Qwen3.5-2B từ Qwen hoặc ggml-org.",
+    "Checkpoint gốc: Qwen/Qwen3.5-4B@851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a."
+   ],
+   "unknown": [
+    "VRAM đỉnh thật",
+    "TTFT, prefill, decode",
+    "tắt thinking có ổn định qua llama-server không",
+    "chất lượng tiếng Việt và đề xuất tool"
+   ],
+   "files": [
+    {
+     "path": "Qwen3.5-4B-BF16.gguf",
+     "role": "weights",
+     "bytes": 8424393664,
+     "sha256": "23ac53ca9a982b6e5f400a8d0efc97cf70734192e47ecd4babd8e7e0a53ed579",
+     "sha256_source": "hf_lfs",
+     "stages": [
+      "L03"
+     ]
+    },
+    {
+     "path": "mmproj-Qwen3.5-4B-BF16.gguf",
+     "role": "projector",
+     "bytes": 675569120,
+     "sha256": "aebc8a348f0be53d0eb7efc28fd2a42aa224c800a6c83fc9d42d5b96c7fa47c0",
+     "sha256_source": "hf_lfs",
+     "stages": [
+      "L03",
+      "L04"
+     ]
+    },
+    {
+     "path": "Qwen3.5-4B-Q4_K_M.gguf",
+     "role": "weights_q4",
+     "bytes": 3032091584,
+     "sha256": "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
+     "sha256_source": "hf_lfs",
+     "stages": [
+      "L04"
+     ]
+    }
+   ],
+   "l03_bytes": 9099962784
+  }
+ ],
+ "excluded": [
+  {
+   "repo": "hynt/Zipformer-30M-RNNT-6000h",
+   "license": "cc-by-nc-nd-4.0",
+   "reason": "Card tự báo WER tốt hơn bản được chọn trên VLSP, nhưng cấm thương mại và phái sinh. Chỉ xét lại khi tác giả cho phép."
+  }
+ ],
+ "smoke_audio": {
+  "repo": "zzasdf/icefall-asr-gigaspeech2-vi-zipformer",
+  "revision": "7d2b2dcab4e29b3df0ed267191ffa6f04edc171c",
+  "license": "apache-2.0",
+  "note": "3 WAV có nhãn, chỉ để biết pipeline chạy đúng. Có thể gần dữ liệu huấn luyện, không dùng làm CER.",
+  "files": [
+   {
+    "path": "test_wavs/0.wav",
+    "bytes": 502578,
+    "sha256": "5a486fc651ee0bd503a395923a16c9ec3102829a63803eebcc8f575602c46ae0"
+   },
+   {
+    "path": "test_wavs/1.wav",
+    "bytes": 880822,
+    "sha256": "c6c5174be5055700de36311bae06c28010356e29edb6b2adc69fae4d8db972c6"
+   },
+   {
+    "path": "test_wavs/2.wav",
+    "bytes": 395858,
+    "sha256": "3635cceeeab5180245661fe28b732c43c2b76aed8051a134ffa2a190bdba0023"
+   },
+   {
+    "path": "test_wavs/trans.txt",
+    "bytes": 625,
+    "sha256": "6a91b49081c24ea7850eab60f6420aad84d22d69eb6cf5ddd6097a09629c2c72"
+   }
+  ]
+ },
+ "runtimes": {
+  "sherpa-onnx": {
+   "version": "2.0.4",
+   "commit": "4d40f91e0ddedf4bc7937aee5a2ca5862785a745",
+   "license": "Apache-2.0",
+   "install": [
+    "uv venv --python 3.13 $HB_ASSETS/environments/local-asr",
+    "uv pip install --python $HB_ASSETS/environments/local-asr/bin/python sherpa-onnx==2.0.4 numpy"
+   ],
+   "wheels": [
+    {
+     "file": "sherpa_onnx-2.0.4-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+     "bytes": 4904123,
+     "sha256": "632fd9867cc35c6fe2541574659b0377313769f0db1804286491b4501c55a36e"
+    },
+    {
+     "file": "sherpa_onnx-2.0.4-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "bytes": 5154475,
+     "sha256": "d0616a24687c14d0e0edeb8345f16744065b6f5aa5cd5ddbb6c09ccf19e51177"
+    },
+    {
+     "file": "sherpa_onnx-2.0.4-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+     "bytes": 4901122,
+     "sha256": "e6d37cbc0c68f944e22dd920b26dcabf7a83c395ed05d99165c06ab8c1fc83e8"
+    },
+    {
+     "file": "sherpa_onnx-2.0.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "bytes": 5155286,
+     "sha256": "95bdde099e4dceb73d8579ee4a3840d0493522434345b80408f12cd1e2137079"
+    },
+    {
+     "file": "sherpa_onnx_core-2.0.4-py3-none-manylinux2014_aarch64.whl",
+     "bytes": 14456127,
+     "sha256": "a3660eb06de68740740877fc9362ef871f2ea37f9bc4b9daf1b6309f5ede54a0"
+    },
+    {
+     "file": "sherpa_onnx_core-2.0.4-py3-none-manylinux2014_x86_64.whl",
+     "bytes": 11797675,
+     "sha256": "085a997fd0d12f1b0dcc98c72dfeed8127be31d88399fb28122c524cb4585698"
+    }
+   ],
+   "provider": "cpu",
+   "status": "Có wheel chính thức x86_64 và aarch64. Chưa cài trong L01."
+  },
+  "whisper.cpp": {
+   "version": "v1.9.6",
+   "commit": "96ec4d9823e9d0211944172da35f9f29134af990",
+   "license": "MIT",
+   "install": [
+    "export PATH=/usr/local/cuda-12.8/bin:$PATH",
+    "git clone --depth 1 -b v1.9.6 https://github.com/ggml-org/whisper.cpp",
+    "cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89",
+    "cmake --build build -j 16"
+   ],
+   "status": "Release không kèm file nhị phân. Chưa build trong L01."
+  },
+  "llama.cpp": {
+   "version": "b13559",
+   "commit": "6a72ead8115d17ffe8d37bd32d49cd1135548f96",
+   "license": "MIT",
+   "install": [
+    "export PATH=/usr/local/cuda-12.8/bin:$PATH",
+    "git clone --depth 1 -b b13559 https://github.com/ggml-org/llama.cpp",
+    "cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 -DGGML_CUDA_NCCL=OFF -DGGML_CUDA_CCCL_VERSION=v3.4.3 -DLLAMA_BUILD_TESTS=OFF",
+    "cmake --build build --target llama-server llama-mtmd-cli llama-bench -j 16"
+   ],
+   "serve": "llama-server -m WEIGHTS --mmproj PROJECTOR -ngl 99 -c 4096 -np 1 --host 127.0.0.1 --port PORT --offline",
+   "routes": {
+    "source": "CHẠY: nvcc 12.8.93 có sẵn ở /usr/local/cuda-12.8/bin, chỉ thiếu trong PATH. Đã build trên train với gcc 11.4, 3 phút 30 giây, thoát 0, --version chạy được. Bản build: $HB_ASSETS/benchmarks/L01/runtime-probe/llama.cpp/build/bin. Chưa chạy trên GPU, chưa nạp model.",
+    "prebuilt_cuda_12.8_x64": "KHÔNG chạy trên train: build trên Ubuntu 24.04, cần GLIBC_2.38 và GLIBCXX_3.4.32, máy có glibc 2.35. Đã tải và thử, thoát 1.",
+    "docker": "ghcr.io/ggml-org/llama.cpp:server-cuda có sẵn, nhưng user không có quyền vào docker socket nên không dùng được.",
+    "pip": "llama-cpp-python 0.3.38 trên PyPI chỉ có sdist, vẫn phải build. Không cần."
+   },
+   "jetson": "Release có gói arm64 cho CUDA 13.5 (Ubuntu 24.04), chưa rõ có hợp JetPack của robot. Mặc định build từ nguồn trên target."
+  }
+ },
+ "unknown": [
+  "JetPack, CUDA và RAM trống trên robot thật",
+  "mọi số tốc độ, bộ nhớ, chất lượng: chỉ có sau L03"
+ ]
+}
