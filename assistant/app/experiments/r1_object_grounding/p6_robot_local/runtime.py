@@ -229,14 +229,14 @@ def probe_depth(config,frames,result,stop):
 
 
 class InputProbe:
-    """Camera and depth for one read-only check; holds the camera lock and nothing that can move the robot."""
-    def __init__(self,config,cancel):
+    """Camera and (unless remembered) depth for one read-only check; holds the camera lock, nothing that can move the robot."""
+    def __init__(self,config,cancel,with_depth=True):
         from voice_tools import claim_camera
         self.config=config;self.cancel=cancel;self.sensor=self.worker=self.log=None
         ctx=mp.get_context('spawn');self.stop=ctx.Event();self.lease=claim_camera(config['camera_lock'])
         try:
             self.frames=LatestSlot(5*1024*1024,ctx);self.result=LatestSlot(4096,ctx)
-            self.worker=ctx.Process(target=probe_depth,args=(config,self.frames,self.result,self.stop),daemon=True);self.worker.start()
+            if with_depth:self.worker=ctx.Process(target=probe_depth,args=(config,self.frames,self.result,self.stop),daemon=True);self.worker.start()
             folder=ROOT/config['runs_dir'];folder.mkdir(parents=True,exist_ok=True);self.log=(folder/'input_check.log').open('w')
             self.sensor=Sensor(config,self.frames,LatestSlot(65536,ctx),self.stop,self.log)
         except BaseException:self.close();raise
@@ -274,17 +274,29 @@ class InputProbe:
             self.lease.close()
 
 
+DEPTH_MEMORY_S=600.
+DEPTH_OK={}   # the one engine whose depth pass last succeeded in this process -> monotonic time
+
+
 def check_inputs(config,cancel):
     """What can be known before looking for the object: model files, camera, calibration, finite fresh depth. Raises."""
     for name in ('geometry.npz','dac.engine','reference_input.npy'):
         if not (ROOT/config['model_dir']/name).is_file():raise FileNotFoundError('model file missing: '+name)
-    probe=InputProbe(config,cancel)
+    engine=(ROOT/config['model_dir']/'dac.engine').stat();key=(config['model_dir'],engine.st_mtime_ns,engine.st_size)
+    remembered=key in DEPTH_OK and 0<=time.monotonic()-DEPTH_OK[key]<DEPTH_MEMORY_S   # loading the engine costs seconds
     try:
-        check_calibration(config,probe.image_wh())
-        depth=probe.depth()
-    finally:probe.close()
-    if depth.get('error'):raise ValueError(depth['error'])
-    if depth['valid_pixels']<1 or not 0<=depth['age_s']<=config['temporal']['max_age_s']:raise ValueError('depth unusable on the current frame')
+        probe=InputProbe(config,cancel,not remembered)
+        try:
+            check_calibration(config,probe.image_wh())
+            depth=None if remembered else probe.depth()
+        finally:probe.close()
+        if depth is not None:
+            if depth.get('error'):raise ValueError(depth['error'])
+            if depth['valid_pixels']<1 or not 0<=depth['age_s']<=config['temporal']['max_age_s']:raise ValueError('depth unusable on the current frame')
+            DEPTH_OK.clear();DEPTH_OK[key]=time.monotonic()
+    except Exception:
+        if not cancel.is_set():DEPTH_OK.clear()
+        raise
     if cancel.is_set():raise ValueError('cancelled during input check')
 
 

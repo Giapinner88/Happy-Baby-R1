@@ -114,6 +114,10 @@ class RobotBackends:
                 used = max(used, float(state["total_commanded_m"]))
             progress(state)
             if not state["active"]:
+                # Any other end may hide a depth, worker or camera fault: look at depth again before the next approach.
+                if not (state.get("reason") in self.CAMERA_GOAL or state.get("state") in ("NOT_FOUND", "NEEDS_CLARIFICATION")
+                        or (cancel.is_set() and state.get("accepted"))):
+                    module.DEPTH_OK.clear()
                 return state, used
             time.sleep(self.config["poll_s"])
 

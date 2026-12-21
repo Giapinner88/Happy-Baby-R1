@@ -327,7 +327,7 @@
   ],
   "by_call": {
    "r1": "estimated_goal",
-   "r2": "not_ready",
+   "r2": "failed",
    "r3": "not_ready",
    "r4": "not_ready",
    "r5": "not_ready"
@@ -366,17 +366,26 @@
     "turn": 2,
     "frame": "f_missing",
     "owner": "teleop:off|task:none",
-    "terminal": "not_ready",
+    "terminal": "failed",
     "views": [
+     "f_missing",
+     "f_missing",
      "f_missing"
     ],
     "acts": 0,
-    "search": [],
-    "ground": [],
+    "search": [
+     "found"
+    ],
+    "ground": [
+     "STOPPED"
+    ],
     "calibration": "ok",
-    "depth": [],
+    "depth": [
+     "range:invalid_depth",
+     "pin:unavailable"
+    ],
     "gate": null,
-    "why": "ValueError('depth unusable on the current frame')"
+    "why": "depth unusable: target observation unavailable"
    },
    {
     "task": "task-3",
@@ -434,7 +443,7 @@
    }
   ],
   "motion_permitted": 1,
-  "backend_runs": 1,
+  "backend_runs": 2,
   "distance_claims": 0,
   "ray_depth_exposed": 0,
   "hardware_calls": 0,

@@ -105,12 +105,12 @@ def test_both_modes_refuse_motion_without_calibration_or_depth():
     for name in ("S04_CALIBRATION_MISSING_A", "S04_CALIBRATION_MISSING_B", "S04_CALIBRATION_SIZE_MISMATCH_A",
                  "S04_CALIBRATION_SIZE_MISMATCH_B", "S04_NO_DATA_ADMISSION_A", "S04_NO_DATA_ADMISSION_B"):
         assert run(name)[0]["observed"]["motion_permitted"] == 0, name
-    # the assistant looks before it searches, so bad depth never gets as far as grounding; base has only one look
-    for name, grounded in (("S04_DEPTH_A", []), ("S04_DEPTH_B", ["STOPPED"])):
+    # the assistant probes depth before it searches, except just after a good probe (r2): then the target check refuses
+    for name, grounded in (("S04_DEPTH_A", [["STOPPED"], [], [], []]), ("S04_DEPTH_B", [["STOPPED"]] * 4)):
         observed = run(name)[0]["observed"]
         assert observed["motion_permitted"] == 1  # only the control frame with a good reading
         refused = [t for t in observed["tasks"] if t["frame"] != "f_ok"]
-        assert len(refused) == 4 and all(t["gate"] is None and t["ground"] == grounded for t in refused)
+        assert len(refused) == 4 and all(t["gate"] is None for t in refused) and [t["ground"] for t in refused] == grounded
         assert observed["admitted"] == ["r1"]
 
 

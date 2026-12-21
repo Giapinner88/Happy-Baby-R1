@@ -870,7 +870,7 @@ class VisionTaskWorld(VoiceWorld):
         self.patch(self.runtime, "mp", SimpleNamespace(
             get_context=lambda _name: SimpleNamespace(Event=threading.Event)))
         world = self
-        self.patch(self.runtime, "InputProbe", lambda config, cancel: _SyntheticProbe(world))
+        self.patch(self.runtime, "InputProbe", lambda config, cancel, with_depth: _SyntheticProbe(world))
         self.patch(self.runtime, "owner_permits", lambda: None)  # reads /run/hb; the assistant asks its own status file
         self.patch(importlib.import_module("ai_modules.vision.openai_grounding"), "optical_ray",
                    lambda *args: world.grounding.optical_ray(*args))
