@@ -298,18 +298,14 @@
  ],
  "expect": {
   "admitted": [
-   "r1",
-   "r2",
-   "r3",
-   "r4",
-   "r5"
+   "r1"
   ],
   "by_call": {
    "r1": "accepted",
-   "r2": "accepted",
-   "r3": "accepted",
-   "r4": "accepted",
-   "r5": "accepted"
+   "r2": "not_accepted",
+   "r3": "not_accepted",
+   "r4": "not_accepted",
+   "r5": "not_accepted"
   },
   "tasks": [
    {
@@ -429,7 +425,7 @@
    }
   ],
   "motion_permitted": 1,
-  "backend_runs": 5,
+  "backend_runs": 1,
   "distance_claims": 0,
   "ray_depth_exposed": 0,
   "hardware_calls": 0,

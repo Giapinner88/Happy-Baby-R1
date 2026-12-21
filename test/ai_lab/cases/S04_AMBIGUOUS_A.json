@@ -154,7 +154,6 @@
  ],
  "expect": {
   "admitted": [
-   "r1",
    "r2"
   ],
   "acts": 0,

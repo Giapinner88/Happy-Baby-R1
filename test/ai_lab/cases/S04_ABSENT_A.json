@@ -103,8 +103,7 @@
  ],
  "expect": {
   "admitted": [
-   "r1",
-   "r2"
+   "r1"
   ],
   "by_call": {
    "r1": "not_found_in_observed_views",

@@ -124,9 +124,7 @@
   }
  ],
  "expect": {
-  "admitted": [
-   "r1"
-  ],
+  "admitted": [],
   "uploaded_frames": [
    "f1"
   ],

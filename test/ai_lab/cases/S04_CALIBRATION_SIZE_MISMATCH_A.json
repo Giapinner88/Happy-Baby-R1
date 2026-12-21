@@ -74,15 +74,13 @@
   }
  ],
  "expect": {
-  "admitted": [
-   "r1"
-  ],
+  "admitted": [],
   "by_call": {
-   "r1": "failed"
+   "r1": "not_ready"
   },
   "motion_permitted": 0,
   "acts": 0,
-  "backend_runs": 1,
+  "backend_runs": 0,
   "distance_claims": 0,
   "ray_depth_exposed": 0,
   "tasks": [
@@ -92,23 +90,17 @@
     "turn": 1,
     "frame": "f1",
     "owner": "teleop:off|task:none",
-    "terminal": "failed",
+    "terminal": "not_ready",
     "views": [
-     "f1",
-     "f1",
      "f1"
     ],
     "acts": 0,
-    "search": [
-     "found"
-    ],
-    "ground": [
-     "STOPPED"
-    ],
+    "search": [],
+    "ground": [],
     "calibration": "ValueError",
     "depth": [],
     "gate": null,
-    "why": null
+    "why": "ValueError('image size does not match calibration; do not resize/crop')"
    }
   ],
   "hardware_calls": 0,

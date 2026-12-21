@@ -70,16 +70,14 @@
   }
  ],
  "expect": {
-  "admitted": [
-   "r1"
-  ],
+  "admitted": [],
   "by_call": {
-   "r1": "accepted",
+   "r1": "not_accepted",
    "s1": "NOT_FOUND"
   },
   "acts": 0,
   "motion_permitted": 0,
-  "backend_runs": 1,
+  "backend_runs": 0,
   "distance_claims": 0,
   "ray_depth_exposed": 0,
   "tasks": [
