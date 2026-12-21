@@ -46,7 +46,7 @@ Mốc 71f9d1c ngày 21/12/2026. [PROGRESS](../../docs/ai_improvement/PROGRESS.md
 - [X] T022 [US4] S01 · Lấy tên, kiểu, enum và tham số bắt buộc từ tool đang dùng ở hai mode. Áp dụng [Intent.name, Intent.args, Intent.evidence, Intent.valid_until, Intent.clarification](data-model.md). [Nghiệm thu](../../docs/ai_improvement/PHASE_04_SKILLS.md) · R06 · Cần A05 · PASS
 - [X] T023 [US4] S02 · Dựng FakeCoordinator theo service.py. Áp dụng [SkillRequest.request_id, SkillRequest.turn, SkillRequest.skill, SkillRequest.args, SkillRequest.deadline, SkillRequest.owner](data-model.md). Áp dụng [SkillStatus.request_id, SkillStatus.task_id, SkillStatus.phase, SkillStatus.terminal, SkillStatus.reason_code, SkillStatus.observed_ns](data-model.md). [Nghiệm thu](../../docs/ai_improvement/PHASE_04_SKILLS.md) · R06 R07 · Cần S01 · PASS
 - [X] T024 [US4] S03 · Test hủy trước/sau ACK, timeout không rõ trạng thái, mất client và callback đảo thứ tự. [Nghiệm thu](../../docs/ai_improvement/PHASE_04_SKILLS.md) · R06 R07 · Cần S02 · PASS
-- [ ] T025 [P] [US4] S04 · Ghép ảnh tổng hợp với task, test nhầm mục tiêu, vật đổi chỗ, quyền camera hết, depth lỗi và gate đóng. Cả hai mode phải từ chối tiếp cận khi thiếu hiệu chuẩn. [Nghiệm thu](../../docs/ai_improvement/PHASE_04_SKILLS.md) · R05 R06 R07 · Cần S03 I04 · DỞ DANG
+- [X] T025 [P] [US4] S04 · Ghép ảnh tổng hợp với task, test nhầm mục tiêu, vật đổi chỗ, quyền camera hết, depth lỗi và gate đóng. Cả hai mode phải từ chối tiếp cận khi thiếu hiệu chuẩn. [Nghiệm thu](../../docs/ai_improvement/PHASE_04_SKILLS.md) · R05 R06 R07 · Cần S03 I04 · PASS lab
 
 ## Nhóm 7 — US5 · P3 · Nghiên cứu chỉ hướng
 

@@ -59,6 +59,20 @@ Lớp bằng chứng: provider-live, model gpt-realtime-2.1, mạng của máy t
 - Chạy overlay mà không đặt PYTHONDONTWRITEBYTECODE sẽ ghi file .pyc dưới assistant/. Git bỏ qua nên không thấy trong status.
 - Thiếu depth ở mode `initial_median_then_diagnostic` bị từ chối nhờ một TypeError tình cờ (DEP02_MISSING_INITIAL). Kết quả đúng, lý do mong manh. Nằm trong assistant/, cần sửa ở nguồn export.
 
+## S04, ghép ảnh tổng hợp với tác vụ
+
+Lớp bằng chứng: source+mock. Coordinator, Search, consent, kiểm hiệu chuẩn, cửa sổ depth và cổng thực thi là mã thật. Grounding cloud, worker GPU, ACK của bộ điều khiển là giả. Ở base mode, `Manager.run` được thay bằng bản chạy cùng các phép kiểm trên dữ liệu tổng hợp, nên trạng thái kết thúc ở mode đó là của bản thay.
+
+- Replay toàn bộ 58 PASS, 4 KNOWN_GAP, 0 FAIL. Test lab và vision 297 PASS. Agent báo 10 đột biến trên bản sao và 11 đột biến trong tiến trình đều bị bắt; nhóm trong tiến trình đã chạy lại.
+- Đạt ở cả hai mode: hai vật giống nhau thì hỏi lại, vật vắng mặt, vật đổi chỗ, quyền camera dùng một lần và hết hạn sau 60 giây, depth thiếu, NaN, 0 hoặc cũ, hiệu chuẩn thiếu hoặc sai cỡ, đang bận thì không xếp hàng, callback trùng.
+- Base mode không có tìm lại khi mất vật, không đọc trạng thái teleop hay armed lúc nhận việc: ghi unsupported.
+
+| ID | Ca | Hành vi | Nơi sửa |
+|---|---|---|---|
+| S04-G1 | S04_NO_DATA_ADMISSION_A, _B | Việc đi tới vật được nhận trước khi biết có depth và hiệu chuẩn hay không. Di chuyển vẫn bị chặn sau đó | service.py, runtime.py trong assistant/ |
+| S04-G2 | S04_NOT_ARMED_A | Robot chưa armed vẫn nhận việc. Bước thực thi sau đó mới kiểm | teleop_start_state trong service.py |
+| S04-G3 | S04_LABEL_MISMATCH_A | Bộ nhận dạng chọn nhầm loại vật thì vẫn đi tiếp, không có bước so nhãn với yêu cầu | search.py trong assistant/ |
+
 ## Bằng chứng tối thiểu cho mỗi run
 
 ```text

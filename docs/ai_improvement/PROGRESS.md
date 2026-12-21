@@ -41,7 +41,9 @@ Chỉ coordinator cập nhật. Dòng mới nhất cho cùng đợt và ID thay 
 | 2026-12-21 | P2 / I04 | PASS | hb-validation | 993d718 → 0565b3f | v1 | 64 câu cảnh khó đã đóng băng, 8 ca hợp đồng mới | S04, P01 |
 | 2026-12-21 | P3 / L04 | PASS báo cáo | hb-quantization + coordinator | 993d718 → xem Git | v1 | Chọn Q8, context 2048 dùng được. Loại cả ba bản khỏi đi tới, chỉ vật, cử chỉ và nói khoảng cách. Xem MODEL_BENCHMARKS | L05 chỉ với Q8 cho trò chuyện và mô tả ảnh |
 | 2026-12-21 | P5 / P01 | PASS kiểm kê | hb-vla | 0565b3f → d285a48 | v1 | 40 mục: biết, chưa biết, mâu thuẫn. D18–D21 chốt tay 5 khớp, 1,5 m, giới hạn đầu; sửa assistant/ ở 3f85c9f, chưa thử trên robot | P02, chỉ dùng fixture |
+| 2026-12-21 | P4 / S04 | PASS lab | hb-validation | 0565b3f → baae9c1 | v1 | 27 ca ở hai mode: 23 PASS, 4 KNOWN_GAP. Thiếu depth hoặc hiệu chuẩn thì không có lệnh di chuyển nào. Ba lỗ hổng ở TEST_RESULTS, đều nằm trong assistant/ | Chủ nguồn VLA xem ba lỗ hổng |
 
+## Mẫu chuyển phiên
 
 ```text
 Milestone / branch / published SHA / integration SHA / dirty paths and owner
