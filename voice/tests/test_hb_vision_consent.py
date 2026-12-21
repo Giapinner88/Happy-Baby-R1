@@ -24,9 +24,13 @@ TAKEN_BACK = """Chụp ảnh à? Không, cảm ơn.
 Chụp ảnh à? Thôi khỏi.
 Chụp ảnh à? Mình không muốn đâu.
 Bạn nhìn thấy gì? À thôi, kể chuyện đi.
-Nhìn mình này. Mà thôi đừng."""
+Nhìn mình này. Mà thôi đừng.
+Chụp ảnh à thôi khỏi
+Chụp ảnh hả mình không muốn đâu"""
 
-LOOK = """Cái gì đây? Mình không biết.
+LOOK = """Chụp giúp mình nhé, một tấm thôi.
+Nhìn giúp mình cái này mà thôi
+Cái gì đây? Mình không biết.
 Đây là con gì, con chưa thấy bao giờ
 Không phải cái đó, nhìn cái này cơ
 Mô tả hoạt động của em bé giúp mình được không?
@@ -209,7 +213,8 @@ class PhraseTest(unittest.TestCase):
 
     def test_a_request_taken_back_is_not_a_request(self):
         self.check(requests_look, TAKEN_BACK, False)
-        self.assertFalse(requests_task("Tìm quả bóng à? Thôi khỏi."))
+        for text in ("Tìm quả bóng à? Thôi khỏi.", "Tìm quả bóng à? Không, cảm ơn.", "Tìm quả bóng à thôi khỏi"):
+            self.assertFalse(requests_task(text), text)
 
     def test_a_question_about_cameras_is_not_a_request(self):
         self.check(requests_look, ABOUT, False)
@@ -295,6 +300,8 @@ class ConsentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.answer(offer, "Không"), "refused")
         self.assertEqual(await self.answer(offer, "Dạ thôi"), "refused")
         self.assertEqual(await self.answer("Bạn khỏe không?", "Ừ"), "unclear")
+        self.assertEqual(await self.answer(offer, "Ừ, mà thôi, mình đổi ý rồi."), "unclear")
+        self.assertEqual(await self.answer(offer, "Ừ, không sao, nhìn đi"), "granted")
 
     async def test_offer_does_not_outlive_the_next_turn(self):
         consent = self.consent()
@@ -322,6 +329,11 @@ class ConsentTest(unittest.IsolatedAsyncioTestCase):
         consent.open_turn()
         consent.observe("Bên trái", "b")
         self.assertEqual(await consent.authorize(task=True), "granted")
+        for reply, verdict in (("Bên trái, à thôi, không cần nữa", "unclear"), ("Không phải cái đó, cái bên trái", "granted")):
+            consent.open_turn()
+            consent._reply = "any"
+            consent.observe(reply, reply)
+            self.assertEqual(await consent.authorize(task=True), verdict, reply)
 
     async def test_words_alone_never_open_the_camera(self):
         vision = VisionToolController(network_interface="offline")

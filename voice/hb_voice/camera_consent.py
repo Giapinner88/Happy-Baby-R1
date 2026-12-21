@@ -63,8 +63,13 @@ _NOT_ASKED = re.compile(
 # A negation in a later clause, unless it only says why the person asks ("mình không biết").
 _TAKEN_BACK = re.compile(
     r"\b(?:không|chẳng|chả|ko|chưa)\b(?!\s+(?:biết|hiểu|rõ|nhớ|nhìn|thấy|đọc|nhận ra|phải|đoán))"
-    r"|\b(?:thôi|khỏi|đừng|chớ|cấm|dừng|ngừng|bỏ đi|dẹp|từ chối|miễn)\b"
+    r"|\b(?:khỏi|đừng|chớ|cấm|dừng|ngừng|bỏ đi|dẹp|từ chối|miễn|đổi ý)\b"
+    r"|^\s*(?:(?:à|mà|ừ|dạ|ờ|vậy)\s+)*thôi\b"  # but "một tấm thôi" means only one
 )
+# "tìm hộp xanh, à không, hộp vàng" names another target; "không, cảm ơn" does not.
+_CORRECTION = re.compile(r"^\s*(?:à|ấy|ơ|nhầm|ý)\s+không(?:\s+phải)?\s*$")
+# Speech has no commas: "chụp ảnh à thôi khỏi".
+_ECHO = re.compile(r"(?<=\w)\s+(à|hả|hử)\s+(?=(?:\w+\s+)?(?:không|thôi|khỏi|bỏ|dẹp|đừng)\b)")
 
 _LOOK = re.compile(
     r"\b(?:nhìn|ngắm|quan sát|chụp|soi|mô tả|miêu tả)\b"
@@ -125,17 +130,25 @@ def is_refusal(text: str) -> bool:
     return bool(_REFUSAL.search(_normalise(text)))
 
 
+def _clauses(text: str) -> list[str]:
+    return [c for c in re.split(r"[,.!?…]+", _NOT_ASKED.sub(" ", _ECHO.sub(r" \1, ", text))) if c.strip()]
+
+
+def _taken_back(clauses: list[str]) -> bool:
+    """Whether a negation cancels what was asked, however it is worded."""
+    return any(
+        _TAKEN_BACK.search(clause) and not (_CORRECTION.search(clause) and i + 1 < len(clauses))
+        for i, clause in enumerate(clauses)
+    )
+
+
 def _asks(pattern: re.Pattern, text: str) -> bool:
     text = _normalise(text)
     if _REFUSAL.search(text):
         return False
-    clauses = [c for c in re.split(r"[,.!?…]+", _NOT_ASKED.sub(" ", text)) if c.strip()]
+    clauses = _clauses(text)
     asking = [i for i, clause in enumerate(clauses) if pattern.search(clause)]
-    # "Chụp ảnh à? Mình không muốn đâu." takes the request back, however it is worded.
-    later = clauses[asking[-1] + 1:] if asking else []
-    if pattern is _TASK:  # "tìm hộp xanh, à không, cái hộp vàng" corrects the target instead
-        later = later[-1:]
-    return bool(asking) and not any(_TAKEN_BACK.search(clause) for clause in later)
+    return bool(asking) and not _taken_back(clauses[asking[-1] + 1:])
 
 
 def requests_look(text: str) -> bool:
@@ -253,6 +266,8 @@ class CameraConsent:
             return GRANTED
         if self._reply and _NO.search(text) and len(text.split()) <= 4:
             return REFUSED
+        if _taken_back(_clauses(text)):
+            return UNCLEAR
         if self._reply == "any" or (self._reply and _YES.search(text)):
             return GRANTED
         return UNCLEAR
