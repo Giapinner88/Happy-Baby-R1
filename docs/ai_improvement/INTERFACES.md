@@ -23,3 +23,18 @@ Coordinator duyệt schema trước khi worker song song. Dùng kiểu dữ li�
 4. Camera lease giữ đến khi worker thật sự kết thúc, kể cả khi await đã bị cancel. Release trong finally. Định nghĩa rõ lock order, không chờ TTS khi giữ camera.
 5. Mọi backend qua cùng validation. Fallback chỉ trước side effect và trước khi phát đoạn giọng đầu, không replay motion.
 6. Ví dụ vòng đời: s1/t7/g0 nhận hai delta, user ngắt → g1. Packet g0 bị loại. Nếu task t7 đang chạy, chỉ một cancel hợp lệ mới thay đổi trạng thái task. Tạo t8 không làm t7 tự thành công.
+
+## Ánh xạ v1 vào code (A03)
+
+Chốt để viết test, không đổi wire protocol. "Không có" nghĩa là code hiện tại chưa giữ trường đó.
+
+| Khái niệm | Code hiện tại | Khoảng trống |
+|---|---|---|
+| Turn | `TurnLatencyTracker._sequence`, về 1 ở mỗi phiên | Không có session_id hay generation. Bộ phân tích tách phiên khi số lượt không tăng |
+| Hủy lời nói | `GestureResponseGuard._handle_interruption`, `ResilientElevenLabsTTSService._retire_context` | Context ID thay cho generation, nhớ 64 ID gần nhất |
+| VisionGrant | `r1_assistant.voice.CONSENT`, TTL 60 s, chờ transcript 3 s, dùng một lần | Không gắn turn hay phạm vi. Không có ở chế độ thường |
+| Camera lease | `Coordinator.reserve_camera` + flock trong `capture` | Chủ sở hữu là Coordinator, chế độ thường chỉ có `_capture_lock` |
+| SkillRequest | `Coordinator.submit`, `request_id` = tool_call_id | Hủy trước khi nhận được ghi ở `cancelled_requests` |
+| SkillStatus | `Coordinator.snapshot` | ACK hủy là `cancel_requested`, terminal chỉ có sau khi backend xác nhận dừng |
+| Chọn overlay | `integration/scripts/run_voice.sh` theo `/etc/hb/assistant_enabled` | Chế độ thật trên robot chưa biết (D11) |
+| Giọng | `VoiceConfig.load`, và `install_tts_fallback` của overlay | Hai nơi cùng có thể đổi sang OpenAI (D12) |

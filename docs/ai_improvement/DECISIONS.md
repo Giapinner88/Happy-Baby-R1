@@ -13,6 +13,7 @@
 | D09 | Yêu cầu | Không Haiku. Sonnet high, Opus low/medium/high theo loại việc | Mỗi lần đổi CLI hoặc provider |
 | D10 | Chưa xác nhận | Chưa biết ngân sách paid API, quyền lưu audio, quyền tải và giấy phép từng model | Trước thao tác tương ứng. Làm mock trước |
 | D11 | Chưa xác nhận | Mode overlay thực, thiết bị mic, độ trễ, tải nền và version trên R1 | Chờ inventory được phép |
+| D12 | Chờ chủ dự án | D02 cấm đổi giọng, nhưng b1780e5 cố ý cho nói bằng giọng OpenAI khi thiếu khóa. Đổi mặc định thì robot im lặng khi thiếu khóa. `HB_TTS_STRICT=1` đã cho hành vi đúng D02 (NET01_STRICT) | Trước V02 |
 
 ## Ghi quyết định mới
 

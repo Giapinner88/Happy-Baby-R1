@@ -10,14 +10,15 @@ PC trong kế hoạch này là máy train. Không giả định có microphone, 
 4. Test cấm I/O ngoài ý muốn bằng transport giả báo lỗi khi mở socket ngoài allowlist, mock subprocess phần hardware và kiểm tra trace. Không vô hiệu hóa mạng hệ thống. Không gọi hb ssh, status, logs, diff hoặc field.
 5. Chạy các cấp fixture → local model thật → provider thật khi đủ quyền → hardware sau. Fixture ghi nhãn synthetic. Tải runtime thật vào env riêng, không bind môi trường production.
 
-## Command contract cần triển khai, chưa có sẵn
+## Lệnh chạy
 
 ```bash
-python3 -m test.ai_lab.replay --help
-python3 -m test.ai_lab.replay --config test/ai_lab/config/offline.json --case CHAT01 --seed 42 --out "$HB_RUN"
+PY=$HOME/workspace/hb-assets/environments/voice/bin/python
+$PY test/ai_lab/replay.py --help
+$PY test/ai_lab/replay.py --case CHAT01 --seed 42 --out "$HB_RUN"
 ```
 
-Nếu `test` xung đột gói chuẩn, chọn entry point thực tế rõ ràng và sửa hướng dẫn sau khi chạy thành công. Mã thoát đề xuất 0 đạt, 1 assertion, 2 input/coverage thiếu, 3 dependency hoặc quyền chưa sẵn. Không trả 0 với tập test rỗng.
+Gọi theo đường dẫn vì `test` trùng gói thư viện chuẩn. Xem [README](../../test/ai_lab/README.md). Mã thoát đề xuất 0 đạt, 1 assertion, 2 input/coverage thiếu, 3 dependency hoặc quyền chưa sẵn. Không trả 0 với tập test rỗng.
 
 ## Ca nền bắt buộc
 

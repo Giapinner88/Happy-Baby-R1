@@ -1,11 +1,25 @@
 # Sổ kiểm thử
 
-Chưa chạy trên train hoặc R1. Mẫu dưới chưa phải kết quả. Mỗi dòng chỉ báo một loại bằng chứng. Nếu có lỗi ghi thêm dòng mới khi thử lại cùng seed.
+Chưa chạy trên R1. Mọi kết quả trên train là offline, không phải số đo độ trễ. Mỗi dòng chỉ báo một loại bằng chứng. Nếu có lỗi ghi thêm dòng mới khi thử lại cùng seed.
 
 | Run ID | Thẻ | SHA | Lớp | Suite | Collected / pass / fail / skip | Kết luận | Lý do |
 |---|---|---|---|---|---|---|---|
-| — | A05 | — | CPU | baseline | — | NOT_RUN | Chưa khởi động phiên train |
+| run.wMHwuwsU | A05 | 45b1a91 | source+mock | voice + integration | 199 / 193 / 6 / 0 | Lỗi có trước | Test chưa cập nhật theo fallback giọng ở b1780e5. Thiếu OPENAI_API_KEY giả thì thêm 3 lỗi |
+| run.wMHwuwsU | A05 | 45b1a91 | source+mock | voice_presets | 17 / 17 / 0 / 0 | PASS | |
+| run.wMHwuwsU | A05 | 45b1a91 | source+mock | teleop | 138 đạt, 17 skip, 7 file không nạp được | BLOCKED một phần | Python hệ thống thiếu aiohttp và gói teleop |
+| run.wMHwuwsU | A05 | f18a7bb | CPU | ctest controller | 62 / 55 / 7 / 0 | Lỗi có trước | 3 thiếu policy u11/u12/u13a, 3 thiếu locomotion_flat_plus*.example.yaml, 1 thiếu gói onnx. t1_policy_period_test đạt |
+| run.wMHwuwsU | A04 | f18a7bb | source+mock | test/ai_lab | 18 ca / 14 PASS / 0 FAIL / 4 KNOWN_GAP | PASS | Xem lỗ hổng bên dưới |
+| run.wMHwuwsU | V01 | ca5efab | source+mock | voice + integration | 207 / 201 / 6 / 0 | PASS | Tập lỗi trùng baseline, thêm 8 test mới |
 | — | H03 | — | R1 | audio thực | — | BLOCKED | Chưa có robot |
+
+## Lỗ hổng sản phẩm đã tái hiện
+
+| ID | Ca | Hành vi | Nơi sửa |
+|---|---|---|---|
+| GAP-CONSENT-NEGATION | PIC02 | Tool gọi trước, người dùng nói "Đừng chụp ảnh nhé" thì ảnh vẫn được chụp và gửi. `consented()` chỉ đếm số từ | assistant/ là file sinh, cần nguồn export (D05) |
+| GAP-CONSENT-CONTEXT | PIC02_FILLER | "ừ" không kèm câu hỏi nào vẫn mở quyền ảnh | Như trên |
+| GAP-CONSENT-BASE | PIC02_BASE | Khi không bật overlay assistant, inspect_camera không có cổng đồng ý | voice/hb_voice/vision_tools.py |
+| GAP-VOICE-IDENTITY | NET01 | Thiếu khóa ElevenLabs thì tự nói bằng giọng OpenAI | voice/hb_voice/config.py, chờ D12 |
 
 ## Bằng chứng tối thiểu cho mỗi run
 
