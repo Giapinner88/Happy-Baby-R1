@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "case": "TASK03_CLARIFY",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "task",
+  "gated": true,
+  "events": [
+    {"at_ms": 0, "type": "turn_open"},
+    {"at_ms": 10, "type": "transcript_final", "text": "Chỉ cho mình quả bóng"},
+    {"at_ms": 20, "type": "tool_request", "name": "find_and_point", "id": "r1", "arguments": {"query": "quả bóng"}},
+    {"at_ms": 500, "type": "backend_finished", "result": {"status": "needs_clarification", "answer": "Quả bên trái hay bên phải?"}},
+    {"at_ms": 1500, "type": "turn_open"},
+    {"at_ms": 1600, "type": "owner_status", "teleop": 0},
+    {"at_ms": 1610, "type": "transcript_final", "text": "Quả bên trái"},
+    {"at_ms": 1620, "type": "tool_request", "name": "find_and_point", "id": "r2", "arguments": {"query": "quả bóng"}},
+    {"at_ms": 2000, "type": "backend_finished"}
+  ],
+  "expect": {"admitted": ["r1", "r2"], "backend_runs": 2, "tool_results": {"r1": "needs_clarification", "r2": "completed"}, "active": false, "hardware_calls": 0, "network_calls": 0}
+}

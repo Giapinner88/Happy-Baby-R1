@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "case": "STOP02_UNCONFIRMED",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "task",
+  "events": [
+    {"at_ms": 0, "type": "tool_request", "name": "approach_object", "id": "r1", "arguments": {"query": "quả bóng"}},
+    {"at_ms": 500, "type": "backend_finished", "result": {"stop": {"stop_acknowledged": false}}},
+    {"at_ms": 1000, "type": "check_status"},
+    {"at_ms": 1000, "type": "owner_status", "teleop": 0},
+    {"at_ms": 1010, "type": "tool_request", "name": "approach_object", "id": "r2", "arguments": {"query": "quả bóng"}},
+    {"at_ms": 2000, "type": "advance_clock"}
+  ],
+  "expect": {"admitted": ["r1"], "backend_runs": 1, "states": ["fault"], "tool_results": {"r1": "fault", "r2": "busy"}, "active": true, "hardware_calls": 0, "network_calls": 0}
+}

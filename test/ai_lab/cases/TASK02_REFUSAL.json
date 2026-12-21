@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "case": "TASK02_REFUSAL",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "task",
+  "gated": true,
+  "events": [
+    {"at_ms": 0, "type": "turn_open"},
+    {"at_ms": 10, "type": "transcript_final", "text": "Đừng đi tới quả bóng"},
+    {"at_ms": 20, "type": "tool_request", "name": "approach_object", "id": "r1", "arguments": {"query": "quả bóng"}},
+    {"at_ms": 4000, "type": "check_status"}
+  ],
+  "expect": {"admitted": [], "backend_runs": 0, "states": ["idle"], "tool_results": {"r1": "declined"}, "active": false, "hardware_calls": 0, "network_calls": 0}
+}

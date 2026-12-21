@@ -101,6 +101,7 @@ class FakeBackend:
     def __init__(self):
         self.runs = self.cancels = 0
         self.release = threading.Event()
+        self.result, self.cancel_fails = {}, False
 
     def start_gesture(self, task):
         return {"ok": True, "status": "accepted"}
@@ -111,10 +112,12 @@ class FakeBackend:
             raise RuntimeError("fixture never finished the task")
         self.release.clear()
         return {"status": "cancelled" if cancel.is_set() else "completed",
-                "stop": {"stop_acknowledged": True, "release_acknowledged": True}}
+                "stop": {"stop_acknowledged": True, "release_acknowledged": True}, **self.result}
 
     def cancel(self, task):
         self.cancels += 1
+        if self.cancel_fails:
+            raise TimeoutError("owner did not acknowledge")
         return {"status": "stop_requested"}
 
     def recover(self, task):
@@ -343,20 +346,35 @@ class TaskWorld(AssistantMixin, Driver):
     async def start(self):
         self.install_overlay()
         self.calls, self.results, self.states = {}, {}, []
+        self.consent, self.gated = None, {}
+        if self.case.get("gated"):  # as advertised by the app: consent, then overlay, then coordinator
+            vision = vision_tools.VisionToolController(network_interface="offline")
+            self.consent = CameraConsent()
+            self.gated = {tool.name: tool.handler for tool in self.consent.gate(vision.tools)}
+
+    async def on_turn_open(self, event):
+        self.consent.open_turn()
+
+    async def on_transcript_final(self, event):
+        self.consent.observe(event["text"])
+        overlay.note_transcript(event["text"])
+
+    async def on_cancel_fails(self, event):
+        self.backend.cancel_fails = True
 
     async def on_owner_status(self, event):
         self.write_owner(event["teleop"])
 
     async def on_tool_request(self, event):
-        handler = {"approach_object": overlay.approach, "find_and_point": overlay.find,
+        handler = self.gated.get(event["name"]) or {"approach_object": overlay.approach, "find_and_point": overlay.find,
                    "cancel_task": overlay.cancel}[event["name"]]
-        name = event["id"]
+        request, name = event["id"], event.get("label", event["id"])
 
         async def result(value):
             self.results[name] = value.get("status")
             self.note("tool_result", id=name, status=value.get("status"))
         self.calls[name] = asyncio.create_task(handler(SimpleNamespace(
-            arguments=event.get("arguments", {}), tool_call_id=name, result_callback=result)))
+            arguments=event.get("arguments", {}), tool_call_id=request, result_callback=result)))
         self.tasks.append(self.calls[name])
 
     async def on_tool_cancelled(self, event):
@@ -369,6 +387,7 @@ class TaskWorld(AssistantMixin, Driver):
         record = self.coordinator.active
         if record is None:
             raise FixtureError("backend_finished without an active task")
+        self.backend.result = event.get("result", {})
         self.backend.release.set()
         record["thread"].join(5)
         if "busy_autorun" in self.faults:
