@@ -1,11 +1,15 @@
 // Heading-hold per owner of the walking command (manual stick vs APV1). Pure logic: no robot, DDS or socket.
+#include "config/Tuning.hpp"
 #include "util/HeadingHold.hpp"
 
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 
+using heading_hold::Arbiter;
 using heading_hold::Params;
 using heading_hold::Reset;
 using heading_hold::State;
@@ -76,22 +80,65 @@ void PullsBackAndClamps() {
 }
 
 void RelatchOnOwnerChange() {
-    State manual, approach;
-    Tick(manual, Manual(), 0.3f, 0.0f);
-    assert(Tick(manual, Manual(), 0.3f, 0.2f) < 0.0f);                    // manual is pulling toward 0
-    // APV1 takes the command at yaw 0.2: it latches there instead of pulling toward the manual heading.
-    manual.Release();
-    approach.Release();
+    Arbiter hold;
     float cmd = 0.0f;
-    assert(approach.Apply(Approach(), 0.1f, 0.0f, 0.2f, 0.0f, cmd) == Reset::kLatch && cmd == 0.0f);
-    assert(Tick(approach, Approach(), 0.1f, 0.2f) == 0.0f);
-    assert(Tick(approach, Approach(), 0.1f, 0.15f) > 0.0f);
-    // Back to manual: the approach reference is gone, manual latches where it is.
-    manual.Release();
-    approach.Release();
-    assert(Tick(manual, Manual(), 0.3f, 0.15f) == 0.0f);
-    assert(Tick(manual, Manual(), 0.3f, 0.15f) == 0.0f);
-    assert(approach.counts()[static_cast<int>(Reset::kLatch)] == 1);
+    // Switch on: the manual hold is pulling toward 0 when APV1 takes the command at yaw 0.2.
+    assert(!hold.SetOwner(true, false));
+    hold.current().Apply(Manual(), 0.3f, 0.0f, 0.0f, 0.0f, cmd);
+    cmd = 0.0f;
+    hold.current().Apply(Manual(), 0.3f, 0.0f, 0.2f, 0.0f, cmd);
+    assert(cmd < 0.0f);
+    assert(hold.SetOwner(true, true) && hold.approach_owns());
+    // It latches where the robot is instead of pulling toward the manual heading.
+    cmd = 0.0f;
+    assert(hold.current().Apply(Approach(), 0.1f, 0.0f, 0.2f, 0.0f, cmd) == Reset::kLatch && cmd == 0.0f);
+    assert(Tick(hold.current(), Approach(), 0.1f, 0.2f) == 0.0f);
+    assert(Tick(hold.current(), Approach(), 0.1f, 0.15f) > 0.0f);
+    // Back to manual: the approach reference is gone and the manual one latches afresh.
+    assert(hold.SetOwner(true, false) && !hold.approach_owns());
+    assert(Tick(hold.current(), Manual(), 0.3f, 0.15f) == 0.0f);
+    assert(Tick(hold.current(), Manual(), 0.3f, 0.15f) == 0.0f);
+    assert(!hold.SetOwner(true, false));
+    assert(hold.approach().counts()[static_cast<int>(Reset::kLatch)] == 1);
+}
+
+// Switch off: APV1 never gets its own hold, and an owner change releases nothing, so the whole
+// sequence matches the previous implementation bit for bit.
+void SwitchOffIsUnchanged() {
+    uint32_t seed = 11;
+    Arbiter hold;
+    Legacy old;
+    float yaw = 0.0f;
+    for (int i = 0; i < 20000; ++i) {
+        const uint32_t r = Next(seed) >> 24;
+        const bool apv1 = (r & 4) != 0;
+        assert(!hold.SetOwner(false, apv1) && !hold.approach_owns());
+        const float vx = r < 40 ? 0.0f : r < 80 ? 0.1f : Uniform(seed, 0.15f, 0.6f);
+        float a = r % 13 == 0 ? Uniform(seed, -0.3f, 0.3f) : 0.0f;
+        float b = a;
+        yaw = heading_hold::WrapPi(yaw + Uniform(seed, -0.02f, 0.02f));
+        const float gyro = Uniform(seed, -0.6f, 0.6f);
+        hold.current().Apply(Manual(), vx, 0.0f, yaw, gyro, a);
+        old.Apply(Manual(), vx, 0.0f, yaw, gyro, b);
+        assert(a == b);
+    }
+}
+
+void SwitchInTuning() {
+    Tuning defaults;
+    assert(!defaults.approach_heading_hold_enabled);
+    // The shipped config keeps it off (the line in locomotion.yaml is a comment).
+    Tuning shipped;
+    assert(shipped.LoadFromFile(HB_TUNING_CONFIG_PATH));
+    assert(shipped.heading_hold_enabled && !shipped.approach_heading_hold_enabled);
+    const auto path = std::filesystem::temp_directory_path() / "hb_approach_heading_switch.yaml";
+    {
+        std::ofstream out(path);
+        out << "approach_heading_hold_enabled: true\n";
+    }
+    Tuning on;
+    assert(on.LoadFromFile(path.string()) && on.approach_heading_hold_enabled);
+    std::filesystem::remove(path);
 }
 
 void SteeringOverridesHold() {
@@ -155,6 +202,8 @@ int main() {
     ManualUnchanged();
     PullsBackAndClamps();
     RelatchOnOwnerChange();
+    SwitchOffIsUnchanged();
+    SwitchInTuning();
     SteeringOverridesHold();
     GyroRelatch();
     ImuJumpResetsReference();

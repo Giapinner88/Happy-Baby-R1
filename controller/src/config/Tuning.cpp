@@ -85,6 +85,7 @@ void Tuning::Apply(const std::string& key, const std::string& value, bool& known
     else if (key == "heading_hold_max_yaw")      heading_hold_max_yaw = f();
     else if (key == "heading_hold_move_min")     heading_hold_move_min = f();
     else if (key == "heading_hold_relatch_gyro") heading_hold_relatch_gyro = f();
+    else if (key == "approach_heading_hold_enabled") approach_heading_hold_enabled = ToBool(value);
     else if (key == "stand_up_time_s")    stand_up_time_s = f();
     else if (key == "blend_time_s")       blend_time_s = f();
     else if (key == "stand_rate_limit")   stand_rate_limit = f();

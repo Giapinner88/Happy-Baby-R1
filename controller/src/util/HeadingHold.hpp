@@ -82,4 +82,28 @@ private:
     std::array<int, static_cast<int>(Reset::kCount)> counts_{};
 };
 
+// The two holds of Application, one per owner of the walking command. With the approach hold
+// disabled the owner is always manual: APV1 keeps the manual hold and nothing is released on an
+// owner change, exactly as before the approach hold existed.
+class Arbiter {
+public:
+    State& current() { return approach_owns_ ? approach_ : manual_; }
+    State& approach() { return approach_; }
+    bool approach_owns() const { return approach_owns_; }
+
+    // Returns true when the owner changed; both references are dropped.
+    bool SetOwner(bool approach_enabled, bool approach_walking) {
+        const bool owns = approach_enabled && approach_walking;
+        if (owns == approach_owns_) return false;
+        Release();
+        approach_owns_ = owns;
+        return true;
+    }
+    void Release() { manual_.Release(); approach_.Release(); }
+
+private:
+    State manual_, approach_;
+    bool approach_owns_ = false;
+};
+
 } // namespace heading_hold

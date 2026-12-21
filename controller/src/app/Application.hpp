@@ -197,9 +197,9 @@ private:
     void UpdateMimicLifecycle(MimicController* mimic, const RobotState& rs);
     // Giữ hướng khi đi thẳng (heading-hold): sửa cmd_yaw_ để kéo mặt về hướng đã chốt.
     // Không làm gì nếu tắt / đang đứng / người lái đang bẻ yaw. Xem tuning heading_hold_*.
-    // Khi APV1 nắm lệnh đi bộ dùng trạng thái và hệ số riêng (hold mạnh hơn).
+    // Khi APV1 nắm lệnh đi bộ và approach_heading_hold_enabled: trạng thái và hệ số riêng (hold mạnh hơn).
     void ApplyHeadingHold(const RobotState& rs);
-    void OnWalkOwnerChange(bool approach_walking);
+    void OnWalkOwnerChange();
     void RunSafeShutdown();
     void RunGetUp();
     void RunLieDown();
@@ -458,9 +458,7 @@ private:
     float cmd_vx_ = 0.0f, cmd_vy_ = 0.0f, cmd_yaw_ = 0.0f;
 
     // Heading-hold: hướng đã chốt riêng cho tay lái và cho APV1 (approach_receiver_.Apply() trả true).
-    heading_hold::State heading_hold_manual_;
-    heading_hold::State heading_hold_approach_;
-    bool  approach_walking_ = false;
+    heading_hold::Arbiter heading_hold_;
     float approach_hold_s_ = 0.0f;
 
     // ── P0-2: dừng êm khi nhận SIGTERM/SIGINT ──

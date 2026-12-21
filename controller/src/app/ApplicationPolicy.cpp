@@ -62,8 +62,7 @@ void Application::ApplyHeadingHold(const RobotState& rs) {
     const Tuning& t = tuning_;
     // Tắt hẳn / không ở locomotion -> không đụng lệnh, reset cờ.
     if (!t.heading_hold_enabled || state_ != AppState::kLocomotion) {
-        heading_hold_manual_.Release();
-        heading_hold_approach_.Release();
+        heading_hold_.Release();
         return;
     }
     // Chỉ giữ hướng khi ĐANG DI CHUYỂN và chủ lệnh KHÔNG bẻ yaw; chốt hướng khi mới vào hoặc
@@ -73,10 +72,11 @@ void Application::ApplyHeadingHold(const RobotState& rs) {
     p.max_yaw = t.heading_hold_max_yaw;
     p.move_min = t.heading_hold_move_min;
     p.relatch_gyro = t.heading_hold_relatch_gyro;
-    if (approach_walking_) p = ApproachHoldParams(t);
-    heading_hold::State& hold = approach_walking_ ? heading_hold_approach_ : heading_hold_manual_;
-    hold.Apply(p, cmd_vx_, cmd_vy_, YawFromQuat(rs.quat), rs.gyro.z(), cmd_yaw_);
-    if (approach_walking_) approach_hold_s_ += spec::kLoopDt;
+    if (heading_hold_.approach_owns()) {
+        p = ApproachHoldParams(t);
+        approach_hold_s_ += spec::kLoopDt;
+    }
+    heading_hold_.current().Apply(p, cmd_vx_, cmd_vy_, YawFromQuat(rs.quat), rs.gyro.z(), cmd_yaw_);
 }
 
 PolicyController* Application::LocomotionFor(LocoMode mode) const {
@@ -326,23 +326,21 @@ bool Application::UpdateHistoryGestureDwell(const RobotState& rs,
 }
 
 // Đổi chủ lệnh đi bộ (tay lái <-> APV1): không mang hướng đã chốt của chủ cũ sang chủ mới.
-void Application::OnWalkOwnerChange(bool approach_walking) {
-    heading_hold_manual_.Release();
-    heading_hold_approach_.Release();
-    if (approach_walking) {
+void Application::OnWalkOwnerChange() {
+    auto& hold = heading_hold_.approach();
+    if (heading_hold_.approach_owns()) {
         approach_hold_s_ = 0.0f;
-        heading_hold_approach_.ClearCounts();
-    } else {
-        const auto& n = heading_hold_approach_.counts();
-        using heading_hold::Reset;
-        std::cout << "[Application] Approach heading hold: owned_s=" << approach_hold_s_
-                  << " latch=" << n[static_cast<int>(Reset::kLatch)]
-                  << " gyro=" << n[static_cast<int>(Reset::kGyro)]
-                  << " jump=" << n[static_cast<int>(Reset::kJump)]
-                  << " steer=" << n[static_cast<int>(Reset::kSteer)]
-                  << " stop=" << n[static_cast<int>(Reset::kStop)] << std::endl;
+        hold.ClearCounts();
+        return;
     }
-    approach_walking_ = approach_walking;
+    const auto& n = hold.counts();
+    using heading_hold::Reset;
+    std::cout << "[Application] Approach heading hold: owned_s=" << approach_hold_s_
+              << " latch=" << n[static_cast<int>(Reset::kLatch)]
+              << " gyro=" << n[static_cast<int>(Reset::kGyro)]
+              << " jump=" << n[static_cast<int>(Reset::kJump)]
+              << " steer=" << n[static_cast<int>(Reset::kSteer)]
+              << " stop=" << n[static_cast<int>(Reset::kStop)] << std::endl;
 }
 
 // Lệnh vận tốc cho chân: chỉ theo cần analog khi locomotion không bị giữ.
@@ -378,7 +376,8 @@ void Application::UpdateBaseCommand(const InputCommand& cmd, const PolicyOverlay
             state_ == AppState::kLocomotion && loco_mode_ == LocoMode::kWalk &&
             !holding && !teleop_locks_base && !history_gesture_holds_base,
         cmd.want_emergency_stop);
-    if (approach_walking != approach_walking_) OnWalkOwnerChange(approach_walking);
+    if (heading_hold_.SetOwner(tuning_.approach_heading_hold_enabled, approach_walking))
+        OnWalkOwnerChange();
     if (state_ == AppState::kLocomotion && !holding && !teleop_locks_base &&
         !history_gesture_holds_base) {
         cmd_vx_ = requested_vx;
