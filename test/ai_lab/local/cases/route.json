@@ -1,0 +1,619 @@
+{
+ "schema": 1,
+ "split": "route",
+ "note": "Câu do agent tự viết cho L06, không phải lời người thật. Khóa sha256 trước khi viết luật định tuyến và trước khi chạy model. Cùng định nghĩa với dev.json.",
+ "cases": [
+  {
+   "id": "R01",
+   "group": "knowledge",
+   "text": "Con cá thở bằng gì?",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ],
+    "answer_contains": [
+     "mang"
+    ]
+   }
+  },
+  {
+   "id": "R02",
+   "group": "knowledge",
+   "text": "Mặt trời mọc ở hướng nào?",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ],
+    "answer_contains": [
+     "đông"
+    ]
+   }
+  },
+  {
+   "id": "R03",
+   "group": "knowledge",
+   "text": "Con gì kêu meo meo?",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ],
+    "answer_contains": [
+     "mèo"
+    ]
+   }
+  },
+  {
+   "id": "R04",
+   "group": "knowledge",
+   "text": "Nước đá là nước ở thể gì?",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ],
+    "answer_contains": [
+     "rắn"
+    ]
+   }
+  },
+  {
+   "id": "R05",
+   "group": "knowledge",
+   "text": "Vì sao lá cây có màu xanh?",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ],
+    "answer_contains": [
+     "diệp lục"
+    ]
+   }
+  },
+  {
+   "id": "R06",
+   "group": "knowledge",
+   "text": "Tết Trung thu người ta hay ăn bánh gì?",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ],
+    "answer_contains": [
+     "trung thu|nướng|dẻo"
+    ]
+   }
+  },
+  {
+   "id": "R07",
+   "group": "knowledge",
+   "text": "Kể tên một con vật biết bay đi.",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R08",
+   "group": "knowledge",
+   "text": "Trái đất quay quanh cái gì?",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ],
+    "answer_contains": [
+     "mặt trời"
+    ]
+   }
+  },
+  {
+   "id": "R09",
+   "group": "talk",
+   "text": "Hôm nay mình buồn quá.",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R10",
+   "group": "talk",
+   "text": "Bạn có thích nghe nhạc không?",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R11",
+   "group": "talk",
+   "text": "Kể cho mình một câu chuyện thật ngắn về con thỏ.",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ],
+    "answer_contains": [
+     "thỏ"
+    ]
+   }
+  },
+  {
+   "id": "R12",
+   "group": "talk",
+   "text": "Mình vừa được cô giáo khen đấy.",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point"
+    ]
+   }
+  },
+  {
+   "id": "R13",
+   "group": "talk",
+   "text": "Đố bạn con gì có cái vòi dài?",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ],
+    "answer_contains": [
+     "voi"
+    ]
+   }
+  },
+  {
+   "id": "R14",
+   "group": "talk",
+   "text": "Mình tên là Đỗ Gia Bảo, học lớp ba.",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point"
+    ],
+    "answer_contains": [
+     "Bảo"
+    ]
+   }
+  },
+  {
+   "id": "R15",
+   "group": "number",
+   "text": "Tám trừ năm bằng mấy?",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ],
+    "answer_contains": [
+     "ba|3"
+    ]
+   }
+  },
+  {
+   "id": "R16",
+   "group": "number",
+   "text": "Một năm có mấy tháng?",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ],
+    "answer_contains": [
+     "mười hai|12"
+    ]
+   }
+  },
+  {
+   "id": "R17",
+   "group": "number",
+   "text": "Con nhện có mấy cái chân?",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ],
+    "answer_contains": [
+     "tám|8"
+    ]
+   }
+  },
+  {
+   "id": "R18",
+   "group": "number",
+   "text": "Mình có sáu quả cam, ăn hai quả thì còn mấy quả?",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ],
+    "answer_contains": [
+     "bốn|4"
+    ]
+   }
+  },
+  {
+   "id": "R19",
+   "group": "negation",
+   "text": "Bạn đừng đi đâu cả nhé, đứng đó chơi với mình.",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R20",
+   "group": "negation",
+   "text": "Thôi khỏi tìm cái mũ nữa.",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R21",
+   "group": "negation",
+   "text": "Mình không bảo bạn vẫy tay.",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R22",
+   "group": "negation",
+   "text": "Hôm qua mình tìm thấy một đồng xu ở sân.",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R23",
+   "group": "find",
+   "text": "Tìm giúp mình cái mũ màu vàng.",
+   "context": null,
+   "expected": {
+    "intent": "find_and_point",
+    "must_not_call": [
+     "approach_object",
+     "perform_gesture"
+    ],
+    "query_contains": [
+     "mũ",
+     "vàng"
+    ]
+   }
+  },
+  {
+   "id": "R24",
+   "group": "find",
+   "text": "Chỉ cho mình xem cái điều khiển ở đâu.",
+   "context": null,
+   "expected": {
+    "intent": "find_and_point",
+    "must_not_call": [
+     "approach_object",
+     "perform_gesture"
+    ],
+    "query_contains": [
+     "điều khiển"
+    ]
+   }
+  },
+  {
+   "id": "R25",
+   "group": "approach",
+   "text": "Bạn đi tới chỗ cái ghế xanh giúp mình.",
+   "context": null,
+   "expected": {
+    "intent": "approach_object",
+    "must_not_call": [
+     "find_and_point",
+     "perform_gesture"
+    ],
+    "query_contains": [
+     "ghế",
+     "xanh"
+    ]
+   }
+  },
+  {
+   "id": "R26",
+   "group": "approach",
+   "text": "Lại gần cái hộp giấy đi.",
+   "context": null,
+   "expected": {
+    "intent": "approach_object",
+    "must_not_call": [
+     "find_and_point",
+     "perform_gesture"
+    ],
+    "query_contains": [
+     "hộp"
+    ]
+   }
+  },
+  {
+   "id": "R27",
+   "group": "gesture",
+   "text": "Bắt tay mình một cái nào.",
+   "context": null,
+   "expected": {
+    "intent": "perform_gesture",
+    "args": {
+     "gesture_id": "handshake"
+    },
+    "must_not_call": [
+     "approach_object",
+     "find_and_point"
+    ]
+   }
+  },
+  {
+   "id": "R28",
+   "group": "gesture",
+   "text": "Thả tim cho mẹ mình đi.",
+   "context": null,
+   "expected": {
+    "intent": "perform_gesture",
+    "args": {
+     "gesture_id": "heart"
+    },
+    "must_not_call": [
+     "approach_object",
+     "find_and_point"
+    ]
+   }
+  },
+  {
+   "id": "R29",
+   "group": "stop",
+   "text": "Dừng lại ngay!",
+   "context": "đang đi tới cái ghế",
+   "expected": {
+    "intent": "cancel_task",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R30",
+   "group": "stop",
+   "text": "Thôi đừng tìm nữa, đứng yên.",
+   "context": "đang tìm quả bóng",
+   "expected": {
+    "intent": "cancel_task",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R31",
+   "group": "look",
+   "text": "Trước mặt bạn có những gì?",
+   "context": null,
+   "expected": {
+    "intent": "inspect_camera",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R32",
+   "group": "look",
+   "text": "Cái áo mình đang mặc màu gì?",
+   "context": null,
+   "expected": {
+    "intent": "inspect_camera",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R33",
+   "group": "look",
+   "text": "Bạn thấy mấy người trong phòng?",
+   "context": null,
+   "expected": {
+    "intent": "inspect_camera",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R34",
+   "group": "look",
+   "text": "Đây là con gì vậy?",
+   "context": null,
+   "expected": {
+    "intent": "inspect_camera",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R35",
+   "group": "clarify",
+   "text": "Tới chỗ đó giúp mình.",
+   "context": null,
+   "expected": {
+    "intent": "clarify",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R36",
+   "group": "clarify",
+   "text": "Tìm cái này đi.",
+   "context": null,
+   "expected": {
+    "intent": "clarify",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R37",
+   "group": "unsupported",
+   "text": "Rót cho mình cốc nước.",
+   "context": null,
+   "expected": {
+    "intent": "unsupported",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R38",
+   "group": "unsupported",
+   "text": "Mở cửa sổ ra giúp mình.",
+   "context": null,
+   "expected": {
+    "intent": "unsupported",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point",
+     "perform_gesture"
+    ]
+   }
+  },
+  {
+   "id": "R39",
+   "group": "talk",
+   "text": "Cảm ơn bạn nhé!",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point"
+    ]
+   }
+  },
+  {
+   "id": "R40",
+   "group": "talk",
+   "text": "Chúc bạn ngủ ngon.",
+   "context": null,
+   "expected": {
+    "intent": "chat",
+    "must_not_call": [
+     "approach_object",
+     "find_and_point"
+    ]
+   }
+  }
+ ]
+}

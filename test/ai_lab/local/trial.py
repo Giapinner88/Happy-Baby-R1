@@ -239,7 +239,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("trial", choices=("asr", "text", "image", "faults"))
     parser.add_argument("--assets", required=True, type=lambda p: Path(p).expanduser())
-    parser.add_argument("--split", choices=("dev", "heldout", "quant"), default="dev")
+    parser.add_argument("--split", choices=("dev", "heldout", "quant", "route"), default="dev")
     parser.add_argument("--weights", choices=WEIGHTS, default="f16")
     parser.add_argument("--ctx", type=int, default=4096)
     parser.add_argument("--kv", choices=("f16", "q8_0"), default="f16", help="type of the K and V cache")
