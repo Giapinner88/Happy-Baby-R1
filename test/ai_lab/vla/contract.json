@@ -16,7 +16,7 @@
   "teleop/third_party/xr_teleoperate_r1_a5_845b25b/assets/r1/r1_a5.urdf": "886405d88699b3436eef8034f60a8379e8357ac6cfb74fb306ca8d15e9d75d89",
   "assistant/app/data/calibration/r1_camera.npz": "b3ae04a2748858a4fcd848aa39bea01c2ff050b4b59202b023599b0ace1e919a",
   "object_search/data/calibration/r1_camera.npz": "b3ae04a2748858a4fcd848aa39bea01c2ff050b4b59202b023599b0ace1e919a",
-  "assistant/app/experiments/r1_target_control/vision_config.json": "f65017e94fab83e0ddc82297f5c4f20a7062cbc318038e589b30a7177f0465db",
+  "assistant/app/experiments/r1_target_control/vision_config.json": "026ab1c81bc82a95154dfe97f9c99558c41e99c1cc03051df6dbf2275f9c4d23",
   "assistant/app/experiments/r1_target_control/config.json": "72fd2f2e891fb3ea4d07b83daed3c833b5562ea6e213f5b68bf3dfc7743f8362"
  },
  "items": [
@@ -613,7 +613,7 @@
      "contains": "const float hi = idl == spec::kHeadYawIdl"
     }
    ],
-   "note": "Planner coi yaw đến +0,63 là đạt được, nhưng tầng gửi lệnh cắt ở +0,44. Vật bên trái hoặc phía trên có thể được báo planned trong khi đầu không tới góc đó.",
+   "note": "limits() vẫn rộng hơn tầng gửi lệnh. Từ D20, solve_head_point giải yaw trong giới hạn gửi: vật lệch ngang quá tầm thành unreachable_head và robot xoay người. Pitch dừng ở giới hạn, tay vẫn chỉ.",
    "resolve": "Chủ controller và assistant thống nhất một bảng. Trong lab dùng giao của hai vùng và báo từ chối ngoài vùng."
   },
   {
@@ -776,7 +776,7 @@
     },
     {
      "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-     "line": 38,
+     "line": 42,
      "contains": "return T@mount"
     },
     {
@@ -846,7 +846,7 @@
     },
     {
      "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-     "line": 36,
+     "line": 40,
      "contains": "chain=load_chain(urdf,['head_pitch_joint','head_yaw_joint'])"
     }
    ],
@@ -955,7 +955,7 @@
     },
     {
      "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-     "line": 23,
+     "line": 27,
      "contains": "if yaw_rad>math.radians(deadband_deg):return 'left'"
     },
     {
@@ -1301,11 +1301,11 @@
     {
      "path": "assistant/app/experiments/r1_target_control/vision_config.json",
      "line": 2,
-     "contains": "\"assumed_range_m\": 2.0"
+     "contains": "\"assumed_range_m\": 1.5"
     },
     {
      "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-     "line": 82,
+     "line": 92,
      "contains": "'range_source':'assumed_not_measured'"
     },
     {
@@ -1314,7 +1314,7 @@
      "contains": "'range_is_measured':False"
     }
    ],
-   "note": "Đường chỉ tay giả định vật cách camera 2,0 m, không đo. Con số này không liên quan D04. DAC chỉ dùng cho đường tiếp cận và là ước lượng. Lab dùng 1,5 m theo D19.",
+   "note": "Đường chỉ tay giả định vật cách camera 1,5 m, không đo. Con số này không liên quan D04. DAC chỉ dùng cho đường tiếp cận và là ước lượng. Theo D19.",
    "resolve": "Depth đo được, đã kiểm trên camera này, hoặc nhiều góc nhìn."
   },
   {
@@ -1512,14 +1512,13 @@
   "missing_dependency": "Môi trường voice không có cv2 nên optical_ray của repo không chạy được ở đó. P02 cần bản fisheye bằng numpy hoặc môi trường có sẵn cv2."
  },
  "range_sensitivity": {
-  "what": "Sai số góc tay khi khoảng cách thật khác 2,0 m, tính bằng combined_target của repo, đầu ở 0, tia thẳng trước, tay phải, extrinsics nominal, không có lỗi nào khác",
+  "what": "Sai số góc tay khi khoảng cách thật khác 1,5 m, tính bằng combined_target của repo, đầu ở 0, tia thẳng trước, tay phải, extrinsics nominal, không có lỗi nào khác",
   "true_range_m_to_angle_error_deg": {
-   "0.8": 31.2,
-   "1.0": 17.4,
-   "1.5": 4.6,
-   "2.0": 0.0,
-   "3.0": 3.7,
-   "4.0": 5.3
+   "0.8": 25.0,
+   "1.0": 11.8,
+   "1.5": 0.0,
+   "2.0": 4.2,
+   "3.0": 7.5
   },
   "label": "tính toán mô hình, không phải đo trên robot"
  },
@@ -1597,7 +1596,7 @@
      },
      {
       "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-      "line": 107,
+      "line": 117,
       "contains": "joints={**head['joints_rad'],**arm['joints_rad']}"
      }
     ]
@@ -1709,7 +1708,7 @@
   "assumed_range_m": {
    "value": 1.5,
    "decision": "D19",
-   "runtime_value": 2.0,
+   "runtime_value": 1.5,
    "note": "Giả định, không phải số đo và không phải khoảng cách tiếp cận D04."
   },
   "head_envelope_rad": {

@@ -1,5 +1,5 @@
 {
-  "assumed_range_m": 2.0,
+  "assumed_range_m": 1.5,
   "arm_side_deadband_deg": 5.0,
   "allow_other_arm_if_ik_fails": true,
   "try_measured_arm_seed": true,
@@ -11,5 +11,7 @@
   "head_solver_step_rad": 0.1,
   "head_jacobian_step_rad": 0.00001,
   "head_damping": 0.0001,
-  "head_max_error_deg": 0.5
+  "head_max_error_deg": 0.5,
+  "head_command_pitch_rad": [-0.14, 0.64],
+  "head_command_yaw_rad": [-0.65, 0.44]
 }

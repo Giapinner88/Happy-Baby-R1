@@ -20,7 +20,7 @@ Test hỏng khi file nguồn, số dòng, URDF, hiệu chuẩn hoặc giới h�
 
 - **P02 chỉ dùng fixture.** Chưa có extrinsics đo được, thời điểm chụp ảnh và khoảng cách tới vật, nên không được nêu vị trí thật.
 - Tay có 5 khớp mỗi bên (D18).
-- Lab giả định vật cách camera 1,5 m (D19). Bản chạy trong `assistant/` vẫn là 2,0 m, theo mô hình thì vật ở 1,0 m làm tay lệch khoảng 17 độ (`range_sensitivity`).
+- Vật được giả định cách camera 1,5 m (D19), không đo. Theo mô hình, vật ở 1,0 m làm tay lệch khoảng 12 độ (`range_sensitivity`).
 - Góc đầu ngoài `decisions.head_envelope_rad` thì từ chối (D20).
 - Ghép khớp theo tên. Thứ tự đầu là yaw, pitch trong gói lệnh nhưng là pitch, yaw trong file cử chỉ.
 - `policy_proposal` nối các trường PolicyProposal với nguồn. `evidence_missing` liệt kê bằng chứng còn thiếu theo việc bị chặn.

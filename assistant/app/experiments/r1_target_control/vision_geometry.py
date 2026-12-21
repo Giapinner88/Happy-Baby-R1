@@ -13,6 +13,10 @@ def validate_config(vision):
     preferred_arm(0,vision['arm_side_deadband_deg'])
     if type(vision['head_solver_iterations']) is not int or vision['head_solver_iterations']<=0:
         raise ValueError('invalid head_solver_iterations')
+    for name in ['head_command_pitch_rad','head_command_yaw_rad']:
+        value=vision[name]
+        if len(value)!=2 or not all(math.isfinite(v) for v in value) or not value[0]<value[1]:
+            raise ValueError('invalid '+name)
     for name in ['camera_mount_verified','allow_other_arm_if_ik_fails','try_measured_arm_seed']:
         if type(vision[name]) is not bool:raise ValueError('invalid '+name)
 
@@ -45,6 +49,10 @@ def solve_head_point(urdf,point,q0,control,vision):
     lo=np.array([bounds['head_pitch_joint'][0],bounds['head_yaw_joint'][0]])
     hi=np.array([bounds['head_pitch_joint'][1],bounds['head_yaw_joint'][1]])
     if np.any(q<lo) or np.any(q>hi):raise ValueError('head at capture outside planning envelope')
+    # The controller's final sender clips the head to these ranges (RobotSpec.hpp). Yaw is solved inside its range, so
+    # a target too far to the side is unreachable and the search turns the body. Turning cannot help pitch: there the
+    # head stops at its range and the arm still points.
+    low,high=vision['head_command_yaw_rad'];lo[1]=max(lo[1],low);hi[1]=min(hi[1],high)
     def error(values):
         T=camera_pose(urdf,values,vision);direction=point-T[:3,3]
         if np.linalg.norm(direction)<1e-8:raise ValueError('target at camera origin')
@@ -58,10 +66,12 @@ def solve_head_point(urdf,point,q0,control,vision):
         q=np.clip(q+delta,lo,hi)
     residual=error(q)
     angle=math.degrees(2*math.asin(min(1.,float(np.linalg.norm(residual))/2)))
+    pitch=float(np.clip(q[0],*vision['head_command_pitch_rad']))
     return {'frame':'waist_yaw_link','captured_pitch_yaw_rad':list(map(float,q0)),
             'candidate_pitch_yaw_rad':q.tolist(),'candidate_pitch_yaw_deg':np.degrees(q).tolist(),
             'residual_deg':angle,'solved':angle<=vision['head_max_error_deg'],
-            'joints_rad':{'head_pitch_joint':float(q[0]),'head_yaw_joint':float(q[1])}}
+            'pitch_limited':pitch!=float(q[0]),
+            'joints_rad':{'head_pitch_joint':pitch,'head_yaw_joint':float(q[1])}}
 
 
 def combined_target(ray,capture,urdf,control,vision):
