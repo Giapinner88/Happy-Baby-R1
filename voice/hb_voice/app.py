@@ -199,7 +199,9 @@ class ToolResultSafeAssistantAggregator(LLMAssistantAggregator):
         return aggregation
 
 
-def _create_external_tts(config: VoiceConfig) -> ResilientElevenLabsTTSService | None:
+def _create_external_tts(
+    config: VoiceConfig, latency_tracker: TurnLatencyTracker | None = None
+) -> ResilientElevenLabsTTSService | None:
     """Khởi tạo dịch vụ ElevenLabs streaming TTS nếu nhà cung cấp giọng clone được chọn."""
     if config.tts_provider != "elevenlabs":
         return None
@@ -210,6 +212,7 @@ def _create_external_tts(config: VoiceConfig) -> ResilientElevenLabsTTSService |
         api_key=config.elevenlabs_api_key,
         reconnect_attempts=3,
         reconnect_initial_s=config.reconnect_initial_s,
+        latency_tracker=latency_tracker,
         settings=ResilientElevenLabsTTSService.Settings(
             voice=config.elevenlabs_voice_id,
             model=config.elevenlabs_model,
@@ -285,7 +288,7 @@ async def run_bot(
     # their Python handlers until a later tool/context update. Bind the always-on
     # camera handler before the first user turn can call it.
     llm._register_advertised_tool_handlers(session_tools)
-    external_tts = _create_external_tts(config)
+    external_tts = _create_external_tts(config, latency_tracker)
 
     context = LLMContext(tools=session_tools)
     user_aggregator = LLMUserAggregator(
@@ -659,6 +662,7 @@ async def run_bot(
         await worker.cancel(reason=f"{provider}_connection_lost")
 
     async def drain_audio_before_ptt_commit() -> bool:
+        latency_tracker.note_release()
         started_at = time.monotonic()
         drained = await worker.flush_pipeline(timeout=3.0)
         elapsed_ms = (time.monotonic() - started_at) * 1000

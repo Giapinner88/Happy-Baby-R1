@@ -32,10 +32,15 @@ class GestureResponseGuard:
             self._discarded_gesture_responses.update(self._gesture_response_text)
             self._gesture_response_text.clear()
 
+    def _mark_text_released(self) -> None:
+        if self._latency_tracker:
+            self._latency_tracker.mark("first_text_released")
+
     async def _handle_evt_text_delta(self, evt):
         if self._latency_tracker:
             self._latency_tracker.mark("first_model_text")
         if not self._guard_gesture_text:
+            self._mark_text_released()
             await super()._handle_evt_text_delta(evt)
             return
         if evt.response_id in self._discarded_gesture_responses:
@@ -59,6 +64,8 @@ class GestureResponseGuard:
             # until response.done and makes Dev conversations sound sluggish.
             self.set_gesture_text_guard(False)
         elif evt.response.status == "completed":
+            if chunks:
+                self._mark_text_released()
             for chunk in chunks:
                 await super()._handle_evt_text_delta(chunk)
         # Flush before Pipecat emits LLMFullResponseEndFrame (TTS/aggregation).

@@ -26,11 +26,13 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
         *args,
         reconnect_attempts: int = 3,
         reconnect_initial_s: float = 0.5,
+        latency_tracker=None,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
         self._hb_reconnect_attempts = reconnect_attempts
         self._hb_reconnect_initial_s = reconnect_initial_s
+        self._hb_latency_tracker = latency_tracker
         self._hb_reconnect_lock = asyncio.Lock()
         self._hb_retired_contexts: deque[str] = deque(maxlen=64)
 
@@ -59,7 +61,14 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
         # the queue or the context task/map would leak during reconnect.
         if context_id in self._hb_retired_contexts and frame is not None:
             return
+        if frame is not None and self._hb_latency_tracker:
+            self._hb_latency_tracker.mark("first_tts_pcm")
         await super().append_to_audio_context(context_id, frame)
+
+    async def _send_text(self, text: str, context_id: str):
+        if self._hb_latency_tracker:
+            self._hb_latency_tracker.mark("first_tts_text_sent")
+        await super()._send_text(text, context_id)
 
     async def on_audio_context_interrupted(self, context_id: str):
         self._retire_context(context_id)

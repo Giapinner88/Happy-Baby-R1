@@ -97,6 +97,7 @@ class TurnLatencyTracker:
     def __init__(self) -> None:
         self._sequence = 0
         self._started_at: float | None = None
+        self._released_at: float | None = None
         self._kind = "unknown"
         self._seen: set[str] = set()
 
@@ -104,12 +105,24 @@ class TurnLatencyTracker:
     def turn_id(self) -> int:
         return self._sequence
 
+    def note_release(self) -> None:
+        """Remember the push-to-talk release; hands-free turns have no such edge."""
+        self._released_at = time.monotonic()
+
     def start_turn(self) -> None:
         self._sequence += 1
         self._started_at = time.monotonic()
         self._kind = "unknown"
         self._seen.clear()
         logger.info("VOICE_LATENCY turn={} event=turn_stopped", self._sequence)
+        if self._released_at is not None:
+            logger.info(
+                "VOICE_LATENCY turn={} kind={} metric=release_to_commit_ms ms={:.1f}",
+                self._sequence,
+                self._kind,
+                (self._started_at - self._released_at) * 1000.0,
+            )
+            self._released_at = None
 
     def set_transcript(self, text: str) -> None:
         if self._started_at is None:
