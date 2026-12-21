@@ -263,7 +263,11 @@ def install():
             try:
                 lease = open(os.environ.get("R1_ASSISTANT_CAMERA_LOCK", "/run/hb-approach/camera.lock"), "a")
                 fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                worker = asyncio.create_task(asyncio.to_thread(self._capture_frame))
+                read = self._capture_frame
+                if getattr(self, "_camera_worker", None) is not None:  # camera.worker_enabled: the lock goes to the worker
+                    permit, fd, lease_id = vision_tools._PERMIT.get() or self._permit, lease.fileno(), admitted["task_id"]
+                    read = lambda: self._capture_authorized(permit, lease_fd=fd, lease_id=lease_id)
+                worker = asyncio.create_task(asyncio.to_thread(read))
                 try:
                     return await asyncio.shield(worker)
                 except asyncio.CancelledError:

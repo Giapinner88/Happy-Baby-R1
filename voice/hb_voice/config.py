@@ -109,6 +109,10 @@ class VoiceConfig:
     camera_max_jpeg_bytes: int
     camera_prefetch_ttl_s: float
     gate_socket: Path = DEFAULT_GATE_SOCKET
+    camera_worker_enabled: bool = False
+    camera_worker_warm_timeout_ms: int = 5000
+    camera_worker_kill_grace_ms: int = 250
+    camera_worker_frame_max_age_ms: int = 1000
 
     @classmethod
     def load(cls, tuning_path: str | Path | None = None) -> "VoiceConfig":
@@ -346,6 +350,18 @@ class VoiceConfig:
         _range("camera.process_timeout_s", camera_process_timeout_s, 0.1, 30.0)
         _range("camera.max_jpeg_bytes", camera_max_jpeg_bytes, 4, 20_000_000)
         _range("camera.prefetch_ttl_s", camera_prefetch_ttl_s, 0.5, 30.0)
+        # Optional keys: a tuning file without them keeps the worker off.
+        worker = {"worker_enabled": False, "worker_warm_timeout_ms": 5000, "worker_kill_grace_ms": 250,
+                  "worker_frame_max_age_ms": 1000, **camera}
+        camera_worker_enabled = _boolean(worker, "worker_enabled", path)
+        camera_worker_warm_timeout_ms = _integer(worker, "worker_warm_timeout_ms", path)
+        camera_worker_kill_grace_ms = _integer(worker, "worker_kill_grace_ms", path)
+        camera_worker_frame_max_age_ms = _integer(worker, "worker_frame_max_age_ms", path)
+        _range("camera.worker_warm_timeout_ms", camera_worker_warm_timeout_ms, 500, 15000)
+        _range("camera.worker_kill_grace_ms", camera_worker_kill_grace_ms, 50, 1000)
+        _range("camera.worker_frame_max_age_ms", camera_worker_frame_max_age_ms, 200, 3000)
+        if camera_worker_enabled:  # the worker protocol carries at most 16 MB of JPEG
+            _range("camera.max_jpeg_bytes with camera.worker_enabled", camera_max_jpeg_bytes, 4, 16_000_000)
         network_interface = os.getenv("UNITREE_NETWORK_INTERFACE", "eth10").strip()
         if not network_interface:
             raise VoiceConfigError("UNITREE_NETWORK_INTERFACE cannot be empty")
@@ -443,6 +459,10 @@ class VoiceConfig:
             camera_process_timeout_s=camera_process_timeout_s,
             camera_max_jpeg_bytes=camera_max_jpeg_bytes,
             camera_prefetch_ttl_s=camera_prefetch_ttl_s,
+            camera_worker_enabled=camera_worker_enabled,
+            camera_worker_warm_timeout_ms=camera_worker_warm_timeout_ms,
+            camera_worker_kill_grace_ms=camera_worker_kill_grace_ms,
+            camera_worker_frame_max_age_ms=camera_worker_frame_max_age_ms,
         )
 
     @property

@@ -41,6 +41,7 @@ from pipecat.transports.base_transport import BaseTransport
 from pipecat.turns.user_stop import BaseUserTurnStopStrategy
 from pipecat.workers.runner import WorkerRunner
 
+from .camera_client import CameraWorkerClient
 from .camera_consent import CameraConsent
 from .config import VoiceConfig
 from .gate import AudioGate, GateSnapshot
@@ -301,6 +302,19 @@ async def run_bot(
             "gesture_control.mode={} is ignored at startup; Dev locomotion owns gesture availability",
             config.gesture_mode,
         )
+    camera_worker = (
+        CameraWorkerClient(
+            network_interface=config.network_interface,
+            camera_python=config.camera_python,
+            warm_timeout_ms=config.camera_worker_warm_timeout_ms,
+            kill_grace_ms=config.camera_worker_kill_grace_ms,
+            frame_max_age_ms=config.camera_worker_frame_max_age_ms,
+            rpc_timeout_ms=round(config.camera_timeout_s * 1000),
+            max_jpeg_bytes=config.camera_max_jpeg_bytes,
+        )
+        if config.camera_worker_enabled
+        else None
+    )
     vision_controller = VisionToolController(
         network_interface=config.network_interface,
         camera_probe=config.camera_probe,
@@ -311,6 +325,7 @@ async def run_bot(
         max_jpeg_bytes=config.camera_max_jpeg_bytes,
         prefetch_ttl_s=config.camera_prefetch_ttl_s,
         latency_tracker=latency_tracker,
+        camera_worker=camera_worker,
     )
     # Every later advertise/bind step uses this gated list, never the raw tools.
     consent = CameraConsent.for_controller(vision_controller)
@@ -881,7 +896,10 @@ async def run_bot(
             await asyncio.sleep(config.watchdog_interval_s)
 
     watchdog_task: asyncio.Task | None = None
+    camera_warm_task: asyncio.Task | None = None
     try:
+        if camera_worker is not None:  # warm in the background; the Realtime connection does not wait for it
+            camera_warm_task = asyncio.create_task(vision_controller.start_camera_worker(), name="hb-camera-warm")
         await runner.add_workers(worker)
         # A coordinator datagram can arrive before callbacks are registered.
         # Reconcile once after the pipeline is attached.
@@ -892,6 +910,10 @@ async def run_bot(
         if watchdog_task:
             watchdog_task.cancel()
             await asyncio.gather(watchdog_task, return_exceptions=True)
+        if camera_warm_task is not None:
+            camera_warm_task.cancel()
+            await asyncio.gather(camera_warm_task, return_exceptions=True)
+        await vision_controller.close_camera_worker()
         await gate.stop()
         runtime_status.update(
             "reconnecting",
