@@ -4,6 +4,7 @@ Quản lý luồng âm thanh đầu vào/đầu ra, tích hợp với hệ thố
 """
 
 import asyncio
+import json
 import time
 
 from loguru import logger
@@ -117,6 +118,35 @@ def _openai_session_properties(
     )
 
 
+class _ServerEventTap:
+    """Show each raw server message to a callback, then hand it on unchanged.
+
+    Pipecat 1.5 has no handler for `input_audio_buffer.committed`, so the
+    only way to see the real commit is on the wire.
+    """
+
+    def __init__(self, websocket, observe):
+        self._websocket = websocket
+        self._observe = observe
+
+    def __aiter__(self):
+        return self._messages()
+
+    async def _messages(self):
+        async for message in self._websocket:
+            self._observe(message)
+            yield message
+
+    def __getattr__(self, name):
+        return getattr(self._websocket, name)
+
+
+_TURN_EVENTS = {
+    "input_audio_buffer.speech_stopped": "note_speech_stopped",
+    "input_audio_buffer.committed": "note_turn_committed",
+}
+
+
 class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMService):
     """Realtime service that answers each turn exactly once.
 
@@ -132,10 +162,39 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._transcript_observer = None
+        self._input_turn_listener = None
 
     def set_transcript_observer(self, observer) -> None:
         """Receive (text, item_id) of each final transcript before it enters the pipeline."""
         self._transcript_observer = observer
+
+    def set_input_turn_listener(self, listener) -> None:
+        """Tell the hands-free mic gate when the server stops listening and commits."""
+        self._input_turn_listener = listener
+
+    def _observe_server_message(self, message) -> None:
+        listener = self._input_turn_listener
+        if listener is None or not isinstance(message, (str, bytes)):
+            return
+        text = message.decode(errors="replace") if isinstance(message, bytes) else message
+        if not any(kind in text for kind in _TURN_EVENTS):
+            return
+        try:
+            kind = json.loads(text).get("type")
+        except (ValueError, AttributeError):
+            return
+        if kind in _TURN_EVENTS:
+            getattr(listener, _TURN_EVENTS[kind])()
+
+    async def _receive_task_handler(self):
+        if self._websocket is not None and not isinstance(self._websocket, _ServerEventTap):
+            self._websocket = _ServerEventTap(self._websocket, self._observe_server_message)
+        await super()._receive_task_handler()
+
+    async def _disconnect(self):
+        if self._input_turn_listener is not None:
+            self._input_turn_listener.reset_hands_free_gate()
+        await super()._disconnect()
 
     async def handle_evt_input_audio_transcription_completed(self, evt):
         if self._transcript_observer:
@@ -654,6 +713,7 @@ async def run_bot(
         return False
 
     mic_processor.set_turn_commit_barrier(drain_audio_before_ptt_commit)
+    llm.set_input_turn_listener(mic_processor)
 
     async def drop_uncommitted_turn_audio() -> None:
         """Retract a PTT turn's audio from the Realtime input buffer.

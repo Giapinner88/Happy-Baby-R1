@@ -61,6 +61,12 @@ SILENT_PEAK_CEILING = 32
 # open this long, so the quiet consonants and trailing syllables of a sentence
 # are not chopped out of the middle of a turn.
 HANDS_FREE_HANGOVER_S = 1.5
+# Semantic VAD only decides a turn is over by hearing quiet.  After the hangover
+# the gate would send nothing, so some turns (3.5-4 s of silence needed on
+# 2 of 24 test clips) were never committed.  Until the server commits, or this
+# long after the last loud chunk, the gate sends digital silence in place of
+# whatever the mic hears; noise below the floor still never goes out.
+HANDS_FREE_ZERO_TAIL_S = 6.0
 # Chunks held back while the gate is closed and flushed the moment it opens.
 # Speech onsets are soft, so without a pre-roll the first syllable is lost.
 # One chunk is ~85-128 ms depending on the source, so three is ~0.3-0.4s.
@@ -180,6 +186,10 @@ class UnitreeMicBridge(FrameProcessor):
         )
         self._hands_free_audible_since = 0.0
         self._hands_free_warned_at = 0.0
+        self._hands_free_turn_open = False
+        self._hands_free_last_loud = 0.0
+        self._hands_free_loud_serial = 0
+        self._hands_free_stopped_serial: int | None = None
         if self._gate:
             self._gate.add_callback(self._on_gate_change)
 
@@ -234,6 +244,29 @@ class UnitreeMicBridge(FrameProcessor):
         self._hands_free_open_until = 0.0
         self._hands_free_preroll.clear()
         self._hands_free_audible_since = 0.0
+        self._hands_free_turn_open = False
+        self._hands_free_stopped_serial = None
+
+    def reset_hands_free_gate(self) -> None:
+        self._reset_hands_free_gate()
+
+    def note_speech_stopped(self) -> None:
+        """Server heard the end of speech; its commit event follows right behind."""
+        self._hands_free_stopped_serial = self._hands_free_loud_serial
+
+    def note_turn_committed(self) -> None:
+        """`input_audio_buffer.committed`: the server took the turn, so close the gate.
+
+        Speech_stopped alone is not the commit.  Events arrive late, so if loud
+        audio was sent after the matching speech_stopped, that audio belongs to
+        the next turn and its gate stays open.
+        """
+        stopped = self._hands_free_stopped_serial
+        self._hands_free_stopped_serial = None
+        if stopped is not None and stopped != self._hands_free_loud_serial:
+            return
+        self._hands_free_open_until = 0.0
+        self._hands_free_turn_open = False
 
     def _warn_if_gate_is_deafening_us(self, peak: int, now: float) -> None:
         """Report a floor that is throwing away sound loud enough to be speech."""
@@ -258,7 +291,7 @@ class UnitreeMicBridge(FrameProcessor):
         )
 
     def _hands_free_frames(
-        self, frame: InputAudioRawFrame, audio: bytes
+        self, frame: InputAudioRawFrame, audio: bytes, now: float | None = None
     ) -> list[InputAudioRawFrame]:
         """Keep sub-speech noise out of OpenAI's Semantic VAD.
 
@@ -274,11 +307,15 @@ class UnitreeMicBridge(FrameProcessor):
         if not self._min_speech_peak:
             return [frame]
 
-        now = time.monotonic()
+        if now is None:
+            now = time.monotonic()
         peak = pcm16_peak(audio)
         if peak >= self._min_speech_peak:
             was_closed = now >= self._hands_free_open_until
             self._hands_free_open_until = now + HANDS_FREE_HANGOVER_S
+            self._hands_free_last_loud = now
+            self._hands_free_turn_open = True
+            self._hands_free_loud_serial += 1
             self._hands_free_audible_since = 0.0
             if was_closed and self._hands_free_preroll:
                 frames = [*self._hands_free_preroll, frame]
@@ -290,6 +327,16 @@ class UnitreeMicBridge(FrameProcessor):
             return [frame]
         self._warn_if_gate_is_deafening_us(peak, now)
         self._hands_free_preroll.append(frame)
+        if self._hands_free_turn_open:
+            if now - self._hands_free_last_loud < HANDS_FREE_ZERO_TAIL_S:
+                return [
+                    InputAudioRawFrame(
+                        audio=bytes(len(audio)),
+                        sample_rate=frame.sample_rate,
+                        num_channels=frame.num_channels,
+                    )
+                ]
+            self._hands_free_turn_open = False
         return []
 
     @property
@@ -547,6 +594,7 @@ class UnitreeMicBridge(FrameProcessor):
     async def _read_loop(self):
         restart_delay = 0.5
         while True:
+            self._reset_hands_free_gate()
             bytes_before_start = self._robot_total_bytes
             process = await self._start_process()
 
@@ -1059,6 +1107,7 @@ class AlsaMicBridge(UnitreeMicBridge):
             self._mic_payload_mode = self._fallback.mic_payload_mode
 
         self._active_source = source
+        self._reset_hands_free_gate()
         # Đánh thức vòng respawn: nguồn mới không phải trả backoff của nguồn cũ.
         self._source_changed.set()
         self._source_name = source

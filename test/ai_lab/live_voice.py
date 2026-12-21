@@ -388,6 +388,8 @@ class RunContext:
     clock: object = time.monotonic_ns
     stop_reason: str | None = None
     silent_tts: bool = False
+    real_gate: bool = False
+    gate_tail_s: float | None = None
 
 
 class SilentElevenSocket:
@@ -506,6 +508,61 @@ async def feed_audio(rc, worker, rec, pcm: bytes, hands_free: bool) -> None:
         await worker.queue_frame(UserStoppedSpeakingFrame())
 
 
+GATE_CHUNK_BYTES = int(RATE * 0.128) * 2  # what the robot mic bridge hands the gate
+
+
+class GateListener:
+    """The product mic gate behind the service's turn events, logging when each one arrives."""
+
+    def __init__(self, mic, rec, events):
+        self.mic, self.rec, self.events = mic, rec, events
+
+    def note_speech_stopped(self):
+        self.events.append(("speech_stopped", self.rec.clock()))
+        self.mic.note_speech_stopped()
+
+    def note_turn_committed(self):
+        self.events.append(("committed", self.rec.clock()))
+        self.mic.note_turn_committed()
+
+    def reset_hands_free_gate(self):
+        self.mic.reset_hands_free_gate()
+
+
+async def feed_audio_gated(rc, worker, rec, pcm: bytes, mic, stats: dict) -> None:
+    """Hands-free through the product gate: same chunk size as the robot mic, stream time as its clock."""
+    clock, t0 = rc.clock, rc.clock()
+    stream_s, kept, real_ids = 0.0, [], set()
+
+    async def push(chunk: bytes) -> bool:
+        nonlocal stream_s
+        stream_s += len(chunk) / 2 / RATE
+        await sleep_until(clock, t0 + int(stream_s * rc.pace * 1e9))
+        kept.append(chunk)
+        real_ids.add(id(chunk))
+        for out in mic._hands_free_frames(InputAudioRawFrame(chunk, RATE, 1), chunk, now=stream_s):
+            seconds = len(out.audio) / 2 / RATE
+            if audio_cap_blocks(rc, seconds):
+                rec.cap = rec.cap or "audio_s"
+                rec.done.set()
+                return False
+            await worker.queue_frame(out)
+            rc.usage.audio_s_sent += seconds
+            stats["real_s" if id(out.audio) in real_ids else "zero_s"] += seconds
+        return True
+
+    cut = (last_loud_chunk(pcm) + 1) * CHUNK_BYTES  # the last loud sample ends a chunk: last_speech is exact
+    for part, mark in ((pcm[:cut], "last_speech"), (pcm[cut:], None)):
+        for start in range(0, len(part), GATE_CHUNK_BYTES):
+            if not await push(part[start:start + GATE_CHUNK_BYTES]):
+                return
+        if mark:
+            rec.mark(mark)
+    for _ in range(int(rc.trailing_max_s / (GATE_CHUNK_BYTES / 2 / RATE)) + 1):
+        if "commit" in rec.marks or rec.done.is_set() or not await push(bytes(GATE_CHUNK_BYTES)):
+            return
+
+
 def finish_turn(rc, rec, plan, origin: str, timed_out: bool, extra: dict) -> dict:
     index, case_id, variant, pair, warmup = plan
     if rec.cap:
@@ -561,6 +618,14 @@ async def run_live_turn(rc: RunContext, plan, pcm: bytes, hands_free: bool) -> d
             model=cfg.model, system_instruction=cfg.load_prompt(),  # no tools: no tool prompt either
             session_properties=_openai_session_properties(cfg, conversation_mode=hands_free, tools=None)))
     llm.set_transcript_observer(lambda text, item_id: rec.mark("final_transcript"))
+    gate_events, gate_stats, mic = [], {"real_s": 0.0, "zero_s": 0.0}, None
+    if rc.real_gate and hands_free:
+        import hb_voice.input as mic_input
+        if rc.gate_tail_s is not None:
+            mic_input.HANDS_FREE_ZERO_TAIL_S = rc.gate_tail_s
+        mic = mic_input.UnitreeMicBridge(bridge_path=Path("unused"), network_interface="lo",
+                                         target_sample_rate=RATE, min_speech_peak=cfg.min_speech_peak)
+        llm.set_input_turn_listener(GateListener(mic, rec, gate_events))
     tts = make_tts(rc, cfg, rec)
     send, speech_stopped, usage_hook = llm._ws_send, llm._handle_evt_speech_stopped, llm.start_llm_usage_metrics
     tokens, sent_types, item_added = Usage(), [], llm._handle_evt_conversation_item_added
@@ -603,7 +668,8 @@ async def run_live_turn(rc: RunContext, plan, pcm: bytes, hands_free: bool) -> d
             rec.fail("connect", "connect_timeout")  # no audio was sent
         else:
             rec.mark("turn_start")
-            feeder = asyncio.create_task(feed_audio(rc, worker, rec, pcm, hands_free))
+            feeder = asyncio.create_task(feed_audio_gated(rc, worker, rec, pcm, mic, gate_stats) if mic else
+                                         feed_audio(rc, worker, rec, pcm, hands_free))
             timed_out = await wait_done(rc, rec)
             feeder.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -614,6 +680,9 @@ async def run_live_turn(rc: RunContext, plan, pcm: bytes, hands_free: bool) -> d
     extra = {"audio_s_sent": round(rc.usage.audio_s_sent, 3), "pcm_file": pcm_file,
              "client_response_creates": sent_types.count("response.create"),
              "server_replies": sent_types.count("server_reply"),
+             "gate": ({"real_pcm_s": round(gate_stats["real_s"], 3), "zero_pcm_s": round(gate_stats["zero_s"], 3),
+                       "server_events_ms": {n: round((t - rec.marks["turn_start"]) / 1e6, 1) for n, t in gate_events}}
+                      if mic else None),
              "openai_tokens": {"input": tokens.openai_input_tokens, "output": tokens.openai_output_tokens,
                                "total": tokens.openai_total_tokens}}
     result = finish_turn(rc, rec, plan, "last_speech", timed_out, extra)
@@ -775,6 +844,9 @@ def parse_args(argv):
     p.add_argument("--trailing-max-s", type=float, default=3.0)
     p.add_argument("--pace", type=float, default=1.0, help="1.0 = real time; anything else is logic-only")
     p.add_argument("--label", default="")
+    p.add_argument("--real-gate", action="store_true",
+                   help="hands-free: pass the audio through the product mic gate (hb_voice.input) instead of straight to the server")
+    p.add_argument("--gate-tail-s", type=float, help="override HANDS_FREE_ZERO_TAIL_S (0 = the old gate)")
     p.add_argument("--dry-run", action="store_true")
     try:
         args = p.parse_args(argv)
@@ -875,13 +947,14 @@ def main(argv=None) -> int:
             args.record_replay.parent.mkdir(parents=True, exist_ok=True)
         rc = RunContext(cfg, Caps(args.max_turns, args.max_audio_s, args.max_tts_chars), pace=args.pace,
                         turn_timeout_s=args.turn_timeout_s, trailing_max_s=args.trailing_max_s, save_pcm=args.save_pcm,
-                        silent_tts=args.silent_tts)
+                        silent_tts=args.silent_tts, real_gate=args.real_gate, gate_tail_s=args.gate_tail_s)
         turns = asyncio.run(run_plan(rc, args.mode, plans, warmup, items, replay))
         view = {"openai_model": cfg.model, "tts_model": cfg.elevenlabs_model, "language": cfg.language,
                 "tts_stability": cfg.elevenlabs_stability, "tts_similarity": cfg.elevenlabs_similarity_boost,
                 "tts_speed": cfg.elevenlabs_speed, "max_response_tokens": cfg.max_response_tokens,
                 "prompt_sha256": hashlib.sha256(cfg.load_prompt().encode()).hexdigest()[:16],
-                "tools_offered": 0, "tts": "local silence" if args.silent_tts else "elevenlabs", "variant": args.variant}
+                "tools_offered": 0, "real_gate": args.real_gate, "gate_tail_s": args.gate_tail_s,
+                "tts": "local silence" if args.silent_tts else "elevenlabs", "variant": args.variant}
         results = build_results(rc, args.mode, args, turns, replay_source, view)
         run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-V06-{(git_sha() or 'nosha')[:8]}-{os.urandom(2).hex()}"
         record = None
