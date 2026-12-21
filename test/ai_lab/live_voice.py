@@ -307,6 +307,7 @@ class Recorder:
         self.pcm_bytes = 0
         self.deltas: list[tuple[int, str]] = []
         self.keep_pcm = False
+        self.silent_tts = False
 
     def mark(self, name: str) -> None:
         self.marks.setdefault(TRACKER_NAMES.get(name, name), self.clock())
@@ -330,7 +331,8 @@ class Probe(FrameProcessor):
         elif isinstance(frame, LLMFullResponseEndFrame) and self.on_llm_end:
             self.on_llm_end()
         elif isinstance(frame, TTSAudioRawFrame) and self.where == "sink":
-            rec.mark("first_pcm")
+            if not rec.silent_tts:  # stand-in silence is not a measurement
+                rec.mark("first_pcm")
             rec.pcm_bytes += len(frame.audio)
             if rec.keep_pcm:
                 rec.pcm += frame.audio
@@ -385,6 +387,41 @@ class RunContext:
     save_pcm: Path | None = None
     clock: object = time.monotonic_ns
     stop_reason: str | None = None
+    silent_tts: bool = False
+
+
+class SilentElevenSocket:
+    """Local stand-in for the TTS provider: accepts text, answers with silence, opens no connection."""
+
+    def __init__(self):
+        from websockets.protocol import State
+        self.state, self._closed, self.queue = State.OPEN, State.CLOSED, asyncio.Queue()
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        item = await self.queue.get()
+        if item is None:
+            raise StopAsyncIteration
+        return item
+
+    async def wait_closed(self):
+        pass
+
+    async def close(self):
+        self.state = self._closed
+        self.queue.put_nowait(None)
+
+    async def send(self, data):
+        message = json.loads(data)
+        context = message.get("context_id")
+        if message.get("close_socket"):
+            await self.close()
+        elif message.get("close_context"):
+            self.queue.put_nowait(json.dumps({"isFinal": True, "contextId": context}))
+        elif message.get("text", "").strip():
+            self.queue.put_nowait(json.dumps({"audio": base64.b64encode(bytes(4800)).decode(), "contextId": context}))
 
 
 def make_tts(rc: RunContext, cfg, rec: Recorder):
@@ -394,6 +431,10 @@ def make_tts(rc: RunContext, cfg, rec: Recorder):
     tts._reconnect_on_error = False
     tts._hb_reconnect_attempts = 0
     send_text = tts._send_text
+    if rc.silent_tts:
+        async def connect_silent():
+            tts._websocket = tts._websocket or SilentElevenSocket()
+        tts._connect_websocket = connect_silent
 
     async def guarded(text, context_id):
         if rc.usage.tts_chars_sent + len(text) > rc.caps.tts_chars:
@@ -463,11 +504,12 @@ def finish_turn(rc, rec, plan, origin: str, timed_out: bool, extra: dict) -> dic
         status = "error"
     elif timed_out:
         status = "timeout"
-    elif "first_pcm" not in rec.marks:
+    elif ("first_tts_text" if rec.silent_tts else "first_pcm") not in rec.marks:
         status = "no_audio"
     else:
         status = "ok"
-    metrics, anomalies = derive_metrics(rec.marks, origin) if origin in rec.marks else ({m: None for m in METRICS}, [])
+    metrics, anomalies = derive_metrics(rec.marks, origin) if origin in rec.marks else (
+        {m: None for m in METRICS}, [f"no_origin:{origin}"])
     start = rec.marks.get("turn_start")
     return {"index": index, "case_id": case_id, "variant": variant, "pair": pair, "warmup": warmup,
             "status": status, "markers_ms": {m: (None if m not in rec.marks else round((rec.marks[m] - start) / 1e6, 1))
@@ -502,16 +544,16 @@ async def run_live_turn(rc: RunContext, plan, pcm: bytes, hands_free: bool) -> d
     cfg = replace(rc.cfg, elevenlabs_first_chunk=plan[2])
     rec = Recorder(rc.clock)
     rec.keep_pcm = rc.save_pcm is not None
+    rec.silent_tts = rc.silent_tts
     llm = ServerTurnRealtimeLLMService(
         guard_gesture_text=False, latency_tracker=rec, api_key=cfg.api_key,
         settings=OpenAIRealtimeLLMService.Settings(
             model=cfg.model, system_instruction=cfg.load_prompt(),  # no tools: no tool prompt either
             session_properties=_openai_session_properties(cfg, conversation_mode=hands_free, tools=None)))
-    llm.set_server_creates_responses(hands_free)
     llm.set_transcript_observer(lambda text, item_id: rec.mark("final_transcript"))
     tts = make_tts(rc, cfg, rec)
     send, speech_stopped, usage_hook = llm._ws_send, llm._handle_evt_speech_stopped, llm.start_llm_usage_metrics
-    tokens, sent_types = Usage(), []
+    tokens, sent_types, item_added = Usage(), [], llm._handle_evt_conversation_item_added
 
     async def spy_send(message):
         kind = message.get("type") if isinstance(message, dict) else None
@@ -520,6 +562,11 @@ async def run_live_turn(rc: RunContext, plan, pcm: bytes, hands_free: bool) -> d
         if kind in ("response.create", "input_audio_buffer.commit"):
             sent_types.append(kind)
         await send(message)
+
+    async def spy_item(evt):
+        if evt.item.role == "assistant":
+            sent_types.append("server_reply")
+        await item_added(evt)
 
     async def spy_stopped(evt):
         rec.mark("commit")  # hands-free: the server's end-of-speech event
@@ -531,6 +578,7 @@ async def run_live_turn(rc: RunContext, plan, pcm: bytes, hands_free: bool) -> d
         await usage_hook(value)
 
     llm._ws_send, llm._handle_evt_speech_stopped, llm.start_llm_usage_metrics = spy_send, spy_stopped, spy_usage
+    llm._handle_evt_conversation_item_added = spy_item
 
     def llm_ended():
         asyncio.get_running_loop().call_later(
@@ -555,6 +603,7 @@ async def run_live_turn(rc: RunContext, plan, pcm: bytes, hands_free: bool) -> d
         rec.marks["turn_start"] = rec.clock()
     extra = {"audio_s_sent": round(rc.usage.audio_s_sent, 3), "pcm_file": pcm_file,
              "client_response_creates": sent_types.count("response.create"),
+             "server_replies": sent_types.count("server_reply"),
              "openai_tokens": {"input": tokens.openai_input_tokens, "output": tokens.openai_output_tokens,
                                "total": tokens.openai_total_tokens}}
     result = finish_turn(rc, rec, plan, "last_speech", timed_out, extra)
@@ -566,6 +615,7 @@ async def run_tts_turn(rc: RunContext, plan, deltas) -> dict:
     cfg = replace(rc.cfg, elevenlabs_first_chunk=plan[2])
     rec = Recorder(rc.clock)
     rec.keep_pcm = rc.save_pcm is not None
+    rec.silent_tts = rc.silent_tts
     tts = make_tts(rc, cfg, rec)
     timed_out, pcm_file = False, None
     async with running([tts, Probe(rec, "sink")], rec, {"elevenlabs": tts}) as worker:
@@ -700,6 +750,8 @@ def parse_args(argv):
     p.add_argument("--replay", type=Path, help="tts-ab: JSON items with recorded [t_ms, text] deltas")
     p.add_argument("--env-file", type=Path, help="mode-600 file with the provider keys")
     p.add_argument("--tuning", type=Path)
+    p.add_argument("--silent-tts", action="store_true",
+                   help="ptt/hands-free: replace ElevenLabs by local silence; first_pcm stays null")
     p.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
     p.add_argument("--save-pcm", type=Path, help="explicit directory (outside git) for the listening test")
     p.add_argument("--record-replay", type=Path, help="explicit file; stores MODEL TEXT with token timing")
@@ -720,6 +772,8 @@ def parse_args(argv):
         raise RunnerError("USAGE", exit_key="usage") from error
     if min(args.max_turns, args.max_tts_chars) < 1 or args.max_audio_s <= 0 or args.pace < 0 or args.warmup < 0:
         raise RunnerError("USAGE", "caps must be positive")
+    if args.silent_tts and (args.mode == "tts-ab" or args.save_pcm):
+        raise RunnerError("USAGE", "--silent-tts has no audio to compare or save")
     if args.mode != "tts-ab" and not (args.audio_dir and args.manifest):
         raise RunnerError("USAGE", "--audio-dir and --manifest are required for ptt and hands-free")
     return args
@@ -797,7 +851,10 @@ def main(argv=None) -> int:
             raise RunnerError("MISSING_KEY", "no --env-file", "missing_key")
         values = read_env_file(args.env_file)
         redactor = Redactor(values.values())
-        require_keys(values, ("ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID") if args.mode == "tts-ab" else SECRET_NAMES)
+        require_keys(values, ("ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID") if args.mode == "tts-ab"
+                     else ("OPENAI_API_KEY",) if args.silent_tts else SECRET_NAMES)
+        if args.silent_tts:
+            values = {**values, "ELEVENLABS_API_KEY": "offline-unused", "ELEVENLABS_VOICE_ID": "offline-unused"}
         cfg = build_config(values, args.tuning)
         logger.remove()
         logger.add(lambda m: sys.stderr.write(redactor.scrub(m)), level="WARNING", format="{level}: {message}\n",
@@ -807,13 +864,14 @@ def main(argv=None) -> int:
         if args.record_replay:
             args.record_replay.parent.mkdir(parents=True, exist_ok=True)
         rc = RunContext(cfg, Caps(args.max_turns, args.max_audio_s, args.max_tts_chars), pace=args.pace,
-                        turn_timeout_s=args.turn_timeout_s, trailing_max_s=args.trailing_max_s, save_pcm=args.save_pcm)
+                        turn_timeout_s=args.turn_timeout_s, trailing_max_s=args.trailing_max_s, save_pcm=args.save_pcm,
+                        silent_tts=args.silent_tts)
         turns = asyncio.run(run_plan(rc, args.mode, plans, warmup, items, replay))
         view = {"openai_model": cfg.model, "tts_model": cfg.elevenlabs_model, "language": cfg.language,
                 "tts_stability": cfg.elevenlabs_stability, "tts_similarity": cfg.elevenlabs_similarity_boost,
                 "tts_speed": cfg.elevenlabs_speed, "max_response_tokens": cfg.max_response_tokens,
                 "prompt_sha256": hashlib.sha256(cfg.load_prompt().encode()).hexdigest()[:16],
-                "tools_offered": 0, "variant": args.variant}
+                "tools_offered": 0, "tts": "local silence" if args.silent_tts else "elevenlabs", "variant": args.variant}
         results = build_results(rc, args.mode, args, turns, replay_source, view)
         run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-V06-{(git_sha() or 'nosha')[:8]}-{os.urandom(2).hex()}"
         record = None

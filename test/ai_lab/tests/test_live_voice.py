@@ -343,7 +343,7 @@ def test_ptt_marker_order_real_time_and_product_wiring(lab, fakes, capsys):
     update = [m for m in fakes.openai[0].sent if m["type"] == "session.update"][0]["session"]
     assert "turn_detection" in update["audio"]["input"] and update["audio"]["input"]["turn_detection"] is None
     assert not update.get("tools") and update["output_modalities"] == ["text"]   # no camera or gesture tool exists
-    assert fakes.response_creates >= 1 and len(fakes.openai) == 1 and len(fakes.eleven) == 1
+    assert fakes.response_creates == 1 and len(fakes.openai) == 1 and len(fakes.eleven) == 1
     assert results["usage"]["elevenlabs_characters"] == len("".join(REPLY).strip()) or results["usage"]["elevenlabs_characters"] > 0
     assert results["usage"]["openai_total_tokens"] == 30 and results["cost"]["amount"] is None
     assert [m for m in fakes.eleven[0].sent if m.get("text", "").strip()]  # TTS got text only after the model produced it
@@ -413,7 +413,7 @@ def test_no_automatic_retry_after_failures(lab, fakes, capsys):
     code, _, _, results = run(lab, capsys, "ptt", "--max-turns", "1")
     assert results["turns"][-1]["status"] == "error" and len(fakes.openai) == 3
     assert results["turns"][-1]["errors"][0]["provider"] == "openai" and len(fakes.eleven) == 3
-    assert results["turns"][-1]["client_response_creates"] <= 2   # the product's own requests, none added
+    assert results["turns"][-1]["client_response_creates"] == 1   # one request per turn
 
 
 def test_no_secret_transcript_or_reply_in_any_output(lab, fakes, capsys):
@@ -485,3 +485,14 @@ def test_hands_free_makes_no_client_response_request(lab, fakes, capsys):
     fakes.b.hands_free = True
     _, _, _, results = run(lab, capsys, "hands-free", "--max-turns", "1", "--pace", "0.5")
     assert results["turns"][0]["client_response_creates"] == 0
+
+
+@pytest.mark.parametrize("mode", ["ptt", "hands-free"])
+def test_silent_tts_opens_only_openai_and_reports_no_pcm_latency(fakes, lab, capsys, mode):
+    fakes.b.hands_free = mode == "hands-free"
+    lab.env.write_text(f"OPENAI_API_KEY={OPENAI_KEY}\n")
+    code, _, _, results = run(lab, capsys, mode, "--silent-tts", "--max-turns", 1)
+    assert code == 0 and not fakes.eleven and len(fakes.openai) == 1
+    metrics = results["turns"][0]["metrics"]
+    assert results["turns"][0]["status"] == "ok"
+    assert metrics["first_tts_text_ms"] is not None and metrics["first_pcm_ms"] is None
