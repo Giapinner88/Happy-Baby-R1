@@ -141,6 +141,25 @@ class CaptureOwnershipTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(opened.exists())
             call.llm.send_client_event.assert_not_awaited()
 
+    async def test_a_stop_never_waits_for_a_camera_that_hangs_while_starting(self):
+        from hb_voice import vision_tools
+        permit, inside, release = vision_tools._Permit(), threading.Event(), threading.Event()
+
+        def hang(*args, **kwargs):
+            inside.set()
+            release.wait(5)
+        with patch.object(vision_tools.subprocess, "Popen", hang):
+            starting = threading.Thread(target=permit.open)
+            starting.start()
+            inside.wait(1)
+            began = time.monotonic()
+            permit.revoke()
+            self.assertLess(time.monotonic() - began, 0.5)
+            release.set()
+            starting.join(1)
+        with self.assertRaises(vision_tools.CaptureStopped):
+            permit.open()
+
     async def test_a_stop_after_the_capture_or_before_a_retry_sends_nothing(self):
         loop = asyncio.get_running_loop()
         for broken in (False, True):

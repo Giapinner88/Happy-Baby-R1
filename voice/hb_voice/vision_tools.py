@@ -67,8 +67,10 @@ class _Permit:
         self._lock = threading.Lock()  # the camera opens in a worker thread, the stop comes from the loop
 
     def revoke(self) -> None:
-        with self._lock:
-            self.valid = False
+        self.valid = False
+        # Let a start already under way finish, but never hold up the operator's stop for it.
+        if self._lock.acquire(timeout=0.05):
+            self._lock.release()
 
     def open(self, *args, **kwargs) -> subprocess.Popen:
         """Start the camera process, or refuse: no stop can fall between the two."""
