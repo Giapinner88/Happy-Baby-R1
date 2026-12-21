@@ -1343,7 +1343,7 @@
    "sources": [
     {
      "path": "assistant/runtime/r1_assistant/backends.py",
-     "line": 69,
+     "line": 76,
      "contains": "result[\"pointing_accuracy_verified\"] = False"
     },
     {
