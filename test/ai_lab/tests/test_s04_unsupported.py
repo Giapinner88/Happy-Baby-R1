@@ -82,7 +82,7 @@ def test_terminal_state_has_one_writer_per_service(runtime):
     from r1_assistant import service
     public = {name for name, value in vars(service.Coordinator).items()
               if callable(value) and not name.startswith("_")}
-    assert public == {"snapshot", "submit", "cancel", "reserve_camera", "release_camera", "tick", "route"}  # no terminal input
+    assert public == {"snapshot", "wait_status", "submit", "cancel", "reserve_camera", "release_camera", "tick", "route"}  # no terminal input; wait_status only reads
     assert "task_id" not in inspect.signature(runtime.Manager.snapshot).parameters  # base keeps one global status
     paths = re.findall(r'if path == "([^"]+)"', source(service.Coordinator.route))
     assert not any("finish" in p or "done" in p or "terminal" in p or "result" in p for p in paths)

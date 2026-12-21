@@ -107,7 +107,7 @@
     "runtime/r1_assistant/cli.py": "28608b71270c90221b1b5395f8403cfe81e497f98533a4220ca66158987ef56f",
     "runtime/r1_assistant/config.py": "85baaea09383f70156a48f5174bf1d074fc4f543c8f162bcadbc6684420b27c3",
     "runtime/r1_assistant/deploy.py": "246580478633b56d60ba37c5b9090e37fe961ff5f59cef16ff0ac05de076eed7",
-    "runtime/r1_assistant/service.py": "1f621681e2ed61f4f743c5136e8765e5782e227905e8913ae391cef2dfa72d02",
-    "runtime/r1_assistant/voice.py": "4ed5bcad1e8bcd47c389bd1b7c7151cf0902fd2066d56dfdd29b025a7c26246f"
+    "runtime/r1_assistant/service.py": "4019a4a1ee59b1fa7bd3cd3086c59b23d2094a74634dec48c685cf0682a1c603",
+    "runtime/r1_assistant/voice.py": "5d21e47bc79d04292e4b057a1bef7e9ddfbc66dc026ca23dcbb41d1fa3eb2a23"
   }
 }
