@@ -62,7 +62,7 @@ Camera bận, ảnh cũ, mất kết nối sau tiếp nhận, tiếng vọng, ph
 - **FR-006 (R06)** Hỏi ảnh, tìm, chỉ, tiếp cận, gesture, trạng thái và hủy. Kiểm chứng bằng tiêu chí sau — So tool, đối số, kết quả cuối với fixture. Không xếp hàng chuyển động.
 - **FR-007 (R07)** Không tác động controller, policy, teleop hoặc quyền điều khiển. Kiểm chứng bằng tiêu chí sau — So diff và trace mock. Không phát lệnh motor trong AI.
 - **FR-008 (R08)** So Cloud, Local, Hybrid cùng tập bài. Kiểm chứng bằng tiêu chí sau — Ghi thiếu backend nào và lý do. Không gọi cloud giả làm local.
-- **FR-009 (R09)** 7 DOF mỗi tay, không gripper. Kiểm chứng bằng tiêu chí sau — Không xây điều kiện đạt bắt buộc gắp, không suy ra thứ tự khớp.
+- **FR-009 (R09)** 5 khớp mỗi tay (D18), không gripper. Kiểm chứng bằng tiêu chí sau — Không xây điều kiện đạt bắt buộc gắp, không suy ra thứ tự khớp.
 - **FR-010 (R10)** Triển khai phần mềm từ xa, chỉ nhánh cá nhân. Kiểm chứng bằng tiêu chí sau — Kiểm ref trước/sau. Không thêm chặn deploy, không merge develop.
 - **FR-011 (R11)** Trung thực và tiết kiệm quota. Kiểm chứng bằng tiêu chí sau — Chỉ model được phép, ghi budget, tổng hợp bằng script và giữ thất bại.
 - **FR-012 (R12)** Không thay đổi hệ thống robot cho đến khi được duyệt. Kiểm chứng bằng tiêu chí sau — Mọi thử nghiệm hiện tại không cần reachability tới robot.

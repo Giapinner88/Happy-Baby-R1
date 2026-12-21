@@ -19,8 +19,9 @@ Test hỏng khi file nguồn, số dòng, URDF, hiệu chuẩn hoặc giới h�
 ## Điều cần nhớ khi làm P02
 
 - **P02 chỉ dùng fixture.** Chưa có extrinsics đo được, thời điểm chụp ảnh và khoảng cách tới vật, nên không được nêu vị trí thật.
-- Tay trong repo có 5 khớp, không phải 7. Yêu cầu R09 ghi 7 và chưa được giải quyết.
-- Đường chỉ tay hiện giả định vật cách camera 2,0 m. Theo mô hình, vật ở 1,0 m làm tay lệch khoảng 17 độ (`range_sensitivity`).
+- Tay có 5 khớp mỗi bên (D18).
+- Lab giả định vật cách camera 1,0 m (D19). Bản chạy trong `assistant/` vẫn là 2,0 m, theo mô hình thì vật ở 1,0 m làm tay lệch khoảng 17 độ (`range_sensitivity`).
+- Góc đầu ngoài `decisions.head_envelope_rad` thì từ chối (D20).
 - Ghép khớp theo tên. Thứ tự đầu là yaw, pitch trong gói lệnh nhưng là pitch, yaw trong file cử chỉ.
 - `policy_proposal` nối các trường PolicyProposal với nguồn. `evidence_missing` liệt kê bằng chứng còn thiếu theo việc bị chặn.
 - D04 chưa chốt. Contract không chọn khoảng cách tiếp cận.

@@ -1,6 +1,6 @@
 # P5 • Nghiên cứu VLA độc lập trên train
 
-Không nằm trên đường găng của hội thoại. Đầu tiên kiểm chứng liệu perception + skill hiện có đủ cho mục tiêu hay chưa. Đích nghiên cứu ban đầu là tìm vật và chỉ hướng bằng tay 7 DOF, không gắp. Đầu ra chỉ được ghi vào offline sink hoặc simulator được phép.
+Không nằm trên đường găng của hội thoại. Đầu tiên kiểm chứng liệu perception + skill hiện có đủ cho mục tiêu hay chưa. Đích nghiên cứu ban đầu là tìm vật và chỉ hướng bằng tay 5 khớp, không gắp. Đầu ra chỉ được ghi vào offline sink hoặc simulator được phép.
 
 | ID | Chờ | Agent | Việc làm | Đầu ra và cách nghiệm thu |
 |---|---|---|---|---|
@@ -13,7 +13,7 @@ Không nằm trên đường găng của hội thoại. Đầu tiên kiểm ch�
 
 Mỗi episode cần source và quyền, scene, camera intrinsics, extrinsics có chiều biến đổi và revision, hình và depth đồng bộ kèm mask hợp lệ, joint_names đúng thứ tự, q/dq có đơn vị, trạng thái owner, câu lệnh, target, outcome và lý do kết thúc. Lưu khoảng lệch đồng hồ camera–state–action. Nếu thiếu action label, dữ liệu chỉ phù hợp đánh giá perception hoặc grounding. Không thu giọng hay hình trẻ để lấp dữ liệu.
 
-- Kiểm tra 7 DOF mỗi tay theo nguồn robot đúng revision. Không suy ra 14 output mặc định. Chọn tay, frame và representation theo hợp đồng. Tách joint absolute, delta, velocity và pose. Ghi tần số, horizon và normalizer. Không dùng kênh gripper giả làm khớp khác.
+- Tay 5 khớp mỗi bên theo D18, kiểm theo nguồn robot đúng revision. Không suy ra số output mặc định. Chọn tay, frame và representation theo hợp đồng. Tách joint absolute, delta, velocity và pose. Ghi tần số, horizon và normalizer. Không dùng kênh gripper giả làm khớp khác.
 - Baseline hình học dùng tọa độ pixel đã khôi phục crop/resize, intrinsics và depth có đơn vị để kiểm vector nhìn trong scene mô phỏng. Với điểm 3D chỉ định có đáp án, chiếu thuận rồi kiểm round-trip. Kiểm hướng camera → base, trái/phải và sai trục. Nếu thiếu depth chỉ chấm hướng 2D có bằng chứng.
 - Chia dữ liệu theo episode, người điều khiển và scene trước khi trích cửa sổ. Không để frame gần nhau lọt qua split. Fit normalization chỉ trên train. Kiểm timestamp tăng, mất frame, duplicate, unit và lệch nhãn bằng replay. Lưu hash split và seed.
 - Khi cần học, chọn mô hình có adapter action phù hợp. Thử freeze backbone hoặc fine-tune nhẹ nếu backend hỗ trợ, ghi số tham số học, effective batch, thời gian, peak và checkpoint tốt nhất theo dev. Nếu không overfit được tập nhỏ, kiểm pipeline trước khi tăng compute. Không chạy hai GPU chỉ vì có sẵn.

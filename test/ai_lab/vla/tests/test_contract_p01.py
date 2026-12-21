@@ -223,3 +223,13 @@ def test_policy_proposal_covers_exactly_the_agreed_fields():
 def test_no_private_details():
     text = "".join((LAB / n).read_text(encoding="utf-8") for n in ("contract.json", "README.md"))
     assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b|/home/|sk-[A-Za-z0-9]|[\w.]+@[\w-]+\.\w", text)
+
+
+def test_decided_head_envelope_is_inside_both_limits_and_runtime_range_is_still_the_old_one():
+    decided = CONTRACT["decisions"]
+    boxes = [c["value"] for c in ITEMS["head.command_limits"]["candidates"]]
+    for axis in ("pitch", "yaw"):
+        assert decided["head_envelope_rad"][axis] == [max(b[axis][0] for b in boxes), min(b[axis][1] for b in boxes)]
+    assert decided["arm_joints_per_side"]["value"] == value("arm.dof_target") == value("arm.dof_in_repo")
+    runtime = load("assistant/app/experiments/r1_target_control/vision_config.json")["assumed_range_m"]
+    assert decided["assumed_range_m"] == {**decided["assumed_range_m"], "value": 1.0, "runtime_value": runtime}

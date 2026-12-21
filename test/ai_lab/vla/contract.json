@@ -98,24 +98,14 @@
    "id": "arm.dof_target",
    "group": "arm",
    "kind": "research_goal",
-   "value": null,
+   "value": 5,
    "unit": "khớp/tay",
-   "status": "conflicting",
-   "candidates": [
-    {
-     "value": 5,
-     "basis": "repo: URDF, RobotSpec, control.py"
-    },
-    {
-     "value": 7,
-     "basis": "yêu cầu R09, chưa có nguồn robot trong repo"
-    }
-   ],
+   "status": "known",
    "sources": [
     {
      "path": "docs/ai_improvement/01_REQUIREMENTS.md",
      "line": 15,
-     "contains": "| R09 | 7 DOF mỗi tay"
+     "contains": "| R09 | 5 khớp mỗi tay"
     },
     {
      "path": "test/controller_lab/docs/PLAN_xr_teleop_integration.md",
@@ -138,8 +128,7 @@
      "contains": "| H01a |"
     }
    ],
-   "note": "Yêu cầu R09 ghi 7 DOF, mã chạy là 5 DOF. Lớp IK của hãng có nhắc r1_a7.urdf nhưng file đó không có trong repo.",
-   "resolve": "Xác nhận biến thể tay thật (H01a) và chủ dự án chốt R09. Nếu là A7 thì cần URDF A7 đúng revision, chỉ số motor cổ tay và mở rộng gói lệnh."
+   "note": "Chủ dự án chốt 5 khớp (D18). Lớp IK của hãng có nhắc r1_a7.urdf nhưng file đó không có trong repo. Biến thể tay thật vẫn cần xác nhận ở H01a."
   },
   {
    "id": "arm.left.joints",
@@ -1325,7 +1314,7 @@
      "contains": "'range_is_measured':False"
     }
    ],
-   "note": "Đường chỉ tay giả định vật cách camera 2,0 m, không đo. Con số này không liên quan D04. DAC chỉ dùng cho đường tiếp cận và là ước lượng.",
+   "note": "Đường chỉ tay giả định vật cách camera 2,0 m, không đo. Con số này không liên quan D04. DAC chỉ dùng cho đường tiếp cận và là ước lượng. Lab dùng 1,0 m theo D19.",
    "resolve": "Depth đo được, đã kiểm trên camera này, hoặc nhiều góc nhìn."
   },
   {
@@ -1511,11 +1500,10 @@
    "camera.extrinsics_measured",
    "time.camera_exposure",
    "perception.target_range",
-   "arm.dof_target",
    "arm.physical_pointer"
   ],
   "base_frame": "waist_yaw_link",
-  "arm_profile": "5 khớp theo R1.urdf, ghi nhãn repo_a5; không dựng hồ sơ 7 DOF khi arm.dof_target chưa giải quyết",
+  "arm_profile": "5 khớp theo R1.urdf, ghi nhãn repo_a5 (D18)",
   "extrinsics_label": "nominal_unverified hoặc synthetic",
   "output": "offline sink",
   "approach_distance": null,
@@ -1664,11 +1652,6 @@
  "evidence_missing": {
   "blocks_p02_fixture": [
    {
-    "need": "Quyết định hồ sơ tay dùng trong fixture",
-    "item": "arm.dof_target",
-    "default_if_open": "repo_a5, 5 khớp; kết quả không được gọi là 7 DOF"
-   },
-   {
     "need": "Phép giải fisheye chạy được khi không có cv2",
     "item": "camera.intrinsics",
     "default_if_open": "viết bằng numpy trong lab, kiểm bằng round-trip"
@@ -1717,5 +1700,29 @@
     "item": "action.vla"
    }
   ]
+ },
+ "decisions": {
+  "arm_joints_per_side": {
+   "value": 5,
+   "decision": "D18"
+  },
+  "assumed_range_m": {
+   "value": 1.0,
+   "decision": "D19",
+   "runtime_value": 2.0,
+   "note": "Giả định, không phải số đo và không phải khoảng cách tiếp cận D04."
+  },
+  "head_envelope_rad": {
+   "pitch": [
+    -0.14,
+    0.60832
+   ],
+   "yaw": [
+    -0.63,
+    0.44
+   ],
+   "decision": "D20",
+   "outside": "reject"
+  }
  }
 }

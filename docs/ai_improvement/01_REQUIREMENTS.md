@@ -12,7 +12,7 @@ Các ID là hợp đồng với người dùng. Mỗi thay đổi cần ghi ID l
 | R06 | Hỏi ảnh, tìm, chỉ, tiếp cận, gesture, trạng thái và hủy | So tool, đối số, kết quả cuối với fixture. Không xếp hàng chuyển động |
 | R07 | Không tác động controller, policy, teleop hoặc quyền điều khiển | So diff và trace mock. Không phát lệnh motor trong AI |
 | R08 | So Cloud, Local, Hybrid cùng tập bài | Ghi thiếu backend nào và lý do. Không gọi cloud giả làm local |
-| R09 | 7 DOF mỗi tay, không gripper | Không xây điều kiện đạt bắt buộc gắp, không suy ra thứ tự khớp |
+| R09 | 5 khớp mỗi tay theo D18, không gripper | Không xây điều kiện đạt bắt buộc gắp, không suy ra thứ tự khớp |
 | R10 | Triển khai phần mềm từ xa, chỉ nhánh cá nhân | Kiểm ref trước/sau. Không thêm chặn deploy, không merge develop |
 | R11 | Trung thực và tiết kiệm quota | Chỉ model được phép, ghi budget, tổng hợp bằng script và giữ thất bại |
 | R12 | Không thay đổi hệ thống robot cho đến khi được duyệt | Mọi thử nghiệm hiện tại không cần reachability tới robot |
