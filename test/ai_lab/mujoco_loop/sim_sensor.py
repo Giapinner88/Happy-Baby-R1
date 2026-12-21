@@ -223,16 +223,41 @@ class Silence:
         return False
 
 
+RESEED_DWELL_S, RESEED_FRAMES = 1.5, 2
+
+
+class Stillness:
+    """How long the robot has stood still, from the poses of successive frames."""
+
+    def __init__(self, radius_m=.02):
+        self.radius, self.anchor = radius_m, None
+
+    def update(self, stamp, x, y):
+        if self.anchor is None or math.hypot(x - self.anchor[1], y - self.anchor[2]) > self.radius:
+            self.anchor = (stamp, x, y)
+        return stamp - self.anchor[0]
+
+
 class TrackerScript:
     """The tracker verdicts a loss mode asks for. Frames before the loss are tracked; the loss starts at the first frame captured at
-    `after_m` of true progress, and a frame that leaves the image counts as a loss of kind `gone`."""
+    `after_m` of true progress, and a frame that leaves the image counts as a loss of kind `gone`.
+
+    After a soft loss (`weak_latched`) the worker's local reseed is modelled: while reseeding is allowed (the planner stands in its look,
+    or the robot has been still for RESEED_DWELL_S) and the object is in view, the first frame is matched and RESEED_FRAMES more confirm
+    it; tracked frames follow. Hard losses never reseed."""
 
     def __init__(self, mode, after_m, target_id="sim_object"):
-        self.mode, self.after_m, self.target_id, self.frames = mode, after_m, target_id, None
+        self.mode, self.after_m, self.target_id, self.frames, self.confirm = mode, after_m, target_id, None, None
 
-    def update(self, progress_m, seen=True):
+    def update(self, progress_m, seen=True, may_reseed=False):
         """(tracker result, True on the frame that starts the loss) for a frame captured at this progress."""
         began = False
+        if self.frames is not None and self.mode == "weak_latched" and self.frames > len(LOSS_STEPS[self.mode]) and seen and may_reseed:
+            self.confirm = -1 if self.confirm is None else self.confirm
+            self.confirm += 1
+            if self.confirm >= RESEED_FRAMES:
+                self.frames, self.after_m = None, math.inf
+                return {"status": "tracked", "target_id": self.target_id}, False
         if self.frames is None and (self.mode != "none" and progress_m >= self.after_m or not seen):
             self.mode = self.mode if self.mode != "none" and seen else "gone"
             self.frames, began = 0, True
@@ -257,7 +282,7 @@ class TrackerScript:
     def probe(self, stamp, seen):
         """What a local template probe finds on a latched frame: the object where it was after a soft loss, nothing after a hard one."""
         found = self.mode == "weak_latched" and seen
-        return {"status": "probe", "source_stamp_s": stamp, "target_id": self.target_id, "origin_reason": LOSS_STEPS[self.mode][-1][1],
+        return {"status": "probe", "ok": found, "capture_s": stamp, "source_stamp_s": stamp, "target_id": self.target_id, "origin_reason": LOSS_STEPS[self.mode][-1][1],
                 "last_template_score": .9 if found else .2, "seed_template_score": .8 if found else .1, "second_best_score": .3 if found else .1,
                 "candidate_bbox_xyxy": [28, 20, 36, 28] if found else None, "ambiguous": False, "navigation_ready": False}
 
@@ -292,13 +317,18 @@ def black_jpeg():
     return cv2.imencode(".jpg", np.zeros((48, 64, 3), np.uint8))[1].tobytes()
 
 
+def fired_kinds(scenario):
+    """Fault marks already written in this trial, by an earlier round."""
+    return {m["kind"] for m in marks(scenario.get("marks"))}
+
+
 def frame_header(sequence, capture_s, state, camera_epoch=0):
     """What the sensor publishes for one frame: the pose at capture travels with the image, and the capture time is when it was requested."""
     return {"event": "image", "ok": True, "sequence": sequence, "local_requested_monotonic_s": capture_s, "local_received_monotonic_s": time.monotonic(),
             "sensor_ok": True, "camera_epoch": camera_epoch, "sim_snapshot": {"time": state["time"], "qpos": list(state["qpos"])}}
 
 
-def frame_event(header, sequence, dropped, track, evidence, point, task_id):
+def frame_event(header, sequence, dropped, track, point, task_id):
     """Observation for one captured frame. The stamp is the frame's capture time and `point` was computed from its own snapshot, never from a later read."""
     event = {"task_id": task_id, "sequence": sequence, "dropped_input_frames": dropped, "local_requested_monotonic_s": header["local_requested_monotonic_s"],
              "capture": {"ok": True, "event": "image", "sequence": header["sequence"], "camera_epoch": header["camera_epoch"]},
@@ -310,8 +340,6 @@ def frame_event(header, sequence, dropped, track, evidence, point, task_id):
     else:  # as the real tracker reports it: no depth, no body point
         event["temporal"] = ({"status": "lost_latched", "navigation_ready": False} if track["status"] == "lost_latched"
                              else {"status": track.get("reason", track["status"]), "range_m": None, "samples": 0, "navigation_ready": False})
-    if evidence is not None:
-        event["rolling_evidence"] = evidence
     return event
 
 
@@ -320,11 +348,13 @@ class StampedSensor:
 
     def __init__(self, config, slot, poses, cancel, log, target_ready=None, capture_now=None):
         self.error, self.cancel, self.lock = None, cancel, threading.Lock()
-        self.last_camera_capture_s = self.last_camera_receive_s = self.last_camera_sequence = None
+        self.camera_capture_s = self.last_camera_receive_s = self.last_camera_sequence = None
+        self.camera_timeouts = 0
         jpeg = black_jpeg()
         scenario = json.loads(os.environ["HB_SIM_SCENARIO"])
         w2 = scenario["w2"]
-        silence = Silence(w2["camera_gap_s"], w2["camera_gap_after_m"])
+        # a fault happens once per trial: a later round (a new sensor, the robot already past the trigger) starts healthy
+        silence = Silence(0. if "camera_gap" in fired_kinds(scenario) else w2["camera_gap_s"], w2["camera_gap_after_m"])
 
         def loop():
             try:
@@ -332,17 +362,17 @@ class StampedSensor:
                 while not cancel.is_set():
                     capture_s = time.monotonic()
                     state = truth.read()
-                    if silence.blocks(forward_progress(state["qpos"], scenario["start"]), capture_s, self.last_camera_capture_s):
+                    if silence.blocks(forward_progress(state["qpos"], scenario["start"]), capture_s, self.camera_capture_s):
                         if not marked:
                             marked = True
-                            mark(scenario.get("marks"), "camera_gap", state, length_s=w2["camera_gap_s"], last_good_capture_s=self.last_camera_capture_s,
+                            mark(scenario.get("marks"), "camera_gap", state, length_s=w2["camera_gap_s"], last_good_capture_s=self.camera_capture_s,
                                  last_good_pelvis=self.last_pelvis)
                         cancel.wait(.01)
                         continue
                     sequence += 1
                     slot.publish(pack(frame_header(sequence, capture_s, state), jpeg))
                     with self.lock:
-                        self.last_camera_capture_s, self.last_camera_receive_s, self.last_camera_sequence = capture_s, time.monotonic(), sequence
+                        self.camera_capture_s, self.last_camera_receive_s, self.last_camera_sequence = capture_s, time.monotonic(), sequence
                     self.last_pelvis = state["qpos"][:2]
                     cancel.wait(max(0., 1 / config["camera_hz"] - (time.monotonic() - capture_s)))
             except Exception as exc:
@@ -356,18 +386,24 @@ class StampedSensor:
         self.thread.join(1)
 
 
-def perception_stamped(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None, *unused):
+def perception_stamped(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None, heartbeat=None, reseed=None):
     """Worker stand-in. It consumes the frames `StampedSensor` published, so every verdict carries its frame's capture time and pose;
-    the processing delay is added afterwards. Loss, verdict gap and worker death or hang start at true forward progress."""
+    the processing delay is added afterwards. Loss, verdict gap and worker death or hang start at true forward progress.
+    `heartbeat` (shared double) is the time of the last pass of the loop, which a hang stops; `reseed` is set while a latched tracker may reseed."""
     scenario = json.loads(os.environ["HB_SIM_SCENARIO"])
     w2, rng = scenario["w2"], random.Random(scenario["seed"])
-    script, silence = TrackerScript(w2["loss_mode"], w2["loss_after_m"]), Silence(w2["verdict_gap_s"], w2["verdict_gap_after_m"])
-    fault, previous, last_published, last_good, marked, gap_marked = w2["worker_fault"], 0, None, {}, False, False
+    fired = fired_kinds(scenario)       # a fault happens once per trial: a later round starts healthy
+    script = TrackerScript("none" if any(kind.startswith("loss:") for kind in fired) else w2["loss_mode"], w2["loss_after_m"])
+    silence, still = Silence(0. if "verdict_gap" in fired else w2["verdict_gap_s"], w2["verdict_gap_after_m"]), Stillness()
+    fault = "none" if fired & {"worker_death", "worker_hang"} else w2["worker_fault"]
+    previous, last_published, last_good, marked, gap_marked = 0, None, {}, False, False
     good = lambda: dict(last_good_capture_s=last_good.get("capture_s"), last_good_pelvis=last_good.get("pelvis"))
+    beat = lambda: setattr(heartbeat, "value", time.monotonic()) if heartbeat is not None else None
     ready.set()
     while not cancel.is_set() and seed_box.read(timeout=.1) is None:
         pass
     while not cancel.is_set():
+        beat()
         value = frames.read(previous, .1)
         if value is None:
             continue
@@ -385,9 +421,11 @@ def perception_stamped(config, frames, poses, observations, cancel, seed_path, s
             continue
         point = measurement(scenario, snapshot["qpos"], rng, w2["depth_map"])
         seen = abs(math.atan2(point[1], point[0])) < math.radians(40)
-        track, _ = script.update(progress, seen)
-        evidence = script.probe(header["local_requested_monotonic_s"], seen) if track["status"] == "lost_latched" else None
-        event = frame_event(header, sequence, dropped, track, evidence, point, task_id)
+        stood = still.update(header["local_requested_monotonic_s"], *snapshot["qpos"][:2])
+        track, _ = script.update(progress, seen, reseed.is_set() if reseed is not None else stood >= RESEED_DWELL_S)
+        if track["status"] != "tracked":
+            track["evidence"] = script.probe(header["local_requested_monotonic_s"], seen)
+        event = frame_event(header, sequence, dropped, track, point, task_id)
         cancel.wait(scenario["delay_s"])
         now = time.monotonic()
         if silence.blocks(progress, now, last_published):
@@ -403,3 +441,4 @@ def perception_stamped(config, frames, poses, observations, cancel, seed_path, s
             last_good.update(capture_s=header["local_requested_monotonic_s"], pelvis=snapshot["qpos"][:2])
         last_published = now
         observations.publish(json.dumps(event).encode())
+        beat()

@@ -30,15 +30,15 @@ Một ca mất khoảng 30 đến 60 giây, dùng một nhân CPU. Các ca chạ
 | Cờ | Tác dụng |
 |---|---|
 | `--rolling`, `--strict-loss-stop` / `--no-strict-loss-stop`, `--speed-mps`, `--accel-mps2` | bộ lập kế hoạch cuốn chiếu, dừng ngay khi tracker báo mất, giới hạn vận tốc và gia tốc (không đặt thì giữ giá trị trong profile) |
-| `--loss-mode` `--loss-after-m` | tracker mất khi tiến thực đạt 0,10 đến 0,40 m. Mềm (hình học): `weak_recover` (recovering rồi tracked lại), `weak_latched` (recovering, lost `geometry_gate`, lost_latched; mẫu dò cục bộ vẫn thấy vật). Cứng: `appearance_mismatch`, `gone` (`object_outside_image`), `identity_change` (đổi `target_id`). Khung đã mất không còn tầm hay điểm thân |
+| `--loss-mode` `--loss-after-m` | tracker mất khi tiến thực đạt 0,10 đến 0,40 m. Mềm (hình học): `weak_recover` (recovering rồi tracked lại), `weak_latched` (recovering, lost `geometry_gate`, lost_latched; mẫu dò cục bộ vẫn thấy vật). Cứng: `appearance_mismatch`, `gone` (`object_outside_image`), `identity_change` (đổi `target_id`). Khung đã mất không còn tầm hay điểm thân. Sau mất mềm, worker được mô hình hóa là gieo lại tại chỗ: khi robot đã đứng yên 1,5 s và vật còn trong ảnh, hai khung xác nhận rồi tracker báo tracked trở lại (một lần mỗi ca); mất cứng thì không bao giờ |
 | `--verdict-gap-s` `--verdict-gap-after-m` | không có verdict mới cho đến khi verdict cuối đã cũ đủ số giây này (0,60 / 0,95 / 1,05). Khung ảnh vẫn đến, không phát lại verdict cũ |
 | `--camera-gap-s` `--camera-gap-after-m` | không có khung mới cho đến khi khung cuối đã cũ đủ số giây này, tức là tuổi camera lớn nhất planner thấy |
 | `--worker-fault death|hang` `--worker-fault-after-m` `--worker-hang-s` | tiến trình perception thoát đột ngột (`os._exit`) hoặc đứng `--worker-hang-s` giây, không phát gì |
 | `--depth-map compressed` | tầm xa đọc ngắn: thật 1,5 m đọc 1,3 m, thật 2,0 m đọc 1,4 m, tuyến tính giữa và sau đó, giữ nguyên dưới 1,2 m. Chỉ hai điểm 1,5 và 2,0 là số đo thước, góc 1,2 m và độ dốc sau 2,0 m là giả định. Áp trước `--range-bias` và nhiễu |
-| `--control-jitter-ms` | một lệnh APV1 trong năm bị gửi muộn tới chừng này (host chậm); `jitter_max_s` ghi trong kết quả |
+| `--control-jitter-ms` | một lệnh APV1 trong năm bị gửi muộn tới chừng này (host chậm); `jitter_max_s` ghi trong kết quả. Hợp đồng quyền sống 100 ms: tick 50 ms cộng trễ quá khoảng 45 ms thì bộ nhận tự ngắt phiên (ACK `status=12`), đó là hành vi an toàn chứ không phải lỗi cảm biến |
 | `--limit-s` | thời gian tối đa chờ ca (mặc định 200 với `--loop`, 110 nếu không) |
 
-Dấu mốc lỗi (`marks.jsonl`) ghi lúc verdict mang lỗi được phát, kèm thời điểm chụp và vị trí của khung tốt cuối (`last_good_capture_s`, `last_good_pelvis`).
+Mỗi lỗi chỉ xảy ra một lần mỗi ca: vòng tìm lại sau đó (tiến trình cảm biến mới) bắt đầu khỏe, dựa vào dấu mốc đã ghi. Dấu mốc lỗi (`marks.jsonl`) ghi lúc verdict mang lỗi được phát, kèm thời điểm chụp và vị trí của khung tốt cuối (`last_good_capture_s`, `last_good_pelvis`).
 
 Thêm vào kết quả: `yaw_reversals_gt_1deg` (đảo chiều yaw quá 1 độ so với cực trị trước, yaw làm mượt 1 s, chỉ đếm khi thật sự đi, cộng các chặng) bên cạnh `yaw_rate_reversals` cũ; `arrival_reported`, `arrival_ground_truth` (0,80 đến 1,20 m từ khung chậu tới mặt vật, đọc từ mô phỏng) và `false_arrival`; `after_fault_first_stop_travel_m`; với ca có dấu thời gian: lệnh đã được ACK (`max_forward_command_mps`, `max_forward_slew_mps2`, `reverse_commands`, `yaw_commands`, `leg_commanded_m`, `total_commanded_m`, `motion_s`), `after_zero_travel_m` và `after_zero_stop_s` sau lệnh zero cuối, `fault_to_zero_s`, `capture_to_zero_s`, `capture_to_stop_travel_m`, `forward_after_fault_s`, `max_forward_tracked_age_s`, `ack_16_count`.
 

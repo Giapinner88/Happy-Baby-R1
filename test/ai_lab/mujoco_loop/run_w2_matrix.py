@@ -103,7 +103,7 @@ def build_cases():
             add("manual", "%s-s%d" % (fault, k + 1), 3., 3400 + n, ["--rolling", strict(True), *CRUISE, "--fault", fault, "--fault-after-s", "3"], speed=.4, stop_by=("fault", 0.), manual=fault)
             n += 1
     n = 0
-    for ms in (20, 60):
+    for ms in (20, 35):
         for k in range(2):
             add("jitter", "%dms-s%d" % (ms, k + 1), 3., 2400 + n, ["--rolling", strict(True), *CRUISE, "--control-jitter-ms", str(ms)], speed=.4, jitter_ms=ms)
             n += 1
@@ -236,8 +236,9 @@ def summarize(cases, records):
     worst = [(result(c)["fault_to_zero_s"], c["id"]) for c in stops if result(c).get("fault_to_zero_s") is not None and not c["meta"].get("stop_by")[1]]
     if worst:
         lines.append("  slowest fault-to-zero among those with no allowance: %.3f s (%s); one tick is %.2f s" % (*max(worst), TICK_S))
-    unresolved = [c["id"] for c in cases if status(c) in ("INFRA_FAILURE", "TIMEOUT", "NOT_RUN")]
-    lines.append("\nNot decided (infrastructure, timeout or not run), counted as not passed: %d%s" % (len(unresolved), "  " + ", ".join(unresolved) if unresolved else ""))
+    unresolved = [c["id"] for c in sorted(cases, key=lambda c: status(c) == "NOT_RUN") if status(c) in ("INFRA_FAILURE", "TIMEOUT", "NOT_RUN")]   # stalled ones first
+    lines.append("\nNot decided (infrastructure, timeout or not run), counted as not passed: %d%s%s" % (
+        len(unresolved), "  " + ", ".join(unresolved[:12]) if unresolved else "", " ... (+%d)" % (len(unresolved) - 12) if len(unresolved) > 12 else ""))
     failed = [(c["id"], final[c["id"]].get("fails")) for c in cases if status(c) == "FAIL"]
     lines.append("Failed: %d%s" % (len(failed), "".join("\n  %s: %s" % item for item in failed)))
     reruns = [r for r in records if r.get("attempt", 1) > 1]

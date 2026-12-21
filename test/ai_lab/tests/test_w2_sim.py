@@ -79,8 +79,8 @@ def run_sensor(w2, monkeypatch, tmp_path, seconds, **changes):
     return sensor, slot.items
 
 
-def run_worker(w2, monkeypatch, tmp_path, seconds, fps=50., **changes):
-    """Feed frames from a walking robot (1 m/s, 20 mm per frame) to the stamped perception and collect what it publishes."""
+def run_worker(w2, monkeypatch, tmp_path, seconds, fps=50., stop_x=None, heartbeat=None, reseed=None, watch=None, **changes):
+    """Feed frames from a walking robot (1 m/s, 20 mm per frame, standing from `stop_x` on) to the stamped perception and collect what it publishes."""
     sc = scenario(tmp_path, **changes)
     monkeypatch.setenv("HB_SIM_SCENARIO", json.dumps(sc))
     monkeypatch.setattr(w2.sim_sensor, "Truth", lambda: pytest.fail("perception must read the frame's own snapshot, not the simulator"))
@@ -92,7 +92,7 @@ def run_worker(w2, monkeypatch, tmp_path, seconds, fps=50., **changes):
         t0, k = time.monotonic(), 0
         while time.monotonic() - t0 < seconds and not cancel.is_set():
             k += 1
-            stamp, x = time.monotonic(), .02 * k
+            stamp, x = time.monotonic(), min(.02 * k, stop_x if stop_x is not None else math.inf)
             state = {"time": stamp, "qpos": pose(x)}
             header = w2.sim_sensor.frame_header(k, stamp, state)
             sent[k] = (stamp, x)
@@ -104,10 +104,10 @@ def run_worker(w2, monkeypatch, tmp_path, seconds, fps=50., **changes):
 
     def work():
         try:
-            w2.sim_sensor.perception_stamped({}, frames, None, observations, cancel, "seed.jpg", seeds, ready, "task")
+            w2.sim_sensor.perception_stamped({}, frames, None, observations, cancel, "seed.jpg", seeds, ready, "task", None, heartbeat, reseed)
         except BaseException as exc:
             outcome["raised"] = exc
-    threads = [threading.Thread(target=feed), threading.Thread(target=work)]
+    threads = [threading.Thread(target=feed), threading.Thread(target=work)] + ([threading.Thread(target=watch, args=(cancel,))] if watch else [])
     [t.start() for t in threads]
     [t.join(10) for t in threads]
     return observations.items, sent, outcome
@@ -152,7 +152,7 @@ def test_every_frame_carries_its_capture_time_and_pose(w2, monkeypatch, tmp_path
         snapshot = frame["sim_snapshot"]
         assert 0 <= snapshot["time"] - frame["local_requested_monotonic_s"] < .05       # read right after the request time was taken
         assert frame["event"] == "image" and frame["ok"] is True and frame["sensor_ok"] and frame["camera_epoch"] == 0
-    assert sensor.last_camera_capture_s == stamps[-1] and sensor.last_camera_sequence == frames[-1]["sequence"]
+    assert sensor.camera_capture_s == stamps[-1] and sensor.last_camera_sequence == frames[-1]["sequence"] and sensor.camera_timeouts == 0
 
 
 def test_events_use_the_frames_own_stamp_and_pose(w2, monkeypatch, tmp_path):
@@ -193,6 +193,23 @@ def test_loss_script_follows_the_real_tracker(w2, mode, expected):
         assert first["reason"] == "appearance_mismatch"
 
 
+def test_still_time_is_measured_from_the_last_move_of_more_than_two_centimetres(w2):
+    still = w2.sim_sensor.Stillness()
+    assert [still.update(t, x, 0.) for t, x in ((0., 0.), (1., .03), (2., .04), (3., .045), (4., .08))] == [0., 0., 1., 2., 0.]
+
+
+def test_soft_loss_is_reseeded_once_the_robot_has_stood_still_and_hard_losses_never(w2):
+    soft = w2.sim_sensor.TrackerScript("weak_latched", .2)
+    steps = [soft.update(.2, True, False)[0]["status"] for _ in range(5)]
+    assert steps == ["recovering", "recovering", "lost", "lost_latched", "lost_latched"]
+    assert soft.update(.3, True, False)[0]["status"] == "lost_latched"                    # reseeding not allowed yet
+    assert soft.update(.3, False, True)[0]["status"] != "tracked"                         # not in view
+    assert [soft.update(.3, True, True)[0]["status"] for i in range(4)] == ["lost_latched", "lost_latched", "tracked", "tracked"]
+    assert soft.frames is None and soft.update(5., True, False)[1] is False               # one loss per trial
+    hard = w2.sim_sensor.TrackerScript("appearance_mismatch", .2)
+    assert {hard.update(.3, True, True)[0]["status"] for _ in range(6)} == {"lost", "lost_latched"}
+
+
 def test_leaving_the_image_is_a_hard_loss_even_without_a_loss_mode(w2):
     script = w2.sim_sensor.TrackerScript("none", .2)
     assert script.update(.0, seen=False)[0]["reason"] == "object_outside_image"
@@ -213,7 +230,9 @@ def test_loss_starts_at_true_progress_and_is_marked_at_publication(w2, monkeypat
     assert statuses[first_loss:first_loss + 4] == ["recovering", "recovering", "lost", "lost_latched"]
     assert sent[events[first_loss]["capture"]["sequence"]][1] >= .2 - 1e-9 > sent[events[first_loss - 1]["capture"]["sequence"]][1]
     latched = [e for e in events if e["tracker"]["status"] == "lost_latched"]
-    assert all(e["body_frame_proposal"] is None and e["rolling_evidence"]["status"] == "probe" for e in latched)
+    assert all(e["body_frame_proposal"] is None and e["tracker"]["evidence"]["ok"] is True and e["tracker"]["evidence"]["capture_s"] == e["local_requested_monotonic_s"]
+               and e["tracker"]["evidence"]["target_id"] == "sim_object" for e in latched)
+    assert all("evidence" not in e["tracker"] for e in events if e["tracker"]["status"] == "tracked")
     assert all(e["temporal"]["navigation_ready"] is False for e in latched)
     marks = [json.loads(line) for line in (tmp_path / "marks.jsonl").read_text().splitlines()]
     assert [m["kind"] for m in marks] == ["loss:weak_latched"]
@@ -221,6 +240,46 @@ def test_loss_starts_at_true_progress_and_is_marked_at_publication(w2, monkeypat
     assert loss["capture_monotonic_s"] == events[first_loss]["local_requested_monotonic_s"]
     assert loss["last_good_capture_s"] == good["local_requested_monotonic_s"] and loss["last_good_pelvis"][0] == pytest.approx(sent[good["capture"]["sequence"]][1])
     assert loss["monotonic_s"] >= events[first_loss]["local_finished_monotonic_s"] - 1e-3 and loss["progress_m"] >= .2 - 1e-9
+
+
+def test_worker_reseeds_a_soft_loss_after_the_robot_stopped(w2, monkeypatch, tmp_path):
+    events, sent, outcome = run_worker(w2, monkeypatch, tmp_path, 3.4, stop_x=.3, loss_mode="weak_latched", loss_after_m=.2)
+    statuses = [e["tracker"]["status"] for e in events]
+    assert not outcome and "lost_latched" in statuses and statuses[-1] == "tracked" and statuses.count("lost") == 1
+    back = len(statuses) - 1 - statuses[::-1].index("lost_latched") + 1
+    stamps = [e["local_requested_monotonic_s"] for e in events]
+    still_from = next(e["local_requested_monotonic_s"] for e in events if sent[e["capture"]["sequence"]][1] >= .3 - 1e-9)
+    assert stamps[back] - still_from >= 1.5 and events[back]["body_frame_proposal"] is not None
+
+
+def test_worker_reseeds_only_while_the_planner_allows_it(w2, monkeypatch, tmp_path):
+    reseed = threading.Event()
+    opened = []
+
+    def open_later(cancel):
+        cancel.wait(1.2)
+        opened.append(time.monotonic())
+        reseed.set()
+    events, sent, outcome = run_worker(w2, monkeypatch, tmp_path, 2.2, stop_x=.3, loss_mode="weak_latched", loss_after_m=.2, reseed=reseed, watch=open_later)
+    tracked_again = [e for e in events if e["tracker"]["status"] == "tracked" and e["local_finished_monotonic_s"] > opened[0]]
+    latched_before = [e for e in events if e["tracker"]["status"] == "lost_latched" and e["local_finished_monotonic_s"] < opened[0]]
+    assert not outcome and len(latched_before) > 10 and len(tracked_again) > 3
+    assert not [e for e in events if e["tracker"]["status"] == "tracked" and e["local_requested_monotonic_s"] > sent[min(sent)][0] + .5 and e["local_finished_monotonic_s"] < opened[0]]
+
+
+def test_heartbeat_follows_the_loop_and_a_hang_stops_it(w2, monkeypatch, tmp_path):
+    beat = types.SimpleNamespace(value=0.)
+    ages = []
+
+    def sample(cancel):
+        while not cancel.is_set():
+            ages.append((time.monotonic(), time.monotonic() - beat.value if beat.value else None))
+            time.sleep(.02)
+    run_worker(w2, monkeypatch, tmp_path, 1.6, heartbeat=beat, watch=sample)
+    assert max(a for _, a in ages if a is not None) < .15
+    beat.value, ages[:] = 0., []
+    events, _, _ = run_worker(w2, monkeypatch, tmp_path, 1.6, heartbeat=beat, watch=sample, worker_fault="hang", worker_fault_after_m=.3, worker_hang_s=.8)
+    assert max(a for _, a in ages if a is not None) > .6 and events
 
 
 # --- gaps, worker faults -----------------------------------------------------------------------------------------------------
@@ -251,7 +310,7 @@ def test_camera_gap_ends_when_the_last_frame_is_that_old(w2, monkeypatch, tmp_pa
     stamps = [f["local_requested_monotonic_s"] for f in frames]
     gaps = [b - a for a, b in zip(stamps, stamps[1:])]
     assert sum(g > .05 for g in gaps) == 1 and .25 <= max(gaps) < .4
-    assert sensor.last_camera_capture_s == stamps[-1]
+    assert sensor.camera_capture_s == stamps[-1]
     marks = [json.loads(line) for line in (tmp_path / "marks.jsonl").read_text().splitlines()]
     assert [m["kind"] for m in marks] == ["camera_gap"] and marks[0]["last_good_capture_s"] < marks[0]["monotonic_s"]
 
@@ -277,6 +336,24 @@ def test_worker_hang_stops_publishing_for_the_hang_time(w2, monkeypatch, tmp_pat
     assert not outcome and max(gaps) >= .5 and sum(g > .1 for g in gaps) == 1
     marks = [json.loads(line) for line in (tmp_path / "marks.jsonl").read_text().splitlines()]
     assert [m["kind"] for m in marks] == ["worker_hang"]
+
+
+@pytest.mark.parametrize("kind,changes", [
+    ("loss:weak_latched", dict(loss_mode="weak_latched", loss_after_m=.1)),
+    ("verdict_gap", dict(verdict_gap_s=.4, verdict_gap_after_m=.1)),
+    ("worker_death", dict(worker_fault="death", worker_fault_after_m=.1))])
+def test_a_fault_fires_once_per_trial_a_later_round_starts_healthy(w2, monkeypatch, tmp_path, kind, changes):
+    (tmp_path / "marks.jsonl").write_text(json.dumps({"kind": kind, "monotonic_s": 1.}) + "\n")
+    events, _, outcome = run_worker(w2, monkeypatch, tmp_path, .8, **changes)
+    published = [e["local_finished_monotonic_s"] for e in events]
+    assert not outcome and len(events) > 25 and all(e["tracker"]["status"] == "tracked" for e in events) and max(b - a for a, b in zip(published, published[1:])) < .15
+
+
+def test_a_camera_gap_fires_once_per_trial_too(w2, monkeypatch, tmp_path):
+    (tmp_path / "marks.jsonl").write_text(json.dumps({"kind": "camera_gap", "monotonic_s": 1.}) + "\n")
+    _, frames = run_sensor(w2, monkeypatch, tmp_path, .8, camera_gap_s=.4, camera_gap_after_m=.1)
+    stamps = [f["local_requested_monotonic_s"] for f in frames]
+    assert max(b - a for a, b in zip(stamps, stamps[1:])) < .1
 
 
 # --- host jitter -------------------------------------------------------------------------------------------------------------
@@ -496,7 +573,7 @@ def test_judge_separates_infrastructure_from_real_failures(w2):
     assert judge(case, passing(harness_error="TimeoutError('controller state {}, expected IDLE')"))[::2] == ("INFRA_FAILURE", "boot")
     assert judge(case, passing(reason="owner ACK rejected: timed out"))[::2] == ("INFRA_FAILURE", "ack_timing")
     assert judge(case, passing(real_time_factor=.6))[::2] == ("INFRA_FAILURE", "sim_stall")
-    assert judge(by_id(w2, "jitter-60ms-s1"), passing(real_time_factor=.6))[0] == "PASS"
+    assert judge(by_id(w2, "jitter-35ms-s1"), passing(real_time_factor=.6))[0] == "PASS"
     status, fails, infra = judge(case, passing(reason="owner ACK rejected: status=16 requested=(0.1,0.0)", ack_16_count=1))
     assert (status, infra) == ("FAIL", None) and "ack16" in fails
     assert judge(case, passing(harness_error="ValueError('x')"))[:2] == ("FAIL", ["harness_error"])
