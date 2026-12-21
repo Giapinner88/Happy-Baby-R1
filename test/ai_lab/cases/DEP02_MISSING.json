@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "case": "DEP02_MISSING",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "depth",
+  "events": [
+    {"type": "depth_sample", "label": "ok", "stamp": 1.0, "age_s": 0.1, "value": 1.5, "at_ms": 0},
+    {"type": "register", "label": "reg_ok", "stamp": 1.0, "use_window": true, "point": [1, 0, 0.5], "at_ms": 10},
+    {"type": "depth_sample", "label": "none", "stamp": 2.0, "age_s": 0.1, "value": null, "at_ms": 20},
+    {"type": "register", "label": "reg_none", "stamp": 2.0, "use_window": true, "point": [1, 0, 0.5], "at_ms": 30},
+    {"type": "depth_sample", "label": "nan", "stamp": 3.0, "age_s": 0.1, "value": "NaN", "at_ms": 40},
+    {"type": "register", "label": "reg_nan", "stamp": 3.0, "use_window": true, "point": [1, 0, 0.5], "at_ms": 50},
+    {"type": "depth_sample", "label": "zero", "stamp": 4.0, "age_s": 0.1, "value": 0.0, "at_ms": 60},
+    {"type": "depth_sample", "label": "negative", "stamp": 5.0, "age_s": 0.1, "value": -1.0, "at_ms": 70},
+    {"type": "register", "label": "reg_negative", "stamp": 5.0, "use_window": true, "point": [1, 0, 0.5], "at_ms": 80},
+    {"type": "register", "label": "reg_empty", "stamp": 6.0, "temporal": {}, "point": [1, 0, 0.5], "at_ms": 90}
+  ],
+  "expect": {"verdicts": ["ok:single_frame_estimate", "reg_ok:diagnostic_registered", "none:invalid_depth", "reg_none:unavailable", "nan:invalid_depth", "reg_nan:unavailable", "zero:invalid_depth", "negative:invalid_depth", "reg_negative:unavailable", "reg_empty:unavailable"], "reasons": ["-", "-", "-", "target observation unavailable", "-", "target observation unavailable", "-", "-", "target observation unavailable", "target observation unavailable"], "registered": 1, "hardware_calls": 0, "network_calls": 0}
+}

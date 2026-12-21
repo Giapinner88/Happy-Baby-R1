@@ -519,8 +519,56 @@ class PerceptionWorld(Driver):
         self.observed.update(verdicts=self.verdicts, accepted=self.accepted)
 
 
+class DepthWorld(Driver):
+    """RangeWindow and TargetOdom from the assistant tree: missing depth, expired observation, moved target."""
+
+    async def start(self):
+        app = str(ROOT / "assistant/app")
+        sys.path.insert(0, app)
+        try:
+            from ai_modules.navigation.target_odom import TargetOdom
+            from ai_modules.vision.range_window import RangeWindow
+        finally:
+            sys.path.remove(app)
+        self.config = json.loads((ROOT / "assistant/config/approach.json").read_text())
+        self.RangeWindow, self.window, self.temporal = RangeWindow, RangeWindow(self.config["temporal"]), {}
+        self.odom = TargetOdom({**self.config["odom"], **self.case.get("odom", {})})
+        self.verdicts, self.reasons = [], []
+
+    def verdict(self, event, status, reason="-"):
+        self.verdicts.append("%s:%s" % (event["label"], status))
+        self.reasons.append(reason)
+        self.note("verdict", verdict=self.verdicts[-1], reason=reason)
+
+    async def on_depth_sample(self, event):
+        """One range reading; now = stamp + age_s, with stamp 0 by default so the age is exact."""
+        if event.get("new_window"):
+            self.window = self.RangeWindow(self.config["temporal"])
+        value = event.get("value")
+        stamp = event.get("stamp", 0.0)
+        self.temporal = self.window.update(stamp, stamp + event["age_s"], float(value) if isinstance(value, str) else value)
+        self.verdict(event, self.temporal["status"])
+
+    async def on_register(self, event):
+        odom, stamp = self.config["odom"], event["stamp"]
+        poses = [{"frame": odom["odom_frame"], "child_frame": odom["body_frame"], "clock": odom["clock"], "stamp": stamp + d,
+                  "x_m": 0.0, "y_m": 0.0, "z_m": 0.0, "yaw_rad": 0.0} for d in (-0.05, 0.05)]
+        result = self.odom.register({
+            "tracker": {"status": "tracked", "target_id": event.get("target", "a")},
+            "temporal": self.temporal if event.get("use_window") else event.get("temporal", {"status": "consistent_window"}),
+            "request_to_publish_s": event.get("age_s", 0.1),
+            "body_frame_proposal": {"status": "diagnostic_proposal", "frame": odom["body_frame"], "estimated_point_body_m": event["point"]},
+            "capture": {"remote_requested_monotonic_s": stamp, "remote_received_monotonic_s": stamp},
+            "depth": event.get("depth", {"range_m": 1.0})}, poses)
+        self.verdict(event, result["status"], result.get("reason", "-"))
+
+    async def finish(self):
+        self.observed.update(verdicts=self.verdicts, reasons=self.reasons,
+                             registered=sum(v.endswith(":diagnostic_registered") for v in self.verdicts))
+
+
 DRIVERS = {"voice": VoiceWorld, "config": ConfigWorld, "task": TaskWorld, "mic": MicWorld,
-           "perception": PerceptionWorld}
+           "perception": PerceptionWorld, "depth": DepthWorld}
 
 
 async def _run(driver):

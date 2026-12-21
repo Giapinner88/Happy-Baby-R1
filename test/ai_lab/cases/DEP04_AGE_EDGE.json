@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "case": "DEP04_AGE_EDGE",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "depth",
+  "events": [
+    {"type": "register", "label": "age_minus", "stamp": 10.0, "age_s": 0.599, "point": [1, 0, 0.5], "at_ms": 0},
+    {"type": "register", "label": "age_equal", "stamp": 11.0, "age_s": 0.6, "point": [1, 0, 0.5], "at_ms": 10},
+    {"type": "register", "label": "age_plus", "stamp": 12.0, "age_s": 0.601, "point": [1, 0, 0.5], "at_ms": 20},
+    {"type": "register", "label": "age_future", "stamp": 13.0, "age_s": -0.001, "point": [1, 0, 0.5], "at_ms": 30},
+    {"type": "depth_sample", "label": "win_minus", "new_window": true, "age_s": 0.599, "value": 1.0, "at_ms": 40},
+    {"type": "depth_sample", "label": "win_equal", "new_window": true, "age_s": 0.6, "value": 1.0, "at_ms": 50},
+    {"type": "depth_sample", "label": "win_plus", "new_window": true, "age_s": 0.601, "value": 1.0, "at_ms": 60},
+    {"type": "depth_sample", "label": "win_future", "new_window": true, "age_s": -0.001, "value": 1.0, "at_ms": 70}
+  ],
+  "expect": {"verdicts": ["age_minus:diagnostic_registered", "age_equal:diagnostic_registered", "age_plus:unavailable", "age_future:unavailable", "win_minus:single_frame_estimate", "win_equal:single_frame_estimate", "win_plus:stale_or_future", "win_future:stale_or_future"], "reasons": ["-", "-", "observation expired", "observation expired", "-", "-", "-", "-"], "registered": 2, "hardware_calls": 0, "network_calls": 0}
+}

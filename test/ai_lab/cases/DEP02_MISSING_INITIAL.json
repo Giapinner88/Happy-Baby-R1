@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "case": "DEP02_MISSING_INITIAL",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "depth",
+  "odom": {"depth_usage": "initial_median_then_diagnostic"},
+  "events": [
+    {"type": "register", "label": "no_depth", "stamp": 9.0, "depth": null, "temporal": {"status": "single_frame_estimate", "measurement_mode": "single_frame", "samples": 1, "range_m": 1.0}, "point": [1, 0, 0.5], "at_ms": 0},
+    {"type": "register", "label": "zero_range", "stamp": 9.5, "depth": {"range_m": 0}, "temporal": {"status": "single_frame_estimate", "measurement_mode": "single_frame", "samples": 1, "range_m": 1.0}, "point": [1, 0, 0.5], "at_ms": 10},
+    {"type": "register", "label": "s1", "stamp": 10.0, "depth": {"range_m": 1.0}, "temporal": {"status": "single_frame_estimate", "measurement_mode": "single_frame", "samples": 1, "range_m": 1.0}, "point": [1, 0, 0.5], "at_ms": 20},
+    {"type": "register", "label": "s2", "stamp": 10.5, "depth": {"range_m": 1.0}, "temporal": {"status": "single_frame_estimate", "measurement_mode": "single_frame", "samples": 1, "range_m": 1.0}, "point": [1, 0, 0.5], "at_ms": 30},
+    {"type": "register", "label": "s3", "stamp": 11.0, "depth": {"range_m": 1.0}, "temporal": {"status": "single_frame_estimate", "measurement_mode": "single_frame", "samples": 1, "range_m": 1.0}, "point": [1, 0, 0.5], "at_ms": 40}
+  ],
+  "expect": {"verdicts": ["no_depth:unavailable", "zero_range:unavailable", "s1:initializing_target", "s2:initializing_target", "s3:diagnostic_registered"], "reasons": ["'NoneType' object is not subscriptable", "invalid initial range", "initial_median_warming_up", "initial_median_warming_up", "-"], "registered": 1, "hardware_calls": 0, "network_calls": 0}
+}

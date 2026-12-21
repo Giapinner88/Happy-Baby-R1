@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "case": "DEP03_MOVED",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "depth",
+  "events": [
+    {"type": "register", "label": "pin", "stamp": 10.0, "point": [1.0, 0, 0.5], "at_ms": 0},
+    {"type": "register", "label": "moved_025", "stamp": 11.0, "point": [1.25, 0, 0.5], "at_ms": 10},
+    {"type": "register", "label": "moved_035", "stamp": 12.0, "point": [1.35, 0, 0.5], "at_ms": 20},
+    {"type": "register", "label": "back_near", "stamp": 13.0, "point": [1.0625, 0, 0.5], "at_ms": 30},
+    {"type": "register", "label": "other_target", "stamp": 14.0, "target": "b", "point": [1.0, 0, 0.5], "at_ms": 40}
+  ],
+  "expect": {"verdicts": ["pin:diagnostic_registered", "moved_025:diagnostic_registered", "moved_035:unavailable", "back_near:diagnostic_registered", "other_target:unavailable"], "reasons": ["-", "-", "target innovation exceeds limit", "-", "identity changed; explicit reset required"], "registered": 3, "hardware_calls": 0, "network_calls": 0}
+}
