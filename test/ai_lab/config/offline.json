@@ -1,0 +1,5 @@
+{
+  "transport": "fake_only",
+  "cases_dir": "../cases",
+  "required_cases": ["CHAT01", "CHAT02", "MIC01", "VOICE01", "PIC01", "PIC02", "TASK01", "STOP01", "BUSY01", "NET01", "RACE01", "DEP01"]
+}

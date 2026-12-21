@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "case": "MIC01",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "mic",
+  "events": [
+    {"at_ms": 0, "type": "gate", "ptt": true},
+    {"at_ms": 100, "type": "audio", "ms": 400, "peak": 6000},
+    {"at_ms": 200, "type": "mic_drop"},
+    {"at_ms": 300, "type": "gate", "ptt": true, "external": false},
+    {"at_ms": 400, "type": "audio", "ms": 400, "peak": 12000},
+    {"at_ms": 500, "type": "gate", "ptt": false, "external": false},
+    {"at_ms": 700, "type": "advance_clock"}
+  ],
+  "expect": {"turn_boundaries": ["start", "stop"], "capture_sources": ["alsa_usb", "r1_multicast"], "committed_ms": 800, "last_word_kept": true, "hardware_calls": 0, "network_calls": 0}
+}

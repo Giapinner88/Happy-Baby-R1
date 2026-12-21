@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "case": "CHAT02",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "mic",
+  "events": [
+    {"at_ms": 0, "type": "gate", "ptt": true},
+    {"at_ms": 100, "type": "audio", "ms": 600, "peak": 6000},
+    {"at_ms": 1000, "type": "audio", "ms": 900, "peak": 3},
+    {"at_ms": 2000, "type": "audio", "ms": 500, "peak": 12000},
+    {"at_ms": 2100, "type": "gate", "ptt": false},
+    {"at_ms": 2300, "type": "advance_clock"}
+  ],
+  "expect": {"turn_boundaries": ["start", "stop"], "committed_ms": 2000, "last_word_kept": true, "hardware_calls": 0, "network_calls": 0}
+}

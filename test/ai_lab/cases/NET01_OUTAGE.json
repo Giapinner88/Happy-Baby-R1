@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "case": "NET01_OUTAGE",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "voice",
+  "events": [
+    {"at_ms": 0, "type": "turn_open", "turn": 1},
+    {"at_ms": 5, "type": "tts_open", "turn": 1},
+    {"at_ms": 10, "type": "tts_disconnect", "failures": 9},
+    {"at_ms": 9000, "type": "advance_clock"}
+  ],
+  "expect": {"recovered": false, "connect_attempts": 3, "sink_markers": [], "speaker": "approved", "hardware_calls": 0, "network_calls": 0}
+}

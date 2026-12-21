@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "case": "RACE01",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "voice",
+  "events": [
+    {"at_ms": 0, "type": "turn_open", "turn": 1},
+    {"at_ms": 10, "type": "tts_open", "turn": 1},
+    {"at_ms": 20, "type": "pcm", "turn": 1, "marker": "queued"},
+    {"at_ms": 20, "type": "interrupt"},
+    {"at_ms": 25, "type": "turn_open", "turn": 2},
+    {"at_ms": 30, "type": "tts_open", "turn": 2},
+    {"at_ms": 45, "type": "pcm", "turn": 1, "marker": "old"},
+    {"at_ms": 50, "type": "pcm", "turn": 2, "marker": "new"},
+    {"at_ms": 60, "type": "stream_end", "turn": 2},
+    {"at_ms": 200, "type": "advance_clock"}
+  ],
+  "expect": {"sink_markers": ["new"], "stale_drops": 2, "streams_ended": 1, "hardware_calls": 0, "network_calls": 0}
+}

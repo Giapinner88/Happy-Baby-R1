@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "case": "BUSY01",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "task",
+  "events": [
+    {"at_ms": 0, "type": "owner_status", "teleop": 1},
+    {"at_ms": 10, "type": "tool_request", "name": "approach_object", "id": "r1", "arguments": {"query": "bình nước"}},
+    {"at_ms": 500, "type": "owner_status", "teleop": 0},
+    {"at_ms": 5000, "type": "check_status"},
+    {"at_ms": 5000, "type": "owner_status", "teleop": 0},
+    {"at_ms": 5010, "type": "tool_request", "name": "approach_object", "id": "r2", "arguments": {"query": "bình nước"}},
+    {"at_ms": 5500, "type": "tool_request", "name": "find_and_point", "id": "r3", "arguments": {"query": "bình nước"}},
+    {"at_ms": 6000, "type": "backend_finished"},
+    {"at_ms": 12000, "type": "check_status"}
+  ],
+  "expect": {"admitted": ["r2"], "backend_runs": 1, "states": ["idle", "completed"], "tool_results": {"r1": "teleop_on", "r3": "busy", "r2": "completed"}, "active": false, "hardware_calls": 0, "network_calls": 0}
+}

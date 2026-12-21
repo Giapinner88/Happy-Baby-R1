@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "case": "VOICE01",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "voice",
+  "events": [
+    {"at_ms": 0, "type": "turn_open", "turn": 1},
+    {"at_ms": 5, "type": "tts_open", "turn": 1},
+    {"at_ms": 10, "type": "pcm", "turn": 1, "marker": "first"},
+    {"at_ms": 20, "type": "tts_disconnect", "failures": 1},
+    {"at_ms": 1000, "type": "pcm", "turn": 1, "marker": "late"},
+    {"at_ms": 9000, "type": "tts_open", "turn": 2},
+    {"at_ms": 9010, "type": "pcm", "turn": 2, "marker": "next"},
+    {"at_ms": 9020, "type": "stream_end", "turn": 2},
+    {"at_ms": 9100, "type": "advance_clock"}
+  ],
+  "expect": {"sink_markers": ["first", "next"], "stale_drops": 1, "recovered": true, "connect_attempts": 2, "speaker": "approved", "hardware_calls": 0, "network_calls": 0}
+}

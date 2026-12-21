@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "case": "NET01_STRICT",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "config",
+  "events": [
+    {"at_ms": 0, "type": "load_config", "env": {"HB_TTS_STRICT": "1"}}
+  ],
+  "expect": {"speaker": "unavailable", "hardware_calls": 0, "network_calls": 0}
+}

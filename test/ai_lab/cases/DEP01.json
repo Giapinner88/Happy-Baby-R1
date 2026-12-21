@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "case": "DEP01",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "perception",
+  "events": [
+    {"at_ms": 0, "type": "motion_proposal", "label": "fresh"},
+    {"at_ms": 1, "type": "motion_proposal", "label": "expired", "expires_in_s": -0.1},
+    {"at_ms": 2, "type": "motion_proposal", "label": "old_frame", "age_s": 2.0},
+    {"at_ms": 3, "type": "motion_proposal", "label": "nan_depth", "depth_m": "NaN"},
+    {"at_ms": 4, "type": "motion_proposal", "label": "future_frame", "age_s": -1.0},
+    {"at_ms": 5, "type": "search_state", "label": "future_state", "offset_s": 5.0},
+    {"at_ms": 6, "type": "search_state", "label": "stale_state", "offset_s": -5.0}
+  ],
+  "expect": {"verdicts": ["fresh:accepted", "expired:rejected", "old_frame:rejected", "nan_depth:rejected", "future_frame:rejected", "future_state:rejected", "stale_state:rejected"], "accepted": 1, "hardware_calls": 0, "network_calls": 0}
+}

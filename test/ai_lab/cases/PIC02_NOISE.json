@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "case": "PIC02_NOISE",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "voice",
+  "mode": "assistant",
+  "events": [
+    {"at_ms": 0, "type": "turn_open", "turn": 9},
+    {"at_ms": 10, "type": "tool_request", "name": "inspect_camera"},
+    {"at_ms": 5000, "type": "advance_clock"}
+  ],
+  "expect": {"camera_reads": 0, "image_uploads": 0, "task_admissions": 0, "tool_results": ["not_requested"], "hardware_calls": 0, "network_calls": 0}
+}

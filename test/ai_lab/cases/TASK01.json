@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "case": "TASK01",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "perception",
+  "events": [
+    {"at_ms": 0, "type": "search", "query": "cái cốc đỏ", "observations": [{"decision": "ask", "clarification": "Cái bên trái hay bên phải?", "candidates": [{"id": "left"}, {"id": "right"}]}, {"decision": "ask", "clarification": "Cái bên trái hay bên phải?", "candidates": [{"id": "left"}, {"id": "right"}]}]}
+  ],
+  "expect": {"search_status": "needs_clarification", "acts": 0, "candidates": 2, "stops": 1, "hardware_calls": 0, "network_calls": 0}
+}

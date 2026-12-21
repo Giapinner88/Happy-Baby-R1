@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "case": "CHAT01",
+  "seed": 42,
+  "clock": "virtual",
+  "transport": "fake_only",
+  "driver": "voice",
+  "events": [
+    {"at_ms": 0, "type": "turn_open", "turn": 1},
+    {"at_ms": 10, "type": "transcript_final", "text": "Xin chào"},
+    {"at_ms": 20, "type": "text_delta", "response": "r1", "text": "Chào "},
+    {"at_ms": 30, "type": "text_delta", "response": "r1", "text": "bạn"},
+    {"at_ms": 40, "type": "response_done", "response": "r1"},
+    {"at_ms": 41, "type": "tts_open", "turn": 1},
+    {"at_ms": 60, "type": "pcm", "turn": 1, "marker": "a"},
+    {"at_ms": 70, "type": "pcm", "turn": 1, "marker": "b"},
+    {"at_ms": 80, "type": "stream_end", "turn": 1},
+    {"at_ms": 200, "type": "advance_clock"}
+  ],
+  "expect": {"spoken": "Chào bạn", "sink_markers": ["a", "b"], "streams_ended": 1, "camera_reads": 0, "image_uploads": 0, "speaker": "approved", "hardware_calls": 0, "network_calls": 0}
+}
