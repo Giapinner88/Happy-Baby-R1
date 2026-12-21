@@ -293,4 +293,3 @@ class CameraConsent:
             await handler(params)
 
         return run
-
