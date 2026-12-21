@@ -1560,8 +1560,8 @@
     "p02_value": "id của scene fixture",
     "sources": [
      {
-      "path": "assistant/app/experiments/r1_target_control/pipeline.py",
-      "line": 215,
+      "path": "assistant/app/experiments/r1_target_control/view_core.py",
+      "line": 179,
       "contains": "'target_id':result['target']['target_id'],'observation_id':observation['observation_id']"
      }
     ]
@@ -1573,13 +1573,13 @@
     "p02_value": "sha256 của contract.json",
     "sources": [
      {
-      "path": "assistant/app/experiments/r1_target_control/pipeline.py",
-      "line": 211,
+      "path": "assistant/app/experiments/r1_target_control/view_core.py",
+      "line": 175,
       "contains": "target={'schema':'r1_target_control.v1','kind':'vision_head_and_arm_approx'"
      },
      {
-      "path": "assistant/app/experiments/r1_target_control/pipeline.py",
-      "line": 213,
+      "path": "assistant/app/experiments/r1_target_control/view_core.py",
+      "line": 177,
       "contains": "'policy_sha256':info['policy_sha256']"
      }
     ]
@@ -1590,8 +1590,8 @@
     "p02_value": "giữ nguyên dạng theo tên khớp, kèm tên khung waist_yaw_link của điểm đích",
     "sources": [
      {
-      "path": "assistant/app/experiments/r1_target_control/pipeline.py",
-      "line": 212,
+      "path": "assistant/app/experiments/r1_target_control/view_core.py",
+      "line": 176,
       "contains": "'joints_rad':combined['joints_rad']"
      },
      {
@@ -1622,8 +1622,8 @@
     "unit": "tư thế",
     "sources": [
      {
-      "path": "assistant/app/experiments/r1_target_control/pipeline.py",
-      "line": 219,
+      "path": "assistant/app/experiments/r1_target_control/view_core.py",
+      "line": 183,
       "contains": "save(out/'target.json',target)"
      },
      {
