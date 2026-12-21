@@ -23,6 +23,11 @@ Chỉ coordinator cập nhật. Dòng mới nhất cho cùng đợt và ID thay 
 | 2026-12-21 | P0 / A05 | PASS | coordinator | f18a7bb | v1 | Lỗi có trước đã phân loại ở TEST_RESULTS. Độ trễ thật: null | V01, I01, L01, L02, S01 |
 | 2026-12-21 | P1 / V01 | PASS | coordinator | f18a7bb → ca5efab | v1 | Marker nhả nút → PCM đầu, sửa p95. Chế độ auto chưa có mốc cuối lời | V02 |
 | 2026-12-21 | P1 / V02 | PASS | coordinator | 772329c → xem Git | v1 | Chặn đổi giọng ở config, launcher (overlay) và lúc đang chạy. HB.md và README trong assistant/ còn mô tả hành vi cũ, chờ export | V03, I01, S01 |
+| 2026-12-21 | P2 / I01 | PASS | coordinator | a1359c3 → 7941e77 | v1 | Cổng đồng ý trong voice/ cho cả ba tool camera, đóng 3 KNOWN_GAP. Phát hiện prefetch chưa từng chạy vì aggregator nuốt transcript, đã sửa | I02 |
+| 2026-12-21 | P2 / I02 | PASS | coordinator | 7941e77 → 18c5ca3 | v1 | Hủy giữa lúc chụp không còn nhả khóa sớm. Kiểm cả tiến trình con treo, lỗi, file tạm | I03 cần model hoặc camera thật để chấm chất lượng |
+| 2026-12-21 | P1 / V03 | PARTIAL | coordinator | 18c5ca3 → 43ac48d | v1 | Xả PTT cục bộ P50 2,88 ms (n=100). Endpoint auto do OpenAI quyết, live NOT_RUN | Cần khóa API |
+| 2026-12-21 | P1 / V04 | PARTIAL | coordinator | 18c5ca3 → 43ac48d | v1 | `tts.first_chunk: clause`, mặc định tắt. PASS logic, chưa nghe thử, latency live NOT_RUN | Cần khóa ElevenLabs và người nghe |
+| 2026-12-21 | P4 / S01 S02 S03 | PASS | coordinator | 43ac48d → xem Git | v1 | Ma trận tool ở INTERFACES. 5 ca mới qua Coordinator thật và backend giả | S04 chờ I04 |
 
 ## Mẫu chuyển phiên
 

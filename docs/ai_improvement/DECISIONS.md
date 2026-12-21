@@ -14,6 +14,8 @@
 | D10 | Chưa xác nhận | Chưa biết ngân sách paid API, quyền lưu audio, quyền tải và giấy phép từng model | Trước thao tác tương ứng. Làm mock trước |
 | D11 | Chưa xác nhận | Mode overlay thực, thiết bị mic, độ trễ, tải nền và version trên R1 | Chờ inventory được phép |
 | D12 | Đã duyệt 2026-12-21 | Nhánh cá nhân không tự đổi giọng. Thiếu khóa ElevenLabs thì hb_voice báo lỗi và im lặng, thay hành vi của b1780e5. Giọng OpenAI chỉ dùng khi đặt rõ `provider: "openai"`. run_voice.sh ép HB_TTS_STRICT=1 để chặn cả overlay | Khi export lại assistant/ hoặc ghép với develop |
+| D13 | Chủ dự án giao coordinator tự xử lý, 2026-12-21 | Cổng đồng ý camera đặt trong voice/, bọc ngoài tool của cả hai mode, không sửa assistant/. Câu lạ thì hỏi lại thay vì chụp. Chụp sẵn chỉ khi có transcript hoàn chỉnh | Khi có lời nói thật cho thấy hỏi lại quá nhiều, hoặc khi đổi nguồn assistant/ |
+| D14 | Chờ nghe thử | Đọc từ vế đầu (`tts.first_chunk: clause`) để tắt. Repo từng ghi nhận giọng lệch giữa các câu, tách câu có thể làm nặng thêm | Khi có khóa ElevenLabs và người chấm giọng |
 
 ## Ghi quyết định mới
 

@@ -38,3 +38,18 @@ Chốt để viết test, không đổi wire protocol. "Không có" nghĩa là c
 | SkillStatus | `Coordinator.snapshot` | ACK hủy là `cancel_requested`, terminal chỉ có sau khi backend xác nhận dừng |
 | Chọn overlay | `integration/scripts/run_voice.sh` theo `/etc/hb/assistant_enabled` | Chế độ thật trên robot chưa biết (D11) |
 | Giọng | `VoiceConfig.load`, và `install_tts_fallback` của overlay | Hai nơi cùng có thể đổi sang OpenAI (D12) |
+
+## Ma trận tool (S01)
+
+| Tool | Có ở | Tham số bắt buộc | Điều kiện chạy | Kết quả chưa phải là xong |
+|---|---|---|---|---|
+| inspect_camera | cả hai mode | không | Lời nói của lượt này là yêu cầu nhìn | — |
+| find_and_point | assistant | query 1–180 ký tự | Yêu cầu tìm/chỉ, teleop tắt, không có tác vụ khác | needs_clarification |
+| approach_object | assistant, hoặc marker approach | query | Như trên | accepted, shadow |
+| cancel_task, task_status | assistant | không | Không cần đồng ý | cancel_requested, stop_unconfirmed |
+| cancel_approach, approach_status | marker approach | không | Không cần đồng ý | như trên |
+| perform_gesture | khi Dev sẵn sàng | gesture_id trong 6 giá trị | Owner nhận | accepted |
+| cancel_gesture, get_gesture_status | khi Dev sẵn sàng | không | — | — |
+
+Gắp, cầm, mang vật: unsupported. Khoảng cách tiếp cận theo D04 vẫn chưa chốt.
+Cổng đồng ý thêm ba status: `not_requested`, `declined`, `needs_confirmation`.

@@ -18,10 +18,20 @@ Chưa chạy trên R1. Mọi kết quả trên train là offline, không phải 
 
 | ID | Ca | Hành vi | Nơi sửa |
 |---|---|---|---|
-| GAP-CONSENT-NEGATION | PIC02 | Tool gọi trước, người dùng nói "Đừng chụp ảnh nhé" thì ảnh vẫn được chụp và gửi. `consented()` chỉ đếm số từ | assistant/ là file sinh, cần nguồn export (D05) |
-| GAP-CONSENT-CONTEXT | PIC02_FILLER | "ừ" không kèm câu hỏi nào vẫn mở quyền ảnh | Như trên |
-| GAP-CONSENT-BASE | PIC02_BASE | Khi không bật overlay assistant, inspect_camera không có cổng đồng ý | voice/hb_voice/vision_tools.py |
+| GAP-CONSENT-NEGATION | PIC02 | "Đừng chụp ảnh nhé" vẫn chụp và gửi | Đã đóng ở I01, voice/hb_voice/camera_consent.py |
+| GAP-CONSENT-CONTEXT | PIC02_FILLER | "ừ" không kèm câu hỏi nào vẫn mở quyền ảnh | Đã đóng ở I01 |
+| GAP-CONSENT-BASE | PIC02_BASE | Tắt overlay thì không có cổng đồng ý | Đã đóng ở I01 |
 | GAP-VOICE-IDENTITY | NET01 | Thiếu khóa ElevenLabs thì tự nói bằng giọng OpenAI | Đã đóng ở V02 |
+
+## Đợt I01, I02, V03, V04, S01–S03
+
+Lớp bằng chứng: source+mock. Không có API, camera hay robot thật.
+
+- Voice 69 PASS. Integration 162 PASS, 4 FAIL có từ trước. ai_lab 45 PASS. Replay 27 PASS, 0 KNOWN_GAP.
+- Câu chưa dùng để viết luật, đợt 1: nhận đúng 17/25 yêu cầu nhìn, 15/16 câu không liên quan, 14/16 lời từ chối. Sửa luật rồi thử đợt 2: 9/12, 10/10, 11/11. Câu do coordinator tự soạn, chưa phải lời trẻ em thật.
+- Số từ phải chờ trước khi gửi TTS, 8 câu trả lời tự soạn, trung vị: 14,5 (cả câu) và 8 (vế đầu). Chưa quy ra ms vì chưa đo tốc độ sinh chữ.
+- Gợi ý cử chỉ của GestureTurnGuardProcessor cũng không nhận được transcript, nên bộ đệm lời đệm cử chỉ chưa chạy. Chưa sửa: bật lên sẽ làm chậm các câu như "xin chào".
+- arecord chạy với period mặc định. Âm cuối còn trong bộ đệm lúc nhả nút sẽ bị bỏ. Cần đo trên mic thật ở H03.
 
 ## Bằng chứng tối thiểu cho mỗi run
 
