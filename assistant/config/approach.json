@@ -250,5 +250,11 @@
     "look_once_fraction": 1.0,
     "look_once_align_tolerance_rad": 0.15
   },
+  "rolling": {
+    "enabled": false,
+    "strict_loss_stop": true,
+    "max_v_mps": 0.4,
+    "max_accel_mps2": 0.3
+  },
   "release_owner_after_stop": true
 }
