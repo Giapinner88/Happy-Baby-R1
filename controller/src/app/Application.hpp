@@ -460,6 +460,7 @@ private:
     // Heading-hold: hướng đã chốt riêng cho tay lái và cho APV1 (approach_receiver_.Apply() trả true).
     heading_hold::Arbiter heading_hold_;
     float approach_hold_s_ = 0.0f;
+    long  heading_hold_tick_ = -1;
 
     // ── P0-2: dừng êm khi nhận SIGTERM/SIGINT ──
     static std::atomic<bool> s_stop_requested_;

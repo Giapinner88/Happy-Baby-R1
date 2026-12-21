@@ -44,8 +44,9 @@ float YawFromQuat(const Eigen::Quaternionf& q) {
 }
 
 // Heading-hold khi APV1 nắm lệnh đi bộ (đo trong MuJoCo, docs/ai_improvement/FIX_TASKS.md T3):
-// dáng đi chậm 0.1-0.16 m/s trôi hướng nhiều hơn lúc lái tay, nên giữ từ 0.05 m/s,
-// kp lớn hơn, chỉ chốt lại khi bị xô mạnh hoặc IMU nhảy.
+// dáng đi chậm 0.1-0.16 m/s trôi hướng nhiều hơn lúc lái tay, nên giữ từ 0.05 m/s, kp lớn hơn,
+// chỉ chốt lại khi bị xô mạnh hoặc IMU nhảy. Dừng giữa hai đoạn (< 2.5 s) chỉ tạm dừng hold, để
+// đoạn sau sửa nốt cú xoay lúc dừng. trim_ki = 0: trim tự học (rad/m) đã thử, chưa tốt hơn nên tắt.
 heading_hold::Params ApproachHoldParams(const Tuning& t) {
     heading_hold::Params p;
     p.kp = 2.0f;
@@ -53,6 +54,9 @@ heading_hold::Params ApproachHoldParams(const Tuning& t) {
     p.move_min = 0.05f;
     p.relatch_gyro = 3.0f;
     p.jump_step = 0.2f;
+    p.keep_ref_s = 2.5f;
+    p.trim_ki = 0.0f;
+    p.trim_max = 0.4f;
     return p;
 }
 
@@ -60,9 +64,12 @@ heading_hold::Params ApproachHoldParams(const Tuning& t) {
 
 void Application::ApplyHeadingHold(const RobotState& rs) {
     const Tuning& t = tuning_;
+    // Đang đi bộ thì tick nào cũng qua đây; hụt tick (IDLE, E-stop...) -> APV1 bắt đầu lại từ đầu.
+    if (tick_ != heading_hold_tick_ + 1) heading_hold_.approach().Clear();
+    heading_hold_tick_ = tick_;
     // Tắt hẳn / không ở locomotion -> không đụng lệnh, reset cờ.
     if (!t.heading_hold_enabled || state_ != AppState::kLocomotion) {
-        heading_hold_.Release();
+        heading_hold_.Clear();
         return;
     }
     // Chỉ giữ hướng khi ĐANG DI CHUYỂN và chủ lệnh KHÔNG bẻ yaw; chốt hướng khi mới vào hoặc
@@ -76,7 +83,7 @@ void Application::ApplyHeadingHold(const RobotState& rs) {
         p = ApproachHoldParams(t);
         approach_hold_s_ += spec::kLoopDt;
     }
-    heading_hold_.current().Apply(p, cmd_vx_, cmd_vy_, YawFromQuat(rs.quat), rs.gyro.z(), cmd_yaw_);
+    heading_hold_.current().Apply(p, cmd_vx_, cmd_vy_, YawFromQuat(rs.quat), rs.gyro.z(), spec::kLoopDt, cmd_yaw_);
 }
 
 PolicyController* Application::LocomotionFor(LocoMode mode) const {

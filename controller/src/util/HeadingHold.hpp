@@ -16,6 +16,9 @@ struct Params {
     float relatch_gyro = 0.0f;
     float jump_step = 0.0f;   // > 0: yaw moving more than this between two ticks is an IMU jump
     float steer_yaw = 0.05f;  // a larger yaw command means the owner is steering
+    float keep_ref_s = 0.0f;  // > 0: a stop pauses the hold for this long instead of releasing it
+    float trim_ki = 0.0f;     // > 0: learn a turn per metre walked, trim += ki * err * dt (1/(m s))
+    float trim_max = 0.0f;    // clamp of the learned trim, rad/m
 };
 
 enum class Reset { kNone, kLatch, kStop, kSteer, kGyro, kJump, kCount };
@@ -31,13 +34,16 @@ class State {
 public:
     bool active() const { return active_; }
 
-    // Forget the reference (owner change, hold disabled, lost control).
+    // Drop the reference; the learned trim stays (stop, steering).
     void Release() { active_ = false; last_ = Reset::kNone; }
+    // Drop everything (owner change, hold disabled, lost control).
+    void Clear() { Release(); trim_ = 0.0f; quiet_s_ = 0.0f; }
+    float trim() const { return trim_; }
 
     // Why the reference was released or latched; kNone while pulling toward it.
     // A latch tick leaves cmd_yaw alone. Events are counted once per run of the same reason.
-    Reset Apply(const Params& p, float vx, float vy, float yaw_now, float gyro_z, float& cmd_yaw) {
-        const Reset reason = Step(p, vx, vy, yaw_now, gyro_z, cmd_yaw);
+    Reset Apply(const Params& p, float vx, float vy, float yaw_now, float gyro_z, float dt, float& cmd_yaw) {
+        const Reset reason = Step(p, vx, vy, yaw_now, gyro_z, dt, cmd_yaw);
         if (reason != Reset::kNone && reason != last_) ++counts_[static_cast<int>(reason)];
         last_ = reason;
         return reason;
@@ -47,12 +53,18 @@ public:
     void ClearCounts() { counts_.fill(0); }
 
 private:
-    Reset Step(const Params& p, float vx, float vy, float yaw_now, float gyro_z, float& cmd_yaw) {
+    Reset Step(const Params& p, float vx, float vy, float yaw_now, float gyro_z, float dt, float& cmd_yaw) {
         const float move = std::sqrt(vx * vx + vy * vy);
         const bool steering = std::abs(cmd_yaw) > p.steer_yaw;
-        if (move < p.move_min || steering) {
+        const bool slow = move < p.move_min;
+        if (!slow) quiet_s_ = 0.0f;
+        if (slow && !steering && active_ && p.keep_ref_s > 0.0f && (quiet_s_ += dt) <= p.keep_ref_s) {
+            return Reset::kNone;
+        }
+        if (slow || steering) {
             const bool was_active = active_;
             active_ = false;
+            quiet_s_ = 0.0f;
             return !was_active ? Reset::kNone : steering ? Reset::kSteer : Reset::kStop;
         }
         const float step = std::abs(WrapPi(yaw_now - last_yaw_));
@@ -71,13 +83,21 @@ private:
             ref_ = yaw_now;
             return Reset::kJump;
         }
-        cmd_yaw = std::clamp(p.kp * err, -p.max_yaw, p.max_yaw);
+        float total = p.kp * err;
+        if (trim_ != 0.0f) total += trim_ * vx;
+        // The trim learns only from ticks that were free to correct: not while the command is clamped.
+        if (p.trim_ki > 0.0f && std::abs(total) < p.max_yaw) {
+            trim_ = std::clamp(trim_ + p.trim_ki * err * dt, -p.trim_max, p.trim_max);
+        }
+        cmd_yaw = std::clamp(total, -p.max_yaw, p.max_yaw);
         return Reset::kNone;
     }
 
     bool active_ = false;
     float ref_ = 0.0f;
     float last_yaw_ = 0.0f;
+    float quiet_s_ = 0.0f;
+    float trim_ = 0.0f;
     Reset last_ = Reset::kNone;
     std::array<int, static_cast<int>(Reset::kCount)> counts_{};
 };
@@ -91,15 +111,16 @@ public:
     State& approach() { return approach_; }
     bool approach_owns() const { return approach_owns_; }
 
-    // Returns true when the owner changed; both references are dropped.
+    // Returns true when the owner changed; both holds are cleared.
     bool SetOwner(bool approach_enabled, bool approach_walking) {
         const bool owns = approach_enabled && approach_walking;
         if (owns == approach_owns_) return false;
-        Release();
+        Clear();
         approach_owns_ = owns;
         return true;
     }
     void Release() { manual_.Release(); approach_.Release(); }
+    void Clear() { manual_.Clear(); approach_.Clear(); }
 
 private:
     State manual_, approach_;
