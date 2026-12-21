@@ -7,7 +7,8 @@ Python never commands yaw (wz is always 0, T3 holds the heading), lateral or rev
 
 Flow: LOOK (1.50 s at acknowledged zero, then 5 new distinct frames, median) -> arrival, or a leg plan ->
 ADVANCE (slew-limited ramp, zero at the braking trigger) -> SETTLE (zero until 1.50 s of acknowledged zero) -> LOOK.
-Frames taken while moving may only shorten a leg. Arrival is decided only by a stationary look, 0.80 <= d <= 1.20 m.
+Frames taken while moving may only shorten a leg. Arrival is decided only by a stationary look, 0.88 <= d <= 1.08 m
+(the standoff stays 1.00 m; with a uniform depth bias of +-10 % that band guarantees a true distance of 0.80 to 1.20 m).
 
 Frozen input contract of update(event, now, cancelled=False, *, ...). W2b and the simulator build against it.
 All stamps are time.monotonic() seconds on the clock of `now`.
@@ -30,7 +31,17 @@ All stamps are time.monotonic() seconds on the clock of `now`.
                     ok only for a fresh, unique match. Needed to continue past an explicit loss when
                     strict_loss_stop is false; never refreshes the tracking budget.
   hard_fault        None, or a reason string for a sensor error or dead worker: terminal at once.
-Output: the VisualSegments status plus weak, first_loss_reason, stop_reason, plan_m, camera_age_s, zero_ack_since_s.
+Output: the VisualSegments status plus weak, first_loss_reason, stop_reason, plan_m, camera_age_s, zero_ack_since_s,
+send, send_due_s and last_send_s.
+Sender schedule (C6, ACK-relative). One command is outstanding at a time: the runtime sends the proposal on every update
+whose `send` is true, at `now`, and waits for its acknowledgement. A positive command is due no earlier than
+max(last_send + 0.050, ack_received + 0.025); before that `send` is false, send_due_s is the due time, the proposal holds
+the acknowledged speed and nothing goes out. While a leg walks the runtime wakes at that due time (wake_time), not only
+on the 20 Hz grid. At dispatch
+dt = min(0.050, max(0, now - ack_received - 0.002)) and vx = min(target, 0.40, ack_vx + max_accel * dt). Causality gives
+r0 <= ack_received <= now <= r1 for consecutive accepted receiver stamps, so dt <= r1 - r0 and the receiver's slew check
+(p.vx <= vx + max_accel * (r1 - r0)) cannot fail whatever the forward delay. A zero is never held. At 50 ms ACK latency
+the spacing is 75 ms, the increment 0.0069 m/s and the ramp to 0.40 m/s takes 58 increments, about 4.35 s.
 capture_epoch grows when the 1.50 s dwell ends (ask for a fresh capture then). Terminal reasons: DONE
 'estimated_visual_goal'; losses 'target_lost: <first reason>', 'visual recheck timeout', 'initial visual measurement
 timeout', 'look_once alignment not converged' (all already T5 losses); faults 'rolling_fault: <why>'; and
@@ -43,13 +54,14 @@ import statistics
 from ai_modules.vision.range_window import range_ready
 
 V_CAP, A_CAP = .40, .30
-STANDOFF_M, ARRIVAL_MIN_M, ARRIVAL_MAX_M = 1., .8, 1.2
+STANDOFF_M, ARRIVAL_MIN_M, ARRIVAL_MAX_M = 1., .88, 1.08
 MAX_LEG_M, MAX_LEGS, MAX_LEG_S, MIN_LEG_M = 2., 4, 20., .10
 SAMPLES, WINDOW_S, WINDOW_SPAN_M = 5, 2., .30
 DWELL_S, LOOK_TIMEOUT_S, SETTLE_TIMEOUT_S = 1.5, 5., 5.
 MEASUREMENT_MAX_AGE_S = .60
 CAMERA_STALE_S, CAMERA_FAULT_S, CAMERA_TIMEOUTS, WORKER_STALL_S = .30, .45, 2, .50
 ACK_MAX_AGE_S, ACK_LATENCY_S, ACK_WINDOW_S, TICK_S, MAX_GAP_S = .25, .002, .050, .05, .25
+SEND_MIN_S, ACK_GAP_S, SEND_EPS_S, DISPATCH_SLACK_S = .050, .025, 1e-6, .010
 WEAK_MAX_M, WEAK_MAX_S, WEAK_FACTOR, GUARD_S, EVIDENCE_MAX_AGE_S = .40, 1., 1.05, .10, .30
 MAX_INITIAL_BEARING_RAD, MAX_WALK_BEARING_RAD = .15, .30
 NO_PROGRESS_MIN_LEG_M, NO_PROGRESS_MIN_GAIN_M = .15, .03
@@ -68,6 +80,17 @@ def brake_reserve(speed):
     """Offline braking reserve B(v) in metres: measured stop, 0.15 s of latency, 0.05 m margin. 0.246 m at 0.40 m/s."""
     v = min(abs(speed), V_CAP)
     return .136 * (v / V_CAP) ** 2 + .15 * v + .05
+
+
+def wake_time(phase, last_send, ack_recv, next_tick, now):
+    """When the control loop should run again. Normally the next 20 Hz tick; while a leg walks, also the moment the next
+    positive command is due, max(last_send + 50 ms, ack + 25 ms), if that comes sooner (status: phase, last_send_s)."""
+    if phase != 'ADVANCE':
+        return next_tick
+    if ack_recv is None:
+        return next_tick
+    due = max(-math.inf if last_send is None else last_send + SEND_MIN_S, ack_recv + ACK_GAP_S)
+    return min(next_tick, max(due, now))
 
 
 def classify_track(track, first_loss=None):
@@ -125,6 +148,7 @@ class RollingApproach:
         if type(legs_used) is not int or not 0 <= legs_used <= MAX_LEGS:
             raise ValueError('invalid rolling legs_used')
         self.leg_index, self.no_progress, self.capture_epoch = legs_used, 0, 0  # legs of earlier rounds count too
+        self.send, self.send_due, self.last_send = True, None, None
         self.plan_m = self.leg_start = None
 
     # ---- one control tick ----
@@ -161,6 +185,7 @@ class RollingApproach:
             self._look(sample, now)
         if self.terminal or self.phase != 'ADVANCE':
             self.vx = 0.
+        self._schedule(now)
         return self._report(now)
 
     # ---- inputs ----
@@ -338,6 +363,17 @@ class RollingApproach:
             target = min(target, self.held_vx)  # no acceleration while weak, or when the reserve for more speed is not there
         self.vx = target
 
+    def _schedule(self, now):
+        """C6: a command of the walk waits for max(last_send + 50 ms, ack + 25 ms). A stop, a fault and every other phase go at once."""
+        self.send, self.send_due = True, None
+        if self.phase == 'ADVANCE' and not self.terminal:   # a stop leaves ADVANCE, so it is never held
+            due = -math.inf if self.ack_recv is None else max(
+                -math.inf if self.last_send is None else self.last_send + SEND_MIN_S, self.ack_recv + ACK_GAP_S)   # nothing sent yet: go
+            if now + SEND_EPS_S < due:
+                self.send, self.send_due, self.vx = False, due, self.held_vx
+        if self.send:
+            self.last_send = now
+
     def _weak_ok(self, speed, evidence, now):
         """Continuation after a loss or a verdict gap: limits counted from the last tracked capture, plus fresh evidence."""
         if self.tracked_capture_s is None:
@@ -398,6 +434,7 @@ class RollingApproach:
     def _finish(self, phase, reason, now):
         if not self.terminal:
             self.terminal, self.phase, self.vx = (phase, reason), phase, 0.
+            self.send, self.send_due = True, None
         return self._report(now)
 
     def _report(self, now):
@@ -415,4 +452,4 @@ class RollingApproach:
                 'capture_epoch': self.capture_epoch, 'freshness_limit_s': MEASUREMENT_MAX_AGE_S, 'look_once': True,
                 'plan_m': self.plan_m, 'weak': self.weak, 'first_loss_reason': self.first_loss, 'stop_reason': self.stop_reason,
                 'strict_loss_stop': self.strict, 'camera_age_s': self.camera_age, 'stationary_samples': len(self.samples),
-                'zero_ack_since_s': self.zero_since, 'brake_reserve_m': brake_reserve(max(self.held_vx, self.vx))}
+                'zero_ack_since_s': self.zero_since, 'send': self.send, 'send_due_s': self.send_due, 'last_send_s': self.last_send, 'brake_reserve_m': brake_reserve(max(self.held_vx, self.vx))}

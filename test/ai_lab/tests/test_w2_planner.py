@@ -95,7 +95,8 @@ class Rig:
         if status["state"] in ("DONE", "ABORTED"):
             self.cmd = 0.
         elif self.apv:
-            self.cmd, self.ack = vx, {"vx_mps": vx, "wz_radps": 0., "received_monotonic_s": self.t + .002}
+            if status["send"]:  # a held positive command is not sent: the acknowledged one stays in force
+                self.cmd, self.ack = vx, {"vx_mps": vx, "wz_radps": 0., "received_monotonic_s": self.t + .002}
         self.status = status
         self.log.append(status)
         return status
@@ -217,7 +218,9 @@ def test_status_keeps_the_visual_segments_contract():
 
 def test_cap_constants_match_the_decision():
     assert (ra.V_CAP, ra.A_CAP, ra.MAX_LEG_M, ra.MAX_LEGS, ra.DWELL_S, ra.SAMPLES) == (.40, .30, 2., 4, 1.5, 5)
-    assert (ra.ARRIVAL_MIN_M, ra.ARRIVAL_MAX_M, ra.STANDOFF_M, ra.WEAK_MAX_M, ra.WEAK_MAX_S) == (.8, 1.2, 1., .4, 1.)
+    assert (ra.ARRIVAL_MIN_M, ra.ARRIVAL_MAX_M, ra.STANDOFF_M, ra.WEAK_MAX_M, ra.WEAK_MAX_S) == (.88, 1.08, 1., .4, 1.)
+    assert (ra.SEND_MIN_S, ra.ACK_GAP_S, ra.ACK_LATENCY_S, ra.ACK_WINDOW_S) == (.05, .025, .002, .05)
+    assert .88 / 1.10 == pytest.approx(.8) and 1.08 / .90 == pytest.approx(1.2)   # the band guarantees 0.80-1.20 m under a +-10 % bias
 
 
 # ---------------------------------------------------------------- 2. five fresh samples
@@ -379,9 +382,12 @@ def test_settle_times_out_and_is_terminal_when_zero_is_never_acknowledged():
 
 # ---------------------------------------------------------------- 4. arrival boundaries
 @pytest.mark.parametrize("distance,state,reason", [
-    (.5, "ABORTED", "too_close"), (.7999, "ABORTED", "too_close"), (.8, "DONE", "estimated_visual_goal"),
-    (1., "DONE", "estimated_visual_goal"), (1.2, "DONE", "estimated_visual_goal"), (1.2001, "APPROACH", "rolling_advance")])
+    (.5, "ABORTED", "too_close"), (.8, "ABORTED", "too_close"), (.8799, "ABORTED", "too_close"), (.88, "DONE", "estimated_visual_goal"),
+    (1., "DONE", "estimated_visual_goal"), (1.08, "DONE", "estimated_visual_goal"), (1.0801, "ABORTED", "insufficient_motion_budget"),
+    (1.11, "APPROACH", "rolling_advance"), (1.2, "APPROACH", "rolling_advance")])
 def test_arrival_band_is_inclusive_and_too_close_is_not_arrival(distance, state, reason):
+    """Above 1.08 m the existing leg planning applies: a plan under MIN_LEG_M (0.10 m, so a reading between 1.08 and 1.10 m)
+    is insufficient_motion_budget, a dead zone the amendment leaves in place."""
     rig = Rig(auto=False)
     status = rig.look([distance] * 5)
     assert (status["state"], status["reason"]) == (state, reason)
@@ -390,7 +396,7 @@ def test_arrival_band_is_inclusive_and_too_close_is_not_arrival(distance, state,
 
 @pytest.mark.parametrize("bearing", [-.6, -.2, 0., .3, .6])
 def test_arrival_ignores_bearing_inside_the_band(bearing):
-    status = Rig(auto=False).look([1.1] * 5, bearing=bearing)
+    status = Rig(auto=False).look([1.] * 5, bearing=bearing)
     assert status["state"] == "DONE" and status["proposal"]["vx_mps"] == 0.
 
 
@@ -451,7 +457,7 @@ def run_legs(distances, final):
 
 
 def test_fourth_leg_still_requires_a_final_measurement():
-    rig, status = run_legs([4., 3.6, 3.2, 2.8], 1.1)
+    rig, status = run_legs([4., 3.6, 3.2, 2.8], 1.)
     assert status["state"] == "DONE" and status["segment_index"] == 4
 
 
@@ -861,7 +867,7 @@ def test_worker_stall_while_stopped_is_terminal_too():
 def test_terminal_is_idempotent(make_terminal):
     rig = Rig(auto=False)
     if make_terminal == "done":
-        first = rig.look([1.1] * 5)
+        first = rig.look([1.] * 5)
         assert first["state"] == "DONE"
     else:
         first = rig.step(cancelled=True)
@@ -910,6 +916,63 @@ def test_ack_out_of_order_is_a_fault_and_a_repeated_ack_is_not_a_new_command():
     same = rig.ack
     rig.step(ack=same)
     assert rig.status["total_commanded_m"] - before == pytest.approx(rig.p.held_vx * TICK, abs=1e-9)
+
+
+# ---------------------------------------------------------------- ACK-relative sender schedule (F2)
+def poll(rig, now, ack=None, **over):
+    """One more update of the planner at `now`, outside the Rig's 20 Hz clock."""
+    args = dict(camera_capture_s=now - .02, camera_timeouts=0, worker_progress_s=now - .01, ack=ack or rig.ack, evidence=None)
+    args.update(over)
+    return rig.p.update(None, now, args.pop("cancelled", False), **args)
+
+
+def test_a_command_of_the_walk_is_due_after_the_ack_and_after_the_last_send():
+    rig = start(3.)
+    rig.idle(.3)
+    last, ack = rig.t, rig.ack
+    assert rig.p.last_send == last and ack["received_monotonic_s"] == pytest.approx(last + .002)
+    held = poll(rig, last + .010)                                       # 10 ms later: neither 50 ms since the send nor 25 ms since the ack
+    assert held["send"] is False and held["send_due_s"] == pytest.approx(last + .05) and held["last_send_s"] == last
+    assert held["proposal"]["vx_mps"] == ack["vx_mps"], "a held command keeps the acknowledged speed"
+    slow = dict(ack, received_monotonic_s=last + .05)                   # the same command, acknowledged 50 ms after it went out
+    held = poll(rig, last + .06, ack=slow)
+    assert held["send"] is False and held["send_due_s"] == pytest.approx(last + .075)
+    go = poll(rig, last + .075, ack=slow)
+    assert go["send"] is True and go["send_due_s"] is None and rig.p.last_send == pytest.approx(last + .075)
+    assert go["proposal"]["vx_mps"] == pytest.approx(ack["vx_mps"] + .3 * (.025 - .002))   # 0.0069 m/s, not 0.015
+
+
+@pytest.mark.parametrize("ack_latency,spacing,step", [(.002, .05, .3 * .046), (.025, .05, .3 * .023), (.05, .075, .3 * .023), (.1, .125, .3 * .023)])
+def test_nominal_spacing_and_increment_follow_the_ack_latency(ack_latency, spacing, step):
+    rig = start(3.)
+    rig.idle(.3)
+    last, ack = rig.t, rig.ack
+    acked = dict(ack, received_monotonic_s=last + ack_latency)
+    now = last + max(.05, ack_latency + .025)
+    assert now - last == pytest.approx(spacing)
+    status = poll(rig, now, ack=acked)
+    assert status["send"] is True and status["proposal"]["vx_mps"] - ack["vx_mps"] == pytest.approx(step, abs=1e-9)
+
+
+def test_a_stop_is_never_held_whatever_the_due_time():
+    for why in ("camera", "fault", "cancel", "plan"):
+        rig = start(3.)
+        rig.idle(.3)
+        now = rig.t + .01
+        over = {"camera": dict(camera_capture_s=now - .31), "fault": dict(hard_fault="sensor: down"), "cancel": dict(cancelled=True),
+                "plan": dict()}[why]
+        if why == "plan":
+            rig.p.plan_m = rig.p.leg_m + .001          # the braking reserve is no longer there
+        status = poll(rig, now, **over)
+        assert status["send"] is True and status["proposal"]["vx_mps"] == 0. and status["phase"] != "ADVANCE", why
+
+
+def test_nothing_is_held_outside_the_walk():
+    rig = Rig(3., auto=False)
+    status = rig.step()
+    assert status["phase"] == "LOOK" and status["send"] is True
+    for _ in range(40):
+        assert rig.step()["send"] is True
 
 
 # ---------------------------------------------------------------- the whole 3 m walk with an ideal plant

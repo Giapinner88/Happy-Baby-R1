@@ -280,10 +280,11 @@ def test_a_complete_stationary_look_comes_before_the_owner_socket_and_the_walk(w
     assert first["phase"] == "ADVANCE" and first["segment_index"] == 1 and first["plan_m"] == pytest.approx(.55, abs=.01)
     assert first["visual_range_m"] == pytest.approx(1.55, abs=.01) and first["ack"]["vx_mps"] == 0.
     assert scene.camera.capture_now.is_set(), "no fresh capture was asked for when the robot stood still again"
+    assert min(forward_gaps(scene)) >= ra.SEND_MIN_S - .003, "walking commands closer than 50 ms"
 
 
 def test_a_target_already_at_the_stop_distance_is_confirmed_without_moving(world):
-    run = go(world, Scene(distance=1.1))
+    run = go(world, Scene(distance=1.05))
     assert run.state["reason"] == "estimated_visual_goal" and run.state["accepted"] is True
     assert run.state["motion_requests_sent"] == 0 and run.scene.sent == [] and "apv" not in world.events
     assert run.state["physical_arrival_verified"] is False and not run.scene.camera.capture_now.is_set()
@@ -506,16 +507,49 @@ def test_slow_acks_slow_the_ramp_down_instead_of_speeding_it_up(world):
     assert max(ramp) <= CONFIG["rolling"]["max_accel_mps2"] + 1e-6, "the commanded acceleration was %.3f m/s^2" % max(ramp)
 
 
-def test_a_reply_that_takes_a_whole_control_period_does_not_make_the_robot_jump(world):
-    """Finding: when the owner reply takes as long as the 50 ms period the next update starts at once after it, the
-    acknowledged speed has had no time to grow, and the slew formula grants no increase. The leg does not start (it would end
-    by its own 20 s limit); it never speeds up beyond what the formula allows."""
+def forward_gaps(scene):
+    times = [t for t, _ in scene.forward()]
+    return [b - a for a, b in zip(times, times[1:])]
+
+
+def test_the_walk_is_scheduled_by_the_acknowledgement_not_by_the_grid(world):
+    """F2: with a 50 ms round trip the next walking command is due 25 ms after the ack, so 75 ms apart, each adding
+    0.3 * (25 ms - 2 ms) = 0.0069 m/s. The 20 Hz grid alone would have sent it the moment the ack came back, with no room to grow."""
+    scene = Scene(distance=1.4)
+    scene.send_hook = lambda kind, vx: time.sleep(.05) if kind == 2 else None
+    run = go(world, scene, until_phase="SETTLE")
+    speeds = [vx for _, vx in scene.forward()]
+    steps = [b - a for a, b in zip(speeds, speeds[1:])]
+    gaps = forward_gaps(scene)
+    assert len(speeds) > 15 and max(speeds) > .1, "the leg never got going"
+    assert .070 <= sorted(gaps)[len(gaps) // 2] <= .095, "median spacing %.3f s" % sorted(gaps)[len(gaps) // 2]
+    assert min(gaps) >= .05 - .003 and .006 <= sorted(steps)[len(steps) // 2] <= .0069 + 5e-4, steps[:5]
+    assert max(steps) <= SLEW + 1e-9
+    held = [row for row in run.rows if row["phase"] == "ADVANCE" and row["send"] is False]
+    assert held and all(row["send_due_s"] > 0 and row["ack"] is None for row in held), "ticks before the due time must send nothing"
+
+
+def test_a_reply_that_takes_a_whole_control_period_still_ramps_at_the_acknowledged_pace(world):
+    """Before F2 a reply that took the whole 50 ms left the next update no time to grow and the leg never started; now the next
+    command is due 25 ms after the ack, so the ramp goes on, slower, and never above the slew limit."""
     scene = Scene(distance=2.4)
     scene.send_hook = lambda kind, vx: time.sleep(.06) if kind == 2 else None
     scene.when(lambda s: len(s.sent) >= 25, lambda s: True, "enough")
     run = go(world, scene)
-    assert len(scene.sent) >= 25 and max(vx for _, kind, vx, _ in scene.sent if kind == 2) <= .05
+    speeds = [vx for _, vx in scene.forward()]
+    steps = [b - a for a, b in zip(speeds, speeds[1:])]
+    assert len(scene.sent) >= 25 and max(speeds) > .1 and max(steps) <= SLEW + 1e-9
     assert run.state["reason"] == "cancelled" and run.state["stop"]["release_acknowledged"] is True
+
+
+def test_a_walking_command_whose_inputs_are_older_than_the_dispatch_slack_is_not_sent(world):
+    world.patch.setattr(ra, "DISPATCH_SLACK_S", -1.)          # every positive command is "too old" at dispatch
+    scene = Scene(distance=2.4)
+    scene.when(lambda s: len(s.frames) >= 60, lambda s: True, "enough")
+    run = go(world, scene)
+    assert scene.forward() == [] and any(row["phase"] == "ADVANCE" and row["proposal"]["vx_mps"] > 0 for row in run.rows)
+    assert all(row["send"] is False and row["ack"] is None for row in run.rows if row["phase"] == "ADVANCE" and row["proposal"]["vx_mps"] > 0)
+    assert run.state["motion_requests_sent"] == 0 and [kind for _, kind, _, _ in scene.sent][-2:] == [3, 5]
 
 
 def test_an_acknowledgement_that_takes_longer_than_a_control_gap_ends_the_task(world):

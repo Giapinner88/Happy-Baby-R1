@@ -526,6 +526,7 @@ class Manager:
         from ai_modules.vision.openai_grounding import build_request,query_openai,extract_proposal,pixel_box
         ctx=mp.get_context('spawn');frames=LatestSlot(5*1024*1024,ctx);poses=LatestSlot(65536,ctx);observations=LatestSlot(65536,ctx);seed_box=LatestSlot(4096,ctx);ready=ctx.Event();target_ready=ctx.Event();capture_now=ctx.Event()
         capture_epoch=0;hybrid=build_visual_navigation(self.config);rolling=getattr(hybrid,'rolling',False)
+        if rolling:from ai_modules.navigation.rolling_approach import DISPATCH_SLACK_S,wake_time
         heartbeat=ctx.Value('d',0.,lock=False) if rolling else None;reseed=ctx.Event() if rolling else None;last_ack=evidence=None
         out=self.root/task_id;sensor=None;worker=None;apv=None;commands=0;reason='task_timeout';stop_result=None;log=None;result_state='STOPPED';answer=None
         try:
@@ -594,7 +595,8 @@ class Manager:
                     computed=time.perf_counter()
                     if rolling:
                         evidence=((incoming or {}).get('tracker') or {}).get('evidence') or evidence
-                        status=hybrid.update(incoming,now,self.cancel.is_set(),camera_capture_s=getattr(sensor,'camera_capture_s',None),camera_timeouts=getattr(sensor,'camera_timeouts',0),
+                        computed_at=time.monotonic()   # the planner's clock is the dispatch clock: nothing slow runs between this update and the send
+                        status=hybrid.update(incoming,computed_at,self.cancel.is_set(),camera_capture_s=getattr(sensor,'camera_capture_s',None),camera_timeouts=getattr(sensor,'camera_timeouts',0),
                                              worker_progress_s=heartbeat.value or None,ack=last_ack,evidence=evidence)
                         reseed.set() if status['phase']=='LOOK' else reseed.clear()   # a latched tracker may reseed only while the robot stands still
                     else:status=hybrid.update(incoming,now,self.cancel.is_set()) if hybrid is not None else recovery.limit(engine.update(event,now,self.cancel.is_set()))
@@ -633,11 +635,16 @@ class Manager:
                             apv=APV(release_after_stop=True) if self.config.get('release_owner_after_stop',False) else APV()
                             command=handoff_zero(command,hybrid if hybrid is not None else (orient if orient is not None else gate))
                             status['owner_handoff_zero']=True
-                        status['ack']=apv.send(2,command['vx_mps'],command['wz_radps']);commands+=command['vx_mps']>0 or command['wz_radps']!=0
-                        status.update(hardware_authority=True,hardware_command={'vx_mps':command['vx_mps'],'wz_radps':command['wz_radps']})
+                        # One command outstanding. The planner holds a walking command until it is due (ACK + 25 ms, 50 ms after the last send);
+                        # a stop goes out at once. A walking command whose safety inputs are older than the dispatch slack is not sent either.
+                        late=rolling and command['vx_mps']>0 and time.monotonic()-computed_at>DISPATCH_SLACK_S
+                        if status.get('send',True) and not late:
+                            status['ack']=apv.send(2,command['vx_mps'],command['wz_radps']);commands+=command['vx_mps']>0 or command['wz_radps']!=0
+                            status.update(hardware_authority=True,hardware_command={'vx_mps':command['vx_mps'],'wz_radps':command['wz_radps']})
+                        else:status['send']=False
                     if rolling:
                         if status['ack'] is not None:last_ack=status['ack']
-                        elif not self.config['execute']:last_ack={'vx_mps':command['vx_mps'],'wz_radps':0.,'received_monotonic_s':time.monotonic()}   # shadow: nothing is sent, the proposal stands in for the acknowledgement
+                        elif not self.config['execute'] and status.get('send',True):last_ack={'vx_mps':command['vx_mps'],'wz_radps':0.,'received_monotonic_s':time.monotonic()}   # shadow: nothing is sent, the proposal stands in for the acknowledgement
                     if status['state'] in ('APPROACH','ALIGN','DONE'):accept_once(status,now)   # shadow, or already there
                     status['accepted']=self.accepted
                     trace_tick+=1
@@ -648,7 +655,14 @@ class Manager:
                     if not worker.is_alive():
                         if not look_once:raise ValueError('inference worker stopped')
                         worker_fault=True
-                    next_tick+=.05;self.cancel.wait(max(0,next_tick-time.monotonic()))
+                    if rolling:
+                        # The 20 Hz grid never runs ahead of the clock and a slow send is not made up in a burst; while a leg walks the loop
+                        # also wakes when the next walking command is due, which can fall between two grid ticks.
+                        after=time.monotonic()
+                        if after>=next_tick:next_tick=max(next_tick+.05,after)
+                        self.cancel.wait(max(0,wake_time(status['phase'],status.get('last_send_s'),(last_ack or {}).get('received_monotonic_s'),next_tick,after)-time.monotonic()))
+                    else:
+                        next_tick+=.05;self.cancel.wait(max(0,next_tick-time.monotonic()))
         except BaseException as exc:
             reason=repr(exc)
             if 'owner ACK rejected' in reason:
