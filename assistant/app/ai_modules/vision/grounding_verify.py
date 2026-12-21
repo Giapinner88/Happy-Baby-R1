@@ -1,8 +1,10 @@
 """Second look at a selected box: a colour check on its own pixels, and one optional cloud question when in doubt.
 
-verify_selection never makes a selection more likely. It keeps `selected` only for a clear case, turns a clear
-contradiction into not_found and everything it cannot confirm into a question. Off by default (`verification.enabled`).
-The colour check sees the requested colour only; it does not verify the shape of the object.
+verify_selection never makes a selection more likely. A clear selection passes at once with no extra call. Anything
+doubtful (the pixels look like another colour, the box is unreliable, the request says more than kind and colour) gets
+at most one optional cloud question: match keeps the selection, mismatch gives not_found, and anything unsure, failed
+or unavailable gives a question. The pixels alone never give not_found. Off by default (`verification.enabled`).
+The colour check sees the requested colour only; it does not verify the shape of the object, or left and right.
 """
 from __future__ import annotations
 
@@ -39,6 +41,7 @@ CONTRADICTION_OTHER, CONTRADICTION_ASKED = .70, .10
 
 _PUNCTUATION = set('.,!?;:')
 _RELATIVE = set('trái phải giữa trên dưới trước sau cạnh bên gần xa kế sát phía trong ngoài'.split())
+_SIDE = {'bên', 'phía', 'trái', 'phải'}  # "on the left/right" alone is a position the model gives; it adds no doubt
 
 VERDICT_FIELDS = ('kind', 'colour', 'attributes')
 VERDICT_VALUES = ('match', 'mismatch', 'unknown', 'not_requested')
@@ -107,10 +110,12 @@ def _parse_query(query: str) -> dict:
             i += 1
     elif words[i:i + 1] and words[i] in grounding._COLOUR:
         i += 1
-    attributes = i < len(words)
+    rest = set(words[i:])
+    side_only = bool(rest) and rest <= _SIDE and bool(rest & {'trái', 'phải'})
     colour = next(iter(colours)) if len(colours) == 1 and next(iter(colours)) in COLOURS else None
-    return {'kind': kind, 'colour': colour, 'colours': sorted(colours), 'attributes': attributes,
-            'plain': bool(named) and not attributes, 'relative': attributes and bool(_RELATIVE & set(words))}
+    return {'kind': kind, 'colour': colour, 'colours': sorted(colours), 'attributes': bool(rest),
+            'other_attributes': bool(rest) and not side_only, 'plain': bool(named) and not rest,
+            'relative': bool(rest & _RELATIVE)}
 
 
 def inspect_crop(query: str, image_bgr, bbox: dict, settings: dict | None = None) -> dict:
@@ -137,25 +142,27 @@ def inspect_crop(query: str, image_bgr, bbox: dict, settings: dict | None = None
     out = {'status': 'clear', 'reasons': [], 'query': parsed, 'image_wh': [width, height],
            'bbox_px': [fx0, fy0, fx1, fy1], 'crop_xyxy': crop, 'centre_xyxy': [cx0, cy0, cx1, cy1],
            'valid_pixels': n_valid, 'centre_pixels': area, 'colour_fractions': fractions}
+    reasons = out['reasons']
+    looks_like = None  # another colour fills the box and the one asked for is nearly absent: a doubt, never a verdict
     if sufficient and colour:
         strongest = max((c for c in COLOURS if c != colour), key=fractions.get)
         if fractions[strongest] >= CONTRADICTION_OTHER and fractions[colour] <= CONTRADICTION_ASKED:
-            out.update(status='contradiction', reasons=[f'looks_{strongest}_not_{colour}'])
-            return out
-    reasons = out['reasons']
+            looks_like = strongest
+            reasons.append(f'looks_{strongest}_not_{colour}')
+    out['looks_like'] = looks_like
     if min(fx1 - fx0, fy1 - fy0) < settings['min_box_px']:
         reasons.append('box_too_small')
     if fx0 <= 0 or fy0 <= 0 or fx1 >= width or fy1 >= height:
         reasons.append('touches_border')
     if not sufficient:
         reasons.append('too_few_colour_pixels')
-    elif colour and fractions[colour] < settings['min_colour_fraction']:
+    elif looks_like is None and colour and fractions[colour] < settings['min_colour_fraction']:
         reasons.append('colour_fraction_low')
     if colour is None:
         reasons.append('query_colour_not_single_supported')
     if parsed['kind'] is None:
         reasons.append('query_kind_unknown')
-    if parsed['attributes']:
+    if parsed['other_attributes']:
         reasons.append('extra_attributes')
     if reasons:
         out['status'] = 'doubtful'
@@ -273,10 +280,6 @@ def verify_selection(query: str, proposal: dict, image_bgr, config: dict, *, ver
         inspection = inspect_crop(query, image_bgr, proposal['bbox'], settings)
     except (ValueError, KeyError, TypeError) as exc:
         return finish(_ask(), 'error', error=type(exc).__name__)
-    if inspection['status'] == 'contradiction':
-        not_found = {'decision': 'not_found', 'label': None, 'bbox': None, 'clarification': None, 'candidates': []}
-        return finish(not_found, 'contradiction', reasons=inspection['reasons'], inspection=inspection,
-                      local_ms=round((time.perf_counter() - started) * 1000, 3))
     reasons = list(inspection['reasons'])
     label_kind = grounding._head_phrase(proposal['label'])[0]
     if label_kind is None:

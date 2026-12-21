@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import inspect
 import io
+import itertools
 import json
 import sys
 import time
@@ -33,6 +34,8 @@ BGR = {"red": (30, 30, 200), "orange": (20, 120, 235), "yellow": (30, 205, 225),
 WORD = {"red": "đỏ", "orange": "cam", "yellow": "vàng", "green": "xanh lá", "blue": "xanh dương", "purple": "tím",
         "pink": "hồng"}
 QUERY = "quả bóng đỏ"
+SIDE = "quả bóng đỏ bên trái"  # a position alone adds no doubt
+MORE = "quả bóng đỏ có chữ"  # any other attribute does
 PIXELS = (560, 280, 720, 440)
 VERIFICATION = {**gv.DEFAULTS, "enabled": True}
 CONFIG = {"model": "test-model", "reasoning_effort": "low", "image_detail": "high", "jpeg_quality": 85,
@@ -58,6 +61,7 @@ def selected(label=QUERY, pixels=PIXELS):
 
 
 NOT_FOUND = {"decision": "not_found", "label": None, "bbox": None, "clarification": None, "candidates": []}
+ASKED = {"decision": "ask", "label": None, "bbox": None, "clarification": gv.ASK, "candidates": []}
 AMBIGUOUS = {"decision": "ask", "label": None, "bbox": None, "clarification": "Bóng nào?",
              "candidates": [{"label": "bóng trái", "bbox": box_of((100, 100, 200, 200))},
                             {"label": "bóng phải", "bbox": box_of((900, 100, 1000, 200))}]}
@@ -90,22 +94,28 @@ def check(query, proposal, image, verifier=None, allow=False, config=None, **ext
 
 # ---------------------------------------------------------------- the colour check
 def test_pink_is_not_red():
-    """The model called a pink ball 'quả bóng đỏ': the label repeats the request, only the pixels tell."""
+    """The model called a pink ball 'quả bóng đỏ': the label repeats the request, only the pixels tell. They raise doubt."""
     proposal = selected("quả bóng đỏ")
     assert grounding.check_label(proposal, QUERY) == proposal  # the label check alone lets it through
-    verifier = Verifier()
-    result, record = check(QUERY, proposal, scene("pink"), verifier, allow=True)
-    assert result == NOT_FOUND and verifier.requests == []
-    assert (record["outcome"], record["cloud_calls"], record["inspection"]["status"]) == ("contradiction", 0, "contradiction")
+    result, record = check(QUERY, proposal, scene("pink"))  # no cloud: a question, never a target
+    assert result == ASKED and record["outcome"] == "unconfirmed" and record["cloud_calls"] == 0
+    assert record["reasons"] == ["looks_pink_not_red"] and record["inspection"]["status"] == "doubtful"
     assert record["inspection"]["colour_fractions"]["pink"] == 1.0
+    asked_cloud = lambda reply: check(QUERY, proposal, scene("pink"), Verifier(reply), allow=True)
+    assert asked_cloud(answer(colour="mismatch"))[0] == NOT_FOUND  # the cloud decides, not the pixels
+    assert asked_cloud(answer())[0] == proposal
+    assert asked_cloud(answer(colour="unknown"))[0] == ASKED
     assert check(QUERY, proposal, scene("pink"), config={**CONFIG, "verification": {**VERIFICATION, "enabled": False}})[0] == proposal
 
 
-@pytest.mark.parametrize("asked,shown", [("red", "orange"), ("orange", "yellow"), ("green", "blue"), ("blue", "purple"),
-                                         ("purple", "pink"), ("pink", "red"), ("yellow", "green")])
-def test_a_different_colour_is_not_found(asked, shown):
+@pytest.mark.parametrize("asked,shown", list(itertools.permutations(BGR, 2)))
+def test_pixels_alone_never_give_not_found(asked, shown):
+    """Any colour against any other: a doubt that ends as a question without the cloud, never a rejection from pixels."""
     query = f"quả bóng {WORD[asked]}"
-    assert check(query, selected(query), scene(shown))[0] == NOT_FOUND
+    result, record = check(query, selected(query), scene(shown))
+    assert result == ASKED and record["cloud_calls"] == 0 and f"looks_{shown}_not_{asked}" in record["reasons"]
+    result, record = check(query, selected(query), scene(shown), Verifier(answer(colour="mismatch")), allow=True)
+    assert result == NOT_FOUND and record["cloud_calls"] == 1 and record["outcome"] == "rejected"
 
 
 @pytest.mark.parametrize("colour", list(BGR))
@@ -117,8 +127,48 @@ def test_positive_survives(colour):
     assert (record["outcome"], record["cloud_calls"], record["reasons"]) == ("clear", 0, [])
 
 
+@pytest.mark.parametrize("query", [SIDE, "quả bóng đỏ bên phải", "quả bóng đỏ phía trái", "quả bóng đỏ trái"])
+def test_left_right_alone_adds_no_doubt(query):
+    verifier = Verifier()
+    result, record = check(query, selected(query), scene("red"), verifier, allow=True)
+    assert result == selected(query) and verifier.requests == []
+    assert (record["outcome"], record["cloud_calls"], record["reasons"]) == ("clear", 0, [])
+    parsed = record["inspection"]["query"]
+    assert (parsed["attributes"], parsed["other_attributes"], parsed["relative"]) == (True, False, True)
+
+
+@pytest.mark.parametrize("query", ["quả bóng đỏ bên trái có chữ", "quả bóng đỏ cạnh hộp", "quả bóng đỏ bên trái của bé",
+                                   "quả bóng đỏ trên bàn", "quả bóng đỏ bên", "quả bóng đỏ lớn"])
+def test_anything_beyond_left_right_still_adds_doubt(query):
+    result, record = check(query, selected(query), scene("red"))
+    assert result == ASKED and "extra_attributes" in record["reasons"] and record["cloud_calls"] == 0
+
+
+@pytest.mark.parametrize("shown,pixels", [("pink", PIXELS), ("red", (0, 280, 160, 440))])
+def test_the_side_is_kept_when_something_else_triggers_the_check(shown, pixels):
+    """The doubt comes from the pixels (pink for red) or the border; the side is still asked, with the whole scene."""
+    run = lambda reply: check(SIDE, selected(SIDE, pixels), scene(shown, pixels), Verifier(reply), allow=True)
+    result, record = run(answer(attributes="match"))
+    assert result["decision"] == "selected" and record["reasons"] and "extra_attributes" not in record["reasons"]
+    verifier = Verifier(answer(attributes="match"))
+    check(SIDE, selected(SIDE, pixels), scene(shown, pixels), verifier, allow=True)
+    assert [p["type"] for p in verifier.requests[0]["input"][0]["content"]] == ["input_text", "input_image", "input_text",
+                                                                                 "input_image"]
+    assert run(answer(attributes="not_requested"))[0] == ASKED  # a side that was asked must be confirmed
+    assert run(answer(attributes="unknown"))[0] == ASKED
+    assert run(answer(attributes="mismatch"))[0] == NOT_FOUND
+
+
+def test_the_query_is_read_as_kind_colour_and_what_is_left():
+    plain, side, more = (gv._parse_query(q) for q in (QUERY, SIDE, MORE))
+    assert (plain["plain"], plain["attributes"], plain["other_attributes"], plain["relative"]) == (True, False, False, False)
+    assert (side["plain"], side["attributes"], side["other_attributes"], side["relative"]) == (False, True, False, True)
+    assert (more["plain"], more["attributes"], more["other_attributes"], more["relative"]) == (False, True, True, False)
+    assert plain["kind"] == side["kind"] == more["kind"] == "ball" and plain["colour"] == side["colour"] == "red"
+
+
 @pytest.mark.parametrize("query,why", [
-    ("quả bóng đỏ bên trái", "extra_attributes"), ("quả bóng đen", "query_colour_not_single_supported"),
+    ("quả bóng đen", "query_colour_not_single_supported"),
     ("quả bóng xanh", "query_colour_not_single_supported"), ("cái màu đỏ", "query_kind_unknown"),
     ("hộp sữa đỏ", "query_kind_unknown"), ("quả bóng đỏ có chữ", "extra_attributes"),
     ("quả bóng đỏ của bé", "extra_attributes"), ("quả bóng", "query_colour_not_single_supported")])
@@ -159,14 +209,14 @@ def test_a_tiny_box_and_a_mixed_box_are_doubtful():
         {"type": "output_text", "text": json.dumps({"kind": "match", "colour": "match", "attributes": "match", "x": 1})}]}]},
     TimeoutError(), RuntimeError("OpenAI network request failed"), ValueError("OPENAI_API_KEY is not set"), KeyError("x")])
 def test_uncertain_answers_never_select(reply):
-    query = "quả bóng đỏ bên trái"
+    query = MORE
     result, record = check(query, selected(query), scene("red"), Verifier(reply), allow=True)
     assert result["decision"] == "ask" and result["bbox"] is None and result["label"] is None and result["candidates"] == []
     assert record["cloud_calls"] == 1 and record["outcome"] == "unconfirmed"
 
 
 def test_the_cloud_decides_a_doubtful_selection():
-    query = "quả bóng đỏ bên trái"
+    query = MORE
     run = lambda reply: check(query, selected(query), scene("red"), Verifier(reply), allow=True)
     result, record = run(answer(attributes="match"))
     assert result == selected(query) and record["outcome"] == "verified"
@@ -196,10 +246,10 @@ def test_a_label_that_contradicts_the_request_keeps_the_question():
 def test_independent_crop_request():
     label = "quả bóng đỏ XYZLABEL"
     pixels = (640, 288, 768, 432)  # 128 x 144 px: normalized 500, 400, 600, 600
-    image = scene("red", pixels)
+    image = scene("pink", pixels)  # not the colour asked for: that is the doubt, and the side makes it send the whole scene
     image[300:420, 660:700] = (0, 255, 0)  # a stripe, so that the crop can be told from any other place
     proposal = selected(label, pixels)
-    query = "quả bóng đỏ bên trái"
+    query = SIDE
     verifier = Verifier(answer(attributes="match"))
     result, record = check(query, proposal, image, verifier, allow=True)
     assert result["decision"] == "selected" and len(verifier.requests) == 1 and verifier.timeouts == [1.5]
@@ -237,11 +287,9 @@ def test_a_request_without_a_relation_sends_no_overview():
 
 
 @pytest.mark.parametrize("name,query,colour,reply,asked", [
-    ("clear", QUERY, "red", answer(), 0), ("contradiction", QUERY, "pink", answer(), 0),
-    ("match", "quả bóng đỏ bên trái", "red", answer(attributes="match"), 1),
-    ("unknown", "quả bóng đỏ bên trái", "red", answer(attributes="unknown"), 1),
-    ("timeout", "quả bóng đỏ bên trái", "red", TimeoutError(), 1),
-    ("mismatch", "quả bóng đỏ bên trái", "red", answer(attributes="mismatch"), 1)])
+    ("clear", QUERY, "red", answer(), 0), ("side", SIDE, "red", answer(), 0), ("colour", QUERY, "pink", answer(), 1),
+    ("match", MORE, "red", answer(attributes="match"), 1), ("unknown", MORE, "red", answer(attributes="unknown"), 1),
+    ("timeout", MORE, "red", TimeoutError(), 1), ("mismatch", MORE, "red", answer(attributes="mismatch"), 1)])
 def test_one_extra_call_max(name, query, colour, reply, asked):
     verifier = Verifier(reply)
     record = check(query, selected(query), scene(colour), verifier, allow=True)[1]
@@ -250,7 +298,7 @@ def test_one_extra_call_max(name, query, colour, reply, asked):
 
 def test_the_cloud_is_never_asked_unless_allowed():
     verifier = Verifier()
-    query = "quả bóng đỏ bên trái"
+    query = MORE
     assert check(query, selected(query), scene("red"), verifier, allow=False)[0]["decision"] == "ask"
     assert verifier.requests == []
 
@@ -270,7 +318,7 @@ def test_offline_never_network(monkeypatch):
 
 def test_a_cloud_failure_without_a_key_is_a_question_not_a_crash(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    query = "quả bóng đỏ bên trái"
+    query = MORE
     result, record = check(query, selected(query), scene("red"), allow=True)
     assert result["decision"] == "ask" and record["cloud"]["error"] == "ValueError" and record["cloud_calls"] == 1
 
@@ -283,7 +331,7 @@ def test_cancel_stops_instead_of_answering():
         def is_set(self):
             self.n += 1
             return self.n >= self.at
-    query = "quả bóng đỏ bên trái"
+    query = MORE
     for at in (1, 2, 3):
         with pytest.raises(ValueError, match="cancelled"):
             check(query, selected(query), scene("red"), Verifier(answer(attributes="match")), allow=True, cancel=Cancel(at))
@@ -373,7 +421,7 @@ def test_hue_bands_cover_the_circle_without_overlap():
 
 
 # ---------------------------------------------------------------- the real Manager.run
-QUERY_CHECK = "quả bóng đỏ bên trái"
+QUERY_CHECK = MORE
 
 
 def drive(world, query, colour, calls, verifier_reply=None, until=None, hook=None):
@@ -426,16 +474,19 @@ def test_verifier_timeout_blocks_action(world):
     assert json.loads((run / "grounding.json").read_text())["decision"] == "selected"  # the first answer is kept as it was
 
 
-def test_a_pink_object_never_reaches_the_seed_or_the_owner(world):
+@pytest.mark.parametrize("reply,state_name", [(answer(colour="mismatch"), "NOT_FOUND"), (answer(colour="unknown"), "NEEDS_CLARIFICATION"),
+                                              (TimeoutError(), "NEEDS_CLARIFICATION")])
+def test_a_pink_object_never_reaches_the_seed_or_the_owner(world, reply, state_name):
     calls = []
-    state, seeds, _ = drive(world, QUERY, "pink", calls)
-    assert len(calls) == 1 and state["state"] == "NOT_FOUND" and "grounding not_found" in state["reason"]
+    state, seeds, _ = drive(world, QUERY, "pink", calls, reply)
+    assert len(calls) == 2 and state["state"] == state_name  # the pixels only raised the doubt; the second look decided
     assert seeds == [] and world.events == [] and state["accepted"] is False and state["motion_requests_sent"] == 0
 
 
-def test_a_clear_selection_still_reaches_the_seed(world):
+@pytest.mark.parametrize("query", [QUERY, SIDE])
+def test_a_clear_selection_still_reaches_the_seed(world, query):
     calls = []
-    state, seeds, _ = drive(world, QUERY, "red", calls, until=lambda manager, seeds: bool(seeds))
+    state, seeds, _ = drive(world, query, "red", calls, until=lambda manager, seeds: bool(seeds))
     assert len(calls) == 1 and len(seeds) == 1  # one cloud call only: nothing was doubtful
 
 

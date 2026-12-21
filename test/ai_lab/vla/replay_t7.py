@@ -74,7 +74,7 @@ def verify_job(job):
         colour = inspection.get("query", {}).get("colour")
         out[name] = (final, {"outcome": record["outcome"], "reasons": record["reasons"], "cloud_calls": record["cloud_calls"],
                              "cloud_verdict": (record.get("cloud") or {}).get("verdict"),
-                             "cloud_error": (record.get("cloud") or {}).get("error"), "query_colour": colour,
+                             "cloud_error": (record.get("cloud") or {}).get("error"), "query_colour": colour, "looks_like": inspection.get("looks_like"),
                              "colour_fractions": inspection.get("colour_fractions"),
                              "valid_pixels": inspection.get("valid_pixels")})
     return spec["id"], out
@@ -246,7 +246,7 @@ def run(raw_path, mode, fixtures, out, jobs):
                                 "query": by_id[before["id"]][0]["query"], "was": cell(before), "now": cell(after),
                                 "outcome": trim["outcome"], "reasons": trim["reasons"]})
         inspected = [(i, v[name][1]) for i, v in verified.items() if name in v and v[name][1]["outcome"] in (
-            "clear", "contradiction", "verified", "rejected", "unconfirmed")]
+            "clear", "verified", "rejected", "unconfirmed")]
         doubtful = [t for _, t in inspected if t["outcome"] in ("verified", "rejected", "unconfirmed")]
         outcomes = Counter(v[name][1]["outcome"] for v in verified.values() if name in v)
         sets = Counter("+".join(t["reasons"]) for t in doubtful)
