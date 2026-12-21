@@ -201,12 +201,12 @@ Trong `ALIGN/ADVANCE/BRAKE` không xét ảnh, tracker hay đích. Bằng chứn
 quãng thước/tích phân lệnh 0.875–1.01 ở 5 đoạn thẳng 0.25–0.55 m; độ sâu gần như
 phẳng 1.3–1.4 m khi thước 1.5–2.0 m nên từ xa robot đi từng đoạn ngắn. Góc quay
 `ALIGN` chưa được đo trên phần cứng.
-Từ v11, sau lần nhìn hợp lệ đầu tiên, look-once không hủy vì nhận thức: tracker
-`lost_latched`, lỗi perception/sensor, worker chết hoặc hết `recheck_timeout_s` chỉ
-chuyển sang ước lượng quãng (`còn lại = khoảng cách lần nhìn cuối − tích phân lệnh
-từ đó`) và đi tiếp tới standoff (`estimated_goal_dead_reckoned`, `vision_lost` ghi lý
-do). Chỉ hủy khi chưa từng có lần nhìn hợp lệ. Vẫn dừng bởi cancel/E-stop, ACK owner,
-ngân sách quãng/thời gian và giới hạn tốc độ/gia tốc.
+Từ T5 (nhánh cá nhân), mất mục tiêu khi đang đi thì robot dừng ngay, không đi tiếp theo quãng ước lượng: tracker
+`lost_latched`, lỗi perception/sensor, worker chết, đổi `target_id`, quá `observation_expiry_s` (mặc định 2,0 s) không
+có khung `tracked`, hoặc hết `recheck_timeout_s`. Lượt đó kết thúc `ABORTED` với lý do bắt đầu bằng `target_lost`.
+Chưa có khung mới thì chưa tính là mất. Vẫn dừng bởi cancel/E-stop, ACK owner, ngân sách quãng/thời gian và giới hạn
+tốc độ/gia tốc. Khảo sát log phần cứng cũ: 8/8 lượt có đi đều bị tracker báo mất khi đang đi, nên trên robot thật
+chế độ này có thể dừng và tìm lại nhiều lần.
 Giọng nói (v22): công cụ chỉ trả cho mô hình `status`, `answer`, `task_id` (chi tiết vẫn ở log dịch vụ), câu
 `answer` ngắn tự nhiên ("Tới nơi rồi nè.", "Mình tới gần rồi.", "Mình không thấy nó nữa…"), và lời dặn cấm giải thích
 kỹ thuật khi kết thúc. ElevenLabs: `pack --isolated-hb --tts-provider elevenlabs` đặt `tts.provider` trong bản sao HB;
@@ -215,10 +215,10 @@ tự dùng giọng OpenAI và ghi lý do vào log `hb_voice`; thêm key rồi re
 Xuất sang HB: `python3 scripts/interaction/export_r1_assistant_hb.py --hb-root <HB> [--force]` tạo `assistant/`
 (bản mirror có `EXPORT.json` ghi hash và commit nguồn), giống quy ước `object_search/`.
 Tìm lại vật bị dời (v19, `search.relocate_rounds` 2, `relocate_time_s` 150): mỗi lượt đi tới kết thúc bằng
-camera (`estimated_visual_goal`) là kết quả cuối. Kết thúc bằng ước lượng quãng (tracker mất) thì chạy thêm một
-lượt: định vị mới hoặc xác nhận đích mà không đi, hoặc đi theo chỗ mới của vật. Lượt không thấy vật
-(`NOT_FOUND`, căn thẳng không hội tụ, hết giờ nhìn) thì chạy lại tìm + quay thân (quét đầu, quay 180°) rồi đi tiếp.
-Các lượt dùng chung một ngân sách quãng (`max_total_commanded_m`). Kết quả có `approach_rounds`,
+camera (`estimated_visual_goal`) là kết quả cuối. Mất mục tiêu, `NOT_FOUND`, căn thẳng không hội tụ hoặc hết giờ
+nhìn thì chạy lại tìm + quay thân (quét đầu, quay 180°) rồi bắt đầu lượt mới với phép đo mới. Chỉ tìm lại khi STOP và
+RELEASE đã được xác nhận và owner còn cho phép.
+Các lượt dùng chung một ngân sách quãng (`max_total_commanded_m`) và thời gian (`relocate_time_s`). Kết quả có `approach_rounds`,
 `camera_confirmed`, `object_moved`. Chưa chạy trên robot.
 Tracker (v15): `template_refresh_score` 0.9 làm mới mẫu khi khớp mẫu hiện tại ≥ 0.9 (ít nhất mỗi 3
 khung), còn danh tính bị neo bởi `seed_floor_score` 0.3 so với mẫu gốc; `recover_geometry` cho phép
