@@ -19,6 +19,7 @@ sys.path.insert(0,str(ROOT))
 from ai_modules.vision import openai_grounding as grounding
 from control import runtime_info,limits,validate_target
 from vision_geometry import combined_target,validate_config,camera_pose
+from point_depth import measure_range
 
 CAPTURE_SCRIPT=ROOT/'experiments/r1_object_grounding/p2_bbox_baseline/p2_look_at_dryrun/capture_observation.py'
 BBOX_SCRIPT=ROOT/'experiments/r1_object_grounding/p2_bbox_baseline/run.py'
@@ -65,6 +66,17 @@ def read_bbox(directory,capture):
     return result,observation,proposal
 
 
+def measure_image_range(path,box,wh,capture,vision):
+    """Depth of the captured JPEG bytes; the sample carries the hash of exactly those bytes."""
+    try:
+        import cv2
+        import numpy as np
+        data=path.read_bytes();image=cv2.imdecode(np.frombuffer(data,np.uint8),cv2.IMREAD_COLOR)
+        if image is None or (image.shape[1],image.shape[0])!=tuple(wh):return {'source':'local_depth','error':'image_mismatch'}
+        return {**measure_range(image,box,capture,vision),'frame_sha256':hashlib.sha256(data).hexdigest()}
+    except Exception as exc:return {'source':'local_depth','error':'depth_unavailable','message':repr(exc)[:300]}
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     source=p.add_mutually_exclusive_group(required=True)
@@ -100,7 +112,7 @@ def main():
          'interface':a.interface,'robot':a.robot,'robot_runtime_root':a.robot_runtime_root})
     save(out/'runtime_reference.json',info)
     (out/'command.txt').write_text(shlex.join([sys.executable,*sys.argv])+'\n')
-    files=[Path(__file__),HERE/'control.py',HERE/'vision_geometry.py',HERE/'run.py',HERE/'state.py',
+    files=[Path(__file__),HERE/'control.py',HERE/'vision_geometry.py',HERE/'point_depth.py',HERE/'run.py',HERE/'state.py',
            Path(grounding.__file__),CAPTURE_SCRIPT,BBOX_SCRIPT,a.control_config,a.vision_config,a.bbox_config]
     snap=out/'source_snapshot';snap.mkdir()
     for i,src in enumerate(files):shutil.copy2(src,snap/f'{i:02d}_{src.name}')
@@ -187,7 +199,11 @@ def main():
             pixel=grounding.pixel_box(proposal['bbox'],*wh)
             ray=grounding.optical_ray(pixel['center_uv'],wh,cal)
             save(out/'camera_ray.json',ray)
-            combined=combined_target(ray['unit_xyz'],capture,info['urdf'],control,vision)
+            range_sample=None
+            if vision['point_use_local_range']:
+                range_sample=measure_image_range(image,pixel['xyxy'],wh,capture,vision)
+                save(out/'range_sample.json',range_sample)
+            combined=combined_target(ray['unit_xyz'],capture,info['urdf'],control,vision,range_sample=range_sample)
             save(out/'geometry.json',combined)
             summary={**source_note,'status':combined['status'],'target':None,'motor_commands_sent':False}
             if combined['status']=='planned':
@@ -199,7 +215,7 @@ def main():
                         'target_id':result['target']['target_id'],'observation_id':observation['observation_id'],
                         'source_image_sha256':capture['image_sha256'],'preferred_arm':detail['preferred_arm'],
                         'selected_arm':detail['selected_arm'],'assumed_range_m':vision['assumed_range_m'],
-                        'range_is_measured':False}
+                        **{key:detail[key] for key in ('range_source','range_used_m','range_fallback_reason','range_is_measured')}}
                 save(out/'target.json',target)
                 summary.update(target='target.json',preferred_arm=detail['preferred_arm'],selected_arm=detail['selected_arm'],
                                arm_fallback_used=detail['arm_fallback_used'],head_pitch_yaw_deg=detail['head']['candidate_pitch_yaw_deg'])

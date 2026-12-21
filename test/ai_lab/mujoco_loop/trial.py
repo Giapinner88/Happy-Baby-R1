@@ -4,6 +4,7 @@ run.sh puts every process in a private network namespace that has nothing but lo
 reach a robot. Output: one JSON line, plus logs and the pose trace in --out.
 """
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -95,6 +96,8 @@ def main():
     p.add_argument("--project", type=Path, required=True, help="controller project directory for the simulation")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--task", default="approach", choices=["approach", "point"])
+    p.add_argument("--point-range", default="assumed", choices=["assumed", "oracle", "noisy"], help="with --task point: range given to the planner")
+    p.add_argument("--point-compensation", action="store_true", help="with --task point: one static correction ramp after the hold")
     p.add_argument("--height", type=float, default=.3, help="object centre above the floor")
     p.add_argument("--distance", type=float, default=2.)
     p.add_argument("--bearing-deg", type=float, default=0.)
@@ -124,7 +127,8 @@ def main():
 
     radius, angle = .06, math.radians(a.bearing_deg)
     robots = a.sim / "unitree_mujoco/unitree_robots/r1"
-    scene = robots / ("hb_%s_%d.xml" % (a.out.name, os.getpid()))
+    # The pid repeats across the private pid namespaces of run.sh, so the full output path keeps parallel scenes apart.
+    scene = robots / ("hb_%s_%s_%d.xml" % (a.out.name, hashlib.sha256(str(a.out).encode()).hexdigest()[:10], os.getpid()))
     scene.write_text(SCENE.format(mu=a.friction, r=radius))
     os.environ.update(HB_SIM_REMOTE="/run/hb/remote", HB_SIM_TRUTH="/run/hb/truth", HB_PROJECT_DIR=str(a.project.resolve()),
                       R1_APPROACH_PORT="5573", R1_APPROACH_ALLOW_NONZERO="1", HOME="/run/hb",
@@ -197,7 +201,7 @@ def main():
         recorder.start()
 
         if a.task == "point":
-            result.update(point(truth, scenario, scene))
+            result.update(point(truth, scenario, scene, trace, a.point_range, a.point_compensation))
             stop.set()
             recorder.join()
             result.update(measure(trace, scenario, scene, None, None, time.monotonic()), final_state=status.values.get("state"))
@@ -316,7 +320,12 @@ def backend(runtime, profile, a):
     return robot, cancel, outcome
 
 
-def point(truth, scenario, scene):
+def angle_deg(axis, line):
+    import numpy as np
+    return math.degrees(math.acos(float(np.clip(axis @ line / np.linalg.norm(line), -1, 1))))
+
+
+def point(truth, scenario, scene, trace, range_mode, compensation):
     """Real pointing planner and UTL1 packets; where the arm really points is read from MuJoCo."""
     import mujoco
     import numpy as np
@@ -325,24 +334,43 @@ def point(truth, scenario, scene):
     import vision_geometry
     folder, urdf = REPO / "assistant/app/experiments/r1_target_control", REPO / "assistant/app/assets/R1.urdf"
     config, vision = (json.loads((folder / name).read_text()) for name in ("config.json", "vision_config.json"))
+    vision.update(point_use_local_range=range_mode != "assumed", point_compensation_enabled=compensation)
     control.runtime_info(REPO, config)
     model = mujoco.MjModel.from_xml_path(str(scene))
     data = mujoco.MjData(model)
     torso = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso_link")
+    target = np.array(scenario["object"])
 
-    def state():
-        data.qpos[:] = truth.read()["qpos"]
+    def state(qpos=None):
+        data.qpos[:] = truth.read()["qpos"] if qpos is None else qpos
         mujoco.mj_forward(model, data)
         return {name: float(data.joint(name).qpos[0]) for name in control.ARM_JOINTS}
+
+    def in_torso():
+        return data.xmat[torso].reshape(3, 3).T @ (target - data.xpos[torso])
     q = dict(state(), head_yaw_joint=0., head_pitch_joint=0.)  # the simulated robot has no head joints
-    seen = data.xmat[torso].reshape(3, 3).T @ (np.array(scenario["object"]) - data.xpos[torso])
+    seen, taken = in_torso(), time.monotonic()
+    torso_at_capture = data.xmat[torso].reshape(3, 3).copy(), data.xpos[torso].copy()
     camera = vision_geometry.camera_pose(urdf, [0., 0.], vision)
     ray = camera[:3, :3].T @ (seen - camera[:3, 3])
-    capture = {"rpc_midpoint_proxy_monotonic_s": 0., "state_near_rpc_midpoint_proxy": {"received_monotonic_s": 0., "q_rad": q}}
-    plan = vision_geometry.combined_target((ray / ray[2]).tolist(), capture, urdf, config, vision)
+    capture = {"rpc_midpoint_proxy_monotonic_s": taken, "image_sha256": "simulated",
+               "state_near_rpc_midpoint_proxy": {"received_monotonic_s": taken, "q_rad": q}}
+    oracle, sample = float(np.linalg.norm(ray)), None
+    if range_mode != "assumed":  # test stand-in for the depth engine; product code never sees the true range
+        value = oracle
+        if range_mode == "noisy":
+            value *= scenario["range_bias"] * (1 + np.random.default_rng(scenario["seed"]).normal(0, scenario["range_noise"]))
+            time.sleep(scenario["delay_s"])
+        sample = {"source": "local_depth", "kind": "ray_norm", "value_m": float(value), "valid_fraction": 1.,
+                  "frame_sha256": "simulated", "capture_monotonic_s": taken}
+    plan = vision_geometry.combined_target((ray / ray[2]).tolist(), capture, urdf, config, vision, range_sample=sample)
+    ranges = {"point_range": range_mode, "point_compensation": compensation, "true_range_m": round(oracle, 3),
+              **{key: plan["details"][key] for key in ("range_source", "range_used_m", "range_fallback_reason")}}
     if plan["status"] != "planned":
-        return {"point_status": plan["status"]}
+        return {"point_status": plan["status"], **ranges}
     side, joints = plan["details"]["selected_arm"], plan["joints_rad"]
+    arm = ["%s_%s_joint" % (side, part) for part in control.ARM_NAMES]
+    wrist = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, side + "_wrist_roll_link")
     sock, sequence = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), 0
 
     def move(end, hold):
@@ -354,25 +382,74 @@ def point(truth, scenario, scene):
             sock.sendto(control.packet(sequence, values, move.on or time.monotonic() - began >= .4), ("127.0.0.1", config["udp_port"]))
             sequence += 1
             time.sleep(1 / config["stream_hz"])
-        move.last, move.on = end, True
+        move.last, move.on, move.ramp_end = end, True, began + .4 + duration
         return duration
     move.on = False
+
+    def errors(actual):
+        """All angles use the same wrist axis and fingertip offset; `data` holds the pose under test."""
+        origin, axis = control.point_fk(urdf, side, joints, config)
+        found, pointing = control.point_fk(urdf, side, actual, config)
+        real = data.xmat[wrist].reshape(3, 3)[:, 0]
+        return {"ik_at_capture_deg": angle_deg(axis, seen - origin), "ik_in_this_pose_deg": angle_deg(axis, in_torso() - origin),
+                "real_deg": angle_deg(real, target - (data.xpos[wrist] + config["ee_offset_m"] * real)),
+                "fk_vs_mujoco_deg": angle_deg(pointing, data.xmat[torso].reshape(3, 3).T @ real),
+                "joint_error_deg": {name: math.degrees(joints[name] - actual[name]) for name in arm}}
+
+    def window(end):
+        """Poses every 20 ms over the last 0.5 s, from the 100 Hz trace."""
+        rows, last = [], -math.inf
+        for row in trace[-400:]:
+            if end - .5 <= row[0] <= end and row[0] - last >= .0195:
+                last = row[0]
+                rows.append(row[2:33])
+        return rows
+
+    def summary(poses):
+        rows = []
+        for pose in poses:
+            actual = state(pose)
+            rows.append((actual, errors(actual)))
+        joint = {name: [row[1]["joint_error_deg"][name] for row in rows] for name in arm}
+        out = {key: round(float(np.mean([row[1][key] for row in rows])), 2) for key in ("ik_at_capture_deg", "ik_in_this_pose_deg", "real_deg", "fk_vs_mujoco_deg")}
+        out.update(samples=len(rows), real_max_deg=round(max(row[1]["real_deg"] for row in rows), 2),
+                   joint_error_median_deg={name: round(float(np.median(v)), 2) for name, v in joint.items()},
+                   joint_span_deg={name: round(float(np.ptp(v)), 2) for name, v in joint.items()})
+        return out
     rest = dict(q)
+    address, bounds = {name: int(model.joint(name).qposadr[0]) for name in arm}, control.limits(urdf, config)
     duration = move([joints.get(name, rest[name]) for name in control.JOINTS], config["hold_s"])
-    reached = state()
-    wrist = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, side + "_wrist_roll_link")
-    axis = data.xmat[wrist].reshape(3, 3)[:, 0]
-    line = np.array(scenario["object"]) - (data.xpos[wrist] + config["ee_offset_m"] * axis)
-    error = math.degrees(math.acos(float(np.clip(axis @ line / np.linalg.norm(line), -1, 1))))
-    tracking = max(abs(reached[name] - joints[name]) for name in joints if name in reached)
+    # No heavy work before the arm is back: a gap in the UTL1 stream makes the controller drop the arm.
+    ramp_row = min(trace[-1000:], key=lambda row: abs(row[0] - move.ramp_end))[2:33]
+    held, corrected, extra = window(time.monotonic()), None, {}
+    if compensation:
+        fix = vision_geometry.compensate_point(joints, [{name: row[address[name]] for name in arm} for row in held], side, bounds, vision)
+        extra = {"compensation_applied": fix["applied"], "compensation_reason": fix["reason"], "compensation_s": 0.}
+        if fix["applied"]:
+            again = time.monotonic()
+            move([fix["joints_rad"].get(name, rest[name]) for name in control.JOINTS], 1.)
+            corrected = window(time.monotonic())
+            extra.update(compensation_s=round(time.monotonic() - again, 2), capped_joints=fix["capped_joints"], limited_joints=fix["limited_joints"],
+                         compensation_delta_deg=[round(math.degrees(v), 2) for v in fix["delta_rad"]])
+    last = truth.read()["qpos"]
     move(config["default_arm_rad"] + [0., 0.], .4)
     for _ in range(5):
         sock.sendto(control.packet(sequence, [0.] * 12, False), ("127.0.0.1", config["udp_port"]))
         sequence += 1
         time.sleep(.01)
     time.sleep(2)
-    return {"point_status": "pointed", "side": side, "plan_error_deg": round(plan["details"]["arm"]["angular_error_deg"], 1),
-            "real_pointing_error_deg": round(error, 1), "arm_tracking_error_deg": round(math.degrees(tracking), 1), "ramp_s": round(duration, 1)}
+    detail = {"planner_target_deg": round(plan["details"]["arm"]["angular_error_deg"], 3),
+              "capture_arm_deg": {name: round(math.degrees(q[name]), 2) for name in arm}, "ramp_end": errors(state(ramp_row)), "hold": summary(held)}
+    if corrected:
+        detail["hold_compensated"] = summary(corrected)
+    final = errors(state(last))
+    turned = torso_at_capture[0].T @ data.xmat[torso].reshape(3, 3)
+    detail["torso_turn_since_capture_deg"] = round(math.degrees(math.acos(float(np.clip((np.trace(turned) - 1) / 2, -1, 1)))), 2)
+    detail["torso_shift_since_capture_m"] = round(float(np.linalg.norm(data.xpos[torso] - torso_at_capture[1])), 4)
+    tracking = max(abs(value) for value in final["joint_error_deg"].values())
+    return {"point_status": "pointed", "side": side, **ranges, "plan_error_deg": round(plan["details"]["arm"]["angular_error_deg"], 1),
+            "real_pointing_error_deg": round(final["real_deg"], 2), "arm_tracking_error_deg": round(tracking, 2), "ramp_s": round(duration, 1),
+            **extra, "point_detail": detail}
 
 
 def yaw_of(qpos):

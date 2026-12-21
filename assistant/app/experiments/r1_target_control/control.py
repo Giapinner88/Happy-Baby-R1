@@ -120,6 +120,18 @@ def chain_fk(chain,q):
     return T
 
 
+def pointing_line(chain,q,cfg):
+    T=chain_fk(chain,q)
+    axis=T[:3,0];origin=T[:3,3]+cfg['ee_offset_m']*axis
+    return origin,axis
+
+
+def point_fk(urdf,side,joints_rad,control):
+    """Fingertip origin and unit pointing axis in waist_yaw_link for named arm joints."""
+    names=[f'{side}_{part}_joint' for part in ARM_NAMES]
+    return pointing_line(load_chain(urdf,names),[joints_rad[name] for name in names],control)
+
+
 def point_arm(urdf,side,target,cfg,seed=None):
     """Orientation IK to a 3D point in waist_yaw_link, not a reaching/grasping task."""
     import numpy as np
@@ -129,10 +141,7 @@ def point_arm(urdf,side,target,cfg,seed=None):
     margin=cfg['joint_margin_rad']
     chain=[(xyz,R,axis,lo+margin,hi-margin) for xyz,R,axis,lo,hi in chain]
     lo=np.array([j[3] for j in chain]);hi=np.array([j[4] for j in chain])
-    def fk(q):
-        T=chain_fk(chain,q)
-        axis=T[:3,0];origin=T[:3,3]+cfg['ee_offset_m']*axis
-        return origin,axis
+    def fk(q):return pointing_line(chain,q,cfg)
     shoulder=chain[0][0]
     if np.linalg.norm(target-shoulder)<0.1:raise ValueError('target too close to shoulder for pointing baseline')
     def error(q):

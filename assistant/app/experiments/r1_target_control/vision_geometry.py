@@ -4,6 +4,13 @@ import numpy as np
 from control import (ARM_NAMES,HEAD_JOINTS,chain_fk,limits,load_chain,point_arm,validate_target)
 
 
+POINT_LIMITS={'point_range_min_m':(.2,1.),'point_range_max_m':(2.,6.),'point_range_max_skew_s':(.01,.3),
+              'point_range_min_valid_fraction':(.5,1.),'point_compensation_gain':(0.,1.),'point_compensation_cap_rad':(0.,.15)}
+
+
+def finite_number(value):return type(value) in (int,float) and math.isfinite(value)
+
+
 def validate_config(vision):
     for name in ['assumed_range_m','max_state_rpc_gap_s','head_solver_step_rad',
                  'head_jacobian_step_rad','head_damping','head_max_error_deg']:
@@ -17,8 +24,11 @@ def validate_config(vision):
         value=vision[name]
         if len(value)!=2 or not all(math.isfinite(v) for v in value) or not value[0]<value[1]:
             raise ValueError('invalid '+name)
-    for name in ['camera_mount_verified','allow_other_arm_if_ik_fails','try_measured_arm_seed']:
+    for name in ['camera_mount_verified','allow_other_arm_if_ik_fails','try_measured_arm_seed',
+                 'point_use_local_range','point_compensation_enabled']:
         if type(vision[name]) is not bool:raise ValueError('invalid '+name)
+    for name,(low,high) in POINT_LIMITS.items():
+        if not finite_number(vision[name]) or not low<=vision[name]<=high:raise ValueError('invalid '+name)
 
 
 def preferred_arm(yaw_rad,deadband_deg):
@@ -74,14 +84,55 @@ def solve_head_point(urdf,point,q0,control,vision):
             'joints_rad':{'head_pitch_joint':pitch,'head_yaw_joint':float(q[1])}}
 
 
-def combined_target(ray,capture,urdf,control,vision):
+def resolve_point_range(ray,capture,vision,range_sample):
+    """(range along the ray in metres, source, why the measurement was not used)."""
+    def assumed(reason):return vision['assumed_range_m'],'assumed_not_measured',reason
+    if not vision['point_use_local_range']:return assumed('disabled')
+    if not isinstance(range_sample,dict):return assumed('missing_sample')
+    s=range_sample
+    if s.get('error'):return assumed(s['error'])
+    if s.get('source')!='local_depth':return assumed('unknown_source')
+    if s.get('kind') not in ('ray_norm','optical_z'):return assumed('unknown_depth_convention')
+    if not s.get('frame_sha256') or s['frame_sha256']!=capture.get('image_sha256'):return assumed('frame_mismatch')
+    stamp,taken=s.get('capture_monotonic_s'),capture['rpc_midpoint_proxy_monotonic_s']
+    if not finite_number(stamp) or not finite_number(taken) or abs(stamp-taken)>vision['point_range_max_skew_s']:
+        return assumed('timestamp_mismatch')
+    if not finite_number(s.get('valid_fraction')) or not vision['point_range_min_valid_fraction']<=s['valid_fraction']<=1:
+        return assumed('low_valid_fraction')
+    if not finite_number(s.get('value_m')) or s['value_m']<=0:return assumed('invalid_value')
+    unit=np.asarray(ray,dtype=float);unit=unit/np.linalg.norm(unit)
+    distance=float(s['value_m'] if s['kind']=='ray_norm' else s['value_m']/unit[2])
+    if not vision['point_range_min_m']<=distance<=vision['point_range_max_m']:return assumed('out_of_range')
+    return distance,'local_depth',None
+
+
+def compensate_point(joints_rad,measured_rad,side,bounds,vision):
+    """One static correction of the pointing arm from encoder samples of the steady hold; None joints = keep the command."""
+    def skip(reason):return {'applied':False,'reason':reason,'joints_rad':None}
+    if not vision['point_compensation_enabled']:return skip('disabled')
+    names=[f'{side}_{part}_joint' for part in ARM_NAMES]
+    try:samples=np.array([[row[name] for name in names] for row in measured_rad],dtype=float)
+    except (KeyError,TypeError,ValueError):return skip('missing_feedback')
+    if len(samples)<10 or not np.all(np.isfinite(samples)):return skip('missing_feedback')
+    if np.degrees(np.ptp(samples,axis=0)).max()>.5:return skip('unstable_feedback')
+    target=np.array([joints_rad[name] for name in names],dtype=float);error=target-np.median(samples,axis=0)
+    if np.degrees(np.abs(error)).max()<=1:return skip('error_small')
+    cap=vision['point_compensation_cap_rad'];wanted=vision['point_compensation_gain']*error;delta=np.clip(wanted,-cap,cap)
+    low,high=np.array([bounds[name] for name in names]).T;command=np.clip(target+delta,low,high)
+    result={**joints_rad,**dict(zip(names,command.tolist()))}
+    try:validate_target(result,bounds)
+    except ValueError:return skip('invalid_command')
+    return {'applied':True,'reason':None,'joints_rad':result,'delta_rad':(command-target).tolist(),
+            'capped_joints':int(np.count_nonzero(delta!=wanted)),'limited_joints':int(np.count_nonzero(command!=target+delta))}
+
+
+def combined_target(ray,capture,urdf,control,vision,*,range_sample=None):
     validate_config(vision)
     ray=np.asarray(ray,dtype=float)
     if ray.shape!=(3,) or not np.all(np.isfinite(ray)) or ray[2]<=0:raise ValueError('invalid forward optical ray')
     ray/=np.linalg.norm(ray)
-    distance=vision['assumed_range_m']
-    if type(distance) not in (int,float) or not math.isfinite(distance) or distance<=0:
-        raise ValueError('assumed range must be positive and finite')
+    distance,range_source,fallback=resolve_point_range(ray,capture,vision,range_sample)
+    measured=range_source=='local_depth'
     state=capture['state_near_rpc_midpoint_proxy'];q=state['q_rad']
     gap=abs(state['received_monotonic_s']-capture['rpc_midpoint_proxy_monotonic_s'])
     if not math.isfinite(gap) or gap>vision['max_state_rpc_gap_s']:raise ValueError('state too far from RPC midpoint proxy')
@@ -89,11 +140,12 @@ def combined_target(ray,capture,urdf,control,vision):
     T=camera_pose(urdf,q0,vision)
     point=T[:3,3]+T[:3,:3]@(distance*ray)
     head=solve_head_point(urdf,point,q0,control,vision)
-    details={'assumed_range_m':distance,'range_source':'assumed_not_measured',
+    details={'assumed_range_m':vision['assumed_range_m'],'range_source':range_source,
+        'range_used_m':distance,'range_is_measured':measured,'range_fallback_reason':fallback,
         'approximate_target_waist_xyz_m':point.tolist(),'camera_pose_at_capture':T.tolist(),
         'head':head,'camera_mount_verified':vision['camera_mount_verified'],
         'exposure_timestamp_verified':False,'state_rpc_proxy_gap_s':gap,
-        'limitations':['Nominal camera extrinsics and assumed range: approximate direction only',
+        'limitations':['Nominal camera extrinsics and '+('monocular depth' if measured else 'assumed range')+': approximate direction only',
                       'No collision/balance validation; waist/body/scene assumed stationary after capture']}
     if not head['solved']:return {'status':'unreachable_head','joints_rad':None,'details':details}
     side,reason=preferred_arm(head['joints_rad']['head_yaw_joint'],vision['arm_side_deadband_deg'])
