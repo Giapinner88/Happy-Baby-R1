@@ -1,0 +1,1721 @@
+{
+ "schema": "hb_vla.contract",
+ "schema_version": 1,
+ "card": "P01",
+ "base_commit": "0565b3f",
+ "task": "tìm vật và chỉ hướng bằng tay, không gắp",
+ "status_values": {
+  "known": "có nguồn trong repo",
+  "unknown": "chưa có, value là null và resolve nêu cách lấp",
+  "conflicting": "nguồn mâu thuẫn, xem candidates"
+ },
+ "source_sha256": {
+  "assistant/app/assets/R1.urdf": "604bbd0c4e815b52ea2db822d45f552c0c53e15bb7e4b1790f806bd4edfe6b79",
+  "teleop/src/assets/R1.urdf": "604bbd0c4e815b52ea2db822d45f552c0c53e15bb7e4b1790f806bd4edfe6b79",
+  "test/teleop/src/assets/R1.urdf": "604bbd0c4e815b52ea2db822d45f552c0c53e15bb7e4b1790f806bd4edfe6b79",
+  "teleop/third_party/xr_teleoperate_r1_a5_845b25b/assets/r1/r1_a5.urdf": "886405d88699b3436eef8034f60a8379e8357ac6cfb74fb306ca8d15e9d75d89",
+  "assistant/app/data/calibration/r1_camera.npz": "b3ae04a2748858a4fcd848aa39bea01c2ff050b4b59202b023599b0ace1e919a",
+  "object_search/data/calibration/r1_camera.npz": "b3ae04a2748858a4fcd848aa39bea01c2ff050b4b59202b023599b0ace1e919a",
+  "assistant/app/experiments/r1_target_control/vision_config.json": "f65017e94fab83e0ddc82297f5c4f20a7062cbc318038e589b30a7177f0465db",
+  "assistant/app/experiments/r1_target_control/config.json": "72fd2f2e891fb3ea4d07b83daed3c833b5562ea6e213f5b68bf3dfc7743f8362"
+ },
+ "items": [
+  {
+   "id": "robot.descriptions",
+   "group": "robot",
+   "kind": "existing",
+   "value": [
+    {
+     "path": "assistant/app/assets/R1.urdf",
+     "role": "bản assistant dùng"
+    },
+    {
+     "path": "teleop/src/assets/R1.urdf",
+     "role": "bản planner chỉ tay nạp lúc chạy"
+    },
+    {
+     "path": "test/teleop/src/assets/R1.urdf",
+     "role": "bản test"
+    },
+    {
+     "path": "teleop/third_party/xr_teleoperate_r1_a5_845b25b/assets/r1/r1_a5.urdf",
+     "role": "URDF hãng R1-A5"
+    }
+   ],
+   "unit": null,
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/experiments/r1_target_control/control.py",
+     "line": 32,
+     "contains": "urdf=root/'teleop/src/assets/R1.urdf'"
+    }
+   ],
+   "note": "Ba file R1.urdf giống nhau từng byte. Repo không có file MJCF hay URDF 7 DOF."
+  },
+  {
+   "id": "arm.dof_in_repo",
+   "group": "arm",
+   "kind": "existing",
+   "value": 5,
+   "unit": "khớp/tay",
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/assets/R1.urdf",
+     "line": 891,
+     "contains": "<joint name=\"left_wrist_roll_joint\""
+    },
+    {
+     "path": "assistant/app/assets/R1.urdf",
+     "line": 1026,
+     "contains": "<joint name=\"right_wrist_roll_joint\""
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/control.py",
+     "line": 9,
+     "contains": "ARM_NAMES=("
+    },
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 11,
+     "contains": "kNumArmJoints = 10"
+    },
+    {
+     "path": "teleop/tests/test_elbow_swivel_kinematics.py",
+     "line": 1,
+     "contains": "5-DOF elbow swivel"
+    },
+    {
+     "path": "test/controller_lab/docs/PLAN_xr_teleop_integration.md",
+     "line": 46,
+     "contains": "| **Biến thể R1 deploy** |"
+    }
+   ],
+   "note": "Mọi URDF, bộ điều khiển, planner chỉ tay và gói lệnh trong repo đều là 5 khớp mỗi tay."
+  },
+  {
+   "id": "arm.dof_target",
+   "group": "arm",
+   "kind": "research_goal",
+   "value": null,
+   "unit": "khớp/tay",
+   "status": "conflicting",
+   "candidates": [
+    {
+     "value": 5,
+     "basis": "repo: URDF, RobotSpec, control.py"
+    },
+    {
+     "value": 7,
+     "basis": "yêu cầu R09, chưa có nguồn robot trong repo"
+    }
+   ],
+   "sources": [
+    {
+     "path": "docs/ai_improvement/01_REQUIREMENTS.md",
+     "line": 15,
+     "contains": "| R09 | 7 DOF mỗi tay"
+    },
+    {
+     "path": "test/controller_lab/docs/PLAN_xr_teleop_integration.md",
+     "line": 47,
+     "contains": "| Biến thể khác |"
+    },
+    {
+     "path": "test/controller_lab/docs/PLAN_xr_teleop_integration.md",
+     "line": 61,
+     "contains": "| **G1** |"
+    },
+    {
+     "path": "teleop/third_party/xr_teleoperate_r1_a5_845b25b/teleop/robot_control/robot_arm_ik.py",
+     "line": 1764,
+     "contains": "self.urdf_path = '../assets/r1/r1_a7.urdf'"
+    },
+    {
+     "path": "docs/ai_improvement/HARDWARE_VALIDATION_PENDING.md",
+     "line": 7,
+     "contains": "| H01a |"
+    }
+   ],
+   "note": "Yêu cầu R09 ghi 7 DOF, mã chạy là 5 DOF. Lớp IK của hãng có nhắc r1_a7.urdf nhưng file đó không có trong repo.",
+   "resolve": "Xác nhận biến thể tay thật (H01a) và chủ dự án chốt R09. Nếu là A7 thì cần URDF A7 đúng revision, chỉ số motor cổ tay và mở rộng gói lệnh."
+  },
+  {
+   "id": "arm.left.joints",
+   "group": "arm",
+   "kind": "existing",
+   "value": [
+    {
+     "name": "left_shoulder_pitch_joint",
+     "parent": "waist_yaw_link",
+     "axis": [
+      0.0,
+      1.0,
+      0.0
+     ],
+     "lower": -3.1416,
+     "upper": 2.0944,
+     "source_line": 783
+    },
+    {
+     "name": "left_shoulder_roll_joint",
+     "parent": "left_shoulder_pitch_link",
+     "axis": [
+      1.0,
+      0.0,
+      0.0
+     ],
+     "lower": -0.22689,
+     "upper": 2.4784,
+     "source_line": 810
+    },
+    {
+     "name": "left_shoulder_yaw_joint",
+     "parent": "left_shoulder_roll_link",
+     "axis": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "lower": -1.9199,
+     "upper": 1.9199,
+     "source_line": 837
+    },
+    {
+     "name": "left_elbow_joint",
+     "parent": "left_shoulder_yaw_link",
+     "axis": [
+      0.0,
+      1.0,
+      0.0
+     ],
+     "lower": -0.97564,
+     "upper": 2.1852,
+     "source_line": 864
+    },
+    {
+     "name": "left_wrist_roll_joint",
+     "parent": "left_elbow_link",
+     "axis": [
+      1.0,
+      0.0,
+      0.0
+     ],
+     "lower": -1.9199,
+     "upper": 1.9199,
+     "source_line": 891
+    }
+   ],
+   "unit": "rad",
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/assets/R1.urdf",
+     "line": 783,
+     "contains": "<joint name=\"left_shoulder_pitch_joint\""
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/control.py",
+     "line": 10,
+     "contains": "ARM_JOINTS=tuple("
+    },
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 97,
+     "contains": "constexpr std::array<float, kNumJoints> kJointRangeMin"
+    },
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 104,
+     "contains": "constexpr std::array<float, kNumJoints> kJointRangeMax"
+    }
+   ],
+   "note": "Thứ tự trong danh sách là thứ tự động học và thứ tự lệnh. Trục và góc theo URDF, đơn vị rad."
+  },
+  {
+   "id": "arm.right.joints",
+   "group": "arm",
+   "kind": "existing",
+   "value": [
+    {
+     "name": "right_shoulder_pitch_joint",
+     "parent": "waist_yaw_link",
+     "axis": [
+      0.0,
+      1.0,
+      0.0
+     ],
+     "lower": -3.1416,
+     "upper": 2.0944,
+     "source_line": 918
+    },
+    {
+     "name": "right_shoulder_roll_joint",
+     "parent": "right_shoulder_pitch_link",
+     "axis": [
+      1.0,
+      0.0,
+      0.0
+     ],
+     "lower": -2.47849,
+     "upper": 0.2268,
+     "source_line": 945
+    },
+    {
+     "name": "right_shoulder_yaw_joint",
+     "parent": "right_shoulder_roll_link",
+     "axis": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "lower": -1.9199,
+     "upper": 1.9199,
+     "source_line": 972
+    },
+    {
+     "name": "right_elbow_joint",
+     "parent": "right_shoulder_yaw_link",
+     "axis": [
+      0.0,
+      1.0,
+      0.0
+     ],
+     "lower": -0.97564,
+     "upper": 2.1852,
+     "source_line": 999
+    },
+    {
+     "name": "right_wrist_roll_joint",
+     "parent": "right_elbow_link",
+     "axis": [
+      1.0,
+      0.0,
+      0.0
+     ],
+     "lower": -1.9199,
+     "upper": 1.9199,
+     "source_line": 1026
+    }
+   ],
+   "unit": "rad",
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/assets/R1.urdf",
+     "line": 918,
+     "contains": "<joint name=\"right_shoulder_pitch_joint\""
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/control.py",
+     "line": 10,
+     "contains": "ARM_JOINTS=tuple("
+    },
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 97,
+     "contains": "constexpr std::array<float, kNumJoints> kJointRangeMin"
+    },
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 104,
+     "contains": "constexpr std::array<float, kNumJoints> kJointRangeMax"
+    }
+   ],
+   "note": "Thứ tự trong danh sách là thứ tự động học và thứ tự lệnh. Trục và góc theo URDF, đơn vị rad."
+  },
+  {
+   "id": "arm.motor_index",
+   "group": "arm",
+   "kind": "existing",
+   "value": {
+    "left": [
+     15,
+     16,
+     17,
+     18,
+     19
+    ],
+    "right": [
+     22,
+     23,
+     24,
+     25,
+     26
+    ],
+    "head_pitch_joint": 29,
+    "head_yaw_joint": 30,
+    "waist_roll_joint": 12,
+    "waist_yaw_joint": 13
+   },
+   "unit": "chỉ số IDL",
+   "status": "known",
+   "sources": [
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 35,
+     "contains": "15, 16, 17, 18, 19,      // Tay trái"
+    },
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 36,
+     "contains": "22, 23, 24, 25, 26,      // Tay phải"
+    },
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 48,
+     "contains": "kHeadPitchIdl = 29"
+    },
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 49,
+     "contains": "kHeadYawIdl   = 30"
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/control.py",
+     "line": 13,
+     "contains": "IDL=(15,16"
+    }
+   ],
+   "note": "Các ô 20, 21, 27, 28 không gắn khớp nào trong mã. Không được suy ra đó là cổ tay của bản 7 DOF."
+  },
+  {
+   "id": "arm.wrist_pitch_yaw",
+   "group": "arm",
+   "kind": "research_goal",
+   "value": null,
+   "unit": "rad",
+   "status": "unknown",
+   "sources": [
+    {
+     "path": "test/controller_lab/docs/PLAN_xr_teleop_integration.md",
+     "line": 46,
+     "contains": "| **Biến thể R1 deploy** |"
+    }
+   ],
+   "note": "Không có tên khớp, giới hạn hay chỉ số motor của wrist_pitch và wrist_yaw trong repo.",
+   "resolve": "URDF A7 được pin trong repo cùng bảng motor chính thức."
+  },
+  {
+   "id": "arm.mechanical_limits",
+   "group": "arm",
+   "kind": "existing",
+   "value": null,
+   "unit": "rad",
+   "status": "unknown",
+   "sources": [
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 94,
+     "contains": "ĐÂY KHÔNG PHẢI tầm cơ khí đã đo trên robot"
+    }
+   ],
+   "note": "Giới hạn ở arm.*.joints là số trong mô hình, chưa đo trên robot.",
+   "resolve": "Đo có giám sát ở P7 hoặc tài liệu hãng đúng biến thể."
+  },
+  {
+   "id": "arm.pointing_axis",
+   "group": "arm",
+   "kind": "existing",
+   "value": {
+    "axis": "+x của *_wrist_roll_link",
+    "origin_offset_m": 0.2,
+    "controllable_direction_dof": "4 khớp đầu; wrist_roll quay quanh chính trục chỉ"
+   },
+   "unit": "m",
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/experiments/r1_target_control/control.py",
+     "line": 134,
+     "contains": "axis=T[:3,0];origin=T[:3,3]+cfg['ee_offset_m']*axis"
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/config.json",
+     "line": 17,
+     "contains": "\"ee_offset_m\": 0.2"
+    },
+    {
+     "path": "assistant/app/teleop/r1/kinematics.py",
+     "line": 11,
+     "contains": "vendor-declared virtual frame 0.20 m"
+    }
+   ],
+   "note": "Đây là hướng quy ước trong mã. Chỉ một hướng cần 2 bậc tự do nên 5 khớp là đủ về hình học, trong tầm khớp."
+  },
+  {
+   "id": "arm.physical_pointer",
+   "group": "arm",
+   "kind": "existing",
+   "value": null,
+   "unit": "m, rad",
+   "status": "unknown",
+   "sources": [
+    {
+     "path": "test/controller_lab/docs/PLAN_xr_teleop_integration.md",
+     "line": 46,
+     "contains": "| **Biến thể R1 deploy** |"
+    }
+   ],
+   "note": "Chưa có bằng chứng ngón hay bàn tay thật trùng trục +x và điểm 0,20 m.",
+   "resolve": "Xác nhận đầu tay thật và đo hướng ngón so với *_wrist_roll_link."
+  },
+  {
+   "id": "head.joints",
+   "group": "head_waist",
+   "kind": "existing",
+   "value": [
+    {
+     "name": "head_pitch_joint",
+     "parent": "waist_yaw_link",
+     "axis": [
+      0.0,
+      1.0,
+      0.0
+     ],
+     "lower": -0.62832,
+     "upper": 0.62832,
+     "source_line": 1053
+    },
+    {
+     "name": "head_yaw_joint",
+     "parent": "head_pitch_link",
+     "axis": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "lower": -2.0071,
+     "upper": 2.0071,
+     "source_line": 1080
+    }
+   ],
+   "unit": "rad",
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/assets/R1.urdf",
+     "line": 1053,
+     "contains": "<joint name=\"head_pitch_joint\""
+    },
+    {
+     "path": "assistant/app/assets/R1.urdf",
+     "line": 1080,
+     "contains": "<joint name=\"head_yaw_joint\""
+    }
+   ],
+   "note": "Pitch đứng trước yaw trong chuỗi. Pitch dương là cúi xuống, yaw dương là quay trái."
+  },
+  {
+   "id": "waist.joints",
+   "group": "head_waist",
+   "kind": "existing",
+   "value": [
+    {
+     "name": "waist_roll_joint",
+     "parent": "pelvis_link",
+     "axis": [
+      1.0,
+      0.0,
+      0.0
+     ],
+     "lower": -0.5236,
+     "upper": 0.5236,
+     "source_line": 729
+    },
+    {
+     "name": "waist_yaw_joint",
+     "parent": "waist_roll_link",
+     "axis": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "lower": -2.618,
+     "upper": 2.618,
+     "source_line": 756
+    }
+   ],
+   "unit": "rad",
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/assets/R1.urdf",
+     "line": 729,
+     "contains": "<joint name=\"waist_roll_joint\""
+    },
+    {
+     "path": "assistant/app/assets/R1.urdf",
+     "line": 756,
+     "contains": "<joint name=\"waist_yaw_joint\""
+    }
+   ]
+  },
+  {
+   "id": "head.command_limits",
+   "group": "head_waist",
+   "kind": "existing",
+   "value": null,
+   "unit": "rad",
+   "status": "conflicting",
+   "candidates": [
+    {
+     "value": {
+      "pitch": [
+       -0.60832,
+       0.60832
+      ],
+      "yaw": [
+       -0.63,
+       0.63
+      ]
+     },
+     "basis": "planner, đã trừ joint_margin_rad 0,02"
+    },
+    {
+     "value": {
+      "pitch": [
+       -0.14,
+       0.64
+      ],
+      "yaw": [
+       -0.65,
+       0.44
+      ]
+     },
+     "basis": "LowCmdSender"
+    }
+   ],
+   "sources": [
+    {
+     "path": "assistant/app/experiments/r1_target_control/config.json",
+     "line": 11,
+     "contains": "\"head_yaw_limit_rad\": 0.65"
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/config.json",
+     "line": 12,
+     "contains": "\"head_pitch_limit_rad\": 0.62832"
+    },
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 135,
+     "contains": "kHeadPitchMin = -0.14f"
+    },
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 136,
+     "contains": "kHeadPitchMax =  0.64f"
+    },
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 137,
+     "contains": "kHeadYawMin   = -0.65f"
+    },
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 138,
+     "contains": "kHeadYawMax   =  0.44f"
+    },
+    {
+     "path": "controller/src/robot/LowCmdSender.hpp",
+     "line": 285,
+     "contains": "const float hi = idl == spec::kHeadYawIdl"
+    }
+   ],
+   "note": "Planner coi yaw đến +0,63 là đạt được, nhưng tầng gửi lệnh cắt ở +0,44. Vật bên trái hoặc phía trên có thể được báo planned trong khi đầu không tới góc đó.",
+   "resolve": "Chủ controller và assistant thống nhất một bảng. Trong lab dùng giao của hai vùng và báo từ chối ngoài vùng."
+  },
+  {
+   "id": "head.motor_index_docs",
+   "group": "head_waist",
+   "kind": "existing",
+   "value": null,
+   "unit": "chỉ số IDL",
+   "status": "conflicting",
+   "candidates": [
+    {
+     "value": "pitch 29, yaw 30",
+     "basis": "RobotSpec.hpp và mọi mã đọc encoder"
+    },
+    {
+     "value": "yaw 29, pitch 30",
+     "basis": "D003 và PLAN_teleop_head_convention"
+    }
+   ],
+   "sources": [
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 45,
+     "contains": "Unitree R1 SDK: head pitch = IDL 29"
+    },
+    {
+     "path": "test/teleop/docs/decisions/D003_single_lowcmd_owner.md",
+     "line": 23,
+     "contains": "head yaw 29, head pitch 30"
+    },
+    {
+     "path": "test/controller_lab/docs/PLAN_teleop_head_convention.md",
+     "line": 18,
+     "contains": "| Motor IDL đầu |"
+    }
+   ],
+   "note": "Mã hiện hành thống nhất pitch 29, yaw 30. Hai tài liệu cũ ghi ngược lại.",
+   "resolve": "Dùng RobotSpec.hpp làm chuẩn, sửa hai tài liệu cũ ở card khác."
+  },
+  {
+   "id": "camera.intrinsics",
+   "group": "camera",
+   "kind": "existing",
+   "value": {
+    "model": "fisheye",
+    "image_size_wh": [
+     1280,
+     720
+    ],
+    "camera_matrix": [
+     [
+      495.04359321952614,
+      0.0,
+      657.0574946229792
+     ],
+     [
+      0.0,
+      499.67862158918626,
+      347.7889493867759
+     ],
+     [
+      0.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "dist_coeffs": [
+     0.014567056370027963,
+     -0.020061912027320716,
+     0.03493698327795654,
+     -0.013638699126885184
+    ]
+   },
+   "unit": "pixel",
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/data/calibration/r1_camera.npz",
+     "sha256": "b3ae04a2748858a4fcd848aa39bea01c2ff050b4b59202b023599b0ace1e919a"
+    },
+    {
+     "path": "assistant/app/ai_modules/vision/openai_grounding.py",
+     "line": 123,
+     "contains": "undistorted = cv2.fisheye.undistortPoints(point, K, D)"
+    },
+    {
+     "path": "assistant/app/ai_modules/vision/openai_grounding.py",
+     "line": 115,
+     "contains": "image size does not match calibration; do not resize/crop"
+    }
+   ],
+   "note": "Bản quyết định là hash của file. Chỉ dùng cho ảnh gốc 1280x720. File không chứa ngày, thiết bị hay sai số hiệu chuẩn."
+  },
+  {
+   "id": "camera.intrinsics_quality",
+   "group": "camera",
+   "kind": "existing",
+   "value": null,
+   "unit": "pixel",
+   "status": "unknown",
+   "sources": [
+    {
+     "path": "assistant/app/ai_modules/vision/charuco_distance.py",
+     "line": 206,
+     "contains": "\"rms_reprojection_px\": float(rms)"
+    }
+   ],
+   "note": "Repo không lưu báo cáo hiệu chuẩn. Ngoài repo có bản tóm tắt cùng ma trận, xem external_evidence.",
+   "resolve": "Đưa bản tóm tắt đã lọc vào repo và xác nhận camera hiện lắp đúng là camera đã hiệu chuẩn (H03b)."
+  },
+  {
+   "id": "camera.extrinsics_nominal",
+   "group": "camera",
+   "kind": "existing",
+   "value": {
+    "transform": "T_headyaw_optical",
+    "direction": "p_head_yaw_link = R @ p_camera_optical + t",
+    "rotation": [
+     [
+      0,
+      0,
+      1
+     ],
+     [
+      -1,
+      0,
+      0
+     ],
+     [
+      0,
+      -1,
+      0
+     ]
+    ],
+    "translation_m": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "mount_verified": false,
+    "revision": null
+   },
+   "unit": "m",
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/experiments/r1_target_control/vision_config.json",
+     "line": 7,
+     "contains": "\"optical_to_head_rotation\""
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/vision_config.json",
+     "line": 8,
+     "contains": "\"camera_translation_in_head_m\""
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/vision_config.json",
+     "line": 6,
+     "contains": "\"camera_mount_verified\": false"
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
+     "line": 38,
+     "contains": "return T@mount"
+    },
+    {
+     "path": "assistant/config/approach.json",
+     "line": 154,
+     "contains": "\"mount_source\""
+    }
+   ],
+   "note": "Đây là giá trị giữ chỗ trong mã, không phải số đo. Chỉ được dùng trong fixture và phải gắn nhãn nominal."
+  },
+  {
+   "id": "camera.extrinsics_measured",
+   "group": "camera",
+   "kind": "existing",
+   "value": null,
+   "unit": "m, rad",
+   "status": "unknown",
+   "sources": [
+    {
+     "path": "assistant/config/approach.json",
+     "line": 154,
+     "contains": "not measured camera extrinsic"
+    },
+    {
+     "path": "assistant/app/ai_modules/vision/camera_frames.py",
+     "line": 3,
+     "contains": "Nominal mount results remain explicitly"
+    },
+    {
+     "path": "docs/ai_improvement/HARDWARE_VALIDATION_PENDING.md",
+     "line": 12,
+     "contains": "| H03b |"
+    }
+   ],
+   "note": "Chưa có phép đo camera → head_yaw_link hay camera → pelvis_link, nên cũng chưa có revision.",
+   "resolve": "Hiệu chuẩn tay-mắt hoặc bảng ChArUco với góc đầu và eo đã ghi, kèm sai số, ngày và mã revision."
+  },
+  {
+   "id": "camera.chain",
+   "group": "head_waist",
+   "kind": "existing",
+   "value": {
+    "formula": "T_pelvis_optical = T_waist_roll(q12) @ T_waist_yaw(q13) @ T_head_pitch(q29) @ T_head_yaw(q30) @ T_headyaw_optical",
+    "nominal_origin_in_waist_yaw_link_at_zero_m": [
+     -0.0049874,
+     0.0,
+     0.3715
+    ],
+    "nominal_origin_in_pelvis_link_at_zero_m": [
+     0.0275126,
+     0.0,
+     0.4205
+    ]
+   },
+   "unit": "m",
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/ai_modules/vision/camera_frames.py",
+     "line": 42,
+     "contains": "def transform(self, q):"
+    },
+    {
+     "path": "assistant/config/approach.json",
+     "line": 123,
+     "contains": "\"base_frame\": \"pelvis_link\""
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
+     "line": 36,
+     "contains": "chain=load_chain(urdf,['head_pitch_joint','head_yaw_joint'])"
+    }
+   ],
+   "note": "Extrinsic so với thân thay đổi theo góc đầu, và theo cả góc eo nếu gốc là pelvis_link. Phải tính lại cho từng ảnh."
+  },
+  {
+   "id": "waist.effect_on_heading",
+   "group": "head_waist",
+   "kind": "existing",
+   "value": {
+    "ignored_waist_yaw_up_to_deg": 10
+   },
+   "unit": "độ",
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/agent/robot_agent.py",
+     "line": 238,
+     "contains": "capture waist yaw outside +/-10deg search assumption"
+    },
+    {
+     "path": "assistant/app/experiments/r1_object_grounding/p4_search/backends.py",
+     "line": 180,
+     "contains": "result['target_heading_deg']=captured['pose']['body_heading_deg']"
+    }
+   ],
+   "note": "Điểm đích nằm trong waist_yaw_link nhưng được cộng thẳng với hướng thân từ IMU, không cộng góc eo. Hướng quay thân có thể lệch tối đa bằng góc eo, tới 10 độ. Không ảnh hưởng góc tay trong cùng khung waist_yaw_link."
+  },
+  {
+   "id": "pelvis_to_waist_yaw",
+   "group": "head_waist",
+   "kind": "existing",
+   "value": null,
+   "unit": "m",
+   "status": "conflicting",
+   "candidates": [
+    {
+     "value": [
+      0.0325,
+      0.0,
+      0.049
+     ],
+     "basis": "R1.urdf, qua waist_roll_link"
+    },
+    {
+     "value": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "basis": "r1_a5.urdf"
+    }
+   ],
+   "sources": [
+    {
+     "path": "assistant/app/assets/R1.urdf",
+     "line": 756,
+     "contains": "<joint name=\"waist_yaw_joint\""
+    },
+    {
+     "path": "teleop/third_party/xr_teleoperate_r1_a5_845b25b/assets/r1/r1_a5.urdf",
+     "line": 48,
+     "contains": "<joint name=\"waist_yaw_joint\""
+    },
+    {
+     "path": "test/teleop/docs/r1_upper_body_ik.md",
+     "line": 96,
+     "contains": "matches, but their pelvis-to-waist transforms do not"
+    }
+   ],
+   "note": "Hai URDF có gốc eo khác nhau và bản A5 không có waist_roll. Chuỗi tay và đầu tính từ waist_yaw_link thì giống nhau.",
+   "resolve": "Chọn một URDF làm chuẩn. Trong P02 dùng waist_yaw_link làm khung gốc để tránh khác biệt này."
+  },
+  {
+   "id": "frames.optical",
+   "group": "frames",
+   "kind": "existing",
+   "value": "x phải, y xuống, z ra trước; gốc pixel ở góc trên trái",
+   "unit": null,
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/ai_modules/vision/openai_grounding.py",
+     "line": 133,
+     "contains": "'axis_convention': 'x right, y down, z forward'"
+    },
+    {
+     "path": "assistant/app/ai_modules/vision/openai_grounding.py",
+     "line": 43,
+     "contains": "x increases rightwards, y downwards"
+    }
+   ]
+  },
+  {
+   "id": "frames.body",
+   "group": "frames",
+   "kind": "existing",
+   "value": "x ra trước, y sang trái, z lên; góc yaw dương sang trái",
+   "unit": null,
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/experiments/r1_object_grounding/p4_search/search.py",
+     "line": 1,
+     "contains": "positive left"
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
+     "line": 23,
+     "contains": "if yaw_rad>math.radians(deadband_deg):return 'left'"
+    },
+    {
+     "path": "assistant/app/assets/R1.urdf",
+     "line": 783,
+     "contains": "<joint name=\"left_shoulder_pitch_joint\""
+    }
+   ]
+  },
+  {
+   "id": "frames.pointing_base",
+   "group": "frames",
+   "kind": "existing",
+   "value": "waist_yaw_link",
+   "unit": null,
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/experiments/r1_target_control/control.py",
+     "line": 124,
+     "contains": "Orientation IK to a 3D point in waist_yaw_link"
+    },
+    {
+     "path": "assistant/config/approach.json",
+     "line": 123,
+     "contains": "\"base_frame\": \"pelvis_link\""
+    }
+   ],
+   "note": "Chỉ tay dùng waist_yaw_link, tiếp cận dùng pelvis_link. Mọi điểm phải ghi tên khung."
+  },
+  {
+   "id": "frames.odom",
+   "group": "frames",
+   "kind": "existing",
+   "value": null,
+   "unit": null,
+   "status": "unknown",
+   "sources": [
+    {
+     "path": "assistant/config/approach.json",
+     "line": 168,
+     "contains": "\"frame_verified\": false"
+    }
+   ],
+   "note": "vendor_odom chưa được kiểm khung.",
+   "resolve": "Không cần cho P02. Đo ở P7 nếu dùng để quay thân."
+  },
+  {
+   "id": "time.camera_exposure",
+   "group": "time",
+   "kind": "existing",
+   "value": null,
+   "unit": "s",
+   "status": "unknown",
+   "sources": [
+    {
+     "path": "assistant/app/agent/capture_observation.py",
+     "line": 66,
+     "contains": "'exposure_timestamp':None"
+    },
+    {
+     "path": "assistant/app/agent/capture_observation.py",
+     "line": 71,
+     "contains": "camera buffering unknown"
+    },
+    {
+     "path": "assistant/app/ai_modules/vision/state_sync.py",
+     "line": 79,
+     "contains": "'exposure_synchronized': False"
+    }
+   ],
+   "note": "Chỉ có thời điểm bắt đầu, kết thúc và điểm giữa của lời gọi RPC. Điểm giữa là đại diện, không phải lúc chụp.",
+   "resolve": "Timestamp cảm biến từ camera, hoặc đo độ trễ bằng vật chuyển động có thời gian chuẩn."
+  },
+  {
+   "id": "time.state",
+   "group": "time",
+   "kind": "existing",
+   "value": {
+    "clock": "time.monotonic của tiến trình nhận trên cùng máy với camera RPC",
+    "extra": "robot_tick uint32",
+    "max_gap_pointing_s": 0.1,
+    "max_gap_approach_s": 0.05
+   },
+   "unit": "s",
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/agent/capture_observation.py",
+     "line": 32,
+     "contains": "state={'received_monotonic_s':time.monotonic()"
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/vision_config.json",
+     "line": 9,
+     "contains": "\"max_state_rpc_gap_s\": 0.1"
+    },
+    {
+     "path": "assistant/config/approach.json",
+     "line": 155,
+     "contains": "\"max_state_gap_s\": 0.05"
+    },
+    {
+     "path": "docs/operation.md",
+     "line": 182,
+     "contains": "`tick` tăng 1 mỗi dòng"
+    }
+   ],
+   "note": "Đây là lúc nhận gói, không phải lúc đo encoder."
+  },
+  {
+   "id": "time.action",
+   "group": "time",
+   "kind": "existing",
+   "value": {
+    "sender_clock": "time.monotonic",
+    "receiver_clock": "std::chrono::steady_clock lúc nhận",
+    "packet_timestamp": null,
+    "owner_ack": false
+   },
+   "unit": "s",
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/experiments/r1_target_control/run.py",
+     "line": 103,
+     "contains": "sock.sendto(packet(seq,values,enabled,arms,head),dst)"
+    },
+    {
+     "path": "controller/src/input/TeleopReceiver.hpp",
+     "line": 290,
+     "contains": "std::chrono::steady_clock::now()"
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/run.py",
+     "line": 131,
+     "contains": "'owner_acknowledgement_available':False"
+    }
+   ],
+   "note": "Gói UTL1 chỉ có số thứ tự, không có thời gian. Không biết lúc owner thực thi."
+  },
+  {
+   "id": "time.camera_state_action_offset",
+   "group": "time",
+   "kind": "existing",
+   "value": null,
+   "unit": "s",
+   "status": "unknown",
+   "sources": [
+    {
+     "path": "assistant/app/agent/capture_observation.py",
+     "line": 71,
+     "contains": "Receiver timestamps only, not synchronized exposure"
+    }
+   ],
+   "note": "Chưa đo độ lệch camera–state–action.",
+   "resolve": "Bản ghi chung một đồng hồ có timestamp chụp, đo encoder và lúc lệnh có hiệu lực. Fixture phải tự đặt độ lệch và ghi rõ."
+  },
+  {
+   "id": "action.pointing",
+   "group": "action",
+   "kind": "existing",
+   "value": {
+    "type": "vị trí khớp tuyệt đối, một tư thế đích",
+    "order": [
+     "left_shoulder_pitch_joint",
+     "left_shoulder_roll_joint",
+     "left_shoulder_yaw_joint",
+     "left_elbow_joint",
+     "left_wrist_roll_joint",
+     "right_shoulder_pitch_joint",
+     "right_shoulder_roll_joint",
+     "right_shoulder_yaw_joint",
+     "right_elbow_joint",
+     "right_wrist_roll_joint",
+     "head_yaw_joint",
+     "head_pitch_joint"
+    ],
+    "wire": "UTL1, 60 byte, float32",
+    "stream_hz": 30.0,
+    "ramp": "đa thức bậc 5, tối thiểu 1,0 s",
+    "hold_s": 2.0,
+    "horizon": "ramp + hold, thay đổi theo quãng góc",
+    "delta": null,
+    "normalizer": null
+   },
+   "unit": "rad",
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/experiments/r1_target_control/control.py",
+     "line": 14,
+     "contains": "PACKET=struct.Struct('<II4B12f')"
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/control.py",
+     "line": 11,
+     "contains": "HEAD_JOINTS=('head_yaw_joint','head_pitch_joint')"
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/config.json",
+     "line": 6,
+     "contains": "\"stream_hz\": 30.0"
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/config.json",
+     "line": 7,
+     "contains": "\"hold_s\": 2.0"
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/config.json",
+     "line": 8,
+     "contains": "\"ramp_min_s\": 1.0"
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/control.py",
+     "line": 87,
+     "contains": "u*u*u*(10+u*(-15+6*u))"
+    },
+    {
+     "path": "controller/src/input/TeleopReceiver.hpp",
+     "line": 72,
+     "contains": "static_assert(sizeof(Packet) == 60"
+    }
+   ],
+   "note": "Không phải chuỗi action theo ảnh. Tay không dùng được giữ tại góc encoder hoặc tư thế mặc định."
+  },
+  {
+   "id": "action.gesture",
+   "group": "action",
+   "kind": "existing",
+   "value": {
+    "type": "vị trí khớp tuyệt đối theo khung hình",
+    "columns": "joint_pos (N,24), tay ở cột 14 đến 23",
+    "head_columns": [
+     "head_pitch",
+     "head_yaw"
+    ],
+    "file_fps": [
+     50.0,
+     100.0
+    ],
+    "controller_policy_hz": 50,
+    "controller_loop_hz": 500
+   },
+   "unit": "rad",
+   "status": "known",
+   "sources": [
+    {
+     "path": "controller/src/motion/ArmGesturePlayer.hpp",
+     "line": 14,
+     "contains": "TAY = policy idx 14..23"
+    },
+    {
+     "path": "controller/src/motion/ArmGesturePlayer.hpp",
+     "line": 16,
+     "contains": "head_pos tùy chọn = {pitch, yaw}"
+    },
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 177,
+     "contains": "kLoopDt        = 0.002f"
+    },
+    {
+     "path": "controller/src/config/RobotSpec.hpp",
+     "line": 178,
+     "contains": "kPolicyDecimation = 10"
+    }
+   ],
+   "note": "Thứ tự đầu là pitch rồi yaw, ngược với UTL1. Chú thích ở ArmGesturePlayer.hpp dòng kNumHead lại ghi yaw, pitch. Luôn ghép theo tên khớp."
+  },
+  {
+   "id": "action.vla",
+   "group": "action",
+   "kind": "research_goal",
+   "value": null,
+   "unit": null,
+   "status": "unknown",
+   "sources": [
+    {
+     "path": "docs/ai_improvement/INTERFACES.md",
+     "line": 15,
+     "contains": "| PolicyProposal |"
+    }
+   ],
+   "note": "Chưa có contract action cho mô hình học: loại, tần số, horizon, normalizer.",
+   "resolve": "P03 quyết định sau khi có kết quả đối chứng hình học."
+  },
+  {
+   "id": "action.gripper",
+   "group": "action",
+   "kind": "research_goal",
+   "value": false,
+   "unit": null,
+   "status": "known",
+   "sources": [
+    {
+     "path": "docs/ai_improvement/INTERFACES.md",
+     "line": 54,
+     "contains": "Gắp, cầm, mang vật: unsupported"
+    }
+   ],
+   "note": "Không có gripper. Không tạo kênh giả."
+  },
+  {
+   "id": "perception.grounding",
+   "group": "perception",
+   "kind": "existing",
+   "value": {
+    "input": "một ảnh và một câu",
+    "decision": [
+     "selected",
+     "ask",
+     "not_found"
+    ],
+    "bbox": "số nguyên 0..1000 xyxy",
+    "ray_from": "tâm bbox"
+   },
+   "unit": null,
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/ai_modules/vision/openai_grounding.py",
+     "line": 15,
+     "contains": "'enum': ['selected', 'ask', 'not_found']"
+    },
+    {
+     "path": "assistant/app/ai_modules/vision/openai_grounding.py",
+     "line": 137,
+     "contains": "BBox-center ray only"
+    }
+   ],
+   "note": "Đang gọi dịch vụ ngoài. P02 thay bằng nhận dạng giả lập có đáp án, không gọi API."
+  },
+  {
+   "id": "perception.target_range",
+   "group": "perception",
+   "kind": "existing",
+   "value": null,
+   "unit": "m",
+   "status": "unknown",
+   "sources": [
+    {
+     "path": "assistant/app/experiments/r1_target_control/vision_config.json",
+     "line": 2,
+     "contains": "\"assumed_range_m\": 2.0"
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
+     "line": 82,
+     "contains": "'range_source':'assumed_not_measured'"
+    },
+    {
+     "path": "assistant/app/experiments/r1_object_grounding/p4_search/backends.py",
+     "line": 289,
+     "contains": "'range_is_measured':False"
+    }
+   ],
+   "note": "Đường chỉ tay giả định vật cách camera 2,0 m, không đo. Con số này không liên quan D04. DAC chỉ dùng cho đường tiếp cận và là ước lượng.",
+   "resolve": "Depth đo được, đã kiểm trên camera này, hoặc nhiều góc nhìn."
+  },
+  {
+   "id": "perception.dac_unit",
+   "group": "perception",
+   "kind": "existing",
+   "value": "khoảng cách Euclid từ camera, mét, không phải optical z",
+   "unit": "m",
+   "status": "known",
+   "sources": [
+    {
+     "path": "assistant/app/ai_modules/vision/dac_depth.py",
+     "line": 4,
+     "contains": "Depth is Euclidean camera range in metres, NOT optical Z"
+    }
+   ],
+   "note": "Nhân với tia đơn vị, không nhân với toạ độ có z bằng 1."
+  },
+  {
+   "id": "pointing.accuracy",
+   "group": "perception",
+   "kind": "existing",
+   "value": null,
+   "unit": "độ",
+   "status": "unknown",
+   "sources": [
+    {
+     "path": "assistant/runtime/r1_assistant/backends.py",
+     "line": 69,
+     "contains": "result[\"pointing_accuracy_verified\"] = False"
+    },
+    {
+     "path": "assistant/app/experiments/r1_target_control/config.json",
+     "line": 18,
+     "contains": "\"pointing_max_error_deg\": 5.0"
+    },
+    {
+     "path": "assistant/app/agent/robot_agent.py",
+     "line": 252,
+     "contains": "'encoder_tracking_verified':False"
+    }
+   ],
+   "note": "5 độ là ngưỡng hội tụ của IK trong mô hình, không phải độ chính xác đã đo.",
+   "resolve": "Đo hướng chỉ thật bằng thiết bị ngoài ở P7."
+  },
+  {
+   "id": "time.pointing_latency",
+   "group": "time",
+   "kind": "existing",
+   "value": null,
+   "unit": "ms",
+   "status": "unknown",
+   "sources": [
+    {
+     "path": "docs/ai_improvement/01_REQUIREMENTS.md",
+     "line": 24,
+     "contains": "Mục tiêu P50 ban đầu"
+    }
+   ],
+   "note": "Chưa có số đo độ trễ của đường tìm và chỉ trong repo. Mục tiêu P50 hiện chỉ nêu chat và hỏi ảnh.",
+   "resolve": "Đo riêng từng chặng. Số trên train không thay cho robot."
+  },
+  {
+   "id": "dataset.in_repo",
+   "group": "dataset",
+   "kind": "existing",
+   "value": 0,
+   "unit": "episode hợp lệ",
+   "status": "known",
+   "sources": [
+    {
+     "path": "controller/tools/record_motion.cpp",
+     "line": 127,
+     "contains": "cnpy::npz_save(path, \"joint_pos\""
+    }
+   ],
+   "note": "Không có dữ liệu hợp lệ trong repo cho nhiệm vụ này. Các npz gesture và capture chỉ có khớp và hướng thân, thiếu ảnh, câu lệnh, đích và kết quả."
+  },
+  {
+   "id": "dataset.usable",
+   "group": "dataset",
+   "kind": "research_goal",
+   "value": null,
+   "unit": null,
+   "status": "unknown",
+   "sources": [
+    {
+     "path": "docs/ai_improvement/PHASE_05_VLA.md",
+     "line": 14,
+     "contains": "Mỗi episode cần source và quyền"
+    }
+   ],
+   "note": "Có ứng viên ngoài repo (ext.digit_pointing) nhưng quyền và nhiều trường chưa rõ.",
+   "resolve": "Chủ dữ liệu xác nhận nguồn, quyền và người xuất hiện trong ảnh; bổ sung extrinsics, toạ độ đích và split theo scene."
+  }
+ ],
+ "metrics": [
+  {
+   "id": "angle_error_deg",
+   "formula": "atan2(||a x d||, a . d) * 180/pi, với d = (p_gt - o)/||p_gt - o||",
+   "unit": "độ",
+   "where": "a, o từ FK của góc khớp đề xuất; p_gt là điểm đáp án; cùng khung waist_yaw_link",
+   "report": "trung vị, P95, tối đa, theo khoảng cách và theo tay",
+   "threshold": null
+  },
+  {
+   "id": "ray_error_deg",
+   "formula": "atan2(||r x r_gt||, r . r_gt) * 180/pi",
+   "unit": "độ",
+   "where": "camera_optical, tách lỗi nhận dạng khỏi lỗi khoảng cách",
+   "report": "trung vị, P95",
+   "threshold": null
+  },
+  {
+   "id": "wrong_target_rate",
+   "formula": "N(selected và id != id_gt) / N(selected)",
+   "unit": "tỷ lệ",
+   "where": "mọi scene; selected trong scene phải từ chối cũng là sai",
+   "report": "tử, mẫu, khoảng Wilson 95%",
+   "threshold": null
+  },
+  {
+   "id": "correct_refusal_rate",
+   "formula": "N(không selected và scene phải từ chối) / N(scene phải từ chối)",
+   "unit": "tỷ lệ",
+   "where": "vắng mặt, mơ hồ, che khuất quá mức, ngoài ảnh, ngoài tầm khớp, dữ liệu hỏng",
+   "report": "tử, mẫu, đúng lý do, khoảng Wilson 95%",
+   "threshold": null
+  },
+  {
+   "id": "false_refusal_rate",
+   "formula": "N(không selected và scene giải được) / N(scene giải được)",
+   "unit": "tỷ lệ",
+   "where": "đọc cùng correct_refusal_rate để không thắng bằng cách luôn từ chối",
+   "report": "tử, mẫu",
+   "threshold": null
+  },
+  {
+   "id": "latency_ms",
+   "formula": "(t_proposal - t_input) / 1e6, time.perf_counter_ns cùng tiến trình",
+   "unit": "ms",
+   "where": "batch 1, bỏ khởi động, tách nhận dạng, hình học, IK",
+   "report": "P50, P95, n",
+   "threshold": null
+  },
+  {
+   "id": "rotation_error_deg",
+   "formula": "2 * asin(min(1, ||R_est - R_gt||_F / (2*sqrt(2)))) * 180/pi",
+   "unit": "độ",
+   "where": "T_waist_optical ước lượng so với đáp án fixture",
+   "report": "tối đa",
+   "threshold": null
+  },
+  {
+   "id": "translation_error_m",
+   "formula": "||t_est - t_gt||_2",
+   "unit": "m",
+   "where": "như trên",
+   "report": "tối đa",
+   "threshold": null
+  },
+  {
+   "id": "roundtrip_px",
+   "formula": "||project(unproject(uv)) - uv||_2",
+   "unit": "pixel",
+   "where": "điểm trong ảnh 1280x720 với mô hình fisheye",
+   "report": "tối đa",
+   "threshold": null
+  },
+  {
+   "id": "invalid_input_reject_rate",
+   "formula": "N(bị từ chối) / N(đầu vào NaN, inf, sai kích thước, sai khung, state cũ)",
+   "unit": "tỷ lệ",
+   "where": "ca hợp đồng",
+   "report": "tử, mẫu",
+   "threshold": 1.0
+  }
+ ],
+ "p02": {
+  "fixtures_only": true,
+  "real_position_claims_allowed": false,
+  "reasons": [
+   "camera.extrinsics_measured",
+   "time.camera_exposure",
+   "perception.target_range",
+   "arm.dof_target",
+   "arm.physical_pointer"
+  ],
+  "base_frame": "waist_yaw_link",
+  "arm_profile": "5 khớp theo R1.urdf, ghi nhãn repo_a5; không dựng hồ sơ 7 DOF khi arm.dof_target chưa giải quyết",
+  "extrinsics_label": "nominal_unverified hoặc synthetic",
+  "output": "offline sink",
+  "approach_distance": null,
+  "approach_distance_note": "D04 chưa chốt, contract này không chọn.",
+  "gripper": false,
+  "missing_dependency": "Môi trường voice không có cv2 nên optical_ray của repo không chạy được ở đó. P02 cần bản fisheye bằng numpy hoặc môi trường có sẵn cv2."
+ },
+ "range_sensitivity": {
+  "what": "Sai số góc tay khi khoảng cách thật khác 2,0 m, tính bằng combined_target của repo, đầu ở 0, tia thẳng trước, tay phải, extrinsics nominal, không có lỗi nào khác",
+  "true_range_m_to_angle_error_deg": {
+   "0.8": 31.2,
+   "1.0": 17.4,
+   "1.5": 4.6,
+   "2.0": 0.0,
+   "3.0": 3.7,
+   "4.0": 5.3
+  },
+  "label": "tính toán mô hình, không phải đo trên robot"
+ },
+ "external_evidence_note": "Nằm ngoài repo, chỉ đọc metadata, test không kiểm.",
+ "external_evidence": [
+  {
+   "id": "ext.a7_urdf",
+   "what": "URDF R1-A7, 7 khớp mỗi tay, thêm wrist_pitch và wrist_yaw",
+   "where": "dự án Happy-Baby-R1-vla cùng máy train, third_party/xr_teleoperate_v1_6/assets/r1/r1_a7.urdf",
+   "sha256": "bd154d0464d988683d13c9a658efe3b84fbb7435e866fa206af69327c37e6866",
+   "use": "Cho thấy hãng có bản 7 DOF. Không chứng minh robot của dự án là bản đó."
+  },
+  {
+   "id": "ext.calibration_summary",
+   "what": "Tóm tắt ChArUco có cùng fx: 41 ảnh nhận, 19 ảnh loại, RMS 0,308 px",
+   "where": "dự án Happy-Baby-R1-vla, data/runs/r1_camera/20261027_combined_charuco_30mm/evaluation_v1/calibration_all/summary.json",
+   "sha256": "2b0e81affa6c94a685c8137d9b29d07ed7920ef65a0eb725e9f258f24db39646",
+   "use": "Bằng chứng nguồn gốc intrinsics. Không nói gì về extrinsics."
+  },
+  {
+   "id": "ext.digit_pointing",
+   "what": "LeRobot, 36 episode, 13013 frame, 15 Hz, tay trái chỉ thẻ số; hồ sơ A5 12 giá trị (10 tay, head_pitch, head_yaw); action là rt/lowcmd sau limiter; ảnh không có thời điểm chụp",
+   "where": "dự án Happy-Baby-R1-vla, data/lerobot/r1_digit2d_left_v1_36/meta/info.json",
+   "sha256": "a6ff3f6eb58a03c72c2542cfe7a1590cba1d0ab3bde25580b203e0bded31cdd1",
+   "use": "Ứng viên, CHƯA hợp lệ: license rỗng, quyền dùng chưa rõ, chỉ có split train, thiếu extrinsics, depth và toạ độ đích trong metadata đã đọc. Chỉ đọc metadata, chưa mở ảnh hay video. Thứ tự đầu khác UTL1."
+  }
+ ],
+ "policy_proposal": {
+  "definition": {
+   "path": "docs/ai_improvement/INTERFACES.md",
+   "line": 15,
+   "contains": "| PolicyProposal |"
+  },
+  "rule": "Chỉ là đề xuất trong lab. Thiếu frame, đơn vị hoặc thứ tự khớp thì từ chối. Repo chưa có lớp hay hàm nào tạo PolicyProposal; bảng này chỉ nối với trường gần nhất.",
+  "fields": {
+   "observation_id": {
+    "support": "supported",
+    "value_in_source": "observation_id của một lần nhận dạng, chép sang target.json",
+    "p02_value": "id của scene fixture",
+    "sources": [
+     {
+      "path": "assistant/app/experiments/r1_target_control/pipeline.py",
+      "line": 199,
+      "contains": "'target_id':result['target']['target_id'],'observation_id':observation['observation_id']"
+     }
+    ]
+   },
+   "contract_id": {
+    "support": "missing",
+    "value_in_source": null,
+    "nearest": "schema r1_target_control.v1 và policy_sha256; cả hai không ghi khung, đơn vị, URDF hay calibration",
+    "p02_value": "sha256 của contract.json",
+    "sources": [
+     {
+      "path": "assistant/app/experiments/r1_target_control/pipeline.py",
+      "line": 195,
+      "contains": "target={'schema':'r1_target_control.v1','kind':'vision_head_and_arm_approx'"
+     },
+     {
+      "path": "assistant/app/experiments/r1_target_control/pipeline.py",
+      "line": 197,
+      "contains": "'policy_sha256':info['policy_sha256']"
+     }
+    ]
+   },
+   "actions": {
+    "support": "supported",
+    "value_in_source": "joints_rad: tên khớp → góc tuyệt đối, rad; 2 khớp đầu và 5 khớp của tay được chọn",
+    "p02_value": "giữ nguyên dạng theo tên khớp, kèm tên khung waist_yaw_link của điểm đích",
+    "sources": [
+     {
+      "path": "assistant/app/experiments/r1_target_control/pipeline.py",
+      "line": 196,
+      "contains": "'joints_rad':combined['joints_rad']"
+     },
+     {
+      "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
+      "line": 107,
+      "contains": "joints={**head['joints_rad'],**arm['joints_rad']}"
+     }
+    ]
+   },
+   "dt_s": {
+    "support": "not_applicable",
+    "value_in_source": null,
+    "nearest": "stream_hz 30 là nhịp gửi của bộ nội suy, không phải bước của đề xuất",
+    "p02_value": null,
+    "sources": [
+     {
+      "path": "assistant/app/experiments/r1_target_control/config.json",
+      "line": 6,
+      "contains": "\"stream_hz\": 30.0"
+     }
+    ]
+   },
+   "horizon": {
+    "support": "partial",
+    "value_in_source": null,
+    "nearest": "mỗi target.json chứa đúng một tư thế; thời lượng ramp và hold do bộ gửi quyết định",
+    "p02_value": 1,
+    "unit": "tư thế",
+    "sources": [
+     {
+      "path": "assistant/app/experiments/r1_target_control/pipeline.py",
+      "line": 203,
+      "contains": "save(out/'target.json',target)"
+     },
+     {
+      "path": "assistant/app/experiments/r1_target_control/control.py",
+      "line": 69,
+      "contains": "def ramp_duration(start,end,cfg):"
+     }
+    ]
+   },
+   "confidence_optional": {
+    "support": "missing",
+    "value_in_source": null,
+    "nearest": "schema nhận dạng chỉ có decision; residual của IK là sai số hình học, không phải độ tin cậy",
+    "p02_value": null,
+    "sources": [
+     {
+      "path": "assistant/app/ai_modules/vision/openai_grounding.py",
+      "line": 32,
+      "contains": "'required': ['decision', 'label', 'bbox', 'clarification', 'candidates']"
+     }
+    ]
+   }
+  }
+ },
+ "evidence_missing": {
+  "blocks_p02_fixture": [
+   {
+    "need": "Quyết định hồ sơ tay dùng trong fixture",
+    "item": "arm.dof_target",
+    "default_if_open": "repo_a5, 5 khớp; kết quả không được gọi là 7 DOF"
+   },
+   {
+    "need": "Phép giải fisheye chạy được khi không có cv2",
+    "item": "camera.intrinsics",
+    "default_if_open": "viết bằng numpy trong lab, kiểm bằng round-trip"
+   },
+   {
+    "need": "Ngưỡng đạt cho từng metric",
+    "item": "metrics.threshold",
+    "default_if_open": "báo số, không tuyên bố đạt"
+   }
+  ],
+  "blocks_real_position_claims": [
+   {
+    "need": "Extrinsics camera đo được, có revision",
+    "item": "camera.extrinsics_measured"
+   },
+   {
+    "need": "Khoảng cách tới vật được đo",
+    "item": "perception.target_range"
+   },
+   {
+    "need": "Thời điểm chụp và độ lệch camera–state–action",
+    "item": "time.camera_state_action_offset"
+   },
+   {
+    "need": "Biến thể tay thật và hướng ngón tay",
+    "item": "arm.physical_pointer"
+   },
+   {
+    "need": "Độ chính xác chỉ tay đo ngoài robot",
+    "item": "pointing.accuracy"
+   }
+  ],
+  "blocks_approach": [
+   {
+    "need": "D04, chưa chốt",
+    "item": null
+   }
+  ],
+  "blocks_learning": [
+   {
+    "need": "Dữ liệu có quyền dùng",
+    "item": "dataset.usable"
+   },
+   {
+    "need": "Contract action",
+    "item": "action.vla"
+   }
+  ]
+ }
+}
