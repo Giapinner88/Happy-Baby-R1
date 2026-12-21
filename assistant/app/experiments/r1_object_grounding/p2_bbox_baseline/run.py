@@ -12,25 +12,24 @@ import shutil
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0,str(ROOT))
+if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
 from ai_modules.vision import openai_grounding as grounding
 from ai_modules.vision import grounding_verify as verify
 
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--image',type=Path,required=True)
-    parser.add_argument('--query',required=True)
-    parser.add_argument('--config',type=Path,default=Path(__file__).with_name('config.json'))
-    parser.add_argument('--model',help='Override Responses model; Realtime model IDs do not use this endpoint')
-    parser.add_argument('--calibration',type=Path)
-    parser.add_argument('--output-dir',type=Path,required=True)
-    mode=parser.add_mutually_exclusive_group()
-    mode.add_argument('--prepare-only',action='store_true',help='Validate/save input without calling API')
-    mode.add_argument('--proposal-json',type=Path,help='Replay a saved proposal offline; does not call API')
-    args=parser.parse_args()
+class UsageError(ValueError):
+    """Input that the command line refuses with parser.error; raised before anything is written."""
+
+
+def run_bbox(*,image,query,config,output_dir,query_fn=None,argv=None,model=None,calibration=None,prepare_only=False,proposal_json=None):
+    """main() as a call: query_fn(request, timeout_s) replaces query_openai for the first answer and the second look,
+    argv is what command.txt records. Nothing global changes. Returns what the command prints."""
+    args=SimpleNamespace(image=Path(image),query=query,config=Path(config),model=model,output_dir=Path(output_dir),
+                         calibration=Path(calibration) if calibration else None,prepare_only=prepare_only,
+                         proposal_json=Path(proposal_json) if proposal_json else None)
     import cv2
     import numpy as np
     from PIL import Image, ImageDraw
@@ -38,28 +37,28 @@ def main():
     if args.model:cfg['model']=args.model
     cal=args.calibration or (ROOT/cfg['calibration'] if cfg.get('calibration') else None)
     required={'model','reasoning_effort','image_detail','max_output_tokens','timeout_s'}
-    if not required <= cfg.keys():parser.error('incomplete config')
+    if not required <= cfg.keys():raise UsageError('incomplete config')
     if cfg['image_detail'] not in ('auto','low','high') or cfg['timeout_s']<=0 or cfg['max_output_tokens']<=0:
-        parser.error('invalid detail, timeout or token budget')
+        raise UsageError('invalid detail, timeout or token budget')
     max_edge=cfg.get('image_max_edge',0)
     quality=cfg.get('jpeg_quality',85)
     if type(max_edge) is not int or max_edge<0 or type(quality) is not int or not 50<=quality<=100:
-        parser.error('invalid image_max_edge or jpeg_quality')
+        raise UsageError('invalid image_max_edge or jpeg_quality')
     if cfg.get('image_encoding','png') not in ('png','jpeg'):
-        parser.error('invalid image_encoding')
+        raise UsageError('invalid image_encoding')
     try:verify.validate_config(cfg.get('verification'))
-    except ValueError as exc:parser.error(str(exc))
+    except ValueError as exc:raise UsageError(str(exc)) from None
     verifying=bool((cfg.get('verification') or {}).get('enabled'))
-    if not args.query.strip():parser.error('query is empty')
-    if not args.prepare_only and args.proposal_json is None and not os.environ.get('OPENAI_API_KEY','').strip():
-        parser.error('OPENAI_API_KEY is missing; use --prepare-only for offline preparation')
+    if not args.query.strip():raise UsageError('query is empty')
+    if not args.prepare_only and args.proposal_json is None and query_fn is None and not os.environ.get('OPENAI_API_KEY','').strip():
+        raise UsageError('OPENAI_API_KEY is missing; use --prepare-only for offline preparation')
     source=args.image.read_bytes()
-    if len(source)>20*1024*1024:parser.error('input exceeds this pilot limit of 20 MiB')
+    if len(source)>20*1024*1024:raise UsageError('input exceeds this pilot limit of 20 MiB')
     with Image.open(args.image) as image:
         if image.getexif().get(274,1)!=1:
-            parser.error('EXIF rotation present; prepare an explicitly oriented image first')
+            raise UsageError('EXIF rotation present; prepare an explicitly oriented image first')
         image=image.convert('RGB');width,height=image.size
-        if width*height>20_000_000:parser.error('input exceeds this pilot limit of 20 megapixels')
+        if width*height>20_000_000:raise UsageError('input exceeds this pilot limit of 20 megapixels')
         png_path_image=image.copy()
     if cal:
         # Check geometry before any paid request. No 3D or base-frame transform is inferred.
@@ -92,7 +91,7 @@ def main():
          'note':'Load time is not capture time; no temporal or robot-frame validity is claimed.'})
     (out/'prompt.txt').write_text(grounding.INSTRUCTIONS+'\n\n'+args.query+'\n')
     save('schema.json',grounding.SCHEMA)
-    (out/'command.txt').write_text(shlex.join([sys.executable,*sys.argv])+'\n')
+    (out/'command.txt').write_text(shlex.join([sys.executable,*(sys.argv if argv is None else argv)])+'\n')
     sources=[Path(__file__),Path(grounding.__file__),args.config]+([Path(verify.__file__)] if verifying else [])
     snap=out/'source_snapshot';snap.mkdir()
     for i,path in enumerate(sources):shutil.copy2(path,snap/f'{i}_{path.name}')
@@ -103,7 +102,7 @@ def main():
          'calibration_sha256':hashlib.sha256(cal.read_bytes()).hexdigest() if cal else None})
     if args.prepare_only:
         save('result.json',{'status':'prepared_only','observation_id':observation,'motor_execution_enabled':False})
-        print(f'Prepared offline: {out}');return 0
+        return {'output_dir':str(out),'status':'prepared_only'}
     try:
         started=time.monotonic()
         if args.proposal_json:
@@ -111,7 +110,7 @@ def main():
             proposal=grounding.validate_proposal(json.loads(args.proposal_json.read_text()))
             api={'source':'offline_replay','api_called':False}
         else:
-            response=grounding.query_openai(request,cfg['timeout_s'])
+            response=(query_fn or grounding.query_openai)(request,cfg['timeout_s'])
             save('response.json',response)
             proposal=grounding.extract_proposal(response,args.query)
             api={'source':'openai_responses','api_called':True,'response_id':response.get('id'),
@@ -120,7 +119,7 @@ def main():
         if verifying:
             # A saved proposal is checked on its pixels only: replaying it never reaches the network.
             vcfg={**cfg,'verification':{**cfg['verification'],'allow_cloud_on_doubt':False}} if args.proposal_json else cfg
-            proposal,verification=verify.verify_selection(args.query,proposal,np.asarray(png_path_image)[:,:,::-1],vcfg)
+            proposal,verification=verify.verify_selection(args.query,proposal,np.asarray(png_path_image)[:,:,::-1],vcfg,verifier=query_fn)
             save('verification.json',verification)
         target=None
         overlay=png_path_image.copy();draw=ImageDraw.Draw(overlay)
@@ -144,14 +143,33 @@ def main():
         save('result.json',{'status':'proposal_only','decision':proposal['decision'],'proposal':proposal,
              'observation_id':observation,'target':target,'api':api,'motor_execution_enabled':False,
              'verification_required':'Inspect annotated.png; schema and calibration do not prove correct localization.'})
-        print(json.dumps({'output_dir':str(out),'decision':proposal['decision'],'target':target},ensure_ascii=False,indent=2))
-        return 0
+        return {'output_dir':str(out),'decision':proposal['decision'],'target':target}
     except Exception as exc:
         # Do not log request headers, environment or base64 image payloads.
         save('failure.json',{'status':'failed_no_target','error_type':type(exc).__name__,
              'message':str(exc).replace(os.environ.get('OPENAI_API_KEY','\0'),'[REDACTED]'),
              'motor_execution_enabled':False})
         raise
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--image',type=Path,required=True)
+    parser.add_argument('--query',required=True)
+    parser.add_argument('--config',type=Path,default=Path(__file__).with_name('config.json'))
+    parser.add_argument('--model',help='Override Responses model; Realtime model IDs do not use this endpoint')
+    parser.add_argument('--calibration',type=Path)
+    parser.add_argument('--output-dir',type=Path,required=True)
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--prepare-only',action='store_true',help='Validate/save input without calling API')
+    mode.add_argument('--proposal-json',type=Path,help='Replay a saved proposal offline; does not call API')
+    args=parser.parse_args()
+    try:
+        result=run_bbox(image=args.image,query=args.query,config=args.config,output_dir=args.output_dir,model=args.model,
+                        calibration=args.calibration,prepare_only=args.prepare_only,proposal_json=args.proposal_json)
+    except UsageError as exc:parser.error(str(exc))
+    print(f"Prepared offline: {result['output_dir']}" if result.get('status')=='prepared_only' else json.dumps(result,ensure_ascii=False,indent=2))
+    return 0
 
 
 if __name__=='__main__':
