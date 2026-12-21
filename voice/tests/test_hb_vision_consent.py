@@ -20,7 +20,16 @@ from hb_voice.camera_consent import CameraConsent, is_refusal, requests_look, re
 from hb_voice.latency import GestureTurnGuardProcessor
 from hb_voice.vision_tools import CameraCapture, VisionToolController
 
-LOOK = """Mô tả hoạt động của em bé giúp mình được không?
+TAKEN_BACK = """Chụp ảnh à? Không, cảm ơn.
+Chụp ảnh à? Thôi khỏi.
+Chụp ảnh à? Mình không muốn đâu.
+Bạn nhìn thấy gì? À thôi, kể chuyện đi.
+Nhìn mình này. Mà thôi đừng."""
+
+LOOK = """Cái gì đây? Mình không biết.
+Đây là con gì, con chưa thấy bao giờ
+Không phải cái đó, nhìn cái này cơ
+Mô tả hoạt động của em bé giúp mình được không?
 Đừng hát nữa bạn thấy gì?
 Mình không biết đây là con gì, bạn nhìn giúp nhé
 Con không đọc được chữ này, đây là chữ gì?
@@ -165,7 +174,8 @@ Camera của bạn có tốt không?
 Camera của bạn hoạt động thế nào?
 Mẹ dặn đừng cho ai nhìn mình đang làm gì"""
 
-TASK = """Đừng vẫy tay, tìm cho mình quả bóng cam đi
+TASK = """Tìm cái hộp xanh, à không, cái hộp vàng.
+Đừng vẫy tay, tìm cho mình quả bóng cam đi
 Tìm quả bóng đỏ
 Chỉ cho mình cái ghế
 Đi tới chỗ cái bàn
@@ -196,6 +206,10 @@ class PhraseTest(unittest.TestCase):
         self.check(is_refusal, REFUSE, True)
         self.check(requests_look, REFUSE, False)
         self.check(requests_task, REFUSE, False)
+
+    def test_a_request_taken_back_is_not_a_request(self):
+        self.check(requests_look, TAKEN_BACK, False)
+        self.assertFalse(requests_task("Tìm quả bóng à? Thôi khỏi."))
 
     def test_a_question_about_cameras_is_not_a_request(self):
         self.check(requests_look, ABOUT, False)

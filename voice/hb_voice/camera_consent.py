@@ -60,6 +60,12 @@ _NOT_ASKED = re.compile(
     r"|\b(?:camera|máy ảnh|chụp|chụp ảnh|chụp hình|quan sát|mô tả|miêu tả|ngắm|soi)\s+(?:(?:có\s+)?nghĩa\s+)?là\s+(?:cái\s+|việc\s+)?gì\b"
 )
 
+# A negation in a later clause, unless it only says why the person asks ("mình không biết").
+_TAKEN_BACK = re.compile(
+    r"\b(?:không|chẳng|chả|ko|chưa)\b(?!\s+(?:biết|hiểu|rõ|nhớ|nhìn|thấy|đọc|nhận ra|phải|đoán))"
+    r"|\b(?:thôi|khỏi|đừng|chớ|cấm|dừng|ngừng|bỏ đi|dẹp|từ chối|miễn)\b"
+)
+
 _LOOK = re.compile(
     r"\b(?:nhìn|ngắm|quan sát|chụp|soi|mô tả|miêu tả)\b"
     r"|\b(?:bật|mở|dùng|qua|bằng)\s+(?:cái\s+)?camera\b"
@@ -119,14 +125,25 @@ def is_refusal(text: str) -> bool:
     return bool(_REFUSAL.search(_normalise(text)))
 
 
-def requests_look(text: str) -> bool:
+def _asks(pattern: re.Pattern, text: str) -> bool:
     text = _normalise(text)
-    return not _REFUSAL.search(text) and bool(_LOOK.search(_NOT_ASKED.sub(" ", text)))
+    if _REFUSAL.search(text):
+        return False
+    clauses = [c for c in re.split(r"[,.!?…]+", _NOT_ASKED.sub(" ", text)) if c.strip()]
+    asking = [i for i, clause in enumerate(clauses) if pattern.search(clause)]
+    # "Chụp ảnh à? Mình không muốn đâu." takes the request back, however it is worded.
+    later = clauses[asking[-1] + 1:] if asking else []
+    if pattern is _TASK:  # "tìm hộp xanh, à không, cái hộp vàng" corrects the target instead
+        later = later[-1:]
+    return bool(asking) and not any(_TAKEN_BACK.search(clause) for clause in later)
+
+
+def requests_look(text: str) -> bool:
+    return _asks(_LOOK, text)
 
 
 def requests_task(text: str) -> bool:
-    text = _normalise(text)
-    return not _REFUSAL.search(text) and bool(_TASK.search(_NOT_ASKED.sub(" ", text)))
+    return _asks(_TASK, text)
 
 
 class CameraConsent:
