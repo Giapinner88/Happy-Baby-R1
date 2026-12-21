@@ -93,6 +93,7 @@ class VisionToolController:
         self._capture_lock = asyncio.Lock()
         self._prefetch_task: asyncio.Task[CameraCapture] | None = None
         self._prefetch_started_at = 0.0
+        self._captures: set[asyncio.Task[CameraCapture]] = set()
         self._tool_capture_active = False
         self._camera_tool_consumed = False
         self._latency_tracker = latency_tracker
@@ -111,8 +112,7 @@ class VisionToolController:
             if not task.done() or age_s <= self.prefetch_ttl_s:
                 return True
         self._prefetch_started_at = now
-        self._prefetch_task = asyncio.create_task(self._capture_serialized())
-        self._prefetch_task.add_done_callback(self._observe_prefetch_result)
+        self._prefetch_task = self._start_capture()
         logger.info("Vision prefetch started from transcript hint")
         return True
 
@@ -122,12 +122,22 @@ class VisionToolController:
         self._prefetch_started_at = 0.0
         self._camera_tool_consumed = False
 
-    def _observe_prefetch_result(self, task: asyncio.Task[CameraCapture]) -> None:
-        if task.cancelled():
-            return
-        error = task.exception()
-        if error is not None:
-            logger.warning("Vision prefetch failed; tool will retry normally: {}", error)
+    def _start_capture(self) -> asyncio.Task[CameraCapture]:
+        """Capture in a task of its own, which owns the camera until the probe ends.
+
+        A barge-in cancels the tool call, not the probe process. Awaiting this
+        task through a shield frees the caller at once while the lock and lease
+        stay held, so the next capture cannot overlap the abandoned one.
+        """
+        task = asyncio.create_task(self._capture_serialized())
+        self._captures.add(task)
+        task.add_done_callback(self._capture_finished)
+        return task
+
+    def _capture_finished(self, task: asyncio.Task[CameraCapture]) -> None:
+        self._captures.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning("Camera capture failed: {}", task.exception())
 
     async def _capture_serialized(self) -> CameraCapture:
         async with self._capture_lock:
@@ -148,10 +158,10 @@ class VisionToolController:
         if prefetch_hit:
             wait_started = time.monotonic()
             try:
-                return await task, True, (time.monotonic() - wait_started) * 1000.0
+                return await asyncio.shield(task), True, (time.monotonic() - wait_started) * 1000.0
             except Exception as error:
                 logger.warning("Vision prefetch was unusable; retrying capture: {}", error)
-        return await self._capture_serialized(), False, 0.0
+        return await asyncio.shield(self._start_capture()), False, 0.0
 
     @property
     def tools(self) -> list:
