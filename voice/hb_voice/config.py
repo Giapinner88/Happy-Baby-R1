@@ -62,6 +62,7 @@ class VoiceConfig:
     elevenlabs_similarity_boost: float
     elevenlabs_speed: float
     elevenlabs_use_speaker_boost: bool
+    elevenlabs_first_chunk: str
     response_volume_percent: int
     response_gain: float
     echo_tail_external_s: float
@@ -212,6 +213,9 @@ class VoiceConfig:
         elevenlabs_speed = _number(tts, "speed", path)
         _range("tts.speed", elevenlabs_speed, 0.7, 1.2)
         elevenlabs_use_speaker_boost = _boolean(tts, "use_speaker_boost", path)
+        elevenlabs_first_chunk = tts.get("first_chunk", "sentence")
+        if elevenlabs_first_chunk not in ("sentence", "clause"):
+            raise VoiceConfigError('tts.first_chunk must be "sentence" or "clause"')
 
         response_volume_percent = _integer(audio, "response_volume_percent", path)
         _range("audio.response_volume_percent", response_volume_percent, 0, 100)
@@ -393,6 +397,7 @@ class VoiceConfig:
             elevenlabs_similarity_boost=elevenlabs_similarity_boost,
             elevenlabs_speed=elevenlabs_speed,
             elevenlabs_use_speaker_boost=elevenlabs_use_speaker_boost,
+            elevenlabs_first_chunk=elevenlabs_first_chunk,
             response_volume_percent=response_volume_percent,
             response_gain=response_gain,
             echo_tail_external_s=echo_tail_external_s,

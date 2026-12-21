@@ -224,6 +224,7 @@ def _create_external_tts(
         reconnect_attempts=3,
         reconnect_initial_s=config.reconnect_initial_s,
         latency_tracker=latency_tracker,
+        first_chunk=config.elevenlabs_first_chunk,
         settings=ResilientElevenLabsTTSService.Settings(
             voice=config.elevenlabs_voice_id,
             model=config.elevenlabs_model,

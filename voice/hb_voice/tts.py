@@ -6,7 +6,40 @@ import asyncio
 from collections import deque
 
 from loguru import logger
+from pipecat.frames.frames import LLMFullResponseStartFrame
 from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
+from pipecat.utils.text.base_text_aggregator import Aggregation, AggregationType
+from pipecat.utils.text.simple_text_aggregator import SimpleTextAggregator
+
+
+class FirstClauseAggregator(SimpleTextAggregator):
+    """Release the first clause of a reply early, then whole sentences as usual.
+
+    A comma counts only when a space follows, so "3,5" stays whole, and only after
+    a few words, so "Không, ..." is not synthesized as a lone word.
+    """
+
+    MIN_WORDS = 3
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._first = True
+
+    def start_reply(self) -> None:
+        self._first = True
+
+    async def _check_sentence_with_lookahead(self, char: str) -> Aggregation | None:
+        if self._first and char == " " and self._text[-2:-1] in (",", ":"):
+            clause = self._text.strip()
+            if len(clause.split()) >= self.MIN_WORDS:
+                self._first = False
+                self._text = ""
+                self._needs_lookahead = False
+                return Aggregation(text=clause, type=AggregationType.SENTENCE)
+        sentence = await super()._check_sentence_with_lookahead(char)
+        if sentence:
+            self._first = False
+        return sentence
 
 
 class ResilientElevenLabsTTSService(ElevenLabsTTSService):
@@ -27,9 +60,14 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
         reconnect_attempts: int = 3,
         reconnect_initial_s: float = 0.5,
         latency_tracker=None,
+        first_chunk: str = "sentence",
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
+        if first_chunk == "clause":
+            self._text_aggregator = FirstClauseAggregator(
+                aggregation_type=self._text_aggregation_mode
+            )
         self._hb_reconnect_attempts = reconnect_attempts
         self._hb_reconnect_initial_s = reconnect_initial_s
         self._hb_latency_tracker = latency_tracker
@@ -39,6 +77,13 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
     def _retire_context(self, context_id: str | None) -> None:
         if context_id and context_id not in self._hb_retired_contexts:
             self._hb_retired_contexts.append(context_id)
+
+    async def process_frame(self, frame, direction):
+        if isinstance(frame, LLMFullResponseStartFrame) and isinstance(
+            self._text_aggregator, FirstClauseAggregator
+        ):
+            self._text_aggregator.start_reply()
+        await super().process_frame(frame, direction)
 
     def should_recover_after_error(self, error_frame) -> bool:
         """Let Pipecat finish its own reconnect before starting another one.

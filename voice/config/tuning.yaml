@@ -35,6 +35,11 @@ tts:
   speed: 1.05
   use_speaker_boost: true
 
+  # sentence: chờ model viết xong câu đầu rồi mới đọc (hành vi cũ).
+  # clause: đọc ngay từ vế đầu, trước dấu phẩy, nên bắt đầu nói sớm hơn. CHƯA nghe thử bằng
+  # giọng thật: câu bị tách làm hai lần sinh có thể lệch ngữ điệu. Nghe đạt rồi mới bật.
+  first_chunk: "sentence"
+
 input:
   # Hai nguồn: USB trên PC2 và multicast từ PC1. Nhấn F2 để chuyển thủ công.
   # Nếu USB chưa cắm, nhấn F2 chọn PC1; không tự đổi nguồn trong chế độ manual.
