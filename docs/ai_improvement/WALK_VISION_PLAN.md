@@ -12,7 +12,7 @@ Astra 6.3 (medium) viết ngày 2026-12-22 trên mốc `c92b5fe`. Coordinator đ
 
 - Robot sẽ vừa tiến vừa quay nhẹ, tự học tỷ lệ quay cần thiết để đi thẳng tới vật.
 - Khi vẫn nhìn rõ mục tiêu, robot tiếp tục đi, hạn chế dừng giữa đường để đo lại.
-- Ở khoảng cách 3 m, hiện mất khoảng **26,7 giây**. Mục tiêu ban đầu là **16–19 giây**, sau đó thử đạt **14–16 giây**.
+- Ở khoảng cách 3 m, hiện mất khoảng **26,7 giây**. Bản thử “nhìn một lần rồi đi một mạch” trong MuJoCo đạt khoảng **15 giây**.
 - Đây là ước tính từ mô phỏng, cần xác nhận trên robot.
 - Khi mất mục tiêu, robot vẫn phải dừng và tìm lại.
 - Với câu hỏi “Bạn nhìn thấy gì?”, mục tiêu là giảm **30–50% thời gian chờ** bằng cách giữ sẵn chương trình chụp và giảm số lượt hỏi mô hình. Phần giảm lượt hỏi cần mở lại một quyết định về quyền camera (S3).
@@ -94,19 +94,31 @@ Số thoại không dùng tool trước sửa T1 là PTT khoảng 1 giây tới 
 - **Đo:** tối đa 4 biến thể × 12 cặp, rồi 64 cặp với seed mới. Thêm trôi ngược chiều và trôi đổi giữa đường. Dừng khẩn cấp 30 lượt mỗi bên.
 - **Đạt** khi lệch hướng cuối ≤8° (kể cả riêng ca 3 m), RMS lệch ngang giảm, số lần đổi chiều quay không tăng so với gốc, không ngã. Nếu trượt, giữ bản tốt nhất ở trạng thái tắt.
 
-### W2. Vừa đi vừa đo lại liên tục
+### W2. Nhìn một lần, đi một mạch, camera chỉ canh lúc dừng
 
-**Ngoại tuyến → Robot · Opus medium · Sau T5 và T3 hoàn chỉnh**
+**Ngoại tuyến → Robot · Opus medium · Sau T5 và W1**
 
-Đây là thay đổi có khả năng tiết kiệm thời gian lớn nhất.
+Chủ robot đề xuất ngày 2026-12-22: chụp một lần, đo khoảng cách, tính quãng rồi đi. Coordinator đã thử trong MuJoCo, mỗi ô 3 lượt, bộ giữ hướng T3 bật trừ cột đầu. Thời gian (giây) và khoảng dừng (m) khi xuất phát cách vật 3 m:
+
+| Khoảng cách đo được | Hiện tại, T3 tắt | A. Nhìn lại mỗi 0,5 m | B. Nhìn một lần | D. Nhìn một lần, camera canh khi đi |
+|---|---:|---:|---:|---:|
+| Đúng | 28,3 / 1,03 | 22,3 / 1,04 | 15,1 / 0,78 | 15,4 / 0,85 |
+| Thiếu 10% | Chưa thử | 22,4 / 1,21 | 13,2 / 1,13 | 14,1 / 1,11 |
+| Dư 10% | Chưa thử | 22,0 / 0,87 | 16,9 / 0,44 | 16,0 / 0,74 |
+
+- Mỗi lần dừng nhìn thêm khoảng 1 giây ở đích (C) không giúp được gì, vì robot không lùi lại được.
+- Đo đúng mà B vẫn dừng ở 0,78 m: robot bước xa hơn lệnh. Cần hiệu chỉnh quãng đi theo mét thực. D bắt đầu phanh hơi muộn, cần trừ thêm độ trễ ảnh.
+- Tắt bộ giữ hướng thì nhìn một lần lệch 37° ở 3 m, nên W2 cần W1.
+- Lần chạy đầu có 9 lượt lỗi do máy quá tải, đã chạy lại cùng seed. Chọn **D** làm hướng triển khai. Khung ảnh khi đi chỉ được kết thúc sớm quãng đi hoặc báo mất dấu, không được kéo dài.
+- Dữ liệu và bản thử: `~/workspace/hb-assets/benchmarks/FIX/ONE/`.
 
 - **File:** `A/navigation/visual_segments.py::observe,update,segment_progress`, tạo `rolling_approach.py`, `P6/runtime.py::Manager.run,build_navigation,validate_config`, `K/approach.json`, `M/test_rolling.py`.
 - Trong ADVANCE, cập nhật khoảng cách và góc từ từng quan sát hợp lệ. Dùng trung vị ba mẫu gần nhất còn mới, đánh giá điều kiện dừng ở mỗi chu kỳ.
-- Khi vượt mốc 0,5 m và vẫn đủ dữ liệu, lập đoạn tiếp ngay, không phanh. Thử giới hạn đoạn 0,8 rồi 1,2 m. Giữ giới hạn thời gian từng đoạn và tổng hành trình.
+- Lần nhìn đầu lập kế hoạch cho cả quãng, tối đa 3 m. Giữ giới hạn thời gian và tổng hành trình. Hiệu chỉnh tỷ lệ quãng lệnh trên quãng thực bằng seed riêng, không dùng seed nghiệm thu.
 - Giới hạn tuổi nguồn bằng ngưỡng chặt nhất đang áp dụng, tối đa 0,6 giây. Không gia hạn bằng khung lặp. Đo tốc độ cập nhật thật trước khi tăng tốc.
 - Phanh cuối theo khoảng dừng đo được cộng quãng đường đi trong thời gian trễ P95 và biên 5 cm. T8 quyết định khoảng đến đích.
 - **Cấm** đi mù, dùng quãng đường tích phân lệnh thay phép đo, bỏ T4/T5 hoặc coi depth mục tiêu là cảm biến tránh vật cản.
-- **Kiểm thử:** 64 cặp mỗi khoảng cách 2/2,5/3 m, thêm 40 ca mất ảnh, sai mục tiêu, hủy và chuyển quyền. Đạt khi thời gian trung vị 3 m ≤19 giây, tỷ lệ đến đích không giảm, không phát lệnh tiến sau điều kiện dừng.
+- **Kiểm thử:** 64 cặp mỗi khoảng cách 2/2,5/3 m, thêm 40 ca mất ảnh, sai mục tiêu, hủy và chuyển quyền. Đạt khi thời gian trung vị 3 m ≤17 giây, khoảng dừng 0,90–1,10 m khi đo đúng và không dưới 0,80 m khi đo dư 10%, tỷ lệ đến đích không giảm, không phát lệnh tiến sau điều kiện dừng.
 - Nếu dữ liệu không đủ mới, dừng và xử lý theo T5. Nếu chất lượng giảm, quay về phân đoạn sau T5.
 
 ### W3. Quay nhẹ theo góc nhìn vật khi đang đi
