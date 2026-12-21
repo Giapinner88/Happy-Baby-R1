@@ -53,6 +53,20 @@ class CameraCapture:
     subprocess_ms: float = 0.0
 
 
+class CaptureStopped(RuntimeError):
+    """The turn that wanted this picture ended before it could be used."""
+
+
+class _Permit:
+    """Whether one capture is still wanted; asked before the camera opens and before the image is used."""
+
+    valid = True
+
+    def check(self) -> None:
+        if not self.valid:
+            raise CaptureStopped("the turn that asked for this picture is over")
+
+
 class VisionToolController:
     """Capture one frame in a system-Python subprocess and append it to Realtime."""
 
@@ -91,9 +105,10 @@ class VisionToolController:
         self.max_jpeg_bytes = max_jpeg_bytes
         self.prefetch_ttl_s = prefetch_ttl_s
         self._capture_lock = asyncio.Lock()
+        self._capture_queue = asyncio.Lock()
         self._prefetch_task: asyncio.Task[CameraCapture] | None = None
         self._prefetch_started_at = 0.0
-        self._captures: set[asyncio.Task[CameraCapture]] = set()
+        self._captures: dict[asyncio.Task[CameraCapture], _Permit] = {}
         self._tool_capture_active = False
         self._camera_tool_consumed = False
         self._latency_tracker = latency_tracker
@@ -118,9 +133,18 @@ class VisionToolController:
 
     def discard_prefetch(self) -> None:
         """Prevent an unused image from leaking into a later conversation turn."""
+        permit = self._captures.get(self._prefetch_task)
+        if permit:
+            permit.valid = False
         self._prefetch_task = None
         self._prefetch_started_at = 0.0
         self._camera_tool_consumed = False
+
+    def stop_captures(self) -> None:
+        """The turn that asked is over: start no waiting capture and drop a running one's image."""
+        for permit in self._captures.values():
+            permit.valid = False
+        self.discard_prefetch()
 
     def _start_capture(self) -> asyncio.Task[CameraCapture]:
         """Capture in a task of its own, which owns the camera until the probe ends.
@@ -129,15 +153,28 @@ class VisionToolController:
         task through a shield frees the caller at once while the lock and lease
         stay held, so the next capture cannot overlap the abandoned one.
         """
-        task = asyncio.create_task(self._capture_serialized())
-        self._captures.add(task)
+        permit = _Permit()
+        task = asyncio.create_task(self._capture_if_wanted(permit))
+        self._captures[task] = permit
         task.add_done_callback(self._capture_finished)
         return task
 
     def _capture_finished(self, task: asyncio.Task[CameraCapture]) -> None:
-        self._captures.discard(task)
-        if not task.cancelled() and task.exception() is not None:
+        self._captures.pop(task, None)
+        if task.cancelled():
+            return
+        if isinstance(task.exception(), CaptureStopped):
+            logger.info("Camera capture dropped: its turn is over")
+        elif task.exception() is not None:
             logger.warning("Camera capture failed: {}", task.exception())
+
+    async def _capture_if_wanted(self, permit: _Permit) -> CameraCapture:
+        """Queue here, not in _capture_serialized: the assistant overlay replaces that one."""
+        async with self._capture_queue:
+            permit.check()
+            capture = await self._capture_serialized()
+            permit.check()
+            return capture
 
     async def _capture_serialized(self) -> CameraCapture:
         async with self._capture_lock:
@@ -159,6 +196,8 @@ class VisionToolController:
             wait_started = time.monotonic()
             try:
                 return await asyncio.shield(task), True, (time.monotonic() - wait_started) * 1000.0
+            except CaptureStopped:
+                raise  # a retry would be the capture that was just stopped
             except Exception as error:
                 logger.warning("Vision prefetch was unusable; retrying capture: {}", error)
         return await asyncio.shield(self._start_capture()), False, 0.0

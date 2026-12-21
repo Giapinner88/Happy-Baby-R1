@@ -28,8 +28,9 @@ GRANTED, NO_REQUEST, REFUSED, UNCLEAR = "granted", "no_request", "refused", "unc
 # instead of ending a sentence ("bạn làm gì đấy?").
 _THING = r"(?:cái|con|người|vật|đồ|quả|trái|bông|chiếc|quyển|cuốn|số|màu|chữ|hình|bạn|bên|đằng|chỗ|phía)"
 _ASK = r"(?:gì|nào|mấy|ai|sao|không|chưa|phải|bao nhiêu)"
+_VIEW = r"chụp|nhìn|xem|ngắm|quay|ghi hình|bật|soi|quan sát|mô tả|miêu tả|theo dõi|tìm|chỉ|camera"
 _ACT = (
-    r"(?:chụp|nhìn|xem|ngắm|quay|ghi hình|bật|soi|tìm|chỉ|camera|ảnh|"
+    rf"(?:{_VIEW}|đọc|trông|ảnh|"
     r"đi|tới|đến|lại gần)"
 )
 
@@ -38,10 +39,18 @@ _REFUSAL = re.compile(
     r"|\b(?:đừng|chớ|cấm)(?:\s+(?:nhé|nha|nhá|mà|ạ))*\s*(?:[,.!?…]|$)"
     # "không cần chụp", "không cho quay", but not "không nhìn rõ" or "không biết ...".
     r"|\b(?:không|chẳng|chả|ko)\b(?!\s+(?:biết|hiểu))(?:\s+\w+){0,3}?\s+"
-    r"(?:chụp|nhìn|xem|ngắm|quay|ghi hình|bật|soi|tìm|chỉ|camera)\b(?!\s+(?:rõ|ra|thấy))"
+    rf"(?:{_VIEW})\b(?!\s+(?:rõ|ra|thấy))"
     rf"|\b{_ACT}\b[^,.!?…]*\b(?:không được|không cần|không nên|bị cấm)(?:\s+(?:đâu|nhé|nha|ạ))*\s*(?:[,.!…]|$)"
     r"|\b(?:đóng|che|cất|bịt|xóa|xoá)\b(?:\s+\w+){0,2}?\s+(?:camera|máy ảnh|ảnh|hình)\b"
     r"|\b(?:sao|ai cho|ghét|sợ|ngại)\b(?:\s+\w+){0,4}?\s+(?:chụp|quay)\b"
+)
+
+# Parts of a sentence that never ask for a look: a forbidden act the list above does
+# not know (up to the next comma), and a question about cameras or pictures as such.
+_NOT_ASKED = re.compile(
+    r"\b(?:đừng|chớ|cấm)\b[^,.!?…]*"
+    r"|\b(?:camera|máy ảnh|chụp|chụp ảnh|chụp hình|quan sát|mô tả|miêu tả|ngắm|soi)\s+(?:của\s+\w+\s+)?"
+    r"(?:(?:có\s+)?nghĩa\s+)?(?:là\s+(?:cái\s+|việc\s+)?gì|để\s+làm|dùng\s+để|hoạt động)\b"
 )
 
 _LOOK = re.compile(
@@ -104,12 +113,12 @@ def is_refusal(text: str) -> bool:
 
 def requests_look(text: str) -> bool:
     text = _normalise(text)
-    return not _REFUSAL.search(text) and bool(_LOOK.search(text))
+    return not _REFUSAL.search(text) and bool(_LOOK.search(_NOT_ASKED.sub(" ", text)))
 
 
 def requests_task(text: str) -> bool:
     text = _normalise(text)
-    return not _REFUSAL.search(text) and bool(_TASK.search(text))
+    return not _REFUSAL.search(text) and bool(_TASK.search(_NOT_ASKED.sub(" ", text)))
 
 
 class CameraConsent:
@@ -121,12 +130,12 @@ class CameraConsent:
         wait_s: float = 3.0,
         ttl_s: float = 60.0,
         on_look_request: Callable[[], object] | None = None,
-        on_turn_open: Callable[[], object] | None = None,
+        on_stop: Callable[[], object] | None = None,
     ) -> None:
         self._wait_s = wait_s
         self._ttl_s = ttl_s
         self._on_look_request = on_look_request
-        self._on_turn_open = on_turn_open
+        self._on_stop = on_stop
         self._turn = 0
         self._text: str | None = None
         self._heard_at = 0.0
@@ -141,7 +150,7 @@ class CameraConsent:
     def for_controller(cls, controller) -> CameraConsent:
         return cls(
             on_look_request=controller.prefetch,
-            on_turn_open=controller.discard_prefetch,
+            on_stop=controller.stop_captures,
         )
 
     def attach(self, llm) -> None:
@@ -169,13 +178,15 @@ class CameraConsent:
         self._used = False
         self._reply, self._next_reply = self._next_reply, None
         self._wake()
-        if self._on_turn_open:
-            self._on_turn_open()
+        if self._on_stop:
+            self._on_stop()
 
     def revoke(self) -> None:
         """The operator stopped this turn; it may not reach the camera any more."""
         self._used = True
         self._wake()
+        if self._on_stop:
+            self._on_stop()
 
     def bind_item(self, item_id: str | None) -> None:
         """Remember which audio item is this turn, so a late transcript is not mixed in."""

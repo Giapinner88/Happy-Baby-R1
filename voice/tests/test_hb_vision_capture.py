@@ -10,6 +10,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from hb_voice.camera_consent import CameraConsent
 from hb_voice.vision_tools import CameraCapture, VisionToolController
 
 
@@ -83,6 +84,55 @@ class CaptureOwnershipTest(unittest.IsolatedAsyncioTestCase):
                 image = second.llm.send_client_event.await_args.args[0].item.content[0].image_url
                 import base64
                 self.assertIn(b"f2", base64.b64decode(image.split(",")[1]))
+
+    async def test_a_waiting_capture_never_starts_after_the_turn_is_stopped(self):
+        for stop in ("revoke", "open_turn"):
+            for by_tool, overlay in ((False, False), (True, False), (False, True), (True, True)):
+                with self.subTest(stop=stop, by_tool=by_tool, overlay=overlay):
+                    self.setUp()
+                    if overlay:  # the assistant replaces this method, without a lock of ours
+                        self.vision._capture_serialized = lambda: asyncio.to_thread(self.vision._capture_frame)
+                    consent = CameraConsent.for_controller(self.vision)
+                    abandoned = asyncio.create_task(self.vision.inspect_camera(params()))
+                    await self.started(1)
+                    await self.cancel(abandoned)
+                    consent.open_turn()
+                    consent.observe("Bạn thấy gì?", "b")  # prefetch waits for the camera
+                    call, waiting = params(), None
+                    if by_tool:
+                        waiting = asyncio.create_task(self.vision.inspect_camera(call))
+                        await asyncio.sleep(0.02)
+                    getattr(consent, stop)()
+                    self.camera.release.set()
+                    await asyncio.sleep(0.1)
+                    self.assertEqual(self.camera.count, 1)
+                    call.llm.send_client_event.assert_not_awaited()
+                    if waiting:  # the tool still answers, so the reply does not hang
+                        await asyncio.wait_for(waiting, 1)
+                        self.assertEqual(call.result_callback.await_args.args[0]["status"], "camera_unavailable")
+                    after = params()
+                    await asyncio.wait_for(self.vision.inspect_camera(after), 1)
+                    self.assertEqual(after.result_callback.await_args.args[0]["status"], "image_attached")
+
+    async def test_a_picture_taken_when_the_turn_is_stopped_is_not_sent(self):
+        consent = CameraConsent.for_controller(self.vision)
+        call = params()
+        running = asyncio.create_task(self.vision.inspect_camera(call))
+        await self.started(1)
+        consent.revoke()
+        self.camera.release.set()
+        await asyncio.wait_for(running, 1)
+        call.llm.send_client_event.assert_not_awaited()
+
+    async def test_the_end_of_a_reply_does_not_drop_a_running_tool_call(self):
+        call = params()
+        self.vision.prefetch()
+        running = asyncio.create_task(self.vision.inspect_camera(call))
+        await self.started(1)
+        self.vision.discard_prefetch()
+        self.camera.release.set()
+        await asyncio.wait_for(running, 1)
+        self.assertEqual(call.result_callback.await_args.args[0]["status"], "image_attached")
 
     async def test_busy_camera_reports_unavailable_and_recovers(self):
         def busy():

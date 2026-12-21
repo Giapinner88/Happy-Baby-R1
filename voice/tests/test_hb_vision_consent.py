@@ -20,7 +20,11 @@ from hb_voice.camera_consent import CameraConsent, is_refusal, requests_look, re
 from hb_voice.latency import GestureTurnGuardProcessor
 from hb_voice.vision_tools import CameraCapture, VisionToolController
 
-LOOK = """Bạn thấy gì?
+LOOK = """Con không đọc được chữ này, đây là chữ gì?
+Camera có thấy mình đang cầm gì không?
+Bật camera lên nhìn mình này
+Mô tả giúp mình thứ trên bàn đi
+Bạn thấy gì?
 Bạn có nhìn thấy mình không?
 Đây là số mấy?
 Cái gì đây?
@@ -128,9 +132,27 @@ Thôi khỏi xem
 Ai cho bạn chụp
 Che camera lại đi
 Đừng gửi ảnh của con
-Xóa ảnh đi"""
+Xóa ảnh đi
+Đừng quan sát tôi
+Đừng mô tả tôi
+Đừng miêu tả con nữa
+Không được quan sát mình
+Mình không muốn bạn mô tả mình
+Đừng soi con
+Đừng ngắm mình nữa
+Đừng đọc chữ này"""
 
-TASK = """Tìm quả bóng đỏ
+# Words about looking that ask for nothing now: ask back, never capture.
+ABOUT = """Camera là gì?
+Camera là cái gì vậy?
+Camera dùng để làm gì?
+Chụp ảnh là gì?
+Quan sát nghĩa là gì?
+Camera của bạn hoạt động thế nào?
+Mẹ dặn đừng cho ai nhìn mình đang làm gì"""
+
+TASK = """Đừng vẫy tay, tìm cho mình quả bóng cam đi
+Tìm quả bóng đỏ
 Chỉ cho mình cái ghế
 Đi tới chỗ cái bàn
 Lại gần mình đi
@@ -160,6 +182,9 @@ class PhraseTest(unittest.TestCase):
         self.check(is_refusal, REFUSE, True)
         self.check(requests_look, REFUSE, False)
         self.check(requests_task, REFUSE, False)
+
+    def test_a_question_about_cameras_is_not_a_request(self):
+        self.check(requests_look, ABOUT, False)
 
     def test_task_requests(self):
         self.check(requests_task, TASK, True)
@@ -272,6 +297,7 @@ class ConsentTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_prefetch_starts_only_for_a_final_look_request(self):
         for text, expected in (("Đây là gì?", 1), ("Đừng dùng camera nhé", 0),
+                               ("Đừng quan sát tôi", 0), ("Đừng mô tả tôi", 0), ("Camera là gì?", 0),
                                ("Tìm giúp mình xem quả bóng đâu rồi", 0), ("Kể chuyện đi", 0)):
             with self.subTest(text=text):
                 hits = []
