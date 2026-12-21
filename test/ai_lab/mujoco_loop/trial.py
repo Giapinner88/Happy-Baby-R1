@@ -21,6 +21,8 @@ import time
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 P6 = REPO / "assistant/app/experiments/r1_object_grounding/p6_robot_local"
+sys.path.insert(0, str(HERE))
+import sim_sensor
 START, R1_R2, L2_UP, R2_A, L2_B = 0, 0x0011, 0x1020, 0x0110, 0x0220
 
 SCENE = """<mujoco model="hb approach">
@@ -89,7 +91,7 @@ def tap(buttons, seconds=.3):
     remote()
 
 
-def main():
+def parser():
     p = argparse.ArgumentParser()
     p.add_argument("--sim", type=Path, required=True, help="patched simulator tree (contains unitree_mujoco/)")
     p.add_argument("--controller", type=Path, required=True, help="built run_r1")
@@ -116,7 +118,40 @@ def main():
     p.add_argument("--rounds", type=int, default=2, help="with --loop: how many times it may search again")
     p.add_argument("--search-s", type=float, default=3., help="with --loop: how long the stand-in head scan takes")
     p.add_argument("--gate", type=float, default=0., help="tracker loses the target once its range falls below this fraction of the range at its seed (0 = never)")
-    a = p.parse_args()
+    p.add_argument("--rolling", action="store_true", help="use the rolling planner (W2); implies --capture-stamps")
+    p.add_argument("--strict-loss-stop", action=argparse.BooleanOptionalAction, help="with --rolling: stop on the first explicit loss (unset keeps the profile)")
+    p.add_argument("--speed-mps", type=float, help="with --rolling: cruise speed limit")
+    p.add_argument("--accel-mps2", type=float, help="with --rolling: acceleration limit")
+    p.add_argument("--capture-stamps", action="store_true", help="simulated camera stamps every frame with its capture time and pose; the options below need it")
+    p.add_argument("--loss-mode", default="none", choices=sim_sensor.LOSS_MODES, help="tracker loss: weak_recover and weak_latched are soft (geometry), appearance_mismatch, gone and identity_change are hard")
+    p.add_argument("--loss-after-m", type=float, default=.2, help="true forward progress at which the loss starts")
+    p.add_argument("--verdict-gap-s", type=float, default=0., help="no tracker verdict for this long (frames and worker heartbeat go on)")
+    p.add_argument("--verdict-gap-after-m", type=float, default=.3)
+    p.add_argument("--camera-gap-s", type=float, default=0., help="no camera frame until the last one is this old")
+    p.add_argument("--camera-gap-after-m", type=float, default=.3)
+    p.add_argument("--worker-fault", default="none", choices=sim_sensor.WORKER_FAULTS, help="perception process dies, or hangs for --worker-hang-s")
+    p.add_argument("--worker-fault-after-m", type=float, default=.3)
+    p.add_argument("--worker-hang-s", type=float, default=30.)
+    p.add_argument("--depth-map", default="linear", choices=sim_sensor.DEPTH_MAPS, help="compressed: far range reads short (1.5 m as 1.3, 2.0 m as 1.4)")
+    p.add_argument("--control-jitter-ms", type=float, default=0., help="host jitter: one control send in five is late by up to this long")
+    p.add_argument("--limit-s", type=float, help="stop waiting for the approach after this long (default 200 with --loop, 110 otherwise)")
+    return p
+
+
+def parse(argv=None):
+    """(options, whether the capture-stamped simulated camera is used)."""
+    a = parser().parse_args(argv)
+    stamped = a.rolling or a.capture_stamps
+    sim_flags = (a.loss_mode != "none", a.verdict_gap_s, a.camera_gap_s, a.worker_fault != "none", a.depth_map != "linear")
+    if any(sim_flags) and not stamped:
+        raise SystemExit("--loss-mode, --verdict-gap-s, --camera-gap-s, --worker-fault and --depth-map need --capture-stamps or --rolling")
+    if stamped and (a.fault in ("vision_lost", "lost_align", "lost_advance", "lost_recheck") or a.gate):
+        raise SystemExit("--fault vision_lost/lost_* and --gate belong to the legacy sensor; use --loss-mode with --capture-stamps")
+    return a, stamped
+
+
+def main():
+    a, stamped = parse()
     a.out = a.out.resolve()
     a.out.mkdir(parents=True)
     if sorted(os.listdir("/sys/class/net")) != ["lo"] and "HB_SIM_NETNS" not in os.environ:
@@ -189,6 +224,11 @@ def main():
         place(*centre, a.height)
         scenario = {"object": [*centre, .5 if a.task == "approach" else a.height], "radius": radius, "range_noise": a.range_noise, "range_bias": a.range_bias,
                     "delay_s": a.delay_s, "seed": a.seed, "fault": a.fault, "gate": a.gate, "marks": str(a.out / "marks.jsonl")}
+        if stamped:
+            scenario.update(start=[x, y], w2=dict(
+                loss_mode=a.loss_mode, loss_after_m=a.loss_after_m, verdict_gap_s=a.verdict_gap_s, verdict_gap_after_m=a.verdict_gap_after_m,
+                camera_gap_s=a.camera_gap_s, camera_gap_after_m=a.camera_gap_after_m, depth_map=a.depth_map,
+                worker_fault=a.worker_fault, worker_fault_after_m=a.worker_fault_after_m, worker_hang_s=a.worker_hang_s))
         os.environ["HB_SIM_SCENARIO"] = json.dumps(scenario)
         time.sleep(.2)
 
@@ -208,7 +248,7 @@ def main():
             return
         import runtime
         import sim_sensor
-        runtime.perception, runtime.Sensor = sim_sensor.perception, sim_sensor.Sensor
+        runtime.perception, runtime.Sensor = (sim_sensor.perception_stamped, sim_sensor.StampedSensor) if stamped else (sim_sensor.perception, sim_sensor.Sensor)
         profile = json.loads((REPO / "assistant/config/approach.json").read_text())
         # Same four switches install_assistant.sh turns on for a run with an operator.
         profile["execute"] = profile["clear_corridor_confirmed"] = True
@@ -217,16 +257,27 @@ def main():
         profile.update(runs_dir=str(a.out / "approach"), active_marker="/run/hb-approach/active", camera_lock="/run/hb-approach/camera.lock")
         if a.standoff:
             profile["planner"]["controller"]["standoff_m"] = a.standoff
+        if a.rolling:
+            profile = rolling_profile(profile, a)
         runtime.validate_config(profile)
         result["standoff_m"] = profile["planner"]["controller"]["standoff_m"]
+        jitter = sim_sensor.Jitter(a.control_jitter_ms, a.seed) if a.control_jitter_ms else None
+        if jitter:
+            send = runtime.APV.send
+
+            def late(self, kind, vx=0., wz=0.):
+                if kind == 2:
+                    time.sleep(jitter.next_s())
+                return send(self, kind, vx, wz)
+            runtime.APV.send = late
         if a.steer != "none":
             steer(a.steer, truth)
         if a.loop:
             robot, cancel, outcome = backend(runtime, profile, a)
-            running, current, limit = outcome["thread"].is_alive, lambda: robot.approach, 200
+            running, current, limit = outcome["thread"].is_alive, lambda: robot.approach, a.limit_s or 200
         else:
             manager = runtime.Manager(profile)
-            running, current, limit = lambda: manager.active, lambda: manager, 110
+            running, current, limit = lambda: manager.active, lambda: manager, a.limit_s or 110
         began = time.monotonic()
         if a.loop:
             outcome["thread"].start()
@@ -258,6 +309,8 @@ def main():
         time.sleep(3)
         sensor_marks = sim_sensor.marks(scenario["marks"])
         fault_at = fault_at or next((m["monotonic_s"] for m in sensor_marks if m["kind"] == a.fault), None)  # the sensor knows when
+        if stamped and not fault_at and sensor_marks:
+            fault_at = min(m["monotonic_s"] for m in sensor_marks)
         if a.loop:
             result.update(outcome.get("state", {}), approach_error=outcome.get("error"), searches=robot.searches)
         else:
@@ -266,6 +319,10 @@ def main():
         stop.set()
         recorder.join()
         result.update(measure(trace, scenario, scene, moving, fault_at, ended), **hold_stats(a.out / "controller.log"))
+        result.update(arrival_check(result))
+        if stamped:
+            result.update(w2_metrics(a.out, trace, sensor_marks or ([{"kind": a.fault, "monotonic_s": fault_at}] if fault_at else []), result),
+                          jitter_max_s=round(jitter.max_s, 3) if jitter else 0.)
     except Exception as exc:
         result["harness_error"] = repr(exc)
     finally:
@@ -495,7 +552,8 @@ def drift(rows, scenario, begin, end):
     signs = np.sign(rate[np.abs(rate) > .02])
     return {"lateral_rms_m": round(float(np.sqrt(np.mean(side ** 2))), 3), "lateral_max_m": round(float(np.abs(side).max()), 3),
             "lateral_end_m": round(float(side[-1]), 3), "heading_rms_deg": round(float(np.sqrt(np.mean(error ** 2))), 1),
-            "heading_max_deg": round(float(np.abs(error).max()), 1), "yaw_rate_reversals": int(np.count_nonzero(np.diff(signs)))}
+            "heading_max_deg": round(float(np.abs(error).max()), 1), "yaw_rate_reversals": int(np.count_nonzero(np.diff(signs))),
+            "yaw_reversals_gt_1deg": yaw_reversals_gt_1deg(inside[:, 1], yaw, np.hypot(inside[:, 33], inside[:, 34]))}
 
 
 def hold_stats(log):
@@ -506,6 +564,189 @@ def hold_stats(log):
             for key, value in re.findall(r"(\w+)=([\d.]+)", line):
                 totals["hold_" + key] = round(totals.get("hold_" + key, 0) + float(value), 2)
     return totals
+
+
+ARRIVAL_RANGE_M = (.8, 1.2)
+TICK_S = .05
+
+
+def slow_speed(rows):
+    """Planar speed of the pelvis, averaged over 0.5 s so the step-by-step gait sway does not read as motion."""
+    import numpy as np
+    return np.convolve(np.hypot(rows[:, 33], rows[:, 34]), np.ones(50) / 50, "same")
+
+
+def significant_reversals(yaw, threshold=math.radians(1.)):
+    """Direction changes of a smoothed yaw series that undo more than `threshold` from the last extreme. Where the series first
+    moves is not a reversal, and a wobble smaller than the threshold is not counted."""
+    count, direction, low, high, extreme = 0, 0, None, None, None
+    for value in yaw:
+        if direction == 0:
+            low, high = (value if low is None else min(low, value)), (value if high is None else max(high, value))
+            if value - low >= threshold:
+                direction, extreme = 1, value
+            elif high - value >= threshold:
+                direction, extreme = -1, value
+        elif direction > 0:
+            extreme = max(extreme, value)
+            if extreme - value > threshold:
+                count, direction, extreme = count + 1, -1, value
+        else:
+            extreme = min(extreme, value)
+            if value - extreme > threshold:
+                count, direction, extreme = count + 1, 1, value
+    return count
+
+
+def walking_spans(time_s, speed, floor=.05, merge_s=.6, min_s=1.):
+    """(start, end) simulated times of each stretch the robot really walks. Stands between legs and the final rest are left out."""
+    import numpy as np
+    moving = np.convolve(speed, np.ones(50) / 50, "same") >= floor
+    spans, begin = [], None
+    for index, flag in enumerate(moving):
+        if flag and begin is None:
+            begin = index
+        elif not flag and begin is not None:
+            spans.append([time_s[begin], time_s[index - 1]])
+            begin = None
+    if begin is not None:
+        spans.append([time_s[begin], time_s[-1]])
+    merged = []
+    for span in spans:
+        if merged and span[0] - merged[-1][1] <= merge_s:
+            merged[-1][1] = span[1]
+        else:
+            merged.append(span)
+    return [(start, end) for start, end in merged if end - start >= min_s]
+
+
+def yaw_reversals_gt_1deg(time_s, yaw, speed):
+    """Significant yaw reversals (more than 1 degree back from the last extreme), counted on 1 s smoothed yaw at 0.1 s over the
+    walking stretches only and added up. `drift` keeps the older `yaw_rate_reversals`, which counts every sign change of the yaw rate."""
+    import numpy as np
+    total = 0
+    for start, end in walking_spans(time_s, speed):
+        grid = np.arange(start, end, .1)
+        if len(grid) > 10:
+            total += significant_reversals(np.convolve(np.interp(grid, time_s, yaw), np.ones(10) / 10, "valid"))
+    return total
+
+
+def arrival_check(result):
+    """Did the runtime report an arrival, and is the robot really 0.80 to 1.20 m from the object surface (the simulator's own state)?"""
+    reported = result.get("reason") == "estimated_visual_goal"
+    near = result.get("stop_pelvis_to_surface_m")
+    real = near is not None and ARRIVAL_RANGE_M[0] <= near <= ARRIVAL_RANGE_M[1]
+    return {"arrival_reported": reported, "arrival_ground_truth": real, "false_arrival": reported and not real}
+
+
+def rolling_profile(profile, a):
+    """The shipped profile with the rolling planner switched on; options left unset keep the shipped values."""
+    block = dict(profile.get("rolling", {}), enabled=True)
+    for key, value in (("strict_loss_stop", a.strict_loss_stop), ("max_v_mps", a.speed_mps), ("max_accel_mps2", a.accel_mps2)):
+        if value is not None:
+            block[key] = value
+    return dict(profile, rolling=block)
+
+
+def command_stats(statuses):
+    """Forward commands as the receiver acknowledged them, from the per-tick statuses of control.jsonl.
+
+    A new leg starts when the command was zero for 1 s or more; the integral holds each command for the time to the next one, at most 0.1 s.
+    Returns (stats, acks) with acks as (monotonic_s, vx, wz).
+    """
+    acks, seen = [], set()
+    for status in statuses:
+        ack = status.get("ack") or {}
+        if ack.get("kind") == 2 and ack["received_monotonic_s"] not in seen:
+            seen.add(ack["received_monotonic_s"])
+            acks.append((ack["received_monotonic_s"], ack["vx_mps"], ack["wz_radps"]))
+    acks.sort()
+    legs, leg, zero_since = [], 0., None
+    for (t1, v1, _), (t2, v2, _) in zip(acks, acks[1:]):
+        leg += max(v1, 0.) * min(t2 - t1, .1)
+        zero_since = (zero_since if zero_since is not None else t1) if v1 == 0 else None
+        if v2 > 0 and zero_since is not None and t2 - zero_since >= 1. and leg > 0:
+            legs.append(leg)
+            leg = 0.
+    if leg > 0:
+        legs.append(leg)
+    forward = [t for t, v, _ in acks if v > 0]
+    stats = {"max_forward_command_mps": round(max((v for _, v, _ in acks), default=0.), 3), "reverse_commands": sum(v < 0 for _, v, _ in acks),
+             "yaw_commands": sum(w != 0 for _, _, w in acks), "leg_commanded_m": [round(v, 3) for v in legs], "leg_count_acked": len(legs),
+             "total_commanded_m": round(sum(legs), 3), "max_leg_commanded_m": round(max(legs, default=0.), 3),
+             "max_forward_slew_mps2": round(max(((v2 - v1) / (t2 - t1) for (t1, v1, _), (t2, v2, _) in zip(acks, acks[1:]) if t2 > t1 and v2 > v1), default=0.), 3)}
+    if forward:
+        stop = next((t for t, v, _ in acks if t > forward[-1] and v == 0), None)
+        stats.update(first_motion_monotonic_s=forward[0], last_zero_monotonic_s=stop, motion_s=round((stop or acks[-1][0]) - forward[0], 2))
+    return stats, acks
+
+
+def first_zero_after(acks, when):
+    return next((t for t, v, _ in acks if t >= when and v == 0), None)
+
+
+def tracked_age_at_commands(acks, events):
+    """Largest age, at a forward command, of the newest tracked capture the planner could have had by then (events: published, captured)."""
+    events, newest, worst, index = sorted(events), None, 0., 0
+    for t, v, _ in acks:
+        while index < len(events) and events[index][0] <= t:
+            newest, index = events[index][1], index + 1
+        if v > 0 and newest is not None:
+            worst = max(worst, t - newest)
+    return round(worst, 3)
+
+
+def stop_index(rows, slow, when):
+    """Row of the first sample after `when` at which the robot stands still, or None."""
+    import numpy as np
+    index = int(np.searchsorted(rows[:, 0], when))
+    later = np.nonzero(slow[index:] < .05)[0]
+    return index + int(later[0]) if len(later) else None
+
+
+def fault_metrics(rows, slow, acks, marks):
+    """From the first injected fault (the sensor's marks): time to the first zero command, and from the last good capture to standing still."""
+    import numpy as np
+    if not marks:
+        return {}
+    first = min(marks, key=lambda m: m["monotonic_s"])
+    zero = first_zero_after(acks, first["monotonic_s"])
+    forward = [t - first["monotonic_s"] for t, v, _ in acks if v > 0 and t >= first["monotonic_s"]]
+    out = {"fault_kind": first["kind"], "fault_to_zero_s": None if zero is None else round(zero - first["monotonic_s"], 3),
+           "forward_after_fault_s": round(max(forward, default=0.), 3)}
+    good, pelvis = first.get("last_good_capture_s"), first.get("last_good_pelvis")
+    if zero is not None and good:
+        out["capture_to_zero_s"] = round(zero - good, 3)
+        stop = stop_index(rows, slow, zero)
+        if stop is not None and pelvis:
+            out["capture_to_stop_travel_m"] = round(float(np.linalg.norm(rows[stop, 2:4] - pelvis)), 3)
+    return out
+
+
+def w2_metrics(folder, trace, marks, result):
+    """Per-trial numbers for the rolling approach: commands as acknowledged, travel after the last zero, fault timing, ACK failures."""
+    import numpy as np
+    statuses, events = [], []
+    for run in sorted((folder / "approach").glob("*/control.jsonl")):
+        statuses += [json.loads(line) for line in run.read_text().splitlines() if line.strip()]
+    for run in sorted((folder / "approach").glob("*/observations.jsonl")):
+        for line in run.read_text().splitlines():
+            event = json.loads(line) if line.strip() else {}
+            if (event.get("tracker") or {}).get("status") == "tracked" and (event["tracker"].get("target_id") == "sim_object") and "local_finished_monotonic_s" in event:
+                events.append((event["local_finished_monotonic_s"], event["local_requested_monotonic_s"]))
+    stats, acks = command_stats(statuses)
+    rows = np.array(trace)
+    slow = slow_speed(rows)
+    text = str(result.get("reason")) + str(result.get("approach_error"))
+    out = dict(stats, ack_16_count=text.count("status=16"), ack_rejection_count=text.count("owner ACK rejected"), ack_timeout_count=text.count("timed out"),
+               max_forward_tracked_age_s=tracked_age_at_commands(acks, events), **fault_metrics(rows, slow, acks, marks))
+    zero = stats.get("last_zero_monotonic_s")
+    stop = stop_index(rows, slow, zero) if zero else None
+    if stop is not None:
+        index = int(np.searchsorted(rows[:, 0], zero))
+        out.update(after_zero_travel_m=round(float(np.linalg.norm(rows[stop, 2:4] - rows[index, 2:4])), 3), after_zero_stop_s=round(float(rows[stop, 0] - zero), 2))
+    return out
 
 
 def measure(trace, scenario, scene, moving, fault_at, ended):
@@ -538,13 +779,14 @@ def measure(trace, scenario, scene, moving, fault_at, ended):
     out["yaw_change_deg"] = round(math.degrees(math.remainder(yaw_of(rows[-1, 2:33]) - yaw_of(rows[0, 2:33]), 2 * math.pi)), 1)
     if moving:
         out.update(drift(rows, scenario, moving, ended))
-    speed = np.hypot(rows[:, 33], rows[:, 34])
-    slow = np.convolve(speed, np.ones(50) / 50, "same")
+    slow = slow_speed(rows)
     if fault_at:
         index = int(np.searchsorted(rows[:, 0], fault_at))
         later = np.nonzero(slow[index:] < .05)[0]
         out.update(after_fault_travel_m=round(float(np.linalg.norm(rows[-1, 2:4] - rows[index, 2:4])), 3),
                    after_fault_stop_s=round(float(rows[index + later[0], 0] - fault_at), 2) if len(later) else None)
+        if len(later):  # up to the first stop only: a leg started again after a successful search does not count as sliding after the fault
+            out["after_fault_first_stop_travel_m"] = round(float(np.linalg.norm(rows[index + later[0], 2:4] - rows[index, 2:4])), 3)
     return out
 
 

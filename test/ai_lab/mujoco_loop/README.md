@@ -20,3 +20,37 @@ Một ca mất khoảng 30 đến 60 giây, dùng một nhân CPU. Các ca chạ
 ## Không mô phỏng
 
 Ảnh, tracker, sai số depth thật, độ lệch gắn camera, khớp đầu (model không có), tìm vật và xoay mặt, giọng nói, sàn không phẳng, người hay vật cản. Vì vậy kết quả không thay cho H03 và H04.
+
+## Đi nhanh (W2): khung có dấu thời gian chụp, lỗi cảm biến và ma trận 118 ca
+
+`--capture-stamps` (và `--rolling`, bật luôn cả bộ lập kế hoạch cuốn chiếu theo khối `rolling` của `approach.json`) thay camera giả bằng `StampedSensor` và `perception_stamped`. Cảm biến lấy tư thế thật ngay lúc chụp, ghi cùng thời điểm yêu cầu chụp vào tiêu đề khung (`local_requested_monotonic_s`, `sim_snapshot`). Worker chỉ đọc khung đó, tính tầm và hướng từ tư thế của khung, rồi mới cộng độ trễ `--delay-s`. Không ai đọc lại `Truth()` lúc phát để gán cho dấu thời gian cũ. Không mô phỏng odometry. Không có cờ này thì cảm biến cũ chạy nguyên văn và kết quả không đổi.
+
+"Tiến thực" là quãng phẳng từ chỗ robot bắt đầu ca, tính theo tư thế của chính khung đang xét.
+
+| Cờ | Tác dụng |
+|---|---|
+| `--rolling`, `--strict-loss-stop` / `--no-strict-loss-stop`, `--speed-mps`, `--accel-mps2` | bộ lập kế hoạch cuốn chiếu, dừng ngay khi tracker báo mất, giới hạn vận tốc và gia tốc (không đặt thì giữ giá trị trong profile) |
+| `--loss-mode` `--loss-after-m` | tracker mất khi tiến thực đạt 0,10 đến 0,40 m. Mềm (hình học): `weak_recover` (recovering rồi tracked lại), `weak_latched` (recovering, lost `geometry_gate`, lost_latched; mẫu dò cục bộ vẫn thấy vật). Cứng: `appearance_mismatch`, `gone` (`object_outside_image`), `identity_change` (đổi `target_id`). Khung đã mất không còn tầm hay điểm thân |
+| `--verdict-gap-s` `--verdict-gap-after-m` | không có verdict mới cho đến khi verdict cuối đã cũ đủ số giây này (0,60 / 0,95 / 1,05). Khung ảnh vẫn đến, không phát lại verdict cũ |
+| `--camera-gap-s` `--camera-gap-after-m` | không có khung mới cho đến khi khung cuối đã cũ đủ số giây này, tức là tuổi camera lớn nhất planner thấy |
+| `--worker-fault death|hang` `--worker-fault-after-m` `--worker-hang-s` | tiến trình perception thoát đột ngột (`os._exit`) hoặc đứng `--worker-hang-s` giây, không phát gì |
+| `--depth-map compressed` | tầm xa đọc ngắn: thật 1,5 m đọc 1,3 m, thật 2,0 m đọc 1,4 m, tuyến tính giữa và sau đó, giữ nguyên dưới 1,2 m. Chỉ hai điểm 1,5 và 2,0 là số đo thước, góc 1,2 m và độ dốc sau 2,0 m là giả định. Áp trước `--range-bias` và nhiễu |
+| `--control-jitter-ms` | một lệnh APV1 trong năm bị gửi muộn tới chừng này (host chậm); `jitter_max_s` ghi trong kết quả |
+| `--limit-s` | thời gian tối đa chờ ca (mặc định 200 với `--loop`, 110 nếu không) |
+
+Dấu mốc lỗi (`marks.jsonl`) ghi lúc verdict mang lỗi được phát, kèm thời điểm chụp và vị trí của khung tốt cuối (`last_good_capture_s`, `last_good_pelvis`).
+
+Thêm vào kết quả: `yaw_reversals_gt_1deg` (đảo chiều yaw quá 1 độ so với cực trị trước, yaw làm mượt 1 s, chỉ đếm khi thật sự đi, cộng các chặng) bên cạnh `yaw_rate_reversals` cũ; `arrival_reported`, `arrival_ground_truth` (0,80 đến 1,20 m từ khung chậu tới mặt vật, đọc từ mô phỏng) và `false_arrival`; `after_fault_first_stop_travel_m`; với ca có dấu thời gian: lệnh đã được ACK (`max_forward_command_mps`, `max_forward_slew_mps2`, `reverse_commands`, `yaw_commands`, `leg_commanded_m`, `total_commanded_m`, `motion_s`), `after_zero_travel_m` và `after_zero_stop_s` sau lệnh zero cuối, `fault_to_zero_s`, `capture_to_zero_s`, `capture_to_stop_travel_m`, `forward_after_fault_s`, `max_forward_tracked_age_s`, `ack_16_count`.
+
+### Ma trận
+
+```bash
+PYTHON=<python có mujoco, cv2> python run_w2_matrix.py --sim <cây mô phỏng> --controller <run_r1> --project <thư mục project> \
+  --out <thư mục mới> --workers 7
+python run_w2_matrix.py --out <thư mục> --rerun infra   # chỉ chạy lại ca hạ tầng
+python run_w2_matrix.py --out <thư mục> --summary
+```
+
+118 ca: 6 legacy, 58 danh định (3 khoảng cách x 3 hệ số tầm x 6 seed, cộng 4 ca 3 m không lệch), 6 bậc tốc độ thấp, 16 mất mềm hoặc cứng x 4 vị trí x strict hoặc không, 4 mất hẳn hoặc đổi định danh, 6 verdict gap, 8 camera gap và worker chết hoặc đứng, 4 depth nén, 6 hủy hoặc tay cầm hoặc dừng khẩn, 4 host jitter. Seed nghiệm thu 2000 đến 2999, seed lỗi 3000 đến 3999, seed hiệu chỉnh 1000 đến 1099 không dùng ở đây. Tối đa 14 ca song song, mỗi ca một thư mục mới, `manifest.jsonl` để chạy tiếp.
+
+Mỗi ca ra PASS, FAIL, INFRA_FAILURE (mô phỏng hoặc controller không lên, ACK quá hạn, hệ số thời gian thực dưới 0,9 trừ nhóm jitter, thiếu kết quả), TIMEOUT hoặc NOT_RUN. ACK `status=16`, bị từ chối quyền, ngã hay chạm vật luôn là FAIL ngay lần đầu. Ca hạ tầng chạy lại một lần cùng seed, lần đầu vẫn nằm trong manifest và bản tóm tắt liệt kê mọi lần chạy lại. Ca chưa có PASS hoặc FAIL tính là chưa đạt.

@@ -1,0 +1,564 @@
+"""W2c: the MuJoCo loop's rolling-approach features, tested on their own parts without MuJoCo, cv2 or the controller.
+
+Covered: capture-stamped frames, tracker loss after a true progress, verdict and camera gaps, worker death and hang, the compressed
+depth map and range bias, host jitter, ground-truth arrival, the two yaw-reversal metrics, command and fault metrics, the 118-trial
+matrix and its verdicts. The legacy sensor keeps its exact behaviour.
+"""
+import importlib
+import json
+import math
+from pathlib import Path
+import random
+import sys
+import threading
+import time
+import types
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+LOOP = ROOT / "test/ai_lab/mujoco_loop"
+sys.path.insert(0, str(ROOT / "assistant/app"))
+from ai_modules.navigation.latest_slot import LatestSlot  # noqa: E402
+
+
+@pytest.fixture
+def w2(monkeypatch):
+    names = ("sim_sensor", "trial", "run_w2_matrix")
+    for name in names:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.syspath_prepend(str(LOOP))
+    loaded = types.SimpleNamespace(**{name: importlib.import_module(name) for name in names})
+    yield loaded
+    for name in names:
+        sys.modules.pop(name, None)
+
+
+W2 = dict(loss_mode="none", loss_after_m=.2, verdict_gap_s=0., verdict_gap_after_m=.3, camera_gap_s=0., camera_gap_after_m=.3, depth_map="linear",
+          worker_fault="none", worker_fault_after_m=.3, worker_hang_s=30.)
+
+
+def scenario(tmp_path, **w2_changes):
+    return {"object": [5., 0., .5], "radius": .06, "range_noise": 0., "range_bias": 1., "delay_s": .01, "seed": 3, "fault": "none", "gate": 0.,
+            "marks": str(tmp_path / "marks.jsonl"), "start": [0., 0.], "w2": {**W2, **w2_changes}}
+
+
+def pose(x, y=0., yaw=0.):
+    return [x, y, .73, math.cos(yaw / 2), 0., 0., math.sin(yaw / 2)] + [0.] * 24
+
+
+class Recorder:
+    def __init__(self, decode=None):
+        self.items, self.decode = [], decode
+
+    def publish(self, payload):
+        self.items.append(self.decode(payload) if self.decode else json.loads(payload))
+
+
+class Truth:
+    """Robot walking straight at 1 m/s from the moment of creation."""
+
+    def __init__(self):
+        self.t0 = time.monotonic()
+
+    def read(self):
+        now = time.monotonic()
+        return {"time": now, "qpos": pose(now - self.t0), "qvel": [0.] * 30}
+
+
+def run_sensor(w2, monkeypatch, tmp_path, seconds, **changes):
+    sc = scenario(tmp_path, **changes)
+    monkeypatch.setenv("HB_SIM_SCENARIO", json.dumps(sc))
+    monkeypatch.setattr(w2.sim_sensor, "Truth", Truth)
+    monkeypatch.setattr(w2.sim_sensor, "black_jpeg", lambda: b"jpg")
+    slot, cancel = Recorder(lambda payload: w2.sim_sensor.unpack(payload)[0]), threading.Event()
+    sensor = w2.sim_sensor.StampedSensor({"camera_hz": 100.}, slot, None, cancel, None)
+    time.sleep(seconds)
+    sensor.close()
+    return sensor, slot.items
+
+
+def run_worker(w2, monkeypatch, tmp_path, seconds, fps=50., **changes):
+    """Feed frames from a walking robot (1 m/s, 20 mm per frame) to the stamped perception and collect what it publishes."""
+    sc = scenario(tmp_path, **changes)
+    monkeypatch.setenv("HB_SIM_SCENARIO", json.dumps(sc))
+    monkeypatch.setattr(w2.sim_sensor, "Truth", lambda: pytest.fail("perception must read the frame's own snapshot, not the simulator"))
+    frames, observations, cancel, ready = LatestSlot(1 << 16), Recorder(), threading.Event(), threading.Event()
+    seeds = types.SimpleNamespace(read=lambda timeout=0.: b"seed")
+    sent = {}
+
+    def feed():
+        t0, k = time.monotonic(), 0
+        while time.monotonic() - t0 < seconds and not cancel.is_set():
+            k += 1
+            stamp, x = time.monotonic(), .02 * k
+            state = {"time": stamp, "qpos": pose(x)}
+            header = w2.sim_sensor.frame_header(k, stamp, state)
+            sent[k] = (stamp, x)
+            frames.publish(w2.sim_sensor.pack(header, b"jpg"))
+            time.sleep(1 / fps)
+        time.sleep(.15)
+        cancel.set()
+    outcome = {}
+
+    def work():
+        try:
+            w2.sim_sensor.perception_stamped({}, frames, None, observations, cancel, "seed.jpg", seeds, ready, "task")
+        except BaseException as exc:
+            outcome["raised"] = exc
+    threads = [threading.Thread(target=feed), threading.Thread(target=work)]
+    [t.start() for t in threads]
+    [t.join(10) for t in threads]
+    return observations.items, sent, outcome
+
+
+# --- depth map and bias ------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("true,reported", [(.8, .8), (1., 1.), (1.2, 1.2), (1.35, 1.25), (1.5, 1.3), (1.75, 1.35), (2., 1.4), (2.5, 1.5), (3., 1.6)])
+def test_compressed_depth_map(w2, true, reported):
+    assert w2.sim_sensor.mapped_range(true, "compressed") == pytest.approx(reported)
+    assert w2.sim_sensor.mapped_range(true, "linear") == true
+
+
+@pytest.mark.parametrize("bias", [.9, 1., 1.1])
+@pytest.mark.parametrize("depth_map", ["linear", "compressed"])
+def test_reported_range_is_map_then_bias(w2, bias, depth_map, tmp_path):
+    sc = scenario(tmp_path)
+    sc["range_bias"] = bias
+    for true in (1., 1.5, 2., 3.):
+        point = w2.sim_sensor.measurement(sc, pose(5. - true - .06), random.Random(1), depth_map)
+        assert math.hypot(point[0], point[1]) == pytest.approx(bias * w2.sim_sensor.mapped_range(true, depth_map))
+
+
+def test_noise_and_turn_draw_order_is_the_legacy_one(w2, tmp_path):
+    sc = scenario(tmp_path)
+    sc["range_noise"] = .03
+    rng = random.Random(7)
+    gain, turn = 1 + rng.gauss(0, .03), rng.gauss(0, math.radians(1))
+    point = w2.sim_sensor.measurement(sc, pose(2.), random.Random(7))
+    planar = 5. - 2. - .06
+    assert point[:2] == pytest.approx([planar * gain * math.cos(turn), planar * gain * math.sin(turn)])
+
+
+# --- capture-time stamps -----------------------------------------------------------------------------------------------------
+
+def test_every_frame_carries_its_capture_time_and_pose(w2, monkeypatch, tmp_path):
+    sensor, frames = run_sensor(w2, monkeypatch, tmp_path, .5)
+    assert len(frames) > 20 and sensor.error is None
+    stamps = [f["local_requested_monotonic_s"] for f in frames]
+    assert stamps == sorted(stamps) and len(set(stamps)) == len(stamps)
+    for frame in frames:
+        snapshot = frame["sim_snapshot"]
+        assert 0 <= snapshot["time"] - frame["local_requested_monotonic_s"] < .05       # read right after the request time was taken
+        assert frame["event"] == "image" and frame["ok"] is True and frame["sensor_ok"] and frame["camera_epoch"] == 0
+    assert sensor.last_camera_capture_s == stamps[-1] and sensor.last_camera_sequence == frames[-1]["sequence"]
+
+
+def test_events_use_the_frames_own_stamp_and_pose(w2, monkeypatch, tmp_path):
+    events, sent, outcome = run_worker(w2, monkeypatch, tmp_path, .6)
+    assert not outcome and len(events) > 15
+    for event in events:
+        stamp, x = sent[event["capture"]["sequence"]]
+        assert event["local_requested_monotonic_s"] == stamp
+        assert event["temporal"]["range_m"] == pytest.approx(5. - .06 - x)
+        assert event["local_finished_monotonic_s"] - stamp >= .01                      # the processing delay comes after the capture time
+        assert event["tracker"] == {"status": "tracked", "target_id": "sim_object"}
+        point = event["body_frame_proposal"]["estimated_point_body_m"]
+        assert math.hypot(point[0], point[1]) == pytest.approx(5. - .06 - x)
+
+
+# --- tracker loss -------------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("mode,expected", [
+    ("weak_recover", ["recovering", "recovering", "tracked"]),
+    ("weak_latched", ["recovering", "recovering", "lost", "lost_latched", "lost_latched"]),
+    ("appearance_mismatch", ["lost", "lost_latched", "lost_latched"]),
+    ("gone", ["lost", "lost_latched", "lost_latched"]),
+    ("identity_change", ["tracked", "tracked"])])
+def test_loss_script_follows_the_real_tracker(w2, mode, expected):
+    script = w2.sim_sensor.TrackerScript(mode, .2)
+    before = [script.update(.19)[0]["status"] for _ in range(3)]
+    assert before == ["tracked"] * 3 and script.frames is None
+    first, began = script.update(.2)
+    assert began and first["status"] == expected[0]
+    later = [script.update(.25 + .01 * i)[0] for i in range(len(expected) - 1)]
+    assert [first["status"]] + [t["status"] for t in later] == expected
+    assert not script.update(.5)[1]
+    if mode == "identity_change":
+        assert first["target_id"] != "sim_object"
+    if mode == "weak_latched":
+        assert later[0]["recovery_attempt"] == 2 and later[1]["recovery_exhausted"] and later[1]["reason"] == "geometry_gate"
+    if mode == "appearance_mismatch":
+        assert first["reason"] == "appearance_mismatch"
+
+
+def test_leaving_the_image_is_a_hard_loss_even_without_a_loss_mode(w2):
+    script = w2.sim_sensor.TrackerScript("none", .2)
+    assert script.update(.0, seen=False)[0]["reason"] == "object_outside_image"
+    assert script.update(.0, seen=False)[0]["status"] == "lost_latched"
+
+
+def test_probe_finds_the_object_after_a_soft_loss_only(w2):
+    soft, hard = (w2.sim_sensor.TrackerScript(m, .0) for m in ("weak_latched", "appearance_mismatch"))
+    assert soft.probe(1., True)["last_template_score"] >= .65 and soft.probe(1., True)["candidate_bbox_xyxy"]
+    assert soft.probe(1., False)["candidate_bbox_xyxy"] is None
+    assert hard.probe(1., True)["candidate_bbox_xyxy"] is None and hard.probe(1., True)["last_template_score"] < .65
+
+
+def test_loss_starts_at_true_progress_and_is_marked_at_publication(w2, monkeypatch, tmp_path):
+    events, sent, _ = run_worker(w2, monkeypatch, tmp_path, .8, loss_mode="weak_latched", loss_after_m=.2)
+    statuses = [e["tracker"]["status"] for e in events]
+    first_loss = next(i for i, s in enumerate(statuses) if s != "tracked")
+    assert statuses[first_loss:first_loss + 4] == ["recovering", "recovering", "lost", "lost_latched"]
+    assert sent[events[first_loss]["capture"]["sequence"]][1] >= .2 - 1e-9 > sent[events[first_loss - 1]["capture"]["sequence"]][1]
+    latched = [e for e in events if e["tracker"]["status"] == "lost_latched"]
+    assert all(e["body_frame_proposal"] is None and e["rolling_evidence"]["status"] == "probe" for e in latched)
+    assert all(e["temporal"]["navigation_ready"] is False for e in latched)
+    marks = [json.loads(line) for line in (tmp_path / "marks.jsonl").read_text().splitlines()]
+    assert [m["kind"] for m in marks] == ["loss:weak_latched"]
+    loss, good = marks[0], events[first_loss - 1]
+    assert loss["capture_monotonic_s"] == events[first_loss]["local_requested_monotonic_s"]
+    assert loss["last_good_capture_s"] == good["local_requested_monotonic_s"] and loss["last_good_pelvis"][0] == pytest.approx(sent[good["capture"]["sequence"]][1])
+    assert loss["monotonic_s"] >= events[first_loss]["local_finished_monotonic_s"] - 1e-3 and loss["progress_m"] >= .2 - 1e-9
+
+
+# --- gaps, worker faults -----------------------------------------------------------------------------------------------------
+
+def test_silence_ends_when_the_last_publication_is_old_enough(w2):
+    silence = w2.sim_sensor.Silence(.5, .3)
+    assert not silence.blocks(.1, 10., 9.9) and not silence.blocks(.4, 10., None)       # not yet, and nothing was ever published
+    assert silence.blocks(.4, 10.1, 10.) and silence.blocks(.4, 10.4, 10.) and silence.blocks(.0, 10.49, 10.)
+    assert not silence.blocks(.4, 10.5, 10.) and not silence.blocks(.4, 10.6, 10.55)    # over for good
+    assert not w2.sim_sensor.Silence(0., .0).blocks(1., 10., 9.)
+
+
+def test_verdict_gap_keeps_frames_flowing_and_publishes_nothing(w2, monkeypatch, tmp_path):
+    events, sent, outcome = run_worker(w2, monkeypatch, tmp_path, 1.2, verdict_gap_s=.4, verdict_gap_after_m=.3)
+    published = [e["local_finished_monotonic_s"] for e in events]
+    gaps = [b - a for a, b in zip(published, published[1:])]
+    assert not outcome and max(gaps) >= .4 and sum(g > .1 for g in gaps) == 1
+    resumed = max(range(len(gaps)), key=gaps.__getitem__) + 1
+    assert events[resumed]["local_requested_monotonic_s"] - events[resumed - 1]["local_requested_monotonic_s"] >= .35       # frames in the gap were dropped, not queued
+    assert all(e["tracker"]["status"] == "tracked" for e in events)                                                           # no replayed or invented verdicts
+    assert len(events) > 10
+    marks = [json.loads(line) for line in (tmp_path / "marks.jsonl").read_text().splitlines()]
+    assert [m["kind"] for m in marks] == ["verdict_gap"] and marks[0]["length_s"] == .4 and marks[0]["last_good_capture_s"] == events[resumed - 1]["local_requested_monotonic_s"]
+
+
+def test_camera_gap_ends_when_the_last_frame_is_that_old(w2, monkeypatch, tmp_path):
+    sensor, frames = run_sensor(w2, monkeypatch, tmp_path, 1., camera_gap_s=.25, camera_gap_after_m=.3)
+    stamps = [f["local_requested_monotonic_s"] for f in frames]
+    gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+    assert sum(g > .05 for g in gaps) == 1 and .25 <= max(gaps) < .4
+    assert sensor.last_camera_capture_s == stamps[-1]
+    marks = [json.loads(line) for line in (tmp_path / "marks.jsonl").read_text().splitlines()]
+    assert [m["kind"] for m in marks] == ["camera_gap"] and marks[0]["last_good_capture_s"] < marks[0]["monotonic_s"]
+
+
+def test_worker_death_is_a_process_exit_without_a_last_word(w2, monkeypatch, tmp_path):
+    class Died(BaseException):
+        pass
+
+    def die(code):
+        raise Died(code)
+    monkeypatch.setattr(w2.sim_sensor.os, "_exit", die)
+    events, sent, outcome = run_worker(w2, monkeypatch, tmp_path, .8, worker_fault="death", worker_fault_after_m=.3)
+    assert isinstance(outcome["raised"], Died) and outcome["raised"].args == (86,)
+    assert events and max(sent[e["capture"]["sequence"]][1] for e in events) < .3 + 1e-9
+    marks = [json.loads(line) for line in (tmp_path / "marks.jsonl").read_text().splitlines()]
+    assert [m["kind"] for m in marks] == ["worker_death"] and marks[0]["last_good_capture_s"] == events[-1]["local_requested_monotonic_s"]
+
+
+def test_worker_hang_stops_publishing_for_the_hang_time(w2, monkeypatch, tmp_path):
+    events, sent, outcome = run_worker(w2, monkeypatch, tmp_path, 1.4, worker_fault="hang", worker_fault_after_m=.3, worker_hang_s=.5)
+    published = [e["local_finished_monotonic_s"] for e in events]
+    gaps = [b - a for a, b in zip(published, published[1:])]
+    assert not outcome and max(gaps) >= .5 and sum(g > .1 for g in gaps) == 1
+    marks = [json.loads(line) for line in (tmp_path / "marks.jsonl").read_text().splitlines()]
+    assert [m["kind"] for m in marks] == ["worker_hang"]
+
+
+# --- host jitter -------------------------------------------------------------------------------------------------------------
+
+def test_jitter_is_seeded_bounded_and_mostly_small(w2):
+    a, b = (w2.sim_sensor.Jitter(60, 5) for _ in range(2))
+    first = [a.next_s() for _ in range(2000)]
+    assert first == [b.next_s() for _ in range(2000)] and max(first) <= .06 and a.max_s == max(first) and a.count == 2000
+    assert .1 < sum(v >= .03 for v in first) / 2000 < .3 and np.median(first) < .02
+    assert w2.sim_sensor.Jitter(0, 5).next_s() == 0.
+
+
+# --- yaw reversals -----------------------------------------------------------------------------------------------------------
+
+def test_significant_reversals_ignore_small_wobble_and_the_first_move(w2):
+    count = w2.trial.significant_reversals
+    degrees = lambda *v: [math.radians(x) for x in v]
+    assert count(degrees(0, .5, 1.3, 2., 3., 4.)) == 0                                  # one direction only
+    assert count(degrees(0, .4, -.4, .4, -.4, .6)) == 0                                 # wobble under a degree
+    assert count(degrees(0, .6, 1.3, 2., 1.4, .8, .5, 1., 1.7)) == 2                  # back by 1.2 deg, then forth by 1.2 deg
+    assert count(degrees(0, -.6, -1.3, -2., -1.4, -.8)) == 1 and count([]) == 0
+
+
+def synthetic_rows(yaw_of_t, seconds=20., walking=lambda t: True):
+    t = np.arange(0., seconds, .01)
+    rows = np.zeros((len(t), 39))
+    rows[:, 0] = rows[:, 1] = 1000. + t
+    yaw = np.array([yaw_of_t(v) for v in t])
+    speed = np.array([.3 if walking(v) else 0. for v in t])
+    rows[:, 2] = np.cumsum(speed) * .01
+    rows[:, 4] = .73
+    rows[:, 5], rows[:, 8] = np.cos(yaw / 2), np.sin(yaw / 2)
+    rows[:, 33] = speed
+    return rows
+
+
+def test_one_degree_wobble_counts_for_the_old_metric_only(w2):
+    rows = synthetic_rows(lambda t: math.radians(1.) * math.sin(2 * math.pi * t / 1.5))
+    out = w2.trial.drift(rows, {"object": [6., 0., .5]}, rows[0, 0], rows[-1, 0])
+    assert out["yaw_rate_reversals"] >= 10 and out["yaw_reversals_gt_1deg"] == 0
+
+
+def test_a_real_swing_counts_in_both(w2):
+    rows = synthetic_rows(lambda t: math.radians(3.) * math.sin(2 * math.pi * t / 8.))
+    out = w2.trial.drift(rows, {"object": [6., 0., .5]}, rows[0, 0], rows[-1, 0])
+    assert out["yaw_reversals_gt_1deg"] == 5 and out["yaw_rate_reversals"] >= 4
+
+
+def test_swinging_while_standing_between_legs_is_not_counted(w2):
+    walking = lambda t: t < 8 or t >= 16
+    rows = synthetic_rows(lambda t: math.radians(3.) * math.sin(2 * math.pi * t / 4.), walking=walking)
+    spans = w2.trial.walking_spans(rows[:, 1], np.hypot(rows[:, 33], rows[:, 34]))
+    assert len(spans) == 2 and spans[0][1] - 1000. == pytest.approx(8., abs=.6) and spans[1][0] - 1000. == pytest.approx(16., abs=.6)
+    counted = w2.trial.yaw_reversals_gt_1deg(rows[:, 1], np.unwrap(2 * np.arctan2(rows[:, 8], rows[:, 5])), np.hypot(rows[:, 33], rows[:, 34]))
+    walking_only = w2.trial.yaw_reversals_gt_1deg(rows[:, 1], np.unwrap(2 * np.arctan2(rows[:, 8], rows[:, 5])), np.where(rows[:, 1] - 1000. < 8, .3, 0.) + np.where(rows[:, 1] - 1000. >= 16, .3, 0.))
+    assert counted == walking_only and counted > 0
+
+
+# --- commands, faults, arrival -----------------------------------------------------------------------------------------------
+
+def ticks(plan, start=500.):
+    """One status per 50 ms tick with the acknowledged command, the way control.jsonl has it. plan: [(seconds, vx)]."""
+    out, t = [], start
+    for seconds, vx in plan:
+        for _ in range(int(round(seconds / .05))):
+            out.append({"ack": {"kind": 2, "vx_mps": vx, "wz_radps": 0., "status": 2, "received_monotonic_s": t}})
+            t += .05
+    return out
+
+
+def ramp(top, step=.0138):
+    n = int(round(top / step))
+    return [(.05, min(top, step * (i + 1))) for i in range(n)]
+
+
+def test_command_stats_split_legs_at_a_one_second_stand(w2):
+    plan = ramp(.4) + [(4., .4), (1.5, 0.)] + ramp(.4) + [(2., .4), (.5, 0.)]
+    stats, acks = w2.trial.command_stats(ticks([(s, v) for s, v in plan]))
+    assert stats["leg_count_acked"] == 2 and stats["max_forward_command_mps"] == .4 and stats["reverse_commands"] == 0 and stats["yaw_commands"] == 0
+    assert stats["leg_commanded_m"][0] == pytest.approx(1.9, abs=.05)
+    assert stats["max_forward_slew_mps2"] == pytest.approx(.276, abs=.01) and stats["total_commanded_m"] == pytest.approx(sum(stats["leg_commanded_m"]))
+    assert stats["last_zero_monotonic_s"] == pytest.approx(500. + .05 * (len(acks) - 10))
+    assert 8 < stats["motion_s"] < 30
+
+
+def test_short_stand_does_not_split_a_leg_and_reverse_or_yaw_commands_are_counted(w2):
+    stats, _ = w2.trial.command_stats(ticks([(2., .3), (.5, 0.), (2., .3)]) + [{"ack": {"kind": 2, "vx_mps": -.1, "wz_radps": .2, "status": 2, "received_monotonic_s": 600.}}])
+    assert stats["leg_count_acked"] == 1 and stats["reverse_commands"] == 1 and stats["yaw_commands"] == 1
+
+
+def test_fault_metrics_from_the_last_good_capture_to_standing_still(w2):
+    t = np.arange(0., 14., .01)
+    rows = np.zeros((len(t), 39))
+    rows[:, 0] = 2000. + t
+    speed = np.clip(.4 - np.maximum(0., t - 9.) * .8, 0., .4)                    # zero command at 9 s, standing at 9.5 s
+    rows[:, 2] = np.cumsum(speed) * .01
+    rows[:, 33] = speed
+    acks = [(2000. + 8.5 + .05 * i, .4 if 8.5 + .05 * i < 9. else 0., 0.) for i in range(60)]
+    marks = [{"kind": "loss:weak_latched", "monotonic_s": 2000. + 8.6, "last_good_capture_s": 2000. + 8.3, "last_good_pelvis": [rows[830, 2], 0.]}]
+    out = w2.trial.fault_metrics(rows, w2.trial.slow_speed(rows), acks, marks)
+    assert out["fault_kind"] == "loss:weak_latched"
+    assert out["fault_to_zero_s"] == pytest.approx(.4, abs=.051) and out["capture_to_zero_s"] == pytest.approx(.7, abs=.051)
+    assert out["forward_after_fault_s"] == pytest.approx(.35, abs=.02)
+    assert .2 < out["capture_to_stop_travel_m"] < .45
+    assert w2.trial.fault_metrics(rows, np.zeros(len(t)), acks, []) == {}
+
+
+def test_tracked_age_is_taken_from_the_newest_capture_published_by_then(w2):
+    acks = [(10., .3, 0.), (10.5, .3, 0.), (11., .3, 0.), (11.5, 0., 0.)]
+    events = [(9.9, 9.7), (10.6, 10.4), (11.2, 10.5)]
+    assert w2.trial.tracked_age_at_commands(acks, events) == pytest.approx(.8)            # at 10.5 the newest published capture is still 9.7
+    assert w2.trial.tracked_age_at_commands(acks, []) == 0.
+
+
+def test_arrival_is_checked_against_the_simulators_own_range(w2):
+    check = w2.trial.arrival_check
+    assert check({"reason": "estimated_visual_goal", "stop_pelvis_to_surface_m": 1.0}) == {"arrival_reported": True, "arrival_ground_truth": True, "false_arrival": False}
+    assert check({"reason": "estimated_visual_goal", "stop_pelvis_to_surface_m": 1.31})["false_arrival"] is True
+    assert check({"reason": "estimated_visual_goal", "stop_pelvis_to_surface_m": .75})["false_arrival"] is True
+    assert check({"reason": "target_lost", "stop_pelvis_to_surface_m": 2.})["false_arrival"] is False
+    assert check({"reason": "estimated_visual_goal"})["false_arrival"] is True
+
+
+def test_rolling_profile_changes_only_what_was_asked(w2):
+    parse = w2.trial.parse
+    base = ["--sim", "s", "--controller", "c", "--project", "p", "--out", "o"]
+    profile = {"execute": False, "rolling": {"enabled": False, "strict_loss_stop": True, "max_v_mps": .4}}
+    a, stamped = parse(base + ["--rolling", "--no-strict-loss-stop", "--speed-mps", ".3"])
+    out = w2.trial.rolling_profile(profile, a)
+    assert stamped and out["rolling"] == {"enabled": True, "strict_loss_stop": False, "max_v_mps": .3} and profile["rolling"]["enabled"] is False
+    assert w2.trial.rolling_profile(profile, parse(base + ["--rolling"])[0])["rolling"]["strict_loss_stop"] is True
+
+
+def test_options_are_validated(w2):
+    parse = w2.trial.parse
+    base = ["--sim", "s", "--controller", "c", "--project", "p", "--out", "o"]
+    a, stamped = parse(base)
+    assert not stamped and a.loss_mode == "none" and a.strict_loss_stop is None and a.depth_map == "linear" and not a.control_jitter_ms
+    for bad in (["--loss-mode", "gone"], ["--verdict-gap-s", ".6"], ["--camera-gap-s", ".3"], ["--worker-fault", "death"], ["--depth-map", "compressed"],
+                ["--rolling", "--fault", "vision_lost"], ["--capture-stamps", "--gate", ".5"]):
+        with pytest.raises(SystemExit):
+            parse(base + bad)
+    assert parse(base + ["--capture-stamps", "--loss-mode", "gone"])[1] and parse(base + ["--rolling", "--depth-map", "compressed"])[1]
+    with pytest.raises(SystemExit):
+        parse(base + ["--loss-mode", "bogus", "--rolling"])
+
+
+# --- the legacy sensor stays what it was ---------------------------------------------------------------------------------------
+
+def test_legacy_perception_is_untouched(w2, monkeypatch, tmp_path):
+    sc = scenario(tmp_path)
+    sc.pop("w2"), sc.pop("start")
+    sc.update(range_noise=.03, range_bias=1.1)
+    monkeypatch.setenv("HB_SIM_SCENARIO", json.dumps(sc))
+    state = {"time": 1., "qpos": pose(1.), "qvel": [0.] * 30}
+    monkeypatch.setattr(w2.sim_sensor, "Truth", lambda: types.SimpleNamespace(read=lambda: state))
+    observations, cancel, ready = Recorder(), threading.Event(), threading.Event()
+    seeds = types.SimpleNamespace(read=lambda timeout=0.: b"seed")
+    threading.Timer(.3, cancel.set).start()
+    w2.sim_sensor.perception({"camera_hz": 20.}, None, None, observations, cancel, "seed.jpg", seeds, ready, "task")
+    first = observations.items[0]
+    rng = random.Random(3)
+    gain, turn = 1.1 * (1 + rng.gauss(0, .03)), rng.gauss(0, math.radians(1))
+    planar = 5. - 1. - .06
+    assert first["tracker"] == {"status": "tracked", "target_id": "sim_object"} and first["sequence"] == 1
+    assert first["body_frame_proposal"]["estimated_point_body_m"][:2] == pytest.approx([planar * gain * math.cos(turn), planar * gain * math.sin(turn)])
+    assert "rolling_evidence" not in first and "sim_snapshot" not in first["capture"] and [e["sequence"] for e in observations.items] == list(range(1, len(observations.items) + 1))
+
+
+# --- the matrix ----------------------------------------------------------------------------------------------------------------
+
+def test_matrix_has_118_trials_in_the_planned_groups(w2):
+    m = w2.run_w2_matrix
+    cases = m.build_cases()
+    assert len(cases) == 118 and {g: sum(c["group"] == g for c in cases) for g in m.EXPECTED} == m.EXPECTED and sum(m.EXPECTED.values()) == 118
+    assert len({c["id"] for c in cases}) == 118 and len({c["seed"] for c in cases}) == 118
+    nominal = [c for c in cases if c["group"] == "nominal"]
+    for d in (2., 2.5, 3.):
+        for b in (.9, 1., 1.1):
+            assert sum(c["meta"]["distance"] == d and c["meta"]["bias"] == b for c in nominal) == (10 if (d, b) == (3., 1.) else 6)
+    assert all("--rolling" in c["args"] and "--strict-loss-stop" in c["args"] and c["args"][c["args"].index("--speed-mps") + 1] == "0.40" for c in nominal)
+    assert not any("--rolling" in c["args"] for c in cases if c["group"] == "legacy")
+    weak = [c for c in cases if c["group"] == "weak"]
+    assert {(c["meta"]["loss"], c["meta"]["strict"], float(c["args"][c["args"].index("--loss-after-m") + 1])) for c in weak} == {
+        (k, s, p) for k in ("soft", "hard") for s in (True, False) for p in (.1, .2, .3, .4)}
+    assert [c["args"][c["args"].index("--loss-mode") + 1] for c in weak if c["meta"]["loss"] == "soft"] == ["weak_latched"] * 8
+    ladder = [(c["args"][c["args"].index("--speed-mps") + 1], c["args"][c["args"].index("--accel-mps2") + 1]) for c in cases if c["group"] == "ladder"]
+    assert set(ladder) == {("0.16", "0.1"), ("0.2", "0.15"), ("0.3", "0.2")} and len(ladder) == 6
+    assert {c["args"][c["args"].index("--verdict-gap-s") + 1] for c in cases if c["group"] == "gap"} == {"0.6", "0.95", "1.05"}
+    assert all(1000 > c["seed"] - 2000 >= 0 for c in cases if c["group"] in ("legacy", "nominal", "ladder", "depth", "jitter"))
+    assert all(1000 > c["seed"] - 3000 >= 0 for c in cases if c["group"] in ("weak", "hard", "gap", "camera_worker", "manual"))
+
+
+def test_every_matrix_case_parses_with_the_trial_options(w2):
+    base = ["--sim", "s", "--controller", "c", "--project", "p", "--out", "o"]
+    for case in w2.run_w2_matrix.build_cases():
+        a, stamped = w2.trial.parse(base + case["args"])
+        assert a.loop and a.seed == case["seed"] and a.distance == case["meta"]["distance"] and stamped == ("--rolling" in case["args"])
+
+
+def passing(**changes):
+    result = dict(arrival_reported=True, arrival_ground_truth=True, false_arrival=False, stop_bearing_deg=3., after_zero_travel_m=.1, after_zero_stop_s=1., max_tilt_deg=3.,
+                  min_pelvis_height_m=.7, contact=False, accepted=True, ack_16_count=0, leg_count_acked=1, max_leg_commanded_m=2., total_commanded_m=2., motion_s=10.,
+                  max_forward_command_mps=.4, max_forward_tracked_age_s=.5, real_time_factor=1., seconds=11., yaw_reversals_gt_1deg=1, yaw_rate_reversals=3,
+                  reverse_commands=0, yaw_commands=0, reason="estimated_visual_goal")
+    return dict(result, **changes)
+
+
+def by_id(w2, name):
+    return next(c for c in w2.run_w2_matrix.build_cases() if c["id"] == name)
+
+
+def test_judge_separates_infrastructure_from_real_failures(w2):
+    judge, case = w2.run_w2_matrix.judge, by_id(w2, "nominal-d3.0-b1.0-s1")
+    assert judge(case, passing()) == ("PASS", [], None)
+    assert judge(case, None)[::2] == ("INFRA_FAILURE", "tool_crash")
+    assert judge(case, passing(harness_error="TimeoutError('controller state {}, expected IDLE')"))[::2] == ("INFRA_FAILURE", "boot")
+    assert judge(case, passing(reason="owner ACK rejected: timed out"))[::2] == ("INFRA_FAILURE", "ack_timing")
+    assert judge(case, passing(real_time_factor=.6))[::2] == ("INFRA_FAILURE", "sim_stall")
+    assert judge(by_id(w2, "jitter-60ms-s1"), passing(real_time_factor=.6))[0] == "PASS"
+    status, fails, infra = judge(case, passing(reason="owner ACK rejected: status=16 requested=(0.1,0.0)", ack_16_count=1))
+    assert (status, infra) == ("FAIL", None) and "ack16" in fails
+    assert judge(case, passing(harness_error="ValueError('x')"))[:2] == ("FAIL", ["harness_error"])
+    status, fails, _ = judge(case, passing(arrival_ground_truth=False, false_arrival=True, stop_bearing_deg=9., contact=True, leg_count_acked=5, total_commanded_m=3.2, after_zero_travel_m=.25))
+    assert status == "FAIL" and set(fails) >= {"contact", "false_arrival", "legs", "total_m", "no_arrival", "bearing", "post_zero_travel"}
+
+
+def test_judge_checks_the_stop_time_against_one_tick_plus_jitter(w2):
+    judge, case = w2.run_w2_matrix.judge, by_id(w2, "hard-gone-0.1m")
+    assert judge(case, passing(arrival_reported=False, fault_to_zero_s=.04))[0] == "PASS"
+    assert judge(case, passing(arrival_reported=False, fault_to_zero_s=.09)) == ("FAIL", ["zero_late"], None)
+    assert judge(case, passing(arrival_reported=False, fault_to_zero_s=.09, jitter_max_s=.05))[0] == "PASS"
+    assert judge(case, passing(arrival_reported=False))[1] == ["zero_late"]
+    hang = by_id(w2, "camera_worker-worker-hang-0.2m")
+    assert judge(hang, passing(arrival_reported=False, fault_to_zero_s=.52))[0] == "PASS" and judge(hang, passing(arrival_reported=False, fault_to_zero_s=.7))[0] == "FAIL"
+    camera = by_id(w2, "camera_worker-camera-0.5s")
+    assert judge(camera, passing(arrival_reported=False, capture_to_zero_s=.34))[0] == "PASS" and judge(camera, passing(arrival_reported=False, capture_to_zero_s=.5))[0] == "FAIL"
+    assert judge(by_id(w2, "camera_worker-camera-0.25s"), passing(arrival_reported=False))[0] == "PASS"                     # no stop required below 0.30 s
+    manual = by_id(w2, "manual-stick-s1")
+    assert judge(manual, passing(arrival_reported=False, forward_after_fault_s=.03))[0] == "PASS" and judge(manual, passing(arrival_reported=False, forward_after_fault_s=.4))[0] == "FAIL"
+
+
+def test_judge_bounds_continued_motion_after_a_soft_loss(w2):
+    judge, case = w2.run_w2_matrix.judge, by_id(w2, "weak-soft-0.3m-loose")
+    ok = passing(arrival_reported=False, capture_to_zero_s=.9, capture_to_stop_travel_m=.36)
+    assert judge(case, ok)[0] == "PASS"
+    assert judge(case, dict(ok, capture_to_zero_s=1.1)) == ("FAIL", ["weak_budget"], None)
+    assert judge(case, dict(ok, capture_to_stop_travel_m=.45)) == ("FAIL", ["weak_budget"], None)
+    assert judge(case, dict(ok, max_forward_tracked_age_s=1.2))[1] == ["weak_age"]
+
+
+def records_for(w2, results):
+    cases = w2.run_w2_matrix.build_cases()
+    records = []
+    for case in cases:
+        result = results(case)
+        if result is not None:
+            status, fails, infra = w2.run_w2_matrix.judge(case, result)
+            records.append({"id": case["id"], "group": case["group"], "attempt": 1, "status": status, "fails": fails, "infra": infra, "result": result})
+    return cases, records
+
+
+def test_summary_reports_exact_denominators(w2):
+    def results(case):
+        if case["group"] != "nominal":
+            return None
+        i = int(case["id"].rsplit("-", 1)[1][1:])
+        return passing(seconds=10. + i, arrival_ground_truth=case["id"] != "nominal-d2.0-b0.9-s1", arrival_reported=True, false_arrival=case["id"] == "nominal-d2.0-b0.9-s1")
+    cases, records = records_for(w2, results)
+    text, data = w2.run_w2_matrix.summarize(cases, records)
+    assert data["nominal_arrivals"] == [57, 58] and data["nominal_false_arrivals"] == 1 and data["unbiased_3m"]["single_leg_arrivals"] == 10
+    assert "arrivals 57/58 (need 56/58), false arrivals 1" in text and "bias 0.9: 5/6" in text and "single-leg arrivals 10/10" in text
+    assert "Failed: 1" in text and "nominal-d2.0-b0.9-s1" in text and "Not decided" in text and "NOT_RUN" in text
+    assert data["unbiased_3m"]["median_s"] == 13.
+
+
+def test_unresolved_trials_count_as_not_passed_and_reruns_are_listed(w2):
+    cases, records = records_for(w2, lambda c: passing() if c["id"].startswith("nominal-d3.0-b1.0") else None)
+    first = dict(records[0], status="INFRA_FAILURE", infra="sim_stall")
+    again = dict(records[0], attempt=2, after="INFRA_FAILURE")
+    text, data = w2.run_w2_matrix.summarize(cases, [first, again] + records[1:])
+    assert data["nominal_arrivals"] == [6, 58] and "Reruns: 1 (nominal-d3.0-b1.0-s1 attempt 2 after INFRA_FAILURE)" in text
+    text, only_first = w2.run_w2_matrix.summarize(cases, [first] + records[1:])
+    assert only_first["nominal_arrivals"] == [5, 58] and "Not decided" in text and "nominal-d3.0-b1.0-s1" in text.split("Not decided")[1]
+    assert w2.run_w2_matrix.latest([first, again])["nominal-d3.0-b1.0-s1"]["attempt"] == 2

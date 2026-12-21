@@ -162,3 +162,244 @@ def perception(config, frames, poses, observations, cancel, seed_path, seed_box,
             event.update(temporal={"status": "lost_latched", "navigation_ready": False}, body_frame_proposal=None)
         observations.publish(json.dumps(event).encode())
         cancel.wait(max(0., 1 / config["camera_hz"] - (time.monotonic() - started)))
+
+
+# Capture-stamped path for the rolling approach (--capture-stamps). The legacy `Sensor` and `perception` above are untouched.
+
+DEPTH_MAPS = ("linear", "compressed")
+# (true range m, reported range m). Only 1.5 -> 1.3 and 2.0 -> 1.4 were read off a tape; the 1.2 corner and the slope beyond 2.0 are assumed.
+COMPRESSED = ((1.2, 1.2), (1.5, 1.3), (2.0, 1.4))
+LOSS_MODES = ("none", "weak_recover", "weak_latched", "appearance_mismatch", "gone", "identity_change")
+WORKER_FAULTS = ("none", "death", "hang")
+# What FeatureTarget reports, frame by frame, once a loss starts. A soft loss goes through `recovering` first.
+LOSS_STEPS = {"weak_recover": (("recovering", "insufficient_consistent_features"), ("recovering", "geometry_gate")),
+              "weak_latched": (("recovering", "insufficient_consistent_features"), ("recovering", "geometry_gate"), ("lost", "geometry_gate")),
+              "appearance_mismatch": (("lost", "appearance_mismatch"),),
+              "gone": (("lost", "object_outside_image"),)}
+
+
+def mapped_range(true_m, depth_map):
+    """Range the simulated depth stage reports: the true one, or the compressed far-range map (extended with its last slope)."""
+    if depth_map == "linear" or true_m <= COMPRESSED[0][0]:
+        return true_m
+    for (r0, d0), (r1, d1) in zip(COMPRESSED, COMPRESSED[1:]):
+        if true_m <= r1:
+            return d0 + (d1 - d0) * (true_m - r0) / (r1 - r0)
+    (r0, d0), (r1, d1) = COMPRESSED[-2:]
+    return d1 + (d1 - d0) / (r1 - r0) * (true_m - r1)
+
+
+def forward_progress(qpos, start):
+    """True planar distance walked from the pose the trial started at."""
+    return math.hypot(qpos[0] - start[0], qpos[1] - start[1])
+
+
+def measurement(scenario, qpos, rng, depth_map="linear"):
+    """Body-frame point the depth stage reports for the object seen from `qpos`: map, then bias and noise, then the camera mounting turn."""
+    point = visible_point(qpos, scenario)
+    planar = math.hypot(point[0], point[1])
+    gain = scenario["range_bias"] * (1 + rng.gauss(0, scenario["range_noise"])) * (mapped_range(planar, depth_map) / planar if planar > 0 else 1.)
+    turn = rng.gauss(0, math.radians(1))
+    x, y = point[0] * gain, point[1] * gain
+    return [x * math.cos(turn) - y * math.sin(turn), x * math.sin(turn) + y * math.cos(turn), point[2] * gain]
+
+
+class Silence:
+    """One interval in which nothing is published. It starts when the true progress first reaches `after_m` and ends once the
+    last publication is `length_s` old, so `length_s` is the longest age the consumer gets to see."""
+
+    def __init__(self, length_s, after_m):
+        self.length_s, self.after_m, self.state = length_s, after_m, "waiting"
+
+    def blocks(self, progress_m, now, last_s):
+        if not self.length_s or last_s is None:
+            return False
+        if self.state == "waiting" and progress_m >= self.after_m:
+            self.state = "silent"
+        if self.state == "silent":
+            if now - last_s < self.length_s:
+                return True
+            self.state = "done"
+        return False
+
+
+class TrackerScript:
+    """The tracker verdicts a loss mode asks for. Frames before the loss are tracked; the loss starts at the first frame captured at
+    `after_m` of true progress, and a frame that leaves the image counts as a loss of kind `gone`."""
+
+    def __init__(self, mode, after_m, target_id="sim_object"):
+        self.mode, self.after_m, self.target_id, self.frames = mode, after_m, target_id, None
+
+    def update(self, progress_m, seen=True):
+        """(tracker result, True on the frame that starts the loss) for a frame captured at this progress."""
+        began = False
+        if self.frames is None and (self.mode != "none" and progress_m >= self.after_m or not seen):
+            self.mode = self.mode if self.mode != "none" and seen else "gone"
+            self.frames, began = 0, True
+        if self.frames is None:
+            return {"status": "tracked", "target_id": self.target_id}, False
+        step, self.frames = self.frames, self.frames + 1
+        if self.mode == "identity_change":
+            return {"status": "tracked", "target_id": self.target_id + "_other"}, began
+        steps = LOSS_STEPS[self.mode]
+        if step < len(steps):
+            status, reason = steps[step]
+            track = {"status": status, "reason": reason, "target_id": self.target_id, "navigation_ready": False}
+            if status == "recovering":
+                track["recovery_attempt"] = step + 1
+            elif self.mode == "weak_latched":
+                track["recovery_exhausted"] = True
+            return track, began
+        if self.mode == "weak_recover":
+            return {"status": "tracked", "target_id": self.target_id, "recovered_after_frames": len(steps)}, began
+        return {"status": "lost_latched", "target_id": self.target_id, "navigation_ready": False}, began
+
+    def probe(self, stamp, seen):
+        """What a local template probe finds on a latched frame: the object where it was after a soft loss, nothing after a hard one."""
+        found = self.mode == "weak_latched" and seen
+        return {"status": "probe", "source_stamp_s": stamp, "target_id": self.target_id, "origin_reason": LOSS_STEPS[self.mode][-1][1],
+                "last_template_score": .9 if found else .2, "seed_template_score": .8 if found else .1, "second_best_score": .3 if found else .1,
+                "candidate_bbox_xyxy": [28, 20, 36, 28] if found else None, "ambiguous": False, "navigation_ready": False}
+
+
+class Jitter:
+    """Extra delay before a control send, as a loaded host adds it: most sends are nearly on time, one in five is late by up to `jitter_ms`."""
+
+    def __init__(self, jitter_ms, seed):
+        self.limit, self.rng, self.max_s, self.count = jitter_ms / 1000., random.Random(seed), 0., 0
+
+    def next_s(self):
+        if self.limit <= 0:
+            return 0.
+        delay = self.rng.uniform(.5, 1.) * self.limit if self.rng.random() < .2 else self.rng.uniform(0., .25) * self.limit
+        self.max_s, self.count = max(self.max_s, delay), self.count + 1
+        return delay
+
+
+def pack(header, jpeg):
+    data = json.dumps(header).encode()
+    return struct.pack("!I", len(data)) + data + jpeg
+
+
+def unpack(value):
+    size = struct.unpack("!I", value[:4])[0]
+    return json.loads(value[4:4 + size]), value[4 + size:]
+
+
+def black_jpeg():
+    import cv2
+    import numpy as np
+    return cv2.imencode(".jpg", np.zeros((48, 64, 3), np.uint8))[1].tobytes()
+
+
+def frame_header(sequence, capture_s, state, camera_epoch=0):
+    """What the sensor publishes for one frame: the pose at capture travels with the image, and the capture time is when it was requested."""
+    return {"event": "image", "ok": True, "sequence": sequence, "local_requested_monotonic_s": capture_s, "local_received_monotonic_s": time.monotonic(),
+            "sensor_ok": True, "camera_epoch": camera_epoch, "sim_snapshot": {"time": state["time"], "qpos": list(state["qpos"])}}
+
+
+def frame_event(header, sequence, dropped, track, evidence, point, task_id):
+    """Observation for one captured frame. The stamp is the frame's capture time and `point` was computed from its own snapshot, never from a later read."""
+    event = {"task_id": task_id, "sequence": sequence, "dropped_input_frames": dropped, "local_requested_monotonic_s": header["local_requested_monotonic_s"],
+             "capture": {"ok": True, "event": "image", "sequence": header["sequence"], "camera_epoch": header["camera_epoch"]},
+             "tracker": track, "depth": None, "body_frame_proposal": None}
+    if track["status"] == "tracked":
+        event.update(temporal={"status": "single_frame_estimate", "measurement_mode": "single_frame", "samples": 1, "range_m": math.hypot(point[0], point[1])},
+                     body_frame_proposal={"status": "diagnostic_proposal", "frame": "pelvis_link", "estimated_point_body_m": point},
+                     target_odom_proposal={"status": "diagnostic_registered"})
+    else:  # as the real tracker reports it: no depth, no body point
+        event["temporal"] = ({"status": "lost_latched", "navigation_ready": False} if track["status"] == "lost_latched"
+                             else {"status": track.get("reason", track["status"]), "range_m": None, "samples": 0, "navigation_ready": False})
+    if evidence is not None:
+        event["rolling_evidence"] = evidence
+    return event
+
+
+class StampedSensor:
+    """Camera stand-in that stamps every frame with its own capture time and pose, and can go silent for a while (camera gap)."""
+
+    def __init__(self, config, slot, poses, cancel, log, target_ready=None, capture_now=None):
+        self.error, self.cancel, self.lock = None, cancel, threading.Lock()
+        self.last_camera_capture_s = self.last_camera_receive_s = self.last_camera_sequence = None
+        jpeg = black_jpeg()
+        scenario = json.loads(os.environ["HB_SIM_SCENARIO"])
+        w2 = scenario["w2"]
+        silence = Silence(w2["camera_gap_s"], w2["camera_gap_after_m"])
+
+        def loop():
+            try:
+                truth, sequence, marked = Truth(), 0, False
+                while not cancel.is_set():
+                    capture_s = time.monotonic()
+                    state = truth.read()
+                    if silence.blocks(forward_progress(state["qpos"], scenario["start"]), capture_s, self.last_camera_capture_s):
+                        if not marked:
+                            marked = True
+                            mark(scenario.get("marks"), "camera_gap", state, length_s=w2["camera_gap_s"], last_good_capture_s=self.last_camera_capture_s,
+                                 last_good_pelvis=self.last_pelvis)
+                        cancel.wait(.01)
+                        continue
+                    sequence += 1
+                    slot.publish(pack(frame_header(sequence, capture_s, state), jpeg))
+                    with self.lock:
+                        self.last_camera_capture_s, self.last_camera_receive_s, self.last_camera_sequence = capture_s, time.monotonic(), sequence
+                    self.last_pelvis = state["qpos"][:2]
+                    cancel.wait(max(0., 1 / config["camera_hz"] - (time.monotonic() - capture_s)))
+            except Exception as exc:
+                self.error = repr(exc)
+        self.last_pelvis = None
+        self.thread = threading.Thread(target=loop, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.cancel.set()
+        self.thread.join(1)
+
+
+def perception_stamped(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None, *unused):
+    """Worker stand-in. It consumes the frames `StampedSensor` published, so every verdict carries its frame's capture time and pose;
+    the processing delay is added afterwards. Loss, verdict gap and worker death or hang start at true forward progress."""
+    scenario = json.loads(os.environ["HB_SIM_SCENARIO"])
+    w2, rng = scenario["w2"], random.Random(scenario["seed"])
+    script, silence = TrackerScript(w2["loss_mode"], w2["loss_after_m"]), Silence(w2["verdict_gap_s"], w2["verdict_gap_after_m"])
+    fault, previous, last_published, last_good, marked, gap_marked = w2["worker_fault"], 0, None, {}, False, False
+    good = lambda: dict(last_good_capture_s=last_good.get("capture_s"), last_good_pelvis=last_good.get("pelvis"))
+    ready.set()
+    while not cancel.is_set() and seed_box.read(timeout=.1) is None:
+        pass
+    while not cancel.is_set():
+        value = frames.read(previous, .1)
+        if value is None:
+            continue
+        sequence, payload = value
+        header, _ = unpack(payload)
+        dropped, previous = max(0, sequence - previous - 1), sequence
+        snapshot = header["sim_snapshot"]
+        progress = forward_progress(snapshot["qpos"], scenario["start"])
+        if fault != "none" and progress >= w2["worker_fault_after_m"]:
+            mark(scenario.get("marks"), "worker_" + fault, snapshot, **good())
+            if fault == "death":
+                os._exit(86)
+            cancel.wait(w2["worker_hang_s"])
+            fault = "none"
+            continue
+        point = measurement(scenario, snapshot["qpos"], rng, w2["depth_map"])
+        seen = abs(math.atan2(point[1], point[0])) < math.radians(40)
+        track, _ = script.update(progress, seen)
+        evidence = script.probe(header["local_requested_monotonic_s"], seen) if track["status"] == "lost_latched" else None
+        event = frame_event(header, sequence, dropped, track, evidence, point, task_id)
+        cancel.wait(scenario["delay_s"])
+        now = time.monotonic()
+        if silence.blocks(progress, now, last_published):
+            if not gap_marked:
+                gap_marked = True
+                mark(scenario.get("marks"), "verdict_gap", snapshot, length_s=w2["verdict_gap_s"], **good())
+            continue
+        event.update(local_finished_monotonic_s=now, request_to_publish_s=now - header["local_requested_monotonic_s"])
+        if script.frames is not None and not marked:
+            marked = True
+            mark(scenario.get("marks"), "loss:" + script.mode, snapshot, capture_monotonic_s=header["local_requested_monotonic_s"], progress_m=progress, **good())
+        if track["status"] == "tracked" and script.frames is None:
+            last_good.update(capture_s=header["local_requested_monotonic_s"], pelvis=snapshot["qpos"][:2])
+        last_published = now
+        observations.publish(json.dumps(event).encode())
