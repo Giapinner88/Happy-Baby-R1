@@ -65,6 +65,7 @@ class Sensor:
         self.capture_now=capture_now
         self.target_ready=target_ready
         self.config=config;self.slot=slot;self.poses=poses;self.cancel=cancel;self.error=None;self.history=[]
+        self.camera_capture_s=None;self.camera_timeouts=0   # newest valid image and RPC timeout streak, read by the rolling planner
         cmd=['/usr/bin/python3','-u',str(ROOT/config['sensor_worker']),'--interface',config['interface'],'--rpc-timeout-s',str(config['capture_rpc_timeout_s']),'--split-pose','--state-enabled']
         if not config.get('visual_segments',{}).get('enabled'):
             cmd+=['--odom-enabled','--odom-topic','rt/lf/odommodestate']
@@ -94,7 +95,9 @@ class Sensor:
                 timeouts_total+=int(timeout)
                 header.update(camera_timeout_streak=timeout_streak,camera_timeouts_total=timeouts_total,
                               local_received_monotonic_s=received,request_to_receive_s=received-started)
+                self.camera_timeouts=timeout_streak
                 if header.get('event')=='image' and header.get('ok'):
+                    self.camera_capture_s=started
                     header['image_receive_gap_s']=None if previous_image_received is None else received-previous_image_received
                     previous_image_received=received
                 self.slot.publish(pack(header,jpeg))
@@ -300,7 +303,7 @@ def check_inputs(config,cancel):
     if cancel.is_set():raise ValueError('cancelled during input check')
 
 
-def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,task_id,target_ready=None):
+def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,task_id,target_ready=None,heartbeat=None,reseed=None):
     # Dedicated process: GPU work and Python image processing cannot block control.
     os.environ['OPENBLAS_NUM_THREADS']='1';os.environ['OMP_NUM_THREADS']='1'
     import cv2
@@ -325,12 +328,16 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
         if seed is None:return
         box=json.loads(seed[1])
         seed_image=cv2.imread(str(seed_path));check_calibration(config,(seed_image.shape[1],seed_image.shape[0]))
-        tracker=FeatureTarget(config['tracker'],seed_image,box)
+        if heartbeat is None:tracker=FeatureTarget(config['tracker'],seed_image,box)
+        else:
+            from ai_modules.vision.rolling_tracker import RollingTracker
+            tracker=RollingTracker(config['tracker'],seed_image,box,reseed.is_set if reseed is not None else None)
         if config['parallel_tracking']:tracking_pool=ThreadPoolExecutor(max_workers=1)
         window=RangeWindow(config['temporal']);body=CameraFrames(config['body'],ROOT);odom=TargetOdom(config['odom'])
         previous=0;next_depth_at=0.
         recent=collections.deque(maxlen=8);lost_dumped=False   # last JPEGs, saved once if the tracker is lost (diagnosis)
         while not cancel.is_set():
+            if heartbeat is not None:heartbeat.value=time.monotonic()   # progress of this loop, not of the verdicts
             if time.monotonic()<next_depth_at:
                 cancel.wait(min(.1,next_depth_at-time.monotonic()));continue
             value=frames.read(previous,.1)
@@ -404,6 +411,7 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
             if target_ready is not None and odom.pinned is not None:target_ready.set()
             event.update(local_finished_monotonic_s=time.monotonic(),request_to_publish_s=time.monotonic()-stamp)
             observations.publish(json.dumps(event,allow_nan=False).encode())
+            if heartbeat is not None:heartbeat.value=time.monotonic()
     except BaseException as exc:
         observations.publish(json.dumps({'task_id':task_id,'error':repr(exc)}).encode())
     finally:
@@ -517,17 +525,16 @@ class Manager:
         from ai_modules.navigation.turn_approach import TurnThenApproach
         from ai_modules.vision.openai_grounding import build_request,query_openai,extract_proposal,pixel_box
         ctx=mp.get_context('spawn');frames=LatestSlot(5*1024*1024,ctx);poses=LatestSlot(65536,ctx);observations=LatestSlot(65536,ctx);seed_box=LatestSlot(4096,ctx);ready=ctx.Event();target_ready=ctx.Event();capture_now=ctx.Event()
-        hybrid=None;capture_epoch=0
-        if self.config.get('visual_segments',{}).get('enabled'):
-            from ai_modules.navigation.visual_segments import VisualSegments
-            hybrid=VisualSegments(self.config['visual_segments'],self.config['planner']['controller'],self.config['gait_approach'])
+        capture_epoch=0;hybrid=build_visual_navigation(self.config);rolling=getattr(hybrid,'rolling',False)
+        heartbeat=ctx.Value('d',0.,lock=False) if rolling else None;reseed=ctx.Event() if rolling else None;last_ack=evidence=None
         out=self.root/task_id;sensor=None;worker=None;apv=None;commands=0;reason='task_timeout';stop_result=None;log=None;result_state='STOPPED';answer=None
         try:
             out.mkdir();atomic(out/'resolved_config.json',self.config);atomic(out/'request.json',{'task_id':task_id,'query':query})
             log=(out/'sensor.log').open('w')
             seed=out/'seed.jpg';startup=time.monotonic()
-            worker=ctx.Process(target=perception,args=(self.config,frames,poses,observations,self.cancel,str(seed),seed_box,ready,task_id,target_ready));worker.start()
+            worker=ctx.Process(target=perception,args=(self.config,frames,poses,observations,self.cancel,str(seed),seed_box,ready,task_id,target_ready)+((heartbeat,reseed) if rolling else ()));worker.start()
             wait_model_ready(worker,ready,self.cancel,self.config['gpu_ready_timeout_s'],observations)
+            if rolling:heartbeat.value=time.monotonic()
             atomic(out/'gpu_ready.json',{'ready':True,'warmup_runs':self.config['gpu_warmup_runs'],'startup_s':time.monotonic()-startup,'ready_monotonic_s':time.monotonic()})
             sensor=Sensor(self.config,frames,poses,self.cancel,log,target_ready,capture_now)
             header,jpeg=wait_seed_frame(frames,self.cancel,max_age_s=self.config.get('max_input_age_s',self.config['tracker']['max_age_s']))
@@ -585,7 +592,12 @@ class Manager:
                     if worker_fault and not perception_fault_sent:incoming={'error':'inference worker stopped'};perception_fault_sent=True
                     event=None if (incoming or {}).get('error') else recovery.update(incoming,now)   # a fault report has no frame to age; the controller alone reads it
                     computed=time.perf_counter()
-                    status=hybrid.update(incoming,now,self.cancel.is_set()) if hybrid is not None else recovery.limit(engine.update(event,now,self.cancel.is_set()))
+                    if rolling:
+                        evidence=((incoming or {}).get('tracker') or {}).get('evidence') or evidence
+                        status=hybrid.update(incoming,now,self.cancel.is_set(),camera_capture_s=getattr(sensor,'camera_capture_s',None),camera_timeouts=getattr(sensor,'camera_timeouts',0),
+                                             worker_progress_s=heartbeat.value or None,ack=last_ack,evidence=evidence)
+                        reseed.set() if status['phase']=='LOOK' else reseed.clear()   # a latched tracker may reseed only while the robot stands still
+                    else:status=hybrid.update(incoming,now,self.cancel.is_set()) if hybrid is not None else recovery.limit(engine.update(event,now,self.cancel.is_set()))
                     if hybrid is not None and status['capture_epoch']!=capture_epoch:
                         capture_epoch=status['capture_epoch'];capture_now.set()
                     status.update(task_id=task_id,mode='execute' if self.config['execute'] else 'shadow',ack=None,
@@ -601,7 +613,7 @@ class Manager:
                     command=None
                     if hybrid is not None:
                         command=dict(status['proposal'],phase=status['phase'])
-                        status.update(visual_segments=True,navigation_strategy='visual_segments',orientation=command)
+                        status.update(visual_segments=True,navigation_strategy='rolling_approach' if rolling else 'visual_segments',orientation=command)
                     if orient is not None and status['state'] in ('APPROACH','ALIGN'):
                         command=orient.command(status,time.monotonic())
                         status['orientation']=command
@@ -623,6 +635,9 @@ class Manager:
                             status['owner_handoff_zero']=True
                         status['ack']=apv.send(2,command['vx_mps'],command['wz_radps']);commands+=command['vx_mps']>0 or command['wz_radps']!=0
                         status.update(hardware_authority=True,hardware_command={'vx_mps':command['vx_mps'],'wz_radps':command['wz_radps']})
+                    if rolling:
+                        if status['ack'] is not None:last_ack=status['ack']
+                        elif not self.config['execute']:last_ack={'vx_mps':command['vx_mps'],'wz_radps':0.,'received_monotonic_s':time.monotonic()}   # shadow: nothing is sent, the proposal stands in for the acknowledgement
                     if status['state'] in ('APPROACH','ALIGN','DONE'):accept_once(status,now)   # shadow, or already there
                     status['accepted']=self.accepted
                     trace_tick+=1
@@ -661,6 +676,20 @@ class Manager:
                 self.status=result;self.active=False;self.marker.unlink(missing_ok=True);self.camera_lease.close()
 
 
+def build_visual_navigation(config):
+    """The planner of the visual approach: None without visual segments, the rolling planner when config['rolling'] is
+    enabled, else VisualSegments. rolling_legs_used (set by the caller from earlier rounds) is shared with the leg limit."""
+    segments=config.get('visual_segments',{})
+    if not segments.get('enabled'):return None
+    rolling=config.get('rolling')
+    if rolling is not None:
+        from ai_modules.navigation.rolling_approach import RollingApproach
+        planner=RollingApproach(rolling,config['planner']['controller'],segments,config.get('rolling_legs_used',0))   # a block is validated even when disabled
+        if rolling['enabled']:return planner
+    from ai_modules.navigation.visual_segments import VisualSegments
+    return VisualSegments(segments,config['planner']['controller'],config['gait_approach'])
+
+
 def build_navigation(config):
     strategy=config.get('navigation_strategy','turn_then_approach')
     if strategy=='gait_aware_arc':
@@ -683,9 +712,13 @@ def validate_config(config):
     if type(config.get('capture_retry_on_timeout',True)) is not bool:raise ValueError('invalid camera retry flag')
     segments=config.get('visual_segments',{})
     if type(segments.get('enabled',False)) is not bool:raise ValueError('invalid visual segments flag')
+    if (config.get('rolling') or {}).get('enabled') is True and not segments.get('enabled'):raise ValueError('rolling approach requires visual segments')
     if segments.get('enabled'):
         if config.get('approach_mode','visual_tracking')!='visual_tracking' or config.get('tracking_only_after_pin',False) or config['odom'].get('depth_usage')!='continuous_validation':
             raise ValueError('visual segments requires continuous visual measurements')
+        build_visual_navigation(config)
+        if (config.get('rolling') or {}).get('enabled') and (config['tracker'].get('backend')!='features' or config.get('release_owner_after_stop') is not True):
+            raise ValueError('rolling approach requires the feature tracker and release after stop')
         from ai_modules.navigation.visual_segments import VisualSegments
         VisualSegments(segments,config['planner']['controller'],config['gait_approach'])
     if not 1<=config.get('tracking_camera_hz',config['camera_hz'])<=config['camera_hz']:raise ValueError('invalid tracking camera cadence')

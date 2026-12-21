@@ -84,6 +84,13 @@ class RobotBackends:
     LOST_TARGET = ("look_once alignment not converged", "initial visual measurement timeout", "target_lost_latched",
                    "visual recheck timeout")
     MIN_ROUND_S = 15.  # a new round needs this much of the shared time budget to be worth starting
+    # Ends of a rolling round that are neither arrival nor loss. Anything else, a fault included, gets the generic failure.
+    ROLLING_ENDS = {
+        "too_close": "Mình đứng hơi gần vật rồi mà không đi lùi được nên dừng ở đây.",
+        "leg_limit": "Mình đã đi hết số lần cho phép mà chưa tới được, bạn thử lại giúp mình nhé.",
+        "depth_no_progress": "Mình đi mà thấy vật không gần thêm, nên mình dừng lại, bạn kiểm tra giúp mình nhé.",
+        "insufficient_motion_budget": "Mình đã đi hết quãng được phép mà chưa tới được, bạn thử lại giúp mình nhé.",
+    }
 
     def _search_blocked(self, state, config):
         """Why the robot may not look around again after a lost-target round, or None. Search moves it, so ask first."""
@@ -119,20 +126,22 @@ class RobotBackends:
         code, admitted = self.approach.submit({"query": task["query"]})
         if code != 202:
             return dict(admitted, active=False), 0.
-        used = 0.
+        used, legs = 0., 0
         while True:
             if cancel.is_set():
                 self.approach.cancel.set()
             state = self.approach.snapshot()
             if isinstance(state.get("total_commanded_m"), (int, float)):
                 used = max(used, float(state["total_commanded_m"]))
+            if type(state.get("segment_index")) is int:
+                legs = max(legs, state["segment_index"])
             progress(state)
             if not state["active"]:
                 # Any other end may hide a depth, worker or camera fault: look at depth again before the next approach.
                 if not (state.get("reason") in self.CAMERA_GOAL or state.get("state") in ("NOT_FOUND", "NEEDS_CLARIFICATION")
                         or (cancel.is_set() and state.get("accepted"))):
                     module.DEPTH_OK.clear()
-                return state, used
+                return (dict(state, legs_used=legs) if legs and config.get("rolling", {}).get("enabled") else state), used
             time.sleep(self.config["poll_s"])
 
     def _approach(self, task, cancel, progress, admit=None):
@@ -157,7 +166,7 @@ class RobotBackends:
                 return {"status": "cancelled", "answer": "Mình dừng rồi."}
         relocations = settings.get("relocate_rounds", 0) if search else 0
         budget = config.get("visual_segments", {}).get("max_total_commanded_m", 3.)
-        began = time.monotonic();used_total = 0.;moved = False;rounds = []
+        began = time.monotonic();used_total = 0.;moved = False;rounds = [];legs_total = 0
         time_budget = settings.get("relocate_time_s", 150.)
         while True:
             round_config = json.loads(json.dumps(config))
@@ -165,8 +174,11 @@ class RobotBackends:
                 segments = round_config["visual_segments"]
                 segments["max_total_commanded_m"] = budget - used_total
                 segments["max_duration_s"] = min(segments["max_duration_s"], max(time_budget - (time.monotonic() - began), 1.))
+            if config.get("rolling", {}).get("enabled"):  # one leg limit for all rounds, like the distance and time budgets
+                round_config["rolling_legs_used"] = legs_total
             state, used = self._approach_round(task, cancel, progress, round_config, admit)
             used_total += used
+            legs_total = max(legs_total, state.get("legs_used", 0))
             reason = state.get("reason");kind = state.get("state")
             rounds.append({"reason": reason, "state": kind, "commanded_m": round(used, 3)})
             state["approach_rounds"] = rounds
@@ -192,7 +204,7 @@ class RobotBackends:
                 if lost:
                     return dict(state, status="not_found", object_moved=moved,
                                 answer="Mình không thấy nó nữa, bạn chỉ lại giúp mình nhé.")
-                return dict(state, status="failed", answer="Mình chưa đi tới được, bạn thử lại giúp mình nhé.")
+                return dict(state, status="failed", answer=self.ROLLING_ENDS.get(reason, "Mình chưa đi tới được, bạn thử lại giúp mình nhé."))
             blocked = self._search_blocked(state, config)
             if blocked:
                 # Searching turns the robot: not before it is known to be stopped and released, and never against the operator.

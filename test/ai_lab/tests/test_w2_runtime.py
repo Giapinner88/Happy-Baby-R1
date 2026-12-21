@@ -1,0 +1,674 @@
+"""W2b: the rolling planner inside the real Manager.run and the real RobotBackends._approach. Eight groups: legacy replay,
+admission, camera watchdog, worker faults, sticky faults, ACK jitter, takeover, shared budgets and terminal results.
+
+Manager.run, the real RollingApproach, the real handoff and the real control.jsonl run in real time at 20 Hz. Only the
+camera (a Sensor with camera_capture_s and camera_timeouts), the perception worker (a thread), the owner socket and the
+planner's dwell are replaced. The dwell is 0.25 s instead of 1.5 s so that a walk takes seconds, not tens of seconds;
+its arithmetic is tested in test_w2_planner.py. The plant is ideal: the pelvis does exactly what the owner acknowledged
+and, after a zero, coasts the measured stop (A8 reserve without its 0.05 m margin).
+"""
+import json
+import math
+from pathlib import Path
+import random
+import sys
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+LAB = Path(__file__).resolve().parents[1]
+ROOT = LAB.parents[1]
+sys.path[:0] = [str(ROOT / "assistant/app"), str(ROOT / "assistant/runtime"), str(Path(__file__).resolve().parent)]
+from ai_modules.navigation import rolling_approach as ra  # noqa: E402
+from ai_modules.navigation.rolling_approach import RollingApproach, brake_reserve  # noqa: E402
+from ai_modules.navigation.visual_segments import VisualSegments  # noqa: E402
+from r1_assistant import backends  # noqa: E402
+from test_t4_admission import FakeSensor, world  # noqa: E402,F401  (the fake sensor, owner and camera world of T4)
+from test_t5_loss import ARRIVED, LOST, Scripted, loop  # noqa: E402,F401  (the scripted rounds of T5)
+from test_w2_planner import CONFIG, Rig  # noqa: E402
+
+DWELL, LOOK = .25, 1.
+SLEW = CONFIG["rolling"]["max_accel_mps2"] * ra.ACK_WINDOW_S    # the largest step of one sender tick, 0.015 m/s
+
+
+# ---------------------------------------------------------------- the scene
+class Scene:
+    """The object stands `distance` ahead. Knobs are plain attributes that a test (or a trigger) changes while the task runs."""
+
+    def __init__(self, distance=1.55, bearing=0., period=.04):
+        self.distance, self.bearing, self.period = distance, bearing, period
+        self.lock = threading.Lock()
+        self.walked = self.speed = 0.
+        self.since = None
+        self.sent, self.frames, self.reseed_log, self.triggers, self.marks = [], [], [], [], {}
+        self.depth, self.track, self.evidence = True, {}, False   # a body point; tracker overrides; local evidence on lost frames
+        self.silent = self.frozen = self.blind = False        # no frames; no frames and no heartbeat; camera stops
+        self.timeouts, self.dies, self.error, self.send_hook = 0, None, None, None
+        self.camera = self.passed = None
+
+    def position(self, at=None):
+        with self.lock:
+            return self.walked + (0. if self.since is None else self.speed * ((at or time.monotonic()) - self.since))
+
+    def forward(self):
+        return [(t, vx) for t, kind, vx, _ in self.sent if kind == 2 and vx > 0]
+
+    def when(self, predicate, action, name=None):
+        self.triggers.append([predicate, action, name, False])
+
+    def until(self, manager):
+        cancel = False
+        for trigger in self.triggers:
+            if not trigger[3] and trigger[0](self):
+                trigger[3] = True
+                self.marks[trigger[2]] = time.monotonic()
+                cancel = bool(trigger[1](self)) or cancel
+        return cancel
+
+
+def install(world, scene):
+    class APV:
+        def __init__(self, release_after_stop=False):
+            self.release_after_stop = release_after_stop
+            self.nonzero_sent_count = self.forward_sent_count = self.yaw_sent_count = 0
+            world.events.append("apv")
+
+        def send(self, kind, vx=0., wz=0.):
+            if scene.send_hook:
+                scene.send_hook(kind, vx)
+            now = time.monotonic()
+            with scene.lock:
+                if scene.since is not None:
+                    scene.walked += scene.speed * (now - scene.since)
+                if scene.speed > 0 and vx == 0:   # the latency and the measured stop, then standing
+                    scene.walked += brake_reserve(scene.speed) - .05
+                scene.since, scene.speed = now, (vx if kind == 2 else 0.)
+            scene.sent.append((now, kind, vx, wz))
+            self.nonzero_sent_count += kind == 2 and (vx > 0 or wz != 0)
+            self.forward_sent_count += kind == 2 and vx > 0
+            return {"kind": kind, "vx_mps": vx, "wz_radps": wz, "status": kind, "received_monotonic_s": time.monotonic()}
+
+        def close(self):
+            result = {"ack": self.send(3), "stop_acknowledged": True}
+            if self.release_after_stop:
+                result.update(release_ack=self.send(5), release_acknowledged=True)
+            return result
+
+    class Camera(FakeSensor):
+        def __init__(self, *args, **kwargs):
+            self.camera_capture_s, self.camera_timeouts, self.capture_now = None, 0, args[6]   # Sensor(config, frames, poses, cancel, log, target_ready, capture_now)
+            super().__init__(*args, **kwargs)
+            scene.camera = self
+            threading.Thread(target=self.watch, daemon=True).start()
+
+        def watch(self):
+            while not self.stop.is_set():
+                if not scene.blind:
+                    self.camera_capture_s = time.monotonic()
+                self.camera_timeouts = scene.timeouts
+                self.stop.wait(.01)
+
+    def perception(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None,
+                   heartbeat=None, reseed=None):
+        scene.passed = (heartbeat is not None, reseed is not None)
+        ready.set()
+        while not cancel.is_set() and seed_box.read(timeout=.02) is None:
+            pass
+        sequence = 0
+        while not cancel.is_set():
+            if scene.dies == "quiet":
+                return
+            if scene.frozen:
+                cancel.wait(.02)
+                continue
+            if heartbeat is not None:
+                heartbeat.value = time.monotonic()
+            if reseed is not None:
+                scene.reseed_log.append((time.monotonic(), reseed.is_set()))
+            if scene.error:
+                text, scene.error = scene.error, None
+                observations.publish(json.dumps({"task_id": task_id, "error": text}).encode())
+            elif not scene.silent:
+                sequence += 1
+                stamp = time.monotonic()
+                range_m = scene.distance - scene.position(stamp)
+                tracked = scene.track.get("status", "tracked") == "tracked"
+                point = [range_m * math.cos(scene.bearing), range_m * math.sin(scene.bearing), .2]
+                verdict = dict({"status": "tracked", "target_id": "t"}, **scene.track)
+                if scene.evidence and not tracked:
+                    verdict["evidence"] = {"ok": True, "capture_s": stamp, "target_id": "t"}
+                good = tracked and scene.depth
+                scene.frames.append(stamp)
+                observations.publish(json.dumps({
+                    "task_id": task_id, "sequence": sequence, "local_requested_monotonic_s": stamp,
+                    "capture": {"ok": True, "event": "image"}, "tracker": verdict,
+                    "temporal": {"status": "single_frame_estimate", "measurement_mode": "single_frame", "samples": 1, "range_m": range_m}
+                    if good else {"status": "invalid_depth", "range_m": None},
+                    "body_frame_proposal": {"status": "diagnostic_proposal", "frame": "pelvis_link", "estimated_point_body_m": point}
+                    if good else None}).encode())
+            cancel.wait(scene.period)
+    world.patch.setattr(world.runtime, "APV", APV)
+    world.patch.setattr(world.runtime, "Sensor", Camera)
+    world.patch.setattr(world.runtime, "perception", perception)
+
+
+def go(world, scene, rolling=True, execute=True, admit=None, dwell=DWELL, look=LOOK, segments=None, settings=None, legs_used=None,
+       until_phase=None):
+    """Runs one real task against the scene. rolling: True (enabled), False (the disabled block) or None (no block)."""
+    world.patch.setattr(ra, "DWELL_S", dwell)
+    world.patch.setattr(ra, "LOOK_TIMEOUT_S", look)
+    if rolling is None:
+        del world.config["rolling"]
+    else:
+        world.config["rolling"].update(dict(settings or {}, enabled=rolling))
+    world.config["visual_segments"].update(segments or {})
+    if legs_used is not None:
+        world.config["rolling_legs_used"] = legs_used
+    manager = world.manager(execute=execute, admit=admit)
+    install(world, scene)
+    state = world.run(manager, until=lambda m: scene.until(m) or (until_phase is not None and m.snapshot().get("phase") == until_phase))
+    rows = [json.loads(line) for line in (manager.root / state["task_id"] / "control.jsonl").read_text().splitlines()]
+    return SimpleNamespace(state=state, rows=rows, scene=scene, manager=manager)
+
+
+def forward_stops_by(run, mark, within):
+    """No forward command went out later than `within` s after the scene event `mark`."""
+    late = [t - run.scene.marks[mark] for t, _ in run.scene.forward() if t - run.scene.marks[mark] > within]
+    assert not late, "forward commands %s s after %s" % (late, mark)
+
+
+def stopped_and_released(run):
+    stop, kinds = run.state["stop"], [kind for _, kind, _, _ in run.scene.sent]
+    assert run.state["state"] == "STOPPED" and stop["stop_acknowledged"] is True and stop["release_acknowledged"] is True
+    assert kinds[-2:] == [3, 5] and kinds.count(3) == kinds.count(5) == 1
+    assert all(wz == 0 for _, _, _, wz in run.scene.sent), "Python commanded yaw"
+    assert run.scene.speed == 0.
+
+
+def walking(scene, minimum=.1):
+    return scene.speed > 0 and scene.position() >= minimum
+
+
+def ends_with(run, reason):
+    assert run.state["reason"] == reason, run.state["reason"]
+
+
+# ---------------------------------------------------------------- 1. legacy replay
+def test_the_factory_picks_the_planner_from_the_config(world):
+    build, config = world.runtime.build_visual_navigation, json.loads(json.dumps(world.config))
+    assert type(build(config)) is VisualSegments                      # the checked-in block is disabled
+    del config["rolling"]
+    assert type(build(config)) is VisualSegments                      # no block at all: the T5 behaviour
+    config["rolling"] = dict(world.config["rolling"], enabled=True)
+    planner = build(config)
+    assert type(planner) is RollingApproach and planner.rolling is True and planner.look_once is True
+    assert getattr(VisualSegments(config["visual_segments"], config["planner"]["controller"], config["gait_approach"]), "rolling", False) is False
+    config["visual_segments"]["enabled"] = False
+    assert build(config) is None
+    config["rolling"]["enabled"] = False
+    assert build(config) is None
+
+
+@pytest.mark.parametrize("bad", [{"max_v_mps": .5}, {"extra": 1}, {"strict_loss_stop": 1}, {"enabled": "yes"}])
+def test_a_bad_rolling_block_is_refused_even_while_disabled(world, bad):
+    config = json.loads(json.dumps(world.config))
+    config["rolling"] = dict(config["rolling"], **bad)
+    with pytest.raises(ValueError, match="rolling"):
+        world.runtime.build_visual_navigation(config)
+    with pytest.raises(ValueError, match="rolling"):
+        world.runtime.validate_config(config)
+
+
+@pytest.mark.parametrize("change,message", [
+    (lambda c: c["visual_segments"].update(enabled=False), "requires visual segments"),
+    (lambda c: c["tracker"].update(backend="color"), "feature tracker"),
+    (lambda c: c.update(release_owner_after_stop=False), "feature tracker and release after stop"),
+    (lambda c: c.update(rolling_legs_used=5), "rolling legs_used"),
+    (lambda c: c.update(rolling_legs_used=-1), "rolling legs_used"),
+    (lambda c: c.update(rolling_legs_used=True), "rolling legs_used")])
+def test_enabling_the_rolling_planner_requires_what_it_stands_on(world, change, message):
+    config = json.loads(json.dumps(world.config))
+    config["rolling"]["enabled"] = True
+    world.runtime.validate_config(config)       # as checked in, only enabled changed: accepted
+    change(config)
+    with pytest.raises(ValueError, match=message):
+        world.runtime.validate_config(config)
+
+
+def test_the_disabled_block_changes_nothing_for_the_legacy_planner(world):
+    """The same real Manager.run, once with the disabled block and once without one: VisualSegments, and no rolling plumbing."""
+    for rolling in (False, None):
+        scene = Scene(distance=2.2)
+        scene.when(lambda s: len(s.forward()) >= 2, lambda s: True, "walking")
+        run = go(world, scene, rolling=rolling)
+        assert scene.passed == (False, False), "heartbeat and reseed are only for the rolling planner"
+        assert all(row["navigation_strategy"] == "visual_segments" and "camera_age_s" not in row for row in run.rows)
+        assert "cancel" in run.state["reason"] and scene.forward() and max(vx for _, vx in scene.forward()) <= .16 + 1e-9
+
+
+def test_the_manager_and_the_worker_agree_on_the_rolling_arguments(world):
+    import inspect
+    signature = inspect.signature(world.runtime.perception)
+    assert list(signature.parameters)[-3:] == ["target_ready", "heartbeat", "reseed"]
+    assert signature.parameters["heartbeat"].default is None and signature.parameters["reseed"].default is None
+    source = inspect.getsource(world.runtime.perception)
+    assert "RollingTracker(config['tracker'],seed_image,box,reseed.is_set" in source and "heartbeat is None" in source
+    assert "Process(target=perception" in inspect.getsource(world.runtime.Manager.run) and "(heartbeat,reseed) if rolling else ()" in inspect.getsource(world.runtime.Manager.run)
+
+
+def test_the_legacy_planner_does_not_know_the_supervision_inputs():
+    with pytest.raises(TypeError):
+        VisualSegments(CONFIG["visual_segments"], CONFIG["planner"]["controller"], CONFIG["gait_approach"]).update(
+            None, 1., camera_capture_s=1.)
+    assert not hasattr(VisualSegments, "rolling")
+
+
+# ---------------------------------------------------------------- 2. admission
+def test_a_complete_stationary_look_comes_before_the_owner_socket_and_the_walk(world):
+    scene = Scene(distance=1.55)
+    run = go(world, scene)
+    first = next(row for row in run.rows if row["ack"] is not None)
+    assert scene.passed == (True, True) and all(row["navigation_strategy"] == "rolling_approach" for row in run.rows)
+    assert world.events == ["owner", "admit", "apv"]
+    assert all(row["phase"] == "LOOK" and row["state"] == "WAITING" and row["proposal"]["vx_mps"] == 0. for row in run.rows[:run.rows.index(first)])
+    first_send = scene.sent[0][0]
+    seen = [t for t in scene.frames if scene.frames[0] + DWELL <= t <= first_send]
+    assert len(seen) >= ra.SAMPLES, "the leg was planned from %d frames taken after the dwell" % len(seen)
+    assert first["owner_handoff_zero"] is True and first["hardware_command"]["vx_mps"] == 0. and scene.sent[0][2] == 0.
+    assert first["phase"] == "ADVANCE" and first["segment_index"] == 1 and first["plan_m"] == pytest.approx(.55, abs=.01)
+    assert first["visual_range_m"] == pytest.approx(1.55, abs=.01) and first["ack"]["vx_mps"] == 0.
+    assert scene.camera.capture_now.is_set(), "no fresh capture was asked for when the robot stood still again"
+
+
+def test_a_target_already_at_the_stop_distance_is_confirmed_without_moving(world):
+    run = go(world, Scene(distance=1.1))
+    assert run.state["reason"] == "estimated_visual_goal" and run.state["accepted"] is True
+    assert run.state["motion_requests_sent"] == 0 and run.scene.sent == [] and "apv" not in world.events
+    assert run.state["physical_arrival_verified"] is False and not run.scene.camera.capture_now.is_set()
+
+
+def test_a_target_too_close_ends_the_round_without_moving(world):
+    run = go(world, Scene(distance=.7))
+    ends_with(run, "too_close")
+    assert run.state["accepted"] is False and run.scene.sent == [] and world.events == []
+
+
+def test_a_target_off_to_the_side_is_not_walked_to(world):
+    run = go(world, Scene(distance=2., bearing=.3))
+    ends_with(run, "look_once alignment not converged")
+    assert run.state["accepted"] is False and run.scene.sent == [] and world.events == []
+
+
+@pytest.mark.parametrize("name,change,reason", [
+    ("no depth", lambda s: setattr(s, "depth", False), "initial visual measurement timeout"),
+    ("no frames", lambda s: setattr(s, "silent", True), "initial visual measurement timeout"),
+    ("no camera image", lambda s: setattr(s, "blind", True), "initial visual measurement timeout"),
+    ("lost target", lambda s: s.track.update(status="lost", reason="forward_flow_failed"), "target_lost: forward_flow_failed"),
+    ("worker stuck", lambda s: setattr(s, "frozen", True), "rolling_fault: worker_stalled")])
+def test_a_target_that_cannot_be_measured_never_opens_the_owner_socket(world, name, change, reason):
+    scene = Scene()
+    change(scene)
+    run = go(world, scene)
+    ends_with(run, reason)
+    assert world.events == [] and run.state["accepted"] is False and run.scene.sent == [] and run.state["motion_requests_sent"] == 0
+    assert run.state["answer"]
+
+
+def test_a_refusal_after_the_look_never_opens_the_owner_socket(world):
+    run = go(world, Scene(), admit=lambda: False)
+    assert world.events == ["owner", "admit"] and run.state["accepted"] is False and run.state["stop"] is None and run.scene.sent == []
+
+
+def test_a_budget_too_small_for_a_leg_is_a_terminal_result_not_a_walk(world):
+    run = go(world, Scene(distance=2.), segments={"max_total_commanded_m": .08})
+    ends_with(run, "insufficient_motion_budget")
+    assert run.scene.sent == [] and run.state["accepted"] is False
+
+
+def test_the_legs_of_earlier_rounds_are_already_spent(world):
+    run = go(world, Scene(distance=2.), legs_used=4)
+    ends_with(run, "leg_limit")
+    assert run.scene.sent == [] and run.rows[-1]["segment_index"] == 4 and run.state["accepted"] is False
+    world.events.clear()
+    with_one_left = go(world, Scene(distance=1.55), legs_used=3)
+    ends_with(with_one_left, "estimated_visual_goal")
+    assert with_one_left.rows[-1]["segment_index"] == 4
+
+
+def test_shadow_mode_proposes_the_same_walk_but_sends_nothing(world):
+    scene = Scene()
+    run = go(world, scene, execute=False, until_phase="SETTLE")
+    assert "apv" not in world.events and "owner" not in world.events and run.state["motion_requests_sent"] == 0 and scene.sent == []
+    ramp = [row["proposal"]["vx_mps"] for row in run.rows if row["phase"] == "ADVANCE"]
+    assert .2 < max(ramp) <= .4 + 1e-9, "shadow mode never ramped: %s" % ramp[-5:]
+    assert all(b - a <= SLEW + 1e-9 for a, b in zip(ramp, ramp[1:])), "the shadow slew follows the synthesised acknowledgements"
+    assert all(row["ack"] is None and row["hardware_authority"] is False for row in run.rows)
+
+
+# ---------------------------------------------------------------- 3. camera watchdog
+def test_a_camera_that_goes_dark_stops_the_leg_within_the_stale_limit_then_is_a_fault(world):
+    scene = Scene(distance=2.4)
+    scene.when(lambda s: walking(s, .1), lambda s: setattr(s, "blind", True), "dark")
+    run = go(world, scene)
+    ends_with(run, "rolling_fault: camera_stale")
+    forward_stops_by(run, "dark", ra.CAMERA_STALE_S + .12)
+    stopped_and_released(run)
+    assert "camera_stale" in {row["stop_reason"] for row in run.rows}, "the leg was not stopped before the fault"
+    assert max(row["segment_index"] for row in run.rows) == 1 and run.state["accepted"] is True
+
+
+def test_a_short_camera_outage_ends_the_leg_not_the_task(world):
+    scene = Scene(distance=2.4)
+    scene.when(lambda s: walking(s, .1), lambda s: setattr(s, "blind", True), "dark")
+    scene.when(lambda s: "dark" in s.marks and time.monotonic() - s.marks["dark"] > .36, lambda s: setattr(s, "blind", False), "back")
+    run = go(world, scene)
+    assert "camera_stale" in {row["stop_reason"] for row in run.rows}, "a camera older than 0.30 s did not stop the leg"
+    ends_with(run, "estimated_visual_goal")
+    assert max(row["segment_index"] for row in run.rows) >= 2, "a stopped leg may only continue from a new stationary look"
+    stopped_and_released(run)
+
+
+def test_one_camera_rpc_timeout_is_tolerated_and_two_are_a_fault(world):
+    scene = Scene(distance=1.55)
+    scene.timeouts = 1
+    ends = go(world, scene)
+    ends_with(ends, "estimated_visual_goal")
+    world.events.clear()
+    scene = Scene(distance=2.4)
+    scene.when(lambda s: walking(s, .1), lambda s: setattr(s, "timeouts", 2), "timeouts")
+    run = go(world, scene)
+    ends_with(run, "rolling_fault: camera_rpc_timeouts")
+    forward_stops_by(run, "timeouts", .25)
+    stopped_and_released(run)
+
+
+# ---------------------------------------------------------------- 4. worker faults
+def test_a_worker_that_stops_making_progress_is_a_fault_within_half_a_second(world):
+    scene = Scene(distance=2.4)
+    scene.when(lambda s: walking(s, .1), lambda s: setattr(s, "frozen", True), "stuck")
+    run = go(world, scene)
+    ends_with(run, "rolling_fault: worker_stalled")
+    forward_stops_by(run, "stuck", ra.WORKER_STALL_S + .15)
+    stopped_and_released(run)
+
+
+def test_a_worker_that_is_alive_but_sends_no_verdict_stops_the_leg_and_the_look_times_out(world):
+    scene = Scene(distance=2.4)
+    scene.when(lambda s: walking(s, .1), lambda s: setattr(s, "silent", True), "mute")
+    run = go(world, scene)
+    ends_with(run, "visual recheck timeout")           # a T5 loss: the backend searches again
+    assert any(str(row["stop_reason"]).startswith("strict_loss: verdict_gap") for row in run.rows)
+    forward_stops_by(run, "mute", ra.MEASUREMENT_MAX_AGE_S + .2)
+    stopped_and_released(run)
+
+
+def test_a_worker_thread_that_died_is_a_fault_at_the_next_tick(world):
+    scene = Scene(distance=2.4)
+    scene.when(lambda s: walking(s, .1), lambda s: setattr(s, "dies", "quiet"), "dead")
+    run = go(world, scene)
+    ends_with(run, "rolling_fault: inference worker stopped")
+    forward_stops_by(run, "dead", .3)
+    stopped_and_released(run)
+
+
+def test_a_worker_error_report_is_a_fault(world):
+    scene = Scene(distance=2.4)
+    scene.when(lambda s: walking(s, .1), lambda s: setattr(s, "error", "RuntimeError('tensorrt')"), "report")
+    run = go(world, scene)
+    ends_with(run, "rolling_fault: RuntimeError('tensorrt')")
+    forward_stops_by(run, "report", .3)
+    stopped_and_released(run)
+
+
+def test_a_sensor_error_is_a_fault(world):
+    scene = Scene(distance=2.4)
+    scene.when(lambda s: walking(s, .1), lambda s: setattr(s.camera, "error", "camera thread died"), "sensor")
+    run = go(world, scene)
+    ends_with(run, "rolling_fault: sensor: camera thread died")
+    forward_stops_by(run, "sensor", .3)
+    stopped_and_released(run)
+
+
+# ---------------------------------------------------------------- 5. sticky faults
+FAULTS = {
+    "sensor error": lambda rig: rig.step(hard_fault="sensor: camera thread died"),
+    "worker error report": lambda rig: rig.step({"error": "RuntimeError('boom')"}),
+    "two camera timeouts": lambda rig: rig.step(camera_timeouts=2),
+    "worker progress missing": lambda rig: rig.step(worker_progress_s=None),
+    "cancel": lambda rig: rig.step(cancelled=True)}
+
+
+@pytest.mark.parametrize("moving", [False, True])
+@pytest.mark.parametrize("name", sorted(FAULTS))
+def test_a_fault_reported_once_keeps_the_planner_stopped(name, moving):
+    """The runtime reports a perception or sensor fault once (perception_fault_sent) and a cancel once. The planner must remember."""
+    rig = Rig(2.4, auto=False)
+    if moving:
+        rig.look([2.4] * 5)
+        rig.idle(.4)
+        assert rig.status["phase"] == "ADVANCE" and rig.status["proposal"]["vx_mps"] > 0
+    else:
+        rig.step()
+    first = FAULTS[name](rig)
+    assert first["state"] == "ABORTED" and first["proposal"]["vx_mps"] == 0.
+    for _ in range(60):  # everything healthy again, a fresh tracked frame at the true distance every tick
+        late = rig.step(rig.frame(2.4 - rig.walked))
+        assert (late["state"], late["reason"], late["proposal"]["vx_mps"]) == ("ABORTED", first["reason"], 0.)
+
+
+def test_a_fault_while_the_robot_stands_still_ends_the_task_and_never_opens_the_owner_socket(world):
+    scene = Scene(distance=2.4)
+    scene.when(lambda s: len(s.frames) >= 4, lambda s: setattr(s.camera, "error", "camera thread died"), "blip")
+    scene.when(lambda s: "blip" in s.marks and time.monotonic() - s.marks["blip"] > .1, lambda s: setattr(s.camera, "error", None), "gone")
+    run = go(world, scene)
+    ends_with(run, "rolling_fault: sensor: camera thread died")
+    assert run.scene.sent == [] and world.events == [] and run.state["accepted"] is False
+
+
+def test_a_fault_that_clears_during_the_leg_still_ends_it(world):
+    scene = Scene(distance=2.4)
+    scene.when(lambda s: walking(s, .1), lambda s: setattr(s.camera, "error", "camera thread died"), "blip")
+    scene.when(lambda s: "blip" in s.marks and time.monotonic() - s.marks["blip"] > .1, lambda s: setattr(s.camera, "error", None), "gone")
+    run = go(world, scene)
+    ends_with(run, "rolling_fault: sensor: camera thread died")
+    forward_stops_by(run, "blip", .3)
+    stopped_and_released(run)
+
+
+# ---------------------------------------------------------------- 6. ACK jitter
+@pytest.mark.parametrize("seed", [0, 1])
+def test_ack_jitter_never_breaks_the_slew_and_the_walk_still_arrives(world, seed):
+    rng, scene = random.Random(seed), Scene(distance=1.55)
+    scene.send_hook = lambda kind, vx: time.sleep(rng.uniform(0., .03)) if kind == 2 else None
+    run = go(world, scene)
+    ends_with(run, "estimated_visual_goal")
+    speeds = [vx for _, kind, vx, _ in scene.sent if kind == 2]
+    assert max(speeds) <= .4 + 1e-9 and all(b - a <= SLEW + 1e-9 for a, b in zip(speeds, speeds[1:])), \
+        "a step of %.4f m/s" % max(b - a for a, b in zip(speeds, speeds[1:]))
+    assert .8 <= scene.distance - scene.position() <= 1.2
+    stopped_and_released(run)
+
+
+def test_slow_acks_slow_the_ramp_down_instead_of_speeding_it_up(world):
+    """The step is limited by the time since the acknowledgement, so a reply that comes late in the period leaves less
+    room for the next increment: acceleration can only go down, never above max_accel."""
+    scene = Scene(distance=1.4)
+    scene.send_hook = lambda kind, vx: time.sleep(.03) if kind == 2 else None      # the reply lands ~20 ms before the next tick
+    run = go(world, scene, until_phase="SETTLE")
+    speeds = [vx for _, kind, vx, _ in scene.sent if kind == 2]
+    steps = [b - a for a, b in zip(speeds, speeds[1:])]
+    assert max(speeds) > .15, "the leg never got going"
+    assert max(steps) <= SLEW * .75, "a late reply still allowed a full step of %.4f m/s" % max(steps)
+    times = [t for t, kind, _, _ in scene.sent if kind == 2]
+    ramp = [d / dt for dt, d in ((t2 - t1, b - a) for (t1, t2), (a, b) in zip(zip(times, times[1:]), zip(speeds, speeds[1:]))) if d > 0]
+    assert max(ramp) <= CONFIG["rolling"]["max_accel_mps2"] + 1e-6, "the commanded acceleration was %.3f m/s^2" % max(ramp)
+
+
+def test_a_reply_that_takes_a_whole_control_period_does_not_make_the_robot_jump(world):
+    """Finding: when the owner reply takes as long as the 50 ms period the next update starts at once after it, the
+    acknowledged speed has had no time to grow, and the slew formula grants no increase. The leg does not start (it would end
+    by its own 20 s limit); it never speeds up beyond what the formula allows."""
+    scene = Scene(distance=2.4)
+    scene.send_hook = lambda kind, vx: time.sleep(.06) if kind == 2 else None
+    scene.when(lambda s: len(s.sent) >= 25, lambda s: True, "enough")
+    run = go(world, scene)
+    assert len(scene.sent) >= 25 and max(vx for _, kind, vx, _ in scene.sent if kind == 2) <= .05
+    assert run.state["reason"] == "cancelled" and run.state["stop"]["release_acknowledged"] is True
+
+
+def test_an_acknowledgement_that_takes_longer_than_a_control_gap_ends_the_task(world):
+    scene, delayed = Scene(distance=2.4), []
+
+    def slow(kind, vx):
+        if kind == 2 and vx > 0 and len(scene.forward()) == 5 and not delayed:
+            delayed.append(time.monotonic())
+            time.sleep(.3)
+    scene.send_hook = slow
+    run = go(world, scene)
+    ends_with(run, "visual segment control gap")
+    assert len(scene.forward()) == 6 and delayed
+    stopped_and_released(run)
+
+
+# ---------------------------------------------------------------- 7. takeover
+def test_a_rejected_acknowledgement_stops_everything_and_never_sends_again(world):
+    scene = Scene(distance=2.4)
+
+    def reject(kind, vx):
+        if kind == 2 and vx > 0 and len(scene.forward()) == 4:
+            raise ValueError("owner ACK rejected: status=4 requested=(%.6f,0.000000) echoed=(0.000000,0.000000)" % vx)
+    scene.send_hook = reject
+    run = go(world, scene)
+    assert "owner ACK rejected" in run.state["reason"] and run.state["accepted"] is True
+    assert len(scene.forward()) == 4, "the rejected command was not delivered and nothing followed it"
+    kinds = [kind for _, kind, _, _ in scene.sent]
+    assert kinds[-2:] == [3, 5] and run.state["stop"]["stop_acknowledged"] is True
+
+
+@pytest.mark.parametrize("when", ["walking", "looking"])
+def test_cancel_stops_at_once_and_releases(world, when):
+    scene = Scene(distance=2.4)
+    scene.when((lambda s: walking(s, .1)) if when == "walking" else (lambda s: len(s.frames) >= 6), lambda s: True, "cancel")
+    run = go(world, scene)
+    ends_with(run, "cancelled")
+    forward_stops_by(run, "cancel", .25)
+    if when == "walking":
+        stopped_and_released(run)
+    else:
+        assert run.state["answer"] == "Mình dừng rồi." and run.state["accepted"] is False
+        assert scene.sent == [] and world.events == [] and run.state["motion_requests_sent"] == 0
+
+
+def test_the_leg_controller_taking_over_is_reported_as_revoked_and_never_retried(world, loop):
+    world.config["rolling"]["enabled"] = True
+    reason = "ValueError('owner ACK rejected: status=4 requested=(0.100000,0.000000) echoed=(0.000000,0.000000)')"
+    result, searches = loop([dict(LOST, reason=reason, segment_index=1), ARRIVED])
+    assert result["status"] == "failed" and result["owner_revoked"] is True and len(Scripted.made) == 1
+
+
+# ---------------------------------------------------------------- 8. shared budgets and terminal results
+def legs_of_rounds(loop, rounds):
+    result, searches = loop(rounds)
+    return result, [made.config.get("rolling_legs_used") for made in Scripted.made]
+
+
+def test_the_leg_count_is_shared_by_all_rounds(world, loop):
+    world.config["rolling"]["enabled"] = True
+    result, seen = legs_of_rounds(loop, [dict(LOST, segment_index=2), dict(LOST, segment_index=3), dict(ARRIVED, segment_index=3)])
+    assert seen == [0, 2, 3] and result["status"] == "estimated_goal" and result["legs_used"] == 3
+    result, seen = legs_of_rounds(loop, [dict(LOST, segment_index=3), dict(LOST, segment_index=1), ARRIVED])
+    assert seen == [0, 3, 3], "a later round never gives legs back"
+
+
+def test_without_the_rolling_planner_nothing_about_legs_leaks(world, loop):
+    for enabled in (False, None):
+        if enabled is None:
+            del world.config["rolling"]
+        else:
+            world.config["rolling"]["enabled"] = False
+        result, seen = legs_of_rounds(loop, [dict(LOST, segment_index=2), dict(ARRIVED, segment_index=3)])
+        assert seen == [None, None] and "legs_used" not in result and result["status"] == "estimated_goal"
+
+
+@pytest.mark.parametrize("reason", sorted(backends.RobotBackends.ROLLING_ENDS))
+def test_each_rolling_end_gets_its_own_answer_and_no_new_search(world, loop, reason):
+    world.config["rolling"]["enabled"] = True
+    result, searches = loop([dict(LOST, reason=reason, segment_index=1), ARRIVED])
+    assert result["status"] == "failed" and result["answer"] == backends.RobotBackends.ROLLING_ENDS[reason]
+    assert searches == [0] and "camera_confirmed" not in result and len(Scripted.made) == 1
+
+
+@pytest.mark.parametrize("reason", ["rolling_fault: camera_stale", "rolling_fault: worker_stalled", "motion_settle_timeout"])
+def test_a_fault_is_a_plain_failure_and_never_a_search_or_an_arrival(world, loop, reason):
+    world.config["rolling"]["enabled"] = True
+    result, searches = loop([dict(LOST, reason=reason, segment_index=1), ARRIVED])
+    assert result["status"] == "failed" and result["answer"] not in backends.RobotBackends.ROLLING_ENDS.values()
+    assert searches == [0] and "camera_confirmed" not in result and len(Scripted.made) == 1
+
+
+@pytest.mark.parametrize("reason", ["target_lost: object_outside_image", "visual recheck timeout", "initial visual measurement timeout",
+                                    "look_once alignment not converged"])
+def test_a_rolling_loss_searches_again_and_the_next_round_keeps_the_legs(world, loop, reason):
+    world.config["rolling"]["enabled"] = True
+    result, seen = legs_of_rounds(loop, [dict(LOST, reason=reason, segment_index=1), dict(ARRIVED, segment_index=2)])
+    assert seen == [0, 1] and result["status"] == "estimated_goal" and result["object_moved"] is True
+
+
+def test_the_planner_counts_earlier_rounds_in_the_leg_limit():
+    """The constructor argument the runtime fills from rolling_legs_used (planner side of the shared leg count)."""
+    controller, segments = CONFIG["planner"]["controller"], CONFIG["visual_segments"]
+    for used in (0, 3, 4):
+        rig = Rig(2.5, auto=False, planner=RollingApproach(CONFIG["rolling"], controller, segments, legs_used=used))
+        status = rig.look([2.5] * 5)
+        if used == 4:
+            assert (status["state"], status["reason"], status["segment_index"]) == ("ABORTED", "leg_limit", 4)
+        else:
+            assert status["state"] == "APPROACH" and status["segment_index"] == used + 1
+    for bad in (-1, 5, 1.5, True, "2", None):
+        with pytest.raises(ValueError):
+            RollingApproach(CONFIG["rolling"], controller, segments, legs_used=bad)
+
+
+# ---------------------------------------------------------------- local evidence and reseeding through the runtime
+def walking_at(scene, t):
+    """True when the last command the owner had received at time t was forward."""
+    speed = 0.
+    for sent, kind, vx, _ in scene.sent:
+        if sent > t:
+            break
+        speed = vx if kind == 2 else 0.
+    return speed > 0
+
+
+def test_the_reseed_flag_is_up_only_while_the_robot_stands_for_a_look(world):
+    scene = Scene(distance=2.2)
+    run = go(world, scene)
+    ends_with(run, "estimated_visual_goal")
+    log, first, last = scene.reseed_log, scene.forward()[0][0], scene.forward()[-1][0]
+    assert any(flag for t, flag in log if t < first), "a latched tracker could never reseed during the first look"
+    moving = [flag for t, flag in log if walking_at(scene, t) and walking_at(scene, t - .12)]
+    assert moving and not any(moving), "the reseed flag was up while the robot walked"
+    assert any(flag for t, flag in log if t > last + DWELL + .1), "and it must be up again for the look after the leg"
+
+
+@pytest.mark.parametrize("strict,evidence", [(True, True), (False, False), (False, True)])
+def test_a_loss_during_the_leg_is_budgeted_only_with_fresh_local_evidence(world, strict, evidence):
+    """strict_loss_stop stops on the first loss. Without it a continuation needs template evidence from the tracker's own
+    record (tracker.evidence in the observation), and is limited to 0.40 m and 1 s counted from the last tracked capture."""
+    scene = Scene(distance=2.4)
+    scene.evidence = evidence
+    scene.when(lambda s: walking(s, .15), lambda s: s.track.update(status="lost", reason="forward_flow_failed"), "lost")
+    run = go(world, scene, settings={"strict_loss_stop": strict}, look=.6)
+    lost = next(row for row in run.rows if row["weak"] is True)
+    stop = next(row for row in run.rows if row["stop_reason"])
+    committed = stop["total_commanded_m"] - lost["total_commanded_m"]
+    assert lost["first_loss_reason"] == "forward_flow_failed"
+    if strict or not evidence:
+        assert str(stop["stop_reason"]).startswith("strict_loss: forward_flow_failed") if strict else stop["stop_reason"] == "weak_budget"
+        assert committed <= .03, "walked %.3f m on a lost target" % committed
+    else:
+        assert stop["stop_reason"] == "weak_budget" and .08 < committed <= .30, "the continuation walked %.3f m" % committed
+    ends_with(run, "target_lost: forward_flow_failed")
+    stopped_and_released(run)

@@ -92,8 +92,9 @@ def classify_track(track, first_loss=None):
 
 class RollingApproach:
     look_once = True  # perception faults reach update() as events instead of raising in the runtime loop
+    rolling = True    # the runtime passes the supervision inputs of the contract above only to this planner
 
-    def __init__(self, config, controller, segments):
+    def __init__(self, config, controller, segments, legs_used=0):
         if type(config) is not dict or set(config) != KEYS:
             raise ValueError('invalid rolling keys')
         for key in ('enabled', 'strict_loss_stop'):
@@ -121,7 +122,9 @@ class RollingApproach:
         self.last_event_stamp = self.tracked_capture_s = self.first_loss = self.stop_reason = self.terminal = None
         self.weak = self.camera_stale = self.camera_seen = self.worker_seen = self.worker_ok = False
         self.camera_age = None
-        self.leg_index = self.no_progress = self.capture_epoch = 0
+        if type(legs_used) is not int or not 0 <= legs_used <= MAX_LEGS:
+            raise ValueError('invalid rolling legs_used')
+        self.leg_index, self.no_progress, self.capture_epoch = legs_used, 0, 0  # legs of earlier rounds count too
         self.plan_m = self.leg_start = None
 
     # ---- one control tick ----
@@ -269,7 +272,7 @@ class RollingApproach:
                 return self._plan(now)
         if now >= self.deadline:
             self._abort('target_lost: ' + self.first_loss if self.first_loss else
-                        'visual recheck timeout' if self.leg_index else 'initial visual measurement timeout', now)
+                        'visual recheck timeout' if self.plan_m is not None else 'initial visual measurement timeout', now)
 
     def _plan(self, now):
         distance = statistics.median(s[1] for s in self.samples)
@@ -279,7 +282,7 @@ class RollingApproach:
             return self._finish('DONE', 'estimated_visual_goal', now)
         if distance < ARRIVAL_MIN_M:
             return self._abort('too_close', now)
-        if self.leg_index and self.prev_look_d is not None and self.last_leg_m >= NO_PROGRESS_MIN_LEG_M \
+        if self.prev_look_d is not None and self.last_leg_m >= NO_PROGRESS_MIN_LEG_M \
                 and self.prev_look_d - distance < NO_PROGRESS_MIN_GAIN_M:
             self.no_progress += 1
         else:
