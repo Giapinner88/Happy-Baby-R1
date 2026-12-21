@@ -8,8 +8,8 @@
 | V02 | V01 | hb-voice | Theo dõi tts.py và gesture_response.py. Khóa speaker trước khi tạo provider, tái kiểm tra ở reconnect, callback và trước phát. Thêm fixture lỗi cấu hình và PCM cũ. | VOICE01, RACE01, NET01 không đổi giọng, không phát trùng. Kiểm tra cả overlay trong mock. Báo phần cần export riêng. |
 | V03 | V02 | hb-voice | Đo PTT drain và auto endpoint độc lập. Chạy A/B từng tham số với quãng lặng, cuối câu nhỏ, nhả sớm và F2. Chỉ thay cấu hình thử. | CHAT01, CHAT02, MIC01 và câu phủ định giữ đủ chữ, không tăng false endpoint hay vọng. Ghi thời gian từ last_speech, không chỉ từ turn_stopped. |
 | V04 | V03 | hb-voice | Thử lịch gom chunk và reuse stream khi provider hỗ trợ. Kiểm tra văn bản được phép nói ngay trước khi enqueue. So với baseline đã streaming. | Nghe hoặc chấm riêng số thập phân, tên, câu hỏi, từ phủ định, tool bị từ chối. Không đọc JSON hoặc báo xong trước ACK. Ghi P50/P95 và mất chữ. |
-| V05 | V04 | hb-voice | Thử cache danh sách câu tĩnh được phép. Vô hiệu hóa cache nếu sai version, voice, settings, format hoặc nội dung. Đo cold miss tách warm hit. | Fixture hit đúng một lần, đổi ID phải miss, file lỗi không phát. Không cache transcript cá nhân, không lặp phần đã phát sau timeout. |
-| V06 | V05 | hb-validation | So cloud gốc, từng biến và tổ hợp tốt nhất trên cùng case. Kiểm tra tắt candidate. Live chỉ nếu có quota và quyền. | Bảng paired delta, lỗi và hiệu ứng chồng lấn. Nếu chỉ mock, ghi PASS logic kèm NOT_RUN latency live. Không quảng bá tốc độ khi chưa có dữ liệu. |
+| V05 | V04 | hb-voice | DROP theo D17. Chỉ khi mở lại mới thử cache danh sách câu tĩnh được phép. Vô hiệu hóa cache nếu sai version, voice, settings, format hoặc nội dung. Đo cold miss tách warm hit. | Fixture hit đúng một lần, đổi ID phải miss, file lỗi không phát. Không cache transcript cá nhân, không lặp phần đã phát sau timeout. |
+| V06 | V04 | hb-validation | So cloud gốc, từng biến và tổ hợp tốt nhất trên cùng case. Kiểm tra tắt candidate. Live chỉ nếu có quota và quyền. | Bảng paired delta, lỗi và hiệu ứng chồng lấn. Nếu chỉ mock, ghi PASS logic kèm NOT_RUN latency live. Không quảng bá tốc độ khi chưa có dữ liệu. |
 
 ## Thứ tự xử lý bắt buộc
 
@@ -21,3 +21,9 @@
 6. Dùng cùng đoạn mẫu được phép để kiểm giọng. Không mặc định mua quyền dùng voice có nghĩa được trích xuất model, clone voice hoặc huấn luyện. Kiểm điều khoản tài khoản và chủ giọng trước thử nghiệm ngoài phạm vi hiện có.
 
 Rollback từng biến theo thứ tự ngược. Nếu đường cũ có fallback sai giọng thì dùng trạng thái im lặng trong profile một giọng đến khi cấu hình hợp lệ. Không tự sửa assistant/ để che lỗi overlay.
+
+## Nghiệm thu theo phạm vi D14, D16, D17
+
+- V03 giữ kết quả đo trên train. Trước khi chọn thay đổi endpoint, ghép từng câu cùng âm thanh, mode, cấu hình đối chứng và mốc hết lời. Tỷ lệ cắt = số lượt chốt trước khi nói xong / tổng lượt thử. Báo timeout, giao với nhóm cắt và số lượt đủ dữ liệu cho P50/P95. Chỉ chọn khi tỷ lệ cắt không tăng, không mất phủ định và đạt ca hợp đồng. Thiếu cặp thì giữ baseline. Medium 7/24, low và high 6/24 là số đã đo, chưa đủ kết luận cải thiện.
+- V04 và V06 ghi ba kết quả riêng. Logic kiểm fixture đúng/sai, hủy, giọng, không phát trùng, tắt candidate. Text so theo cặp tới chữ gửi TTS, ghi mốc đầu, mất chữ và lỗi. Audio đo tới PCM, nghe kiểm giọng và đo âm học riêng khi có quyền. Mốc nhả nút khác hết lời. Không dùng chữ hay sink để xác nhận SC-002.
+- V04 chỉ đóng phạm vi lab sau khi coordinator xác nhận logic, text và cấu hình clause tắt. V06 cần V04 đạt phạm vi đó, kiểm cache tắt hoặc vắng đường cache, đối chiếu cùng case và rollback. D16 cho phép ghi audio NOT_RUN, số đo null. Không tự nâng hai thẻ PARTIAL. PASS lab chỉ mở C01 cho tài liệu/harness. Đường runtime thay đổi cần test thật tương ứng theo P6 trước khi đưa vào ứng viên runtime.

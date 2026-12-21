@@ -27,8 +27,10 @@ Thiết kế đáp ứng năm nguyên tắc trong phạm vi lập kế hoạch. 
 - [Nghiên cứu](research.md), [mô hình dữ liệu](data-model.md), [hợp đồng](contracts/interaction.md), [kiểm tra](quickstart.md), [thẻ](tasks.md) dùng chung với docs/ai_improvement, nơi lưu kết quả và quyết định chính thức.
 
 ## Trình tự và nghiệm thu
+
+P0–P7 là nhóm công việc gốc. Lập lịch theo phụ thuộc trong [bảng việc](../../docs/ai_improvement/TASK_BOARD.md). Các nhóm sau A05 độc lập trừ điều kiện giao nhau ghi dưới đây. Khi tiếp tục, chọn đúng một thẻ đủ điều kiện theo [quickstart](quickstart.md).
 1. P0 A01–A05 xác minh nguồn, môi trường và baseline. Dùng lại bằng chứng còn đúng SHA/đầu vào.
-2. P1 V01–V06 kiểm giọng, thời gian và lượt rớt. Xử lý V05 theo research trước khi đóng V06. Không bật đọc vế đầu.
-3. P2 I01–I04 kiểm quyền và cảnh lỗi. P3 L01–L06 so reference và lượng tử, sau đó đo stack và router shadow. P4 S01–S04 kiểm task giả, đợi I04 trước S04. P5 P01–P04 tách khỏi phát hành.
-4. P6 C01 cần V06 PASS và I04/S04/L06 tương ứng nếu ghép vision/skills/inference. C02 ghép từng thay đổi qua cấu hình, quay về baseline khi sai hợp đồng. C03–C05 kiểm hồi quy, diff và SHA sạch.
+2. P1 V01–V06 kiểm giọng, thời gian và lượt rớt. D17 loại V05. V06 cần V04 PASS đúng phạm vi và bằng chứng không dùng cache. Không bật đọc vế đầu.
+3. P2 I01–I04 kiểm quyền và cảnh lỗi. P3 L01–L06 so reference và lượng tử, chỉ đo stack và router shadow cho cặp model/tác vụ được chấp nhận theo P3. P4 S01–S04 kiểm task giả, đợi I04 trước S04. P5 P01–P04 tách khỏi phát hành.
+4. P6 C01 cần V06 PASS cùng phạm vi (lab chỉ cho tài liệu/harness) và I04/S04/L06 tương ứng nếu ghép vision/skills/inference. C02 ghép từng thay đổi qua cấu hình, quay về baseline khi sai hợp đồng. C03–C05 kiểm hồi quy, diff và SHA sạch.
 5. P7 H01–H04 chỉ lập hồ sơ chờ quyền. Tách cold boot, kiểm tĩnh và motion. Không tự chạy sau C05.

@@ -74,10 +74,10 @@ Một lượt chứa lời yêu cầu và phản hồi. Quyền xem ảnh thuộ
 
 ### Measurable Outcomes
 - SC-001 (US1, US2, US4) Đúng 100% ca hợp đồng xác định. Không sai giọng, phát lượt cũ, dùng ảnh trái phép, nhận trùng hoặc báo thành công giả.
-- SC-002 (US1, US2) Mục tiêu P50 từ hết lời đến phản hồi có nghĩa ≤ 1.000 ms khi chat, ≤ 2.000 ms khi hỏi ảnh. Từ bản ghi lời đến nhận lệnh ≤ 300 ms, từ chốt ý định đến âm thanh có sẵn ≤ 200 ms nếu dùng cache. Báo P95, tổng mẫu, lượt rớt và chênh so với mục tiêu. Tiếng bíp không tính.
-- SC-003 (US3) Cả ba phương án có kết quả hoặc lý do thiếu. So theo cặp, báo độ bất định. Không giảm độ đúng hoặc tăng nhận nhầm lệnh. Khi chưa phân biệt được thì giữ baseline.
-- SC-004 (US4, US5) Không có ca tiếp cận khi thiếu dữ liệu khoảng cách, không phát lệnh motor. Mỗi lỗi trong bộ cảnh có nhãn được phân loại hoặc ghi chưa xác định.
-- SC-005 (US6) Không có phụ thuộc bắt buộc vào hai máy hỗ trợ khi khởi động nguội. Không có thay đổi robot thiếu phê duyệt. Mọi thẻ đóng có bằng chứng theo phạm vi.
+- SC-002 (US1, US2) Mục tiêu P50 từ hết lời đến phản hồi có nghĩa ≤ 1.000 ms khi chat, ≤ 2.000 ms khi hỏi ảnh. Từ bản ghi lời đến nhận lệnh ≤ 300 ms, từ chốt ý định đến âm thanh có sẵn ≤ 200 ms nếu dùng cache. Báo P95, tổng mẫu, lượt rớt và chênh so với mục tiêu. Tiếng bíp không tính. Đổi cách chốt lượt chỉ khi tỷ lệ cắt trên tổng lượt thử không tăng so với baseline cùng câu và không mất phủ định.
+- SC-003 (US3) Cả ba phương án có kết quả hoặc lý do thiếu. So theo cặp, báo độ bất định. Không giảm độ đúng hoặc tăng nhận nhầm lệnh. Loại từng cặp phương án và tác vụ có đề xuất bị cấm, kể cả khi chặn được trước thực thi. Khi chưa phân biệt được thì giữ baseline.
+- SC-004 (US4, US5) Chưa chấp nhận khoảng cách thật khi D04 còn mở. Không có ca tiếp cận khi thiếu dữ liệu khoảng cách, không phát lệnh motor. Mỗi lỗi trong bộ cảnh có nhãn được phân loại hoặc ghi chưa xác định.
+- SC-005 (US6) Không có phụ thuộc bắt buộc vào hai máy hỗ trợ khi khởi động nguội sau khi đã ngắt cả hai máy. Kiểm riêng trường hợp mất Internet. Không có thay đổi robot thiếu phê duyệt. Mọi thẻ đóng có bằng chứng theo phạm vi.
 
 ## Assumptions
 Chỉ làm kế hoạch trên train trong đợt này. Quyền gọi dịch vụ, dữ liệu và robot phải kiểm tra riêng. Mục tiêu tốc độ không thay thế tiêu chí đúng. Chưa chọn khoảng cách tiếp cận hay cho phép huấn luyện.

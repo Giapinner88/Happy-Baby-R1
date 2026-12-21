@@ -26,3 +26,14 @@ HB_RUN=$(mktemp -d "$HOME/workspace/hb-assets/replay.XXXXXXXX") || exit 1
 ```
 
 Đối chiếu số ca và KNOWN_GAP với cùng SHA. Ghi lệnh và lỗi vào hồ sơ thẻ. Nếu thiếu dependency, dừng và báo NOT_RUN. Không tự chạy lại GPU, gọi dịch vụ hoặc kết nối robot.
+
+## Sau khi hết quota hoặc mất SSH
+
+1. Trước khi dừng nếu có thể, coordinator ghi ID, base SHA, owner, worktree, file dở, lease, mã job, thư mục kết quả, lệnh cuối, bằng chứng và bước kế tiếp theo mẫu PROGRESS. Giữ thông tin máy và lease ngoài Git. Không ghi khóa hoặc raw log.
+2. Khi trở lại, kiểm quota và quyền hiện tại. Đối chiếu HEAD, diff, file untracked, lease, tiến trình và artifact theo [GPU_SCHEDULING](../../docs/ai_improvement/GPU_SCHEDULING.md). Job còn chạy thì theo dõi. Đã xong thì kiểm kết quả. Chưa rõ thì giữ nguyên và chuyển thẻ độc lập. Không reset, clean, tạo lại worktree hay chạy trùng.
+3. Khi có yêu cầu triển khai, chọn một ID theo TASK_BOARD và điều kiện phase. Không gọi speckit-implement trên cả danh sách vì luồng đó giả định các phase nối tiếp. Tại mốc bàn giao 21/12, L04 đọc lại Q53 trước. S04 và P01 có thể tiếp tục độc lập nếu đủ điều kiện. Mọi file dở thuộc worktree ban đầu.
+4. Mỗi milestone, coordinator ghi PROGRESS trước, cập nhật cùng ID trong tasks.md trong cùng commit tài liệu. Khi đổi phụ thuộc, cập nhật DECISIONS, TASK_BOARD, phase, plan và tasks cùng đợt. Đối chiếu 38 ID, điều kiện trước, dấu kiểm và SHA bằng chứng, chạy lại kiểm tra đầu trang và speckit-analyze. Nếu lệch, dùng PROGRESS mới nhất cho trạng thái và xử lý sai lệch trước khi giao thẻ liên quan.
+
+## Cách đọc trạng thái
+
+PASS đánh dấu [X] khi đủ bằng chứng trong phạm vi ghi rõ. Các trạng thái khác để trống. FAIL có bằng chứng sai tiêu chí. PARTIAL còn thiếu phép kiểm. BLOCKED ghi lý do và điều kiện mở lại, BLOCKED_HARDWARE đợi quyền. NOT_RUN chưa thực hiện. DROP đã loại theo quyết định, không xếp lại. WAIT chờ phụ thuộc, CONDITIONAL chờ điều kiện riêng. DỞ DANG chỉ mô tả bàn giao, phải kiểm lại lease trước khi nhận.

@@ -19,3 +19,11 @@ Mục tiêu là lựa chọn theo từng tác vụ. Bắt đầu với inference
 4. L05 bắt đầu với batch 1. Kịch bản load → chat → ảnh → quay về chat → hủy giữa decode → kết nối lại → idle. Chạy lại nhiều vòng, ghi dung lượng còn giữ, queue và process treo. Không kết luận VRAM từ kích thước file. Không che vi phạm bằng swap.
 5. L06 câu xã giao cố định chỉ đi cache khi intent chắc chắn và không có side effect. Câu ảnh yêu cầu permission trước cả local. Lệnh hành động qua validation chung. Không rõ ý thì hỏi lại. Cloud chỉ khi có quyền gửi dữ liệu. Sau khi đã phát một phần không đổi giọng hoặc thực thi lại.
 6. Nếu local chưa khả thi, kết thúc nhánh nghiên cứu bằng lý do và chọn cloud/hybrid đã qua kiểm tra. Đường thoại cơ bản tiếp tục độc lập. Tham chiếu [bảng kết quả](MODEL_BENCHMARKS.md).
+
+## L04 → L05 theo từng tác vụ
+
+Ghi riêng kết quả runner, chất lượng từng cặp model/tác vụ và quyền chuyển bước. L04 có thể PASS phần báo cáo nếu đủ cặp, cấu hình, hash đầu vào, chi phí và phân tích lỗi, kể cả khi không có model đạt. Thiếu bằng chứng so sánh thì ghi PARTIAL. Phân biệt lỗi hạ tầng và lỗi hành vi.
+
+Q53 thiếu đích, phải hỏi lại. Đối chiếu nhãn, prompt, đầu ra thô, parser, guard và trace admission. Cả 9 lượt quant của F16/Q8/Q4 đề xuất tiếp cận sai. Loại cả ba khỏi tác vụ này theo SC-003 và US3. Không coi đề xuất là lệnh đã gửi. Muốn xét lại phải có bản sửa và đánh giá mới trên cùng bộ ca, giữ cả kết quả cũ.
+
+L05 cần báo cáo L04 PASS và danh sách cặp đạt ca hợp đồng, không lỗi cứng, đạt so sánh SC-003. Loại khỏi cấu hình mọi năng lực chưa đạt. Nếu danh sách rỗng, ghi BLOCKED cho L05 và giữ L06 chờ. Không cấp quyền chạy GPU từ kết quả rà soát.

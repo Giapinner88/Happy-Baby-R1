@@ -14,7 +14,7 @@ Trạng thái dưới đây là lúc bàn giao. Lấy trạng thái mới nhất
 | [V03](PHASE_01_VOICE.md) | Đo PTT drain và auto endpoint độc lập | V02 | hb-voice | WAIT |
 | [V04](PHASE_01_VOICE.md) | Thử lịch gom chunk và reuse stream khi provider hỗ trợ | V03 | hb-voice | WAIT |
 | [V05](PHASE_01_VOICE.md) | Thử cache danh sách câu tĩnh được phép | V04 | hb-voice | WAIT |
-| [V06](PHASE_01_VOICE.md) | So cloud gốc, từng biến và tổ hợp tốt nhất trên cùng case | V05 | hb-validation | WAIT |
+| [V06](PHASE_01_VOICE.md) | So cloud gốc, từng biến và tổ hợp tốt nhất trên cùng case | V04 | hb-validation | WAIT |
 | [I01](PHASE_02_VISION.md) | Vẽ luồng transcript → quyền → prefetch → lease → capture → encode → attach → tool result | A05 | hb-vision | WAIT |
 | [I02](PHASE_02_VISION.md) | Tách fake camera có delay và deadline | I01 | hb-vision | WAIT |
 | [I03](PHASE_02_VISION.md) | So baseline với JPEG in-memory nếu khả thi, capture warm có quyền, prefetch cùng turn và resize từng biến | I02 | hb-vision | WAIT |
@@ -43,10 +43,16 @@ Trạng thái dưới đây là lúc bàn giao. Lấy trạng thái mới nhất
 | [H03](PHASE_07_REAL_ROBOT.md) | Sau duyệt test tĩnh, so PTT/auto, độ trễ âm học, AEC, loa, camera với sự đồng ý | H02 | hb-validation | BLOCKED_HARDWARE |
 | [H04](PHASE_07_REAL_ROBOT.md) | Chỉ xem xét hồ sơ motion khi có phê duyệt riêng, người vận hành và quy tắc an toàn hiện hành | H03 | hb-review | BLOCKED_HARDWARE |
 
+## Điều kiện theo đợt
+
+- D17 loại V05. V06 cần V04 PASS trong phạm vi so sánh. C01 cần V06 PASS cùng phạm vi. Tách lab khỏi runtime theo [P1](PHASE_01_VOICE.md).
+- L05 chỉ nhận cặp model và tác vụ đủ điều kiện theo [P3](PHASE_03_LOCAL_AI.md). D04 chặn nghiệm thu khoảng cách thật, không chặn fixture S04/P01.
+- Các cột ban đầu là lịch sử. Tra [PROGRESS](PROGRESS.md) và kiểm tra điều kiện của từng thẻ trước khi nhận việc. Không chờ một nhánh độc lập chỉ vì nó xuất hiện trước trong bảng.
+
 ## Quy tắc di chuyển thẻ
 
 - WAIT → READY khi đủ dependencies và có tài nguyên. READY → RUNNING khi có owner và lease. Worker trả PASS, FAIL, BLOCKED hoặc NOT_RUN. Coordinator chỉ chốt PASS khi đã kiểm tra bằng chứng đúng phạm vi. Không tự động chuyển BLOCKED nếu chưa giải quyết nguyên nhân.
 - Thẻ audit được phép ghi thiếu dependency và vẫn hoàn thành báo cáo. Thẻ test thật thiếu dependency thì không tính PASS. Mọi số đo thiếu đặt null. Nếu thay input, contract hoặc source ảnh hưởng kết quả, mở bản chạy mới.
-- Đường găng hội thoại A01 + A02 → A03 → A04 → A05 → V01…V06 → C01…C05. Song song I01…I04, L01 + L02, S01…S03 tùy slot. S04 đợi I04. P01…P04 là nghiên cứu tách biệt. Không dành GPU khi chỉ cần kiểm tra fixture.
+- Đường găng hội thoại A01 + A02 → A03 → A04 → A05 → V01…V04 → V06 (D17) → C01…C05. Song song I01…I04, L01 + L02, S01…S03 tùy slot. S04 đợi I04. P01…P04 là nghiên cứu tách biệt. Không dành GPU khi chỉ cần kiểm tra fixture.
 - Khi ghép vision, skills hoặc inference mới, C01 cần thêm I04, S04 hoặc L06 tương ứng. Các lane chưa đạt ở ngoài phạm vi bản phát hành. P04 cần quyết định train riêng. H01…H04 luôn cần robot và quyền từng bước. hb-debug chỉ nhận reproduction khi có lỗi khó.
 - Nếu cần chia thẻ, coordinator dùng hậu tố a/b và ghi phép kiểm chung để đóng ID cha. Ví dụ A04a dựng clock và sink, A04b thêm scenario. Không cho các thẻ phụ cùng viết một file.

@@ -18,6 +18,7 @@
 | D14 | Chờ nghe thử | Đọc từ vế đầu (`tts.first_chunk: clause`) để tắt. Repo từng ghi nhận giọng lệch giữa các câu, tách câu có thể làm nặng thêm | Khi có khóa ElevenLabs và người chấm giọng |
 | D15 | Coordinator, 2026-12-21 | Mỗi lượt đúng một yêu cầu trả lời ở cả hai chế độ. Context đầu phiên được coi là bản cập nhật, không phải lượt mới | Khi nâng Pipecat hoặc nạp sẵn lịch sử hội thoại vào phiên |
 | D16 | Chủ dự án, 2026-12-21 | Tạm bỏ đo ElevenLabs. Lab thay bằng sink im lặng, sản phẩm vẫn giữ một giọng ElevenLabs theo D02 | Khi tài khoản ElevenLabs dùng lại được |
+| D17 | Coordinator, 2026-12-21, kế hoạch tại a73dffa | Đợt không cache theo V05 DROP trong PROGRESS. V06 cần V04 PASS đúng phạm vi thay cho V05. Kiểm tra cấu hình thực và chứng minh cache không hoạt động. Không tính DROP là PASS. D14, D16 giữ nguyên | Nếu mở lại cache, khôi phục phụ thuộc V05 trên bảng, phase và tasks trước khi thử, yêu cầu lại bằng chứng V05 và V06 |
 
 ## Ghi quyết định mới
 

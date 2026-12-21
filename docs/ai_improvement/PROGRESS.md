@@ -1,6 +1,8 @@
 # Checkpoint cho coordinator
 
-**Mốc bàn giao tài liệu**. Nguồn đối chiếu `b1780e50cfe4bad711595c3e8c606ca920defcb6`. Lấy SHA commit tài liệu từ clone. Chưa xác nhận host train, GPU trống, quyền API, model hay robot. Chưa có phép đo nào thuộc kế hoạch này. A01 và A02 sẵn sàng để khảo sát khi vào phiên SSH hợp lệ. H01–H04 chờ phần cứng.
+**Tiếp tục sau gián đoạn** — Tra dòng mới nhất theo thẻ, kiểm tra [bảng việc](TASK_BOARD.md) và [quy trình tiếp tục](../../specs/001-r1-ai-improvement/quickstart.md). D17 thay điều kiện V06 cho đợt không cache. Không thay trạng thái nghiệm thu cũ.
+
+**Mốc bàn giao tài liệu ban đầu, chỉ để tra lịch sử**. Nguồn đối chiếu `b1780e50cfe4bad711595c3e8c606ca920defcb6`. Lấy SHA commit tài liệu từ clone. Chưa xác nhận host train, GPU trống, quyền API, model hay robot. Chưa có phép đo nào thuộc kế hoạch này. A01 và A02 sẵn sàng để khảo sát khi vào phiên SSH hợp lệ. H01–H04 chờ phần cứng.
 
 ## Phiên đầu
 

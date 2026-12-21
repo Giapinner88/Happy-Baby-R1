@@ -27,3 +27,7 @@
 - Tài liệu và harness được công bố theo đúng phạm vi kiểm chứng. Bản có thay đổi runtime cần test thực cho đường bị sửa, hồi quy và đối chứng. Không dùng PASS của mock để bật mặc định hay tuyên bố cải thiện live. Nếu thiếu quyền dịch vụ, giữ feature thử nghiệm tách biệt, công bố giới hạn cụ thể.
 - So sánh config resolved đã lọc, requirements, package data, đường đồng bộ và import ARM. Đảm bảo không đưa lab, checkpoint, cache hay .env vào payload. Chưa deploy để kiểm chứng.
 - Lưu trạng thái trước thay đổi, từng cờ nếu có và SHA ổn định. Rehearsal luôn ở train. Khi fail không merge thay đổi lỗi, hoặc revert có kiểm soát rồi thử lại. Xem [quy trình Git](GIT_WORKTREE_WORKFLOW.md). Xác nhận riêng bằng chứng hardware trong [sổ chờ](HARDWARE_VALIDATION_PENDING.md).
+
+## Phạm vi C01
+
+Manifest ghi rõ PASS lab hay runtime cho từng đường theo [P1](PHASE_01_VOICE.md). Giữ tắt mọi cặp model/tác vụ bị loại theo [P3](PHASE_03_LOCAL_AI.md). Với D04, chưa nghiệm thu tiếp cận theo khoảng cách thật cho tới khi đối chiếu nguồn sinh, cấu hình hiệu lực, controller, hiệu chuẩn và xác nhận chủ vận hành. Khi thiếu căn cứ, chỉ thử giả lập, hỏi lại hoặc từ chối. Không tự chọn 1 m hoặc 30 cm.
