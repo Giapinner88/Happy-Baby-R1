@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import struct
@@ -241,7 +242,7 @@ def main():
         result.update(manager.snapshot(), seconds=round(ended - began, 2), fault=a.fault, final_state=status.values.get("state"))
         stop.set()
         recorder.join()
-        result.update(measure(trace, scenario, scene, moving, fault_at, ended))
+        result.update(measure(trace, scenario, scene, moving, fault_at, ended), **hold_stats(a.out / "controller.log"))
     except Exception as exc:
         result["harness_error"] = repr(exc)
     finally:
@@ -346,6 +347,36 @@ def steer(mode, truth):
     VisualSegments.update = update
 
 
+def drift(rows, scenario, begin, end):
+    """Sideways offset from the start-to-object line, heading error and yaw-rate reversals while commanded to move."""
+    import numpy as np
+    inside = rows[(rows[:, 0] >= begin) & (rows[:, 0] <= end)]
+    if len(inside) < 100:
+        return {}
+    start, goal = inside[0, 2:4], np.array(scenario["object"][:2])
+    line = (goal - start) / np.linalg.norm(goal - start)
+    side = (inside[:, 2:4] - start) @ np.array([-line[1], line[0]])
+    yaw = np.unwrap([yaw_of(row) for row in inside[:, 2:33]])
+    error = np.degrees(yaw - math.atan2(line[1], line[0]))
+    grid = np.arange(inside[0, 1], inside[-1, 1], .1)
+    rate = np.diff(np.interp(grid, inside[:, 1], yaw)) / .1
+    rate = np.convolve(rate, np.ones(10) / 10, "valid")  # 1 s mean, so the step-by-step gait sway does not count
+    signs = np.sign(rate[np.abs(rate) > .02])
+    return {"lateral_rms_m": round(float(np.sqrt(np.mean(side ** 2))), 3), "lateral_max_m": round(float(np.abs(side).max()), 3),
+            "lateral_end_m": round(float(side[-1]), 3), "heading_rms_deg": round(float(np.sqrt(np.mean(error ** 2))), 1),
+            "heading_max_deg": round(float(np.abs(error).max()), 1), "yaw_rate_reversals": int(np.count_nonzero(np.diff(signs)))}
+
+
+def hold_stats(log):
+    """Sum of the heading-hold summaries the controller prints when APV1 gives the walking command back."""
+    totals = {}
+    for line in log.read_text(errors="replace").splitlines():
+        if "Approach heading hold:" in line:
+            for key, value in re.findall(r"(\w+)=([\d.]+)", line):
+                totals["hold_" + key] = round(totals.get("hold_" + key, 0) + float(value), 2)
+    return totals
+
+
 def measure(trace, scenario, scene, moving, fault_at, ended):
     """Distances from the simulator's own state, not from what the runtime believes."""
     import mujoco
@@ -374,6 +405,8 @@ def measure(trace, scenario, scene, moving, fault_at, ended):
     x, y = visible_point(rows[-1, 2:33], scenario)[:2]
     out["stop_bearing_deg"] = round(math.degrees(math.atan2(y, x)), 1)
     out["yaw_change_deg"] = round(math.degrees(math.remainder(yaw_of(rows[-1, 2:33]) - yaw_of(rows[0, 2:33]), 2 * math.pi)), 1)
+    if moving:
+        out.update(drift(rows, scenario, moving, ended))
     speed = np.hypot(rows[:, 33], rows[:, 34])
     slow = np.convolve(speed, np.ones(50) / 50, "same")
     if fault_at:
