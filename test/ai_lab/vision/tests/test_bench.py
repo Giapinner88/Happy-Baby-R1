@@ -26,7 +26,7 @@ def test_probe_contract_is_file_based_so_in_memory_handoff_needs_a_probe_change(
     seen = {}
     from hb_voice import vision_tools
 
-    real = subprocess.run
+    real = subprocess.Popen
 
     def spy(command, **kwargs):
         seen["command"] = command
@@ -35,7 +35,7 @@ def test_probe_contract_is_file_based_so_in_memory_handoff_needs_a_probe_change(
     jpeg = tmp_path / "in.jpg"
     jpeg.write_bytes(b"\xff\xd8x\xff\xd9")
     monkeypatch.setenv("HB_STUB_JPEG", str(jpeg))
-    monkeypatch.setattr(vision_tools.subprocess, "run", spy)
+    monkeypatch.setattr(vision_tools.subprocess, "Popen", spy)
     vision_tools.VisionToolController(network_interface="offline", camera_probe=bench.STUB, python_executable=bench.SYSTEM_PYTHON)._capture_frame()
     assert "--save-dir" in seen["command"] and not any(a in seen["command"] for a in ("--stdout", "-", "--memory"))
 

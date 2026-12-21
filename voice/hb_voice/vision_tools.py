@@ -7,6 +7,7 @@ import base64
 import hashlib
 import subprocess
 import tempfile
+import threading
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -61,7 +62,19 @@ class CaptureStopped(RuntimeError):
 class _Permit:
     """One turn's right to use the camera. Asked at every step: queue, camera, retry and sending."""
 
-    valid = True
+    def __init__(self) -> None:
+        self.valid = True
+        self._lock = threading.Lock()  # the camera opens in a worker thread, the stop comes from the loop
+
+    def revoke(self) -> None:
+        with self._lock:
+            self.valid = False
+
+    def open(self, *args, **kwargs) -> subprocess.Popen:
+        """Start the camera process, or refuse: no stop can fall between the two."""
+        with self._lock:
+            self.check()
+            return subprocess.Popen(*args, **kwargs)
 
     def check(self) -> None:
         if not self.valid:
@@ -150,7 +163,7 @@ class VisionToolController:
 
     def stop_captures(self) -> None:
         """The turn is over: nothing it asked for may still open the camera or send an image."""
-        self._permit.valid = False
+        self._permit.revoke()
         self._permit = _Permit()
         self.discard_prefetch()
 
@@ -302,9 +315,8 @@ class VisionToolController:
         await params.result_callback(result)
 
     def _capture_frame(self) -> CameraCapture:
-        permit = _PERMIT.get()
-        if permit:
-            permit.check()
+        permit = _PERMIT.get() or _Permit()
+        permit.check()
         if not self.camera_probe.is_file():
             raise RuntimeError(f"camera probe not found: {self.camera_probe}")
         if not self.python_executable.is_file():
@@ -326,20 +338,23 @@ class VisionToolController:
                 str(output_dir),
             ]
             subprocess_started = time.monotonic()
-            completed = subprocess.run(
+            with permit.open(
                 command,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
-                timeout=self.process_timeout_s,
-                check=False,
-            )
+            ) as process:
+                try:
+                    output, _ = process.communicate(timeout=self.process_timeout_s)
+                except BaseException:
+                    process.kill()
+                    raise
             subprocess_ms = (time.monotonic() - subprocess_started) * 1000.0
-            if completed.returncode != 0:
-                tail = completed.stdout[-800:].replace("\n", " | ")
+            if process.returncode != 0:
+                tail = output[-800:].replace("\n", " | ")
                 raise RuntimeError(
-                    f"camera probe exited {completed.returncode}: {tail}"
+                    f"camera probe exited {process.returncode}: {tail}"
                 )
             images = sorted(output_dir.glob("*.jpg"))
             if len(images) != 1:

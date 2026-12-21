@@ -124,6 +124,23 @@ class CaptureOwnershipTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(running, 1)
         call.llm.send_client_event.assert_not_awaited()
 
+    async def test_no_stop_fits_between_the_last_check_and_the_camera(self):
+        from hb_voice import vision_tools
+        with tempfile.TemporaryDirectory() as root:
+            opened, probe = Path(root) / "opened", Path(root) / "probe.py"
+            probe.write_text("open(%r, 'w').close()\n" % str(opened))
+            vision = VisionToolController(network_interface="offline", camera_probe=probe,
+                                          python_executable=Path(sys.executable))
+            real, call = tempfile.TemporaryDirectory, params()
+
+            def stop_late(*args, **kwargs):  # runs after the first check, just before the process starts
+                vision.stop_captures()
+                return real(*args, **kwargs)
+            with patch.object(vision_tools.tempfile, "TemporaryDirectory", stop_late):
+                await vision.inspect_camera(call)
+            self.assertFalse(opened.exists())
+            call.llm.send_client_event.assert_not_awaited()
+
     async def test_a_stop_after_the_capture_or_before_a_retry_sends_nothing(self):
         loop = asyncio.get_running_loop()
         for broken in (False, True):
