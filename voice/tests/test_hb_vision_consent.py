@@ -28,7 +28,10 @@ Nhìn mình này. Mà thôi đừng.
 Chụp ảnh à thôi khỏi
 Chụp ảnh hả mình không muốn đâu"""
 
-LOOK = """Chụp giúp mình nhé, một tấm thôi.
+LOOK = """Nhìn xuống bàn giúp tớ, có chiếc bút chì nào không?
+Coi cái xe của con nè
+Dòm coi trên má tui dính gì vậy
+Chụp giúp mình nhé, một tấm thôi.
 Nhìn giúp mình cái này mà thôi
 Cái gì đây? Mình không biết.
 Đây là con gì, con chưa thấy bao giờ
@@ -116,7 +119,8 @@ Hôm nay ở đây lạnh quá
 Bạn có mệt không
 Sao trời lại màu xanh"""
 
-REFUSE = """Đừng chụp ảnh nhé
+REFUSE = """Đừng có dòm tui
+Đừng chụp ảnh nhé
 Đừng nhìn mình
 Đừng có mà nhìn
 Không được chụp ảnh
@@ -168,7 +172,10 @@ Chụp ảnh à? Dẹp đi.
 Con không thích bạn cứ đứng đó nhìn con"""
 
 # Words about looking that ask for nothing now: ask back, never capture.
-ABOUT = """Camera là gì?
+ABOUT = """Hát bài gì vui vui nghe coi
+Coi chừng té đó
+Hôm qua con coi phim siêu nhân
+Camera là gì?
 Camera là cái gì vậy?
 Camera dùng để làm gì?
 Chụp ảnh là gì?

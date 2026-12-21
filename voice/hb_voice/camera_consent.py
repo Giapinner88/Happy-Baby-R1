@@ -31,7 +31,7 @@ GRANTED, NO_REQUEST, REFUSED, UNCLEAR = "granted", "no_request", "refused", "unc
 # instead of ending a sentence ("bạn làm gì đấy?").
 _THING = r"(?:cái|con|người|vật|đồ|quả|trái|bông|chiếc|quyển|cuốn|số|màu|chữ|hình|bạn|bên|đằng|chỗ|phía)"
 _ASK = r"(?:gì|nào|mấy|ai|sao|không|chưa|phải|bao nhiêu)"
-_VIEW = r"chụp|nhìn|xem|ngắm|quay|ghi hình|bật|soi|quan sát|mô tả|miêu tả|theo dõi|tìm|chỉ|camera"
+_VIEW = r"chụp|nhìn|xem|coi|dòm|ngó|ngắm|quay|ghi hình|bật|soi|quan sát|mô tả|miêu tả|theo dõi|tìm|chỉ|camera"
 _ACT = (
     rf"(?:{_VIEW}|đọc|trông|ảnh|"
     r"đi|tới|đến|lại gần)"
@@ -66,6 +66,8 @@ _TAKEN_BACK = re.compile(
     r"|\b(?:khỏi|đừng|chớ|cấm|dừng|ngừng|bỏ đi|dẹp|từ chối|miễn|đổi ý)\b"
     r"|^\s*(?:(?:à|mà|ừ|dạ|ờ|vậy)\s+)*thôi\b"  # but "một tấm thôi" means only one
 )
+# "Nhìn xuống bàn, có cái bút nào không?" only ends in a question tag.
+_TAG = re.compile(r"\w+\s+\w+\s+(?:không|chưa)(?:\s+(?:nhỉ|ạ|vậy|thế|hả))*\s*$")
 # "tìm hộp xanh, à không, hộp vàng" names another target; "không, cảm ơn" does not.
 _CORRECTION = re.compile(r"^\s*(?:à|ấy|ơ|nhầm|ý)\s+không(?:\s+phải)?\s*$")
 # Speech has no commas: "chụp ảnh à thôi khỏi".
@@ -74,6 +76,8 @@ _ECHO = re.compile(r"(?<=\w)\s+(à|hả|hử)\s+(?=(?:\w+\s+)?(?:không|thôi|kh
 _LOOK = re.compile(
     r"\b(?:nhìn|ngắm|quan sát|chụp|soi|mô tả|miêu tả)\b"
     r"|\b(?:bật|mở|dùng|qua|bằng)\s+(?:cái\s+)?camera\b"
+    r"|\b(?:dòm|ngó)\b"
+    r"|\bcoi\b(?!\s*(?:$|[,.!?…])|\s+(?:chừng|như|phim|tivi|ti vi|hoạt hình|youtube|video|ca nhạc|đá banh|bóng đá))"
     r"|\bxem\b(?!\s+(?:phim|tivi|ti vi|hoạt hình|youtube|video|ca nhạc|bóng đá))"
     rf"|\bthấy\b[^,.!?…]*\b(?:{_ASK}|đâu)\b"
     rf"|\bđây\b[^,.!?…]*\b{_ASK}\b"
@@ -137,7 +141,7 @@ def _clauses(text: str) -> list[str]:
 def _taken_back(clauses: list[str]) -> bool:
     """Whether a negation cancels what was asked, however it is worded."""
     return any(
-        _TAKEN_BACK.search(clause) and not (_CORRECTION.search(clause) and i + 1 < len(clauses))
+        _TAKEN_BACK.search(_TAG.sub("", clause)) and not (_CORRECTION.search(clause) and i + 1 < len(clauses))
         for i, clause in enumerate(clauses)
     )
 
