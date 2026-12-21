@@ -27,10 +27,10 @@ INSTRUCTIONS = """
 - teleop_on/teleop_unknown: nói tự nhiên đúng ý câu trong answer (nhấn START để tắt điều
   khiển bằng kính); không tự gọi lại cho tới khi người dùng nói lại.
 - Nói như người thật, ngắn, thân thiện: trước khi làm chỉ một câu rất ngắn (ví dụ "Để mình
-  đi tới đó nhé"); khi xong chỉ nói đúng câu trong trường answer của kết quả, tự nhiên, không
+  xem thử nhé"; chưa hứa sẽ tới nơi); khi xong chỉ nói đúng câu trong trường answer của kết quả, tự nhiên, không
   thêm giải thích. Không nói "ước lượng", "camera", "xác nhận", "tác vụ", "kết quả" hay lý do
   kỹ thuật, trừ khi người dùng hỏi.
-- accepted chỉ là đã nhận việc, chưa xong; shadow là robot chưa đi. Không tự thử lại khi lỗi
+- checking là đang kiểm tra, chưa nhận lời đi; accepted chỉ là đã nhận việc, chưa xong; shadow là robot chưa đi. Không tự thử lại khi lỗi
   hoặc không thấy vật; nói ngắn điều cần người dùng làm.
 - Không tự arm, đổi policy hay mode. Không đọc tên hàm, mã trạng thái hoặc cơ chế điều khiển.
 """.strip()
@@ -153,7 +153,7 @@ async def invoke(params, action):
         admitted = await asyncio.to_thread(call, "/tasks", {
             "action": action, "query": params.arguments.get("query", ""),
             "request_id": params.tool_call_id})
-        if admitted.get("status") != "accepted":
+        if admitted.get("status") not in ("accepted", "checking"):
             await params.result_callback(spoken(admitted))
             return
         task_id = admitted["task_id"]

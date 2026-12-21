@@ -17,7 +17,7 @@ sys.path[:0] = [str(LAB), str(ROOT / "voice"), str(ROOT / "assistant/runtime")]
 import replay  # noqa: E402
 
 CASES = sorted((LAB / "cases").glob("S04_*.json"))
-GAPS = {"S04_NO_DATA_ADMISSION_A": "S04-G1", "S04_NO_DATA_ADMISSION_B": "S04-G1"}
+GAPS = {}  # case -> known_gap id; S04-G1 was closed by T4
 
 # scenario -> case per assistant mode ("A" = assistant overlay, "B" = stock voice with the marker approach tools).
 # A string is the key of an entry in test_s04_unsupported.UNSUPPORTED: the mode cannot do it, with evidence there.
@@ -75,11 +75,15 @@ def test_trace_ties_frame_turn_task_owner_and_terminal(path):
         assert call["owner"].startswith("teleop:") and call["status"]
     for task in observed["tasks"]:
         events = [e for e in trace if e.get("task") == task["task"]]
-        admission = next(e for e in events if e["event"] == "admission")
+        checked = next(e for e in events if e["event"] in ("checking", "admission"))
+        admissions = [e for e in events if e["event"] == "admission"]
+        assert len(admissions) == observed["admitted"].count(task["request"]) <= 1  # refused while checking, or accepted once
+        admission = admissions[0] if admissions else checked
         terminal = next(e for e in events if e["event"] == "terminal")
         assert (admission["request"], admission["turn"], admission["frame"], admission["owner"]) == \
             (task["request"], task["turn"], task["frame"], task["owner"])
-        assert terminal["status"] == task["terminal"] and terminal["t_ms"] > admission["t_ms"]
+        assert terminal["status"] == task["terminal"] and events.index(terminal) > events.index(admission)
+        assert terminal["t_ms"] > admission["t_ms"] or not admissions  # a refused check takes no virtual time
         before = [e for e in trace if e["t_ms"] <= admission["t_ms"]]
         assert any(e["event"] == "turn_open" and e["turn"] == task["turn"] for e in before)
         assert any(e["event"] == "frame" and e["frame"] == task["frame"] for e in before)
@@ -101,11 +105,13 @@ def test_both_modes_refuse_motion_without_calibration_or_depth():
     for name in ("S04_CALIBRATION_MISSING_A", "S04_CALIBRATION_MISSING_B", "S04_CALIBRATION_SIZE_MISMATCH_A",
                  "S04_CALIBRATION_SIZE_MISMATCH_B", "S04_NO_DATA_ADMISSION_A", "S04_NO_DATA_ADMISSION_B"):
         assert run(name)[0]["observed"]["motion_permitted"] == 0, name
-    for name in ("S04_DEPTH_A", "S04_DEPTH_B"):
+    # the assistant looks before it searches, so bad depth never gets as far as grounding; base has only one look
+    for name, grounded in (("S04_DEPTH_A", []), ("S04_DEPTH_B", ["STOPPED"])):
         observed = run(name)[0]["observed"]
         assert observed["motion_permitted"] == 1  # only the control frame with a good reading
         refused = [t for t in observed["tasks"] if t["frame"] != "f_ok"]
-        assert len(refused) == 4 and all(t["gate"] is None and t["ground"] == ["STOPPED"] for t in refused)
+        assert len(refused) == 4 and all(t["gate"] is None and t["ground"] == grounded for t in refused)
+        assert observed["admitted"] == ["r1"]
 
 
 def test_case_files_hold_no_secret_host_or_chosen_distance():

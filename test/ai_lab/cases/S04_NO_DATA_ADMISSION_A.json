@@ -79,15 +79,5 @@
   "backend_runs": 0,
   "hardware_calls": 0,
   "network_calls": 0
- },
- "known_gap": {
-  "id": "S04-G1",
-  "observed": {
-   "admitted": [
-    "r1"
-   ],
-   "backend_runs": 1
-  },
-  "note": "approach admission happens before depth and calibration are looked at; only motion is refused"
  }
 }

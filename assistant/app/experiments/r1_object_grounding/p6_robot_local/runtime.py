@@ -187,6 +187,107 @@ def read_owner_status(path=OWNER_STATUS):
         return {'error':type(exc).__name__}
 
 
+def owner_permits():
+    """The owner would take a walking command now: armed, walking, fresh status, no START teleop."""
+    from bounded_trial import owner_ready
+    owner_ready()
+    if read_owner_status().get('high_teleop')=='1':raise ValueError('teleop active')
+
+
+def check_calibration(config,image_wh):
+    from ai_modules.vision import openai_grounding
+    openai_grounding.optical_ray([image_wh[0]/2,image_wh[1]/2],tuple(image_wh),ROOT/config['grounding']['calibration'])
+
+
+def probe_depth(config,frames,result,stop):
+    """Own process: one depth pass on a fresh frame, then the GPU is free again."""
+    os.environ['OPENBLAS_NUM_THREADS']='1';os.environ['OMP_NUM_THREADS']='1'
+    model=None
+    try:
+        import cv2
+        import numpy as np
+        from dac_runtime import Geometry,TensorRT
+        folder=ROOT/config['model_dir']
+        geometry=Geometry(folder/'geometry.npz',config['preprocess_backend']);model=TensorRT(folder/'dac.engine')
+        warm=np.load(folder/'reference_input.npy')
+        for _ in range(config['gpu_warmup_runs']):
+            if stop.is_set():return
+            model.infer(warm)
+        previous=0
+        while not stop.is_set():
+            value=frames.read(previous,.1)
+            if value is None:continue
+            previous,payload=value;header,jpeg=unpack(payload)
+            if not header.get('ok') or stale_input(header['local_requested_monotonic_s'],time.monotonic(),config.get('max_input_age_s',config['tracker']['max_age_s'])):continue
+            x,_=geometry.prepare(cv2.imdecode(np.frombuffer(jpeg,dtype=np.uint8),cv2.IMREAD_COLOR))
+            _,valid=geometry.restore(model.infer(x))   # raises on a non-finite or non-positive prediction
+            result.publish(json.dumps({'valid_pixels':int(valid.sum()),'age_s':time.monotonic()-header['local_requested_monotonic_s']}).encode())
+            return
+    except BaseException as exc:result.publish(json.dumps({'error':repr(exc)}).encode())
+    finally:
+        if model is not None:model.close()
+
+
+class InputProbe:
+    """Camera and depth for one read-only check; holds the camera lock and nothing that can move the robot."""
+    def __init__(self,config,cancel):
+        from voice_tools import claim_camera
+        self.config=config;self.cancel=cancel;self.sensor=self.worker=self.log=None
+        ctx=mp.get_context('spawn');self.stop=ctx.Event();self.lease=claim_camera(config['camera_lock'])
+        try:
+            self.frames=LatestSlot(5*1024*1024,ctx);self.result=LatestSlot(4096,ctx)
+            self.worker=ctx.Process(target=probe_depth,args=(config,self.frames,self.result,self.stop),daemon=True);self.worker.start()
+            folder=ROOT/config['runs_dir'];folder.mkdir(parents=True,exist_ok=True);self.log=(folder/'input_check.log').open('w')
+            self.sensor=Sensor(config,self.frames,LatestSlot(65536,ctx),self.stop,self.log)
+        except BaseException:self.close();raise
+
+    def is_set(self):return self.cancel.is_set() or self.stop.is_set()
+
+    def image_wh(self):
+        import cv2
+        import numpy as np
+        _,jpeg=wait_seed_frame(self.frames,self,max_age_s=self.config.get('max_input_age_s',self.config['tracker']['max_age_s']))
+        image=cv2.imdecode(np.frombuffer(jpeg,dtype=np.uint8),cv2.IMREAD_COLOR)
+        if image is None:raise ValueError('invalid camera JPEG')
+        return image.shape[1],image.shape[0]
+
+    def depth(self):
+        deadline=time.monotonic()+self.config['gpu_ready_timeout_s']+2.
+        while True:
+            if self.is_set():raise ValueError('cancelled during input check')
+            value=self.result.read(0,.05)
+            if value:return json.loads(value[1])
+            if self.sensor.error:raise ValueError(self.sensor.error)
+            if not self.worker.is_alive() and self.result.read() is None:raise ValueError('depth worker stopped')
+            if time.monotonic()>=deadline:raise TimeoutError('depth check deadline')
+
+    def close(self):
+        self.stop.set()
+        try:
+            if self.sensor is not None:self.sensor.close()
+            if self.worker is not None:
+                self.worker.join(timeout=1)
+                if self.worker.is_alive():self.worker.terminate();self.worker.join(timeout=1)
+                if self.worker.is_alive():self.worker.kill();self.worker.join()
+        finally:
+            if self.log is not None:self.log.close()
+            self.lease.close()
+
+
+def check_inputs(config,cancel):
+    """What can be known before looking for the object: model files, camera, calibration, finite fresh depth. Raises."""
+    for name in ('geometry.npz','dac.engine','reference_input.npy'):
+        if not (ROOT/config['model_dir']/name).is_file():raise FileNotFoundError('model file missing: '+name)
+    probe=InputProbe(config,cancel)
+    try:
+        check_calibration(config,probe.image_wh())
+        depth=probe.depth()
+    finally:probe.close()
+    if depth.get('error'):raise ValueError(depth['error'])
+    if depth['valid_pixels']<1 or not 0<=depth['age_s']<=config['temporal']['max_age_s']:raise ValueError('depth unusable on the current frame')
+    if cancel.is_set():raise ValueError('cancelled during input check')
+
+
 def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,task_id,target_ready=None):
     # Dedicated process: GPU work and Python image processing cannot block control.
     os.environ['OPENBLAS_NUM_THREADS']='1';os.environ['OMP_NUM_THREADS']='1'
@@ -211,7 +312,8 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
         while not cancel.is_set() and seed is None:seed=seed_box.read(timeout=.1)
         if seed is None:return
         box=json.loads(seed[1])
-        tracker=FeatureTarget(config['tracker'],cv2.imread(str(seed_path)),box)
+        seed_image=cv2.imread(str(seed_path));check_calibration(config,(seed_image.shape[1],seed_image.shape[0]))
+        tracker=FeatureTarget(config['tracker'],seed_image,box)
         if config['parallel_tracking']:tracking_pool=ThreadPoolExecutor(max_workers=1)
         window=RangeWindow(config['temporal']);body=CameraFrames(config['body'],ROOT);odom=TargetOdom(config['odom'])
         previous=0;next_depth_at=0.
@@ -363,8 +465,9 @@ class APV:
 
 
 class Manager:
-    def __init__(self,config):
-        self.config=config;self.lock=threading.Lock();self.active=False;self.cancel=None
+    def __init__(self,config,admit=None):
+        # admit: the caller's last word (cancel, teleop) right before the task is accepted; may be asked again.
+        self.config=config;self.lock=threading.Lock();self.active=False;self.cancel=None;self.admit=admit;self.accepted=False
         self.status={'state':'IDLE','mode':'execute' if config['execute'] else 'shadow','answer':'Chưa có tác vụ.'}
         self.root=ROOT/config['runs_dir'];self.root.mkdir(parents=True,exist_ok=True)
         self.marker=Path(config['active_marker']);self.marker.parent.mkdir(parents=True,exist_ok=True)
@@ -378,15 +481,23 @@ class Manager:
             from voice_tools import claim_camera
             try:self.camera_lease=claim_camera(self.config['camera_lock'])
             except BlockingIOError:return 409,{'status':'busy','answer':'Camera đang được tác vụ khác sử dụng.'}
-            self.active=True;self.cancel=mp.get_context('spawn').Event();task_id=uuid.uuid4().hex
-            self.status={'state':'STARTING','task_id':task_id,'mode':'execute' if self.config['execute'] else 'shadow','query':query}
+            self.active=True;self.accepted=False;self.cancel=mp.get_context('spawn').Event();task_id=uuid.uuid4().hex
+            self.status={'state':'CHECKING','task_id':task_id,'mode':'execute' if self.config['execute'] else 'shadow','query':query}
             self.marker.write_text(task_id+'\n')
         self.task_thread=threading.Thread(target=self.run,args=(task_id,query,payload),daemon=True)
         self.task_thread.start()
-        return 202,{'status':'accepted','task_id':task_id,'mode':self.status['mode'],'answer':'Đã nhận yêu cầu.' if self.config['execute'] else 'Đang quan sát mục tiêu ở chế độ shadow, robot chưa đi.'}
+        return 202,{'status':'checking','task_id':task_id,'mode':'execute' if self.config['execute'] else 'shadow','answer':'Để mình xem thử đã nhé.' if self.config['execute'] else 'Đang quan sát mục tiêu ở chế độ shadow, robot chưa đi.'}
 
     def snapshot(self):
-        with self.lock:return dict(self.status,active=self.active)
+        with self.lock:return dict(self.status,active=self.active,accepted=self.accepted)
+
+    def accept(self,stamp,point,now,max_age_s):
+        """The only way a task becomes accepted: a fresh finite target point in the body frame, and nobody objects."""
+        if self.cancel.is_set():raise ValueError('cancelled')
+        if point is None or not all(math.isfinite(v) for v in [stamp,*point]) or not 0<=now-stamp<=max_age_s:raise ValueError('target measurement unusable')
+        if self.config['execute']:owner_permits()
+        if self.admit is not None and not self.admit():raise ValueError('admission refused')
+        with self.lock:self.accepted=True
 
     def run(self,task_id,query,payload):
         from ai_modules.navigation.approach_shadow import ApproachShadow
@@ -434,6 +545,16 @@ class Manager:
             # Look-once: perception faults hand control to dead reckoning in VisualSegments instead of ending the task.
             look_once=hybrid is not None and hybrid.look_once;perception_fault_sent=False;worker_fault=False
             owner_trace=collections.deque(maxlen=60);trace_tick=0
+            def accept_once(status,now):
+                if self.accepted:return
+                if hybrid is not None:
+                    measured=hybrid.measurement or {};stamp,point,limit=measured.get('stamp'),measured.get('point'),hybrid.max_age
+                else:
+                    stamp,limit=(event or {}).get('local_requested_monotonic_s'),self.config['temporal']['max_age_s']
+                    point=status.get('target_xy_m') or ((event or {}).get('body_frame_proposal') or {}).get('estimated_point_body_m')
+                try:self.accept(stamp,point,now,limit)
+                except (TypeError,ValueError):
+                    if self.config['execute']:raise   # shadow keeps observing
             with (out/'control.jsonl').open('w') as trace, (out/'observations.jsonl').open('w') as diagnostic:
                 while time.monotonic()-began<self.config['task_duration_s']:
                     now=time.monotonic();value=observations.read(previous);incoming=None
@@ -479,12 +600,15 @@ class Manager:
                         permission=self.config['gait_approach'] if self.config.get('navigation_strategy')=='gait_aware_arc' else self.config['orientation']
                         if hybrid is not None and not self.config['gait_approach']['execute_enabled']:raise ValueError('visual segments execution disabled')
                         if orient is not None and not permission['execute_enabled']:raise ValueError('navigation execution disabled pending hardware validation')
+                        accept_once(status,now)
                         if apv is None:
                             apv=APV(release_after_stop=True) if self.config.get('release_owner_after_stop',False) else APV()
                             command=handoff_zero(command,hybrid if hybrid is not None else (orient if orient is not None else gate))
                             status['owner_handoff_zero']=True
                         status['ack']=apv.send(2,command['vx_mps'],command['wz_radps']);commands+=command['vx_mps']>0 or command['wz_radps']!=0
                         status.update(hardware_authority=True,hardware_command={'vx_mps':command['vx_mps'],'wz_radps':command['wz_radps']})
+                    if status['state'] in ('APPROACH','ALIGN','DONE'):accept_once(status,now)   # shadow, or already there
+                    status['accepted']=self.accepted
                     trace_tick+=1
                     if apv is not None and trace_tick%2==0:owner_trace.append((round(time.monotonic(),3),status.get('phase'),read_owner_status()))
                     with self.lock:self.status=status
@@ -513,7 +637,8 @@ class Manager:
                 if worker.is_alive():worker.terminate();worker.join(timeout=1)
                 if worker.is_alive():worker.kill();worker.join()
             if log is not None:log.close()
-            result={'state':result_state,'task_id':task_id,'reason':reason,'mode':'execute' if self.config['execute'] else 'shadow','motion_requests_sent':apv.nonzero_sent_count if apv else 0,'motion_requests_acknowledged':commands,'forward_requests_sent':apv.forward_sent_count if apv else 0,'yaw_requests_sent':apv.yaw_sent_count if apv else 0,'stop':stop_result,'physical_arrival_verified':False,'answer':answer or 'Tác vụ đã kết thúc; chưa xác nhận đã tới vật.'}
+            if answer is None and not self.accepted:answer='Mình dừng rồi.' if 'cancelled' in reason else 'Mình chưa nhìn rõ chỗ đó nên chưa đi được, bạn thử lại giúp mình nhé.'
+            result={'state':result_state,'accepted':self.accepted,'task_id':task_id,'reason':reason,'mode':'execute' if self.config['execute'] else 'shadow','motion_requests_sent':apv.nonzero_sent_count if apv else 0,'motion_requests_acknowledged':commands,'forward_requests_sent':apv.forward_sent_count if apv else 0,'yaw_requests_sent':apv.yaw_sent_count if apv else 0,'stop':stop_result,'physical_arrival_verified':False,'answer':answer or 'Tác vụ đã kết thúc; chưa xác nhận đã tới vật.'}
             try:atomic(out/'result.json',result)
             except OSError as exc:result['persistence_error']=repr(exc)
             with self.lock:
@@ -587,7 +712,7 @@ def main():
                 payload=json.loads(self.rfile.read(size))
                 if self.path=='/approach':code,value=manager.submit({'query':payload.get('query','')})
                 elif self.path=='/cancel':
-                    if manager.cancel:manager.cancel.set()
+                    if manager.cancel and payload.get('task_id') in (None,manager.snapshot().get('task_id')):manager.cancel.set()
                     code,value=200,{'status':'cancel_requested','answer':'Đã yêu cầu dừng; chờ xác nhận từ robot.'}
                 elif self.path=='/status':code,value=200,manager.snapshot()
                 else:code,value=404,{'status':'unknown_endpoint'}

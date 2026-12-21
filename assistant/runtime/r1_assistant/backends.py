@@ -47,7 +47,14 @@ class RobotBackends:
             return {"ok": True, "status": "shadow", "executed": False}
         return self.owner("play", task["request_id"], task["gesture_id"])
 
-    def run(self, task, cancel, progress):
+    def check_inputs(self, task, cancel):
+        """Read-only: raises when calibration, camera or depth cannot support an approach. Nothing moves."""
+        config = json.loads(Path(self.config["approach_config"]).read_text())
+        if config["execute"] != (self.config["mode"] == "execute"):
+            raise ValueError("assistant/approach mode mismatch")
+        importlib.import_module("runtime").check_inputs(config, cancel)
+
+    def run(self, task, cancel, progress, admit=None):
         action = task["action"]
         if self.config["mode"] == "shadow" and action != "approach":
             return {"status": "shadow", "executed": False,
@@ -69,7 +76,7 @@ class RobotBackends:
                 result["pointing_accuracy_verified"] = False
             return result
         if action == "approach":
-            return self._approach(task, cancel, progress)
+            return self._approach(task, cancel, progress, admit)
         raise ValueError("unknown action")
 
     # Reasons a look-once round can end with; see VisualSegments / runtime.
@@ -89,10 +96,10 @@ class RobotBackends:
                 faced["release_error"] = str(exc)
         return faced
 
-    def _approach_round(self, task, cancel, progress, config):
+    def _approach_round(self, task, cancel, progress, config, admit=None):
         module = importlib.import_module("runtime")
         module.validate_config(config)
-        self.approach = module.Manager(config)
+        self.approach = module.Manager(config, admit)
         if cancel.is_set():
             return {"status": "cancelled", "active": False}, 0.
         code, admitted = self.approach.submit({"query": task["query"]})
@@ -110,7 +117,7 @@ class RobotBackends:
                 return state, used
             time.sleep(self.config["poll_s"])
 
-    def _approach(self, task, cancel, progress):
+    def _approach(self, task, cancel, progress, admit=None):
         """Find + face, then walk; if the object is gone or moved when a round ends, look for it again and re-approach.
 
         A round that ends by camera (estimated_visual_goal) is final. A round that ends by dead reckoning (tracker lost) is
@@ -137,7 +144,7 @@ class RobotBackends:
             round_config = json.loads(json.dumps(config))
             if "visual_segments" in round_config:  # one distance budget shared by all rounds
                 round_config["visual_segments"]["max_total_commanded_m"] = budget - used_total
-            state, used = self._approach_round(task, cancel, progress, round_config)
+            state, used = self._approach_round(task, cancel, progress, round_config, admit)
             used_total += used
             reason = state.get("reason");kind = state.get("state")
             rounds.append({"reason": reason, "state": kind, "commanded_m": round(used, 3)})

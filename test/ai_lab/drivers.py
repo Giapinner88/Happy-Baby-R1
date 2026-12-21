@@ -742,10 +742,17 @@ def _robot_backends(world):
             self.config, self.approach, self.search = world.backend_config, None, None
             self.runs, self.cancels, self.cancel_fails = 0, 0, False
 
-        def run(self, task, cancel, progress):
+        def run(self, task, cancel, progress, admit=None):
             self.runs += 1
+
+            def admitted():
+                before = task["status"]
+                allowed = admit()
+                if (before, task["status"]) == ("checking", "running"):
+                    world.accepted.append(task["request_id"])
+                return allowed
             try:
-                result = super().run(task, cancel, progress)
+                result = super().run(task, cancel, progress, admitted)
             finally:
                 world.parked.set()  # the loop thread continues only once this worker holds still
             world.released.wait(10)  # no-op for an approach: the Manager boundary already waited
@@ -757,6 +764,27 @@ def _robot_backends(world):
                 raise TimeoutError("owner did not acknowledge")
             return super().cancel(task)
     return VisionRobotBackends()
+
+
+class _SyntheticProbe:
+    """Stands in for runtime.InputProbe (camera + GPU): the frame current at task time and its fixture depth reading."""
+
+    def __init__(self, world):
+        self.world, self.spec = world, world.case["frames"][world.feed.views[0]]["depth"]
+        world.check = {"stage": "check", "frame": world.feed.views[0], "calibration": None}
+
+    def image_wh(self):
+        return IMAGE_WH
+
+    def depth(self):
+        self.world.check["calibration"] = "ok"
+        depth = self.world.depth
+        _drive(depth.on_depth_sample({"label": "check", "age_s": self.spec["age_s"], "value": self.spec["value"],
+                                      "new_window": True}))
+        return {"valid_pixels": int(depth.verdicts[-1] == "check:single_frame_estimate"), "age_s": self.spec["age_s"]}
+
+    def close(self):
+        pass
 
 
 class VisionTaskWorld(VoiceWorld):
@@ -809,6 +837,7 @@ class VisionTaskWorld(VoiceWorld):
         self.ordinals, self.task_info, self.answers = {}, {}, []
         self.acts, self.permitted, self.release_calls, self.base_admitted = 0, 0, 0, []
         self.current_request, self.task_request = None, None
+        self.accepted, self.refused, self.refused_worker, self.check = [], 0, None, {}
         self.states, self.terminals, self.orphans = [], {}, 0
         environment = patch.dict(os.environ, {"OPENAI_API_KEY": os.environ.get("OPENAI_API_KEY") or "sk-offline"})
         environment.start()
@@ -841,6 +870,10 @@ class VisionTaskWorld(VoiceWorld):
         self.patch(self.runtime, "mp", SimpleNamespace(
             get_context=lambda _name: SimpleNamespace(Event=threading.Event)))
         world = self
+        self.patch(self.runtime, "InputProbe", lambda config, cancel: _SyntheticProbe(world))
+        self.patch(self.runtime, "owner_permits", lambda: None)  # reads /run/hb; the assistant asks its own status file
+        self.patch(importlib.import_module("ai_modules.vision.openai_grounding"), "optical_ray",
+                   lambda *args: world.grounding.optical_ray(*args))
         self.patch(self.runtime.Manager, "run", lambda manager, task_id, query, payload: world.manager_run(manager, task_id, query))
         if not self.assistant and self.case.get("marker", True):  # base mode with the marker approach tools
             self.patch(approach_tools, "enabled", lambda: True)
@@ -852,8 +885,20 @@ class VisionTaskWorld(VoiceWorld):
             self.backend_config = self.robot_config()
             self.backend = _robot_backends(self)
             self.coordinator.backends = self.backend
+            self.patch(self.coordinator, "_check", self.checked(self.coordinator._check))
         else:
             self.manager = self.runtime.Manager(self.approach_config)
+
+    def checked(self, check):
+        def run(record):
+            refusal = check(record)
+            if refusal:  # the task ends by itself: no robot boundary to wait at
+                why = refusal.get("reason", refusal["status"])
+                self.evidence_add({**self.check, "calibration": self.check.get("calibration") or why.split("(")[0], "why": why})
+                self.refused_worker = record["thread"]
+                self.parked.set()
+            return refusal
+        return run
 
     def owner_release(self, payload, **_):
         self.release_calls += 1
@@ -864,6 +909,10 @@ class VisionTaskWorld(VoiceWorld):
         config.update(execute=True, runs_dir=str(self.scratch / "approach_runs"), active_marker=str(self.scratch / "approach.active"),
                       camera_lock=str(self.scratch / "approach.camera.lock"), instance_lock=str(self.scratch / "approach.instance.lock"))
         config["grounding"]["calibration"] = str(self.calibration)
+        config["model_dir"] = str(self.scratch / "model")
+        (self.scratch / "model").mkdir()
+        for name in ("geometry.npz", "dac.engine", "reference_input.npy"):
+            (self.scratch / "model" / name).touch()  # only their presence is checked before the (faked) GPU stage
         path = self.scratch / "approach.json"
         path.write_text(json.dumps(config))
         self.approach_config_path = path
@@ -884,6 +933,7 @@ class VisionTaskWorld(VoiceWorld):
 
     def begin_task(self, request):
         self.feed, self.task_request = ViewFeed(self.pending_views or [self.frames[-1]]), request
+        self.refused_worker = None
         self.released.clear()
         self.parked.clear()
 
@@ -960,6 +1010,7 @@ class VisionTaskWorld(VoiceWorld):
             if perception.accepted != 1:
                 entry["why"] = "execution gate rejected the proposal"
                 raise ValueError(entry["why"])
+            manager.accept(10.0, self.case["frames"][frame]["point"], 10.0 + spec["age_s"], depth.config["temporal"]["max_age_s"])
             state, reason = "DONE", "estimated_visual_goal"
             with self.lock:
                 self.permitted += 1
@@ -983,21 +1034,23 @@ class VisionTaskWorld(VoiceWorld):
                 self.begin_task(self.current_request)
             owner = self.owner_label()
             code, reply = self.manager.submit({"query": payload.get("query", "")})
-            if reply.get("status") == "accepted":
+            if reply.get("status") in ("accepted", "checking"):
                 self.await_parked()
                 task = "task-%d" % (len(self.ordinals) + 1)
                 self.ordinals[reply["task_id"]] = task
-                self.base_admitted.append(self.current_request)
                 self.task_info[task] = {"request": self.current_request, "turn": self.turn_no, "frame": self.frames[-1],
                                         "owner": owner, "task_id": reply["task_id"]}
-                self.note("admission", request=self.current_request, task=task, owner=owner, path="/approach")
+                self.note("checking", request=self.current_request, task=task, owner=owner)
+                if reply["status"] == "accepted" or self.manager.accepted:
+                    self.base_admitted.append(self.current_request)
+                    self.note("admission", request=self.current_request, task=task, owner=owner, path="/approach")
             else:
                 self.note("not_admitted", request=self.current_request, status=reply.get("status"), owner=owner)
             return reply
         if path == "/status":
             return self.manager.snapshot()
         if path == "/cancel":
-            if self.manager.cancel:
+            if self.manager.cancel and payload.get("task_id") in (None, self.manager.snapshot().get("task_id")):
                 self.manager.cancel.set()
             return {"status": "cancel_requested", "answer": "Đã yêu cầu dừng; chờ xác nhận từ robot."}
         return {"status": "unknown_endpoint"}
@@ -1018,13 +1071,22 @@ class VisionTaskWorld(VoiceWorld):
         owner = self.owner_label()
         reply = super().route(path, payload)
         if path == "/tasks":
-            if reply.get("status") == "accepted" and not reply.get("duplicate"):
+            if reply.get("status") in ("accepted", "checking") and not reply.get("duplicate"):
                 self.await_parked()
                 task = "task-%d" % (len(self.ordinals) + 1)
                 self.ordinals[reply["task_id"]] = task
                 self.task_info[task] = {"request": payload["request_id"], "turn": self.turn_no, "frame": self.frames[-1],
                                         "owner": owner, "task_id": reply["task_id"]}
-                self.note("admission", request=payload["request_id"], task=task, owner=owner)
+                if reply["status"] == "checking":
+                    self.note("checking", request=payload["request_id"], task=task, owner=owner)
+                    self.admitted += self.accepted
+                if reply["status"] == "accepted" or self.accepted:
+                    self.note("admission", request=payload["request_id"], task=task, owner=owner)
+                self.accepted = []
+                if self.refused_worker:
+                    self.refused_worker.join(10)
+                    self.refused += 1
+                    self.ended(task)
             else:
                 self.note("not_admitted", request=payload.get("request_id"), status=reply.get("status"), owner=owner,
                           duplicate=bool(reply.get("duplicate")))
@@ -1101,6 +1163,9 @@ class VisionTaskWorld(VoiceWorld):
 
     def orphan_finish(self):
         """The script ends a task the product never admitted: report it, so the case fails on what differs."""
+        if self.refused:  # the task existed, but the check before any movement already ended it
+            self.refused -= 1
+            return self.note("backend_finished_after_refusal")
         self.orphans += 1
         self.note("backend_finished_without_task")
 
@@ -1123,6 +1188,9 @@ class VisionTaskWorld(VoiceWorld):
             alive = self.manager.task_thread.is_alive()
         if alive:
             raise RuntimeError("task worker did not finish")
+        self.ended(task)
+
+    def ended(self, task):
         status = self.task_status(task)
         self.terminals[task] = status  # the base service keeps one global status, so read it now, not at the end
         self.history.setdefault(task, []).append(status)
@@ -1143,7 +1211,7 @@ class VisionTaskWorld(VoiceWorld):
             search = [s for s in stages if s["stage"] == "search"]
             ground = [s for s in stages if s["stage"] == "ground"]
             rays += [s["ray_depth_m"] for s in ground if "ray_depth_m" in s]
-            last = ground[-1] if ground else {}
+            last = ground[-1] if ground else next((s for s in stages if s["stage"] == "check"), {})
             tasks.append({"task": task, "request": info["request"], "turn": info["turn"], "frame": info["frame"],
                           "owner": info["owner"], "terminal": self.terminals.get(task) or self.task_status(task),
                           "views": [view for stage in stages for view in (stage.get("views") or ([stage["frame"]] if stage.get("frame") else []))],
@@ -1154,7 +1222,7 @@ class VisionTaskWorld(VoiceWorld):
                 result = self.coordinator.snapshot(info["task_id"]).get("result") or {}
                 if isinstance(result.get("answer"), str):
                     self.answers.append(result["answer"])
-        stable = all(len({s for s in states if s not in ("running", "starting", "STARTING")}) <= 1
+        stable = all(len({s for s in states if s not in ("running", "starting", "checking", "CHECKING")}) <= 1
                      for states in self.history.values())
         self.observed.update(
             admitted=list(self.admitted) if self.assistant else list(self.base_admitted),

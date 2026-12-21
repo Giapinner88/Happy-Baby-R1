@@ -41,6 +41,7 @@ TELEOP_ON_ANSWER = ("Mình đang ở chế độ điều khiển bằng kính n�
                     "Bạn nhấn START để tắt điều khiển bằng kính rồi nói lại giúp mình nhé.")
 TELEOP_UNKNOWN_ANSWER = ("Mình chưa kiểm tra được chế độ điều khiển bằng kính nên chưa {doing} được. "
                          "Bạn thử lại sau ít giây giúp mình nhé.")
+NOT_READY_ANSWER = "Mình chưa nhìn rõ xung quanh nên chưa đi được, bạn thử lại sau chút giúp mình nhé."
 NOT_ARMED_ANSWER = ("Mình chưa ở chế độ đi lại nên chưa {doing} được. "
                     "Bạn nhờ người phụ trách chuẩn bị cho mình rồi nói lại nhé.")
 
@@ -98,7 +99,7 @@ class Coordinator:
                 reply = {"ok": False, "status": "previous_request", "task_id": old["task_id"],
                          "answer": "Yêu cầu này đã được nhận trước đó; không tự thực hiện lại."}
                 self.requests[old["request_id"]] = signature, reply
-                old["status"] = "interrupted" if old.get("status") in ("starting", "running") else old["status"]
+                old["status"] = "interrupted" if old.get("status") in ("starting", "checking", "running") else old["status"]
                 self.results[old["task_id"]] = old
 
     def _trim(self):
@@ -128,6 +129,18 @@ class Coordinator:
             result["mode"] = self.config["mode"]
             return result
 
+    def _start_refusal(self, action, query):
+        """(status, answer) while the owner does not allow find/approach, else None."""
+        teleop = teleop_start_state(self.config.get("owner_status", OWNER_STATUS))
+        if teleop == "not_armed" and self.config["mode"] == "shadow":
+            teleop = "off"  # observation only, nothing will move
+        if teleop == "off":
+            return None
+        status, template = {"on": ("teleop_on", TELEOP_ON_ANSWER),
+                            "not_armed": ("not_armed", NOT_ARMED_ANSWER)}.get(
+                                teleop, ("teleop_unknown", TELEOP_UNKNOWN_ANSWER))
+        return status, template.format(doing=_doing(action, query))
+
     def submit(self, payload):
         if not isinstance(payload, dict):
             return 400, {"status": "invalid_request"}
@@ -147,15 +160,9 @@ class Coordinator:
             return 400, {"status": "unknown_gesture"}
         signature = (action, query.strip(), gesture)
         if action in ("find_and_point", "approach"):
-            teleop = teleop_start_state(self.config.get("owner_status", OWNER_STATUS))
-            if teleop == "not_armed" and self.config["mode"] == "shadow":
-                teleop = "off"  # observation only, nothing will move
-            if teleop != "off":
-                status, template = {"on": ("teleop_on", TELEOP_ON_ANSWER),
-                                    "not_armed": ("not_armed", NOT_ARMED_ANSWER)}.get(
-                                        teleop, ("teleop_unknown", TELEOP_UNKNOWN_ANSWER))
-                return 409, {"status": status, "ok": False,
-                             "answer": template.format(doing=_doing(action, query.strip()))}
+            refusal = self._start_refusal(action, query.strip())
+            if refusal:
+                return 409, {"status": refusal[0], "ok": False, "answer": refusal[1]}
         with self.lock:
             if request_id in self.cancelled_requests:
                 return 409, {"ok": False, "status": "cancelled_before_admission"}
@@ -200,16 +207,55 @@ class Coordinator:
                     task.update(status="fault", result=owner)
                     self._persist(task)
                     return 503, dict(self.snapshot(), ok=False)
-            task["status"] = "running"
+            # An approach is only "checking" until _admit; a backend without check_inputs has nothing to check.
+            record["checking"] = action == "approach" and hasattr(self.backends, "check_inputs")
+            task["status"] = "checking" if record["checking"] else "running"
             record["thread"] = threading.Thread(target=self._run, args=(record,), daemon=True)
-            reply = {"ok": True, "status": "accepted", "task_id": task["task_id"],
+            reply = {"ok": True, "status": "checking" if record["checking"] else "accepted", "task_id": task["task_id"],
                      "mode": self.config["mode"], "physical_arrival_verified": False,
-                     "answer": "Đã nhận tác vụ." if self.config["mode"] == "execute" else "Đang quan sát; robot chưa chuyển động."}
+                     "answer": "Đang quan sát; robot chưa chuyển động." if self.config["mode"] != "execute"
+                     else "Để mình xem thử đã nhé." if record["checking"] else "Đã nhận tác vụ."}
+            record["reply"] = reply
             self.requests[request_id] = signature, reply
             while len(self.requests) > 128:
                 self.requests.popitem(last=False)
             record["thread"].start()
-            return 202, reply
+            return 202, dict(reply)
+
+    def _check(self, record):
+        """First gate of an approach, before the robot looks around or turns. Returns the refusal, or None."""
+        task, cancel = record["task"], record["cancel"]
+        if self.config["mode"] == "shadow":
+            return None  # keep observing whatever is missing; nothing can move
+        try:
+            self.backends.check_inputs(task, cancel)
+        except Exception as exc:
+            if not cancel.is_set():
+                return {"status": "not_ready", "reason": repr(exc), "answer": NOT_READY_ANSWER}
+        if cancel.is_set():
+            return {"status": "cancelled", "answer": "Mình dừng rồi."}
+        refusal = self._start_refusal(task["action"], task["query"])
+        return refusal and {"status": refusal[0], "answer": refusal[1]}
+
+    def _admit(self, record):
+        """Asked by the approach with a measured target in hand, before its first command: may it start?
+
+        The first yes turns "checking" into accepted; later rounds of the same task are only re-checked.
+        """
+        task = record["task"]
+        refusal = self._start_refusal(task["action"], task["query"])
+        with self.lock:
+            if record["cancel"].is_set() or self.active is not record:
+                return False
+            record["refusal"] = refusal
+            if refusal:
+                return False
+            if task["status"] == "checking":
+                task.update(status="running", accepted_monotonic_s=time.monotonic())
+                record["reply"].update(status="accepted")
+                if self.config["mode"] == "execute":
+                    record["reply"]["answer"] = "Đã nhận tác vụ."
+            return True
 
     def _run(self, record):
         task, cancel = record["task"], record["cancel"]
@@ -219,13 +265,20 @@ class Coordinator:
                 task["progress"] = copy.deepcopy(value)
 
         try:
-            result = self.backends.run(task, cancel, progress)
+            if record["checking"]:
+                result = self._check(record) or self.backends.run(task, cancel, progress, lambda: self._admit(record))
+                if record.get("refusal") and not cancel.is_set():
+                    result = dict(result, status=record["refusal"][0], answer=record["refusal"][1])
+            else:
+                result = self.backends.run(task, cancel, progress)
             stop = result.get("stop") or {}
             if (stop or result.get("motion_requests_sent", 0)) and stop.get("stop_acknowledged") is not True:
                 raise RuntimeError("motion stop not acknowledged")
             if stop.get("release_acknowledged") is False:
                 raise RuntimeError("motion ownership release not acknowledged")
             with self.lock:
+                if task["status"] == "checking":  # ended without ever being accepted
+                    record["reply"].update(ok=False, status=result.get("status", "failed"), answer=result.get("answer", ""))
                 task.update(status=result.get("status", "failed"), result=result,
                             finished_monotonic_s=time.monotonic())
                 self._persist(task)
