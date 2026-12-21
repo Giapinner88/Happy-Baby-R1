@@ -16,7 +16,7 @@
   "teleop/third_party/xr_teleoperate_r1_a5_845b25b/assets/r1/r1_a5.urdf": "886405d88699b3436eef8034f60a8379e8357ac6cfb74fb306ca8d15e9d75d89",
   "assistant/app/data/calibration/r1_camera.npz": "b3ae04a2748858a4fcd848aa39bea01c2ff050b4b59202b023599b0ace1e919a",
   "object_search/data/calibration/r1_camera.npz": "b3ae04a2748858a4fcd848aa39bea01c2ff050b4b59202b023599b0ace1e919a",
-  "assistant/app/experiments/r1_target_control/vision_config.json": "026ab1c81bc82a95154dfe97f9c99558c41e99c1cc03051df6dbf2275f9c4d23",
+  "assistant/app/experiments/r1_target_control/vision_config.json": "1571cec47f50edfedfa42026a6b9db786984a5c9bb06527d5c0b614e19d58e7c",
   "assistant/app/experiments/r1_target_control/config.json": "49e42ac1e790085d272f25ec808c06fb2c30d372d7e0ace6b405638a60072a6d"
  },
  "items": [
@@ -417,7 +417,7 @@
    "sources": [
     {
      "path": "assistant/app/experiments/r1_target_control/control.py",
-     "line": 134,
+     "line": 125,
      "contains": "axis=T[:3,0];origin=T[:3,3]+cfg['ee_offset_m']*axis"
     },
     {
@@ -776,7 +776,7 @@
     },
     {
      "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-     "line": 42,
+     "line": 52,
      "contains": "return T@mount"
     },
     {
@@ -846,7 +846,7 @@
     },
     {
      "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-     "line": 40,
+     "line": 50,
      "contains": "chain=load_chain(urdf,['head_pitch_joint','head_yaw_joint'])"
     }
    ],
@@ -955,7 +955,7 @@
     },
     {
      "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-     "line": 27,
+     "line": 37,
      "contains": "if yaw_rad>math.radians(deadband_deg):return 'left'"
     },
     {
@@ -975,7 +975,7 @@
    "sources": [
     {
      "path": "assistant/app/experiments/r1_target_control/control.py",
-     "line": 124,
+     "line": 136,
      "contains": "Orientation IK to a 3D point in waist_yaw_link"
     },
     {
@@ -1305,8 +1305,8 @@
     },
     {
      "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-     "line": 92,
-     "contains": "'range_source':'assumed_not_measured'"
+     "line": 89,
+     "contains": "'assumed_not_measured',reason"
     },
     {
      "path": "assistant/app/experiments/r1_object_grounding/p4_search/backends.py",
@@ -1561,7 +1561,7 @@
     "sources": [
      {
       "path": "assistant/app/experiments/r1_target_control/pipeline.py",
-      "line": 199,
+      "line": 215,
       "contains": "'target_id':result['target']['target_id'],'observation_id':observation['observation_id']"
      }
     ]
@@ -1574,12 +1574,12 @@
     "sources": [
      {
       "path": "assistant/app/experiments/r1_target_control/pipeline.py",
-      "line": 195,
+      "line": 211,
       "contains": "target={'schema':'r1_target_control.v1','kind':'vision_head_and_arm_approx'"
      },
      {
       "path": "assistant/app/experiments/r1_target_control/pipeline.py",
-      "line": 197,
+      "line": 213,
       "contains": "'policy_sha256':info['policy_sha256']"
      }
     ]
@@ -1591,12 +1591,12 @@
     "sources": [
      {
       "path": "assistant/app/experiments/r1_target_control/pipeline.py",
-      "line": 196,
+      "line": 212,
       "contains": "'joints_rad':combined['joints_rad']"
      },
      {
       "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-      "line": 117,
+      "line": 169,
       "contains": "joints={**head['joints_rad'],**arm['joints_rad']}"
      }
     ]
@@ -1623,7 +1623,7 @@
     "sources": [
      {
       "path": "assistant/app/experiments/r1_target_control/pipeline.py",
-      "line": 203,
+      "line": 219,
       "contains": "save(out/'target.json',target)"
      },
      {
