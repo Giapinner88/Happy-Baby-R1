@@ -3,17 +3,17 @@
 Astra 6.3 (medium) viết ngày 2026-12-22 trên mốc `c92b5fe`. Coordinator đã đối chiếu với code và số đo. Phần sửa so với bản của Astra:
 
 - **S2, S3 và quyết định D25.** D25 đã chủ ý bỏ chụp sớm theo lời nói, vì danh sách từ không nhận hết cách người dùng từ chối. Bản gốc bật lại việc này mà không nhắc tới D25. Nay S2 chỉ giữ tiến trình chụp luôn sẵn sàng, vẫn mở camera sau khi model gọi tool. S3 chỉ thử ngoại tuyến cho tới khi D25 được mở lại.
-- **W3, độ lệch đường.** Bản gốc cần vị trí robot, mà `K/approach.json` ghi `frame_verified: false` cho odom. Nay tính độ lệch từ chính phép đo camera và hướng đã chốt.
+- **Không dùng lệnh đi ngang.** Chủ robot nói rõ ngày 2026-12-22: robot vừa tiến vừa quay nhẹ, tỷ lệ quay tự chỉnh để đi thẳng. Bỏ thí nghiệm đi ngang và giao thức APV2 trong bản gốc. W1 nay là phần tự chỉnh tỷ lệ quay, làm trong T3. W3 nay là lái theo góc nhìn vật.
 - **Thời gian model nhìn ảnh.** Thay khoảng ước tính 1–4 giây bằng số đo P03: P50 2,72 giây, P95 3,52 giây, 150 ảnh tổng hợp, gọi từ máy train.
 - **Tổng ở 2,5 m.** Pha ACQUIRE đo được 0,8 giây, tổng 16,5 giây.
 - **`r1_target_control/pipeline.py`** có trong repo, chỉ thiếu trong bản trích gửi cho Astra. File này gọi thêm tiến trình con cho từng bước (dòng 109–113), nên chi phí khởi động lặp lại là có thật.
 
 ## 1. Tóm tắt cho chủ robot
 
-- Robot sẽ vừa tiến vừa chỉnh nhẹ sang trái, phải và chỉnh hướng mặt để đi thẳng tới vật.
+- Robot sẽ vừa tiến vừa quay nhẹ, tự học tỷ lệ quay cần thiết để đi thẳng tới vật.
 - Khi vẫn nhìn rõ mục tiêu, robot tiếp tục đi, hạn chế dừng giữa đường để đo lại.
 - Ở khoảng cách 3 m, hiện mất khoảng **26,7 giây**. Mục tiêu ban đầu là **16–19 giây**, sau đó thử đạt **14–16 giây**.
-- Đây là ước tính từ mô phỏng. Cần kiểm tra xem robot có thực sự bước ngang được ở tốc độ nhỏ hay không.
+- Đây là ước tính từ mô phỏng, cần xác nhận trên robot.
 - Khi mất mục tiêu, robot vẫn phải dừng và tìm lại.
 - Với câu hỏi “Bạn nhìn thấy gì?”, mục tiêu là giảm **30–50% thời gian chờ** bằng cách giữ sẵn chương trình chụp và giảm số lượt hỏi mô hình. Phần giảm lượt hỏi cần mở lại một quyết định về quyền camera (S3).
 - Với tìm vật, ưu tiên tìm ngay phía trước, vừa quay đầu vừa xử lý ảnh, dừng tìm sớm khi đủ căn cứ.
@@ -82,17 +82,17 @@ Số thoại không dùng tool trước sửa T1 là PTT khoảng 1 giây tới 
 
 Ưu tiên theo lợi ích và công sức. Các ngưỡng sau là **tiêu chí nghiệm thu đề xuất**. Mọi tính năng mới mặc định tắt.
 
-### W1. Đo khả năng bước ngang trước khi sửa giao thức
+### W1. Tự chỉnh tỷ lệ quay khi đi
 
-**Ngoại tuyến → Robot · Sonnet high · Độc lập T5**
+**Ngoại tuyến → Robot · Sonnet xhigh (agent T3 đang làm) · Độc lập T5**
 
-- **Mục tiêu:** xác định policy có thực hiện được lệnh ngang nhỏ, trong khi vẫn tiến.
-- **File:** tạo `M/lateral_probe.py`, `M/test_lateral_probe.py`. Dựa trên `trial.py:73–77,186,324,350` và đường joystick hiện có. Không sửa `trial.py`.
-- Quét `vx={0,12;0,15;0,16}`, `vy={0;±0,05;±0,08;±0,10}` m/s, mỗi tổ hợp 10 lượt, tổng 210. Giữ lệnh 4 giây, bỏ giây đầu khi tính vận tốc ổn định.
-- Đo dịch chuyển theo trục thân từ trạng thái MuJoCo, vận tốc thực, trôi yaw, độ nghiêng, số lần ngã và ảnh hưởng lên tốc độ tiến. Kiểm thử chuyển hệ tọa độ bằng quỹ đạo giả.
-- **Đạt** khi có ít nhất một mức ngang dùng được cả hai phía tại `vx=0,16`, đúng dấu ≥95%, vận tốc ngang trung vị đạt ≥50% lệnh, giảm vận tốc tiến ≤15%, yaw phát sinh ≤3°/s, không ngã.
-- Xác nhận trên robot 20 lượt có giám sát trước khi bật sử dụng thật. Dừng ngay nếu mất thăng bằng.
-- **Cấm** sửa policy, ngưỡng bước hoặc APV để làm đẹp kết quả. Nếu trượt, bỏ W3 và dùng W2 với yaw.
+- **Mục tiêu:** robot trôi hướng đều, khoảng 1,7°/s trong MuJoCo. Bộ giữ hướng T3 chỉ sửa khi đã lệch. Cần học sẵn lượng quay bù để đi thẳng mà không lắc.
+- **File:** `C/util/HeadingHold.hpp`, `C/app/ApplicationPolicy.cpp`, `controller/tests/approach_heading_test.cpp`, công tắc `approach_heading_hold_enabled` mặc định tắt.
+- **Luật:** `wz = k × vx + kp × sai_hướng`. `k` là tỷ lệ quay trên mỗi mét đi, tự học chậm khi đang bước: `k += ki × sai_hướng × dt`. Có vùng chết nhỏ và giới hạn cho cả `k` lẫn `wz`.
+- Không học khi đứng, phanh, đang chủ động quay, lệnh chạm giới hạn hoặc IMU nhảy. Giữ `k` qua các lần dừng trong cùng một lượt tiếp cận, xóa khi đổi chủ lệnh.
+- **Cấm** đổi đường lái tay, policy, giao thức APV1 và giới hạn quay hiện có.
+- **Đo:** tối đa 4 biến thể × 12 cặp, rồi 64 cặp với seed mới. Thêm trôi ngược chiều và trôi đổi giữa đường. Dừng khẩn cấp 30 lượt mỗi bên.
+- **Đạt** khi lệch hướng cuối ≤8° (kể cả riêng ca 3 m), RMS lệch ngang giảm, số lần đổi chiều quay không tăng so với gốc, không ngã. Nếu trượt, giữ bản tốt nhất ở trạng thái tắt.
 
 ### W2. Vừa đi vừa đo lại liên tục
 
@@ -109,25 +109,16 @@ Số thoại không dùng tool trước sửa T1 là PTT khoảng 1 giây tới 
 - **Kiểm thử:** 64 cặp mỗi khoảng cách 2/2,5/3 m, thêm 40 ca mất ảnh, sai mục tiêu, hủy và chuyển quyền. Đạt khi thời gian trung vị 3 m ≤19 giây, tỷ lệ đến đích không giảm, không phát lệnh tiến sau điều kiện dừng.
 - Nếu dữ liệu không đủ mới, dừng và xử lý theo T5. Nếu chất lượng giảm, quay về phân đoạn sau T5.
 
-### W3. Bổ sung APV2 và điều khiển ngang phối hợp
+### W3. Quay nhẹ theo góc nhìn vật khi đang đi
 
-**Ngoại tuyến → Robot · Opus medium · Sau W1 đạt, W2, T3 và T5**
+**Ngoại tuyến → Robot · Opus medium · Sau W1, W2 và T5**
 
-- **File:** `C/input/ApproachReceiver.hpp::Lease::Receive,Tick,Apply`, `C/app/ApplicationPolicy.cpp`, `P6/runtime.py::APV.send,close,Manager.run`, `A/navigation/rolling_approach.py`. Tạo `M/test_apv2.py` và `controller/tests/ApproachReceiverV2.cpp`.
-- APV2 dùng magic/version mới, bố cục little-endian 44 byte với ba float `vx,vy,wz`, ACK cùng kích thước, mã hóa tường minh tránh padding C++. APV1 giữ nguyên 40 byte và `vy=0`.
-- Kiểm tra phiên bản, kích thước, số hữu hạn, nonce, sequence, deadline, ACK echo cả ba trục. Khóa phiên bản trong phiên. Chỉ chọn APV1 trước khi bắt đầu nếu cấu hình cho phép.
-- Giữ ưu tiên điều khiển tay, emergency, ZeroOnly, giới hạn cũ. Mất lease hoặc hủy phải xóa cả ba trục. Không tự đổi phiên bản khi đang đi.
-
-**Luật điều khiển đề xuất**, quy ước trái dương, góc tính bằng radian.
-
-- Chốt hướng thân lúc đã quay mặt về vật. `r`, `b` là khoảng cách và góc mục tiêu đo từ camera (trái dương), `d` là góc thân đã xoay khỏi hướng chốt theo IMU. Độ lệch trái khỏi đường là `e = -r × sin(b + d)`, không cần odom.
-- Kiểm dấu bằng test: robot nằm bên trái đường thì `e > 0` và `vy < 0`.
-- `vy = clamp(-0,8 × deadzone(e, 0,025), ±0,08)` m/s.
-- `wz = clamp(0,8 × deadzone(b, 0,035), ±0,12)` rad/s.
-- Giới hạn thay đổi `vy` 0,10 m/s², `wz` 0,30 rad/s². Chỉ dùng mức ngang W1 xác nhận. Giảm ngang gần đích và ưu tiên quay mặt về vật.
-- Khi góc hoặc khoảng cách đo quá hạn, hoặc IMU nhảy, đặt `vy=0`. Nếu `|b|>15°`, dừng tiến để chỉnh hướng. T3 và bộ điều khiển góc chỉ được có một bên sở hữu lệnh yaw tại mỗi thời điểm.
-
-**Kiểm thử:** 200 gói lỗi và 64 cặp MuJoCo so với W2. Yêu cầu 100% gói lỗi bị loại, không ngã, RMS ngang giảm ≥15%, sai hướng cuối ≤6°, đảo chiều yaw trung bình ≤2,5. Nếu không hơn W2, giữ APV2 tắt.
+- **Vì sao:** W1 giữ hướng đã chốt lúc xuất phát. Nếu chốt lệch hoặc robot đã trôi sang bên, đi thẳng vẫn không tới đúng vật. W3 dịch hướng cần giữ theo góc nhìn vật mới nhất, không dừng để xoay.
+- **File:** `A/navigation/rolling_approach.py`, `P6/runtime.py::Manager.run`, `C/util/HeadingHold.hpp`, `C/app/ApplicationPolicy.cpp`, test mới `test/ai_lab/tests/test_rolling_heading.py`. Giữ nguyên gói APV1, vốn đã có `vx` và `wz`.
+- Đang tiến thì lấy góc vật `b` từ khung mới, gửi `wz` nhỏ tỷ lệ với `b`, có vùng chết 2°, giới hạn 0,12 rad/s và giới hạn độ dốc 0,30 rad/s². Tới gần đích giảm dần.
+- Controller hiện coi `|wz| > 0,05` là chủ động lái và nhả hướng đã chốt. Phải định rõ một chủ sở hữu yaw mỗi thời điểm: hoặc runtime dịch hướng tham chiếu, hoặc controller giữ hướng. Không để hai bộ cùng kéo, và `k` đã học vẫn được cộng vào.
+- Chỉ dừng để xoay khi `|b| > 15°`. Góc quá hạn thì không lái theo góc đó, mất dấu thì theo T5.
+- **Đo:** 64 cặp so với W2, thêm xuất phát lệch góc ±10° và ±15°. Đạt khi pha xoay tại chỗ gần bằng 0 với lệch đầu ≤15°, lệch hướng cuối ≤6°, số lần đổi chiều quay không tăng, không ngã. Nếu không hơn W2, để tắt.
 
 ### W4. Tăng tốc có kiểm soát và nghiệm thu khoảng dừng
 
@@ -149,7 +140,7 @@ Số thoại không dùng tool trước sửa T1 là PTT khoảng 1 giây tới 
 | 2,5 m | 16,5 s | 12–14 s |
 | 3 m | 26,7 s | 16–19 s |
 
-W4 có thể tiết kiệm thêm khoảng 1,4–2,5 giây ở 3 m nếu pha tiến 12,5 giây tỷ lệ nghịch với tốc độ tăng từ 0,16 lên 0,18–0,20. Chưa tính hao hụt do tăng tốc và phanh. Không cộng riêng lợi ích của `vy` khi chưa đo.
+W4 có thể tiết kiệm thêm khoảng 1,4–2,5 giây ở 3 m nếu pha tiến 12,5 giây tỷ lệ nghịch với tốc độ tăng từ 0,16 lên 0,18–0,20. Chưa tính hao hụt do tăng tốc và phanh.
 
 ## 4. Phần B — Tăng tốc hỏi hình ảnh và tìm vật
 
@@ -217,7 +208,7 @@ Qwen3-VL-4B đã đạt TTFT P50/P95 277/291 ms trên PC GPU 24 GB theo số li�
 
 | Đợt | Công việc song song | Quyền sở hữu |
 |---|---|---|
-| 0 | W1 và S1 phần phân tích log | Chỉ tạo file mới. T2, T3, T5 giữ các file đang sửa. |
+| 0 | W1 và S1 phần phân tích log | W1 do T3 làm, giữ controller. S1 chỉ tạo file mới. T2, T5 giữ các file đang sửa. |
 | 1 | W2 và hoàn thiện S1 | T5 bàn giao navigation/P6 cho W2. T2 bàn giao voice cho S1. |
 | 2 | W3 và S2 | W3 giữ controller, navigation, P6. S2 giữ camera và voice. |
 | 3 | W4 cùng T8, S3 và S4 | Một agent duy nhất tích hợp `trial.py` và cấu hình di chuyển sau T6. S3 (nếu D25 mở lại) giữ voice, S4 giữ P4/P5 và backend sau T7. |
@@ -233,10 +224,10 @@ Nếu T7 cần sửa `P6/runtime.py`, hoàn tất và bàn giao trước W3. Kh�
 
 | Rủi ro hoặc câu hỏi | Quyết định đề xuất |
 |---|---|
-| Lệnh ngang nhỏ không tạo bước ngang thực | Để W1 quyết định. Vẫn triển khai W2 bằng yaw. |
-| `vy` và yaw cùng sửa một sai số gây lắc | Tách sai lệch đường và góc nhìn mục tiêu, một bộ điều khiển yaw tại mỗi thời điểm. |
+| Tỷ lệ quay học trong MuJoCo khác robot thật | Không lưu cứng. Mỗi lượt đi tự học lại, giới hạn chặt. |
+| Hai bộ cùng chỉnh yaw gây lắc | Mỗi thời điểm chỉ một bộ sở hữu yaw. |
 | Camera chậm khiến robot đi quá đích | Giảm tốc theo tuổi ảnh và khoảng phanh thực, dừng khi quá hạn. |
-| Bước ngang va vật bên cạnh | Chỉ thử trong vùng trống được xác nhận. Cấu hình hiện tại không bảo đảm phát hiện chướng ngại hai bên. |
+| Va vật bên cạnh khi đi | Chỉ thử trong vùng trống được xác nhận. Cấu hình hiện tại không bảo đảm phát hiện chướng ngại hai bên. |
 | Tìm vật nhanh nhưng chọn nhầm | Đặt T7 và T6 làm điều kiện bắt buộc trước khi bật S4. |
 | Chụp trước khi model gọi tool (trái D25) | Không làm ở S2. S3 chỉ mở khi qua cổng D25. |
 | Ghép nhiều góc vào một ảnh | Chưa triển khai. Vật nhỏ dễ mất chi tiết, ánh xạ tọa độ và pose phức tạp hơn. |
