@@ -116,9 +116,9 @@ Chủ robot đề xuất ngày 2026-12-22: chụp một lần, đo khoảng các
 - Trong ADVANCE, cập nhật khoảng cách và góc từ từng quan sát hợp lệ. Dùng trung vị ba mẫu gần nhất còn mới, đánh giá điều kiện dừng ở mỗi chu kỳ.
 - Lần nhìn đầu lập kế hoạch cho cả quãng, tối đa 3 m. Giữ giới hạn thời gian và tổng hành trình. Hiệu chỉnh tỷ lệ quãng lệnh trên quãng thực bằng seed riêng, không dùng seed nghiệm thu.
 - Giới hạn tuổi nguồn bằng ngưỡng chặt nhất đang áp dụng, tối đa 0,6 giây. Không gia hạn bằng khung lặp. Đo tốc độ cập nhật thật trước khi tăng tốc.
-- Phanh cuối theo khoảng dừng đo được cộng quãng đường đi trong thời gian trễ P95 và biên 5 cm. T8 quyết định khoảng đến đích.
+- Phanh cuối theo khoảng dừng đo được cộng quãng đường đi trong thời gian trễ P95 và biên 5 cm. Không cần chỉnh sát 1 m (D28). Bản thử D đạt khi đo đúng, trượt khi đo dư 10% (0,74–0,77 m), nên cần phanh sớm hơn.
 - **Cấm** đi mù, dùng quãng đường tích phân lệnh thay phép đo, bỏ T4/T5 hoặc coi depth mục tiêu là cảm biến tránh vật cản.
-- **Kiểm thử:** 64 cặp mỗi khoảng cách 2/2,5/3 m, thêm 40 ca mất ảnh, sai mục tiêu, hủy và chuyển quyền. Đạt khi thời gian trung vị 3 m ≤17 giây, khoảng dừng 0,90–1,10 m khi đo đúng và không dưới 0,80 m khi đo dư 10%, tỷ lệ đến đích không giảm, không phát lệnh tiến sau điều kiện dừng.
+- **Kiểm thử:** 64 cặp mỗi khoảng cách 2/2,5/3 m, thêm 40 ca mất ảnh, sai mục tiêu, hủy và chuyển quyền. Đạt khi thời gian trung vị 3 m ≤17 giây, khoảng dừng 0,80–1,20 m (D28) ở cả ba mức đo đúng, thiếu 10% và dư 10%, tỷ lệ đến đích không giảm, không phát lệnh tiến sau điều kiện dừng.
 - Nếu dữ liệu không đủ mới, dừng và xử lý theo T5. Nếu chất lượng giảm, quay về phân đoạn sau T5.
 
 ### W3. Quay nhẹ theo góc nhìn vật khi đang đi
@@ -134,12 +134,12 @@ Chủ robot đề xuất ngày 2026-12-22: chụp một lần, đo khoảng các
 
 ### W4. Tăng tốc có kiểm soát và nghiệm thu khoảng dừng
 
-**Ngoại tuyến → Robot · Sonnet xhigh · Sau W2, W3 nếu đạt và phối hợp T8**
+**Ngoại tuyến → Robot · Sonnet xhigh · Sau W2, W3 nếu đạt**
 
 - **File:** `K/approach.json`, `A/navigation/rolling_approach.py`, `M/trial.py::measure,drift`, tạo `M/speed_matrix.py`.
 - So sánh 0,16/0,18/0,20 m/s. Chỉ tăng tốc khi còn xa và đủ ảnh mới. Tính lại khoảng phanh theo từng mức.
 - Không vượt trần receiver, không sửa ngưỡng gait 0,15 hay tăng gia tốc để ép kết quả.
-- Chạy 32 lượt mỗi tốc độ mỗi khoảng cách, thêm 30 lượt robot ở mức được chọn. Đạt khi giảm thêm ≥10% thời gian, ≥95% dừng trong 0,90–1,10 m theo T8, không ngã hoặc vượt giới hạn an toàn.
+- Chạy 32 lượt mỗi tốc độ mỗi khoảng cách, thêm 30 lượt robot ở mức được chọn. Đạt khi giảm thêm ≥10% thời gian, ≥95% dừng trong 0,80–1,20 m (D28), không ngã hoặc vượt giới hạn an toàn.
 - Nếu trượt, giữ 0,16 m/s hoặc mức đã được xác nhận thấp hơn.
 
 ### Ước tính thời gian tiết kiệm
@@ -223,7 +223,7 @@ Qwen3-VL-4B đã đạt TTFT P50/P95 277/291 ms trên PC GPU 24 GB theo số li�
 | 0 | W1 và S1 phần phân tích log | W1 do T3 làm, giữ controller. S1 chỉ tạo file mới. T2, T5 giữ các file đang sửa. |
 | 1 | W2 và hoàn thiện S1 | T5 bàn giao navigation/P6 cho W2. T2 bàn giao voice cho S1. |
 | 2 | W3 và S2 | W3 giữ controller, navigation, P6. S2 giữ camera và voice. |
-| 3 | W4 cùng T8, S3 và S4 | Một agent duy nhất tích hợp `trial.py` và cấu hình di chuyển sau T6. S3 (nếu D25 mở lại) giữ voice, S4 giữ P4/P5 và backend sau T7. |
+| 3 | W4, S3 và S4 | Một agent duy nhất tích hợp `trial.py` và cấu hình di chuyển sau T6. S3 (nếu D25 mở lại) giữ voice, S4 giữ P4/P5 và backend sau T7. |
 | 4 | Đo tích hợp | Một agent chạy toàn bộ ma trận, đối chiếu cấu hình triển khai và lập báo cáo. |
 
 Nếu T7 cần sửa `P6/runtime.py`, hoàn tất và bàn giao trước W3. Không cho hai agent cùng chỉnh file này. Mỗi task phải giao cờ bật/tắt, test tự động, kết quả đối chứng và cách quay lại phiên bản trước.

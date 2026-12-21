@@ -215,6 +215,8 @@ Mốc đối chiếu là snapshot `8ef0b0d`. Số dòng bên dưới tính theo 
 
 ### T8 — Thu hẹp khoảng dừng về 0,90–1,10 m
 
+> **Bỏ theo D28 (2026-12-22).** Chủ robot chấp nhận 0,80–1,20 m. Phần kiểm tra dừng gộp vào W2 trong [WALK_VISION_PLAN](WALK_VISION_PLAN.md).
+
 **Agent: Sonnet high.** Bài toán hiệu chỉnh có thước đo rõ, phụ thuộc đường đi sau T3 và T5.
 
 **Tệp và hàm** `assistant/config/approach.json:30–31,246–251`; `N/visual_segments.py:54,74,98,123,167` — `__init__`, `accumulate`, `begin_look_once`, `plan_look_once`, `update`; `M/trial.py:90,349` — `main`, `measure`.

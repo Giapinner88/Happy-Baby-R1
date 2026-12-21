@@ -29,6 +29,7 @@
 | D25 | Coordinator, 2026-12-21, sau bốn vòng rà soát của Astra | Camera chỉ mở khi model đã gọi tool và lời nói của lượt cho phép. Bỏ chụp đón trước theo transcript, vì danh sách từ không biết hết cách từ chối. Trên develop đường này vốn chưa từng chạy. Giá phải trả: câu hỏi nhìn chờ thêm thời gian chụp | Đo trên robot thấy thời gian chụp chiếm phần lớn độ trễ, và có cách nhận lời từ chối tốt hơn danh sách từ |
 | D26 | Chủ dự án, 2026-12-21 | Policy là bản đang chọn trong code: `flat_plus_gait_0917_armfree` ở `controller/config/locomotion.yaml`. Hai cấu hình target-control của `assistant/` trước ghim `v2574_armtight_c`, nay ghim theo cùng bản. Lệnh `install_assistant.sh pin` vốn cũng tự làm việc này | Khi đổi `walk_policy` |
 | D27 | Astra 6.3 theo ủy quyền, 2026-12-21 | Sửa `visual_segments.py` trong `assistant/`: đã ở trong khoảng dừng thì tính là tới nơi, dù người robot lệch hướng. Trước đó robot tới đúng chỗ nhưng báo "chưa đi tới được". Giữ phần bù 0,24 m, nên có lúc dừng sớm tới 1,26 m | Khi có phân bố khoảng dừng trên robot thật. Đưa bản sửa về nguồn VLA trước lần xuất sau |
+| D28 | Chủ robot, 2026-12-22 | Khoảng dừng khi tiếp cận chấp nhận 1 m ± 20 cm (0,80–1,20 m, từ tâm hông tới mặt vật). Bỏ task T8, W2 dùng ngưỡng này. Giữ mục tiêu 1 m và mọi giới hạn an toàn | Robot thật dừng quá gần hoặc chạm vật |
 
 ## Ghi quyết định mới
 
