@@ -20,7 +20,7 @@
 | D16 | Chủ dự án, 2026-12-21 | Tạm bỏ đo ElevenLabs. Lab thay bằng sink im lặng, sản phẩm vẫn giữ một giọng ElevenLabs theo D02 | Khi tài khoản ElevenLabs dùng lại được |
 | D17 | Coordinator, 2026-12-21, kế hoạch tại a73dffa | Đợt không cache theo V05 DROP trong PROGRESS. V06 cần V04 PASS đúng phạm vi thay cho V05. Kiểm tra cấu hình thực và chứng minh cache không hoạt động. Không tính DROP là PASS. D14, D16 giữ nguyên | Nếu mở lại cache, khôi phục phụ thuộc V05 trên bảng, phase và tasks trước khi thử, yêu cầu lại bằng chứng V05 và V06 |
 | D18 | Chủ dự án, 2026-12-21 | Tay 5 khớp mỗi bên, thay yêu cầu 7 DOF của R09. Khớp với URDF và bộ điều khiển trong repo | Khi H01a cho thấy robot thật là bản khác |
-| D19 | Chủ dự án, 2026-12-21 | Khoảng cách giả định tới vật khi chỉ tay là 1,0 m, thay 2,0 m. Đây là giả định khi chưa đo, không phải khoảng cách dừng của D04. Lab dùng ngay. Bản chạy trong assistant/ vẫn là 2,0 m cho tới khi sửa ở nguồn VLA và xuất lại | Khi có khoảng cách đo được |
+| D19 | Chủ dự án, 2026-12-21 | Khoảng cách giả định tới vật khi chỉ tay là 1,5 m, thay 2,0 m (ban đầu chọn 1,0 m, đổi cùng ngày để giảm lệch ở cả hai phía). Đây là giả định khi chưa đo, không phải khoảng cách dừng của D04. Lab dùng ngay. Bản chạy trong assistant/ vẫn là 2,0 m cho tới khi sửa ở nguồn VLA và xuất lại | Khi có khoảng cách đo được |
 | D20 | Chủ dự án giao coordinator, 2026-12-21 | Góc đầu lấy giao của giới hạn planner và tầng gửi lệnh: pitch -0,14 tới 0,608 rad, yaw -0,63 tới 0,44 rad. Ngoài vùng thì từ chối, không báo đã quay tới. Tầng gửi lệnh vốn đã cắt ở giới hạn này | Khi đổi giới hạn trong RobotSpec.hpp |
 
 

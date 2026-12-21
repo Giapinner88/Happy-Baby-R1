@@ -1314,7 +1314,7 @@
      "contains": "'range_is_measured':False"
     }
    ],
-   "note": "Đường chỉ tay giả định vật cách camera 2,0 m, không đo. Con số này không liên quan D04. DAC chỉ dùng cho đường tiếp cận và là ước lượng. Lab dùng 1,0 m theo D19.",
+   "note": "Đường chỉ tay giả định vật cách camera 2,0 m, không đo. Con số này không liên quan D04. DAC chỉ dùng cho đường tiếp cận và là ước lượng. Lab dùng 1,5 m theo D19.",
    "resolve": "Depth đo được, đã kiểm trên camera này, hoặc nhiều góc nhìn."
   },
   {
@@ -1707,7 +1707,7 @@
    "decision": "D18"
   },
   "assumed_range_m": {
-   "value": 1.0,
+   "value": 1.5,
    "decision": "D19",
    "runtime_value": 2.0,
    "note": "Giả định, không phải số đo và không phải khoảng cách tiếp cận D04."

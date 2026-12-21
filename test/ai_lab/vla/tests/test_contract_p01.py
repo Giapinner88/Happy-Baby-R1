@@ -232,4 +232,4 @@ def test_decided_head_envelope_is_inside_both_limits_and_runtime_range_is_still_
         assert decided["head_envelope_rad"][axis] == [max(b[axis][0] for b in boxes), min(b[axis][1] for b in boxes)]
     assert decided["arm_joints_per_side"]["value"] == value("arm.dof_target") == value("arm.dof_in_repo")
     runtime = load("assistant/app/experiments/r1_target_control/vision_config.json")["assumed_range_m"]
-    assert decided["assumed_range_m"] == {**decided["assumed_range_m"], "value": 1.0, "runtime_value": runtime}
+    assert decided["assumed_range_m"] == {**decided["assumed_range_m"], "value": 1.5, "runtime_value": runtime}
