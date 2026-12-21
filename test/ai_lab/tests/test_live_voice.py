@@ -496,3 +496,9 @@ def test_silent_tts_opens_only_openai_and_reports_no_pcm_latency(fakes, lab, cap
     metrics = results["turns"][0]["metrics"]
     assert results["turns"][0]["status"] == "ok"
     assert metrics["first_tts_text_ms"] is not None and metrics["first_pcm_ms"] is None
+
+
+def test_hands_free_origin_is_the_voice_not_the_silent_tail():
+    loud, quiet = struct.pack("<h", 9000) * (lv.CHUNK_BYTES // 2), bytes(lv.CHUNK_BYTES)
+    assert lv.last_loud_chunk(quiet + loud * 3 + quiet * 5) == 3
+    assert lv.last_loud_chunk(loud * 2 + quiet + loud) == 3

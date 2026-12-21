@@ -462,6 +462,13 @@ def audio_cap_blocks(rc, seconds: float) -> bool:
     return rc.usage.audio_s_sent + seconds > rc.caps.audio_s + 1e-9
 
 
+def last_loud_chunk(pcm: bytes) -> int:
+    """Index of the last chunk above 8% of the clip's own peak."""
+    peaks = [max(map(abs, memoryview(pcm[i:i + CHUNK_BYTES]).cast("h")), default=0)
+             for i in range(0, len(pcm), CHUNK_BYTES)]
+    return max(i for i, peak in enumerate(peaks) if peak >= 0.08 * max(peaks))
+
+
 async def feed_audio(rc, worker, rec, pcm: bytes, hands_free: bool) -> None:
     clock, t0 = rc.clock, rc.clock()
     pace = rc.pace * CHUNK_S
@@ -481,10 +488,13 @@ async def feed_audio(rc, worker, rec, pcm: bytes, hands_free: bool) -> None:
         rc.usage.audio_s_sent += len(chunk) / 2 / RATE
         return True
 
+    # Button release ends a PTT turn; hands-free waits from the voice, not from the clip's silent tail.
+    last = last_loud_chunk(pcm) if hands_free else (len(pcm) - 1) // CHUNK_BYTES
     for i in range(0, len(pcm), CHUNK_BYTES):
         if not await send(pcm[i:i + CHUNK_BYTES]):
             return
-    rec.mark("last_speech")
+        if i // CHUNK_BYTES == last:
+            rec.mark("last_speech")
     if hands_free:  # keep the microphone "open" with silence until the server ends the turn
         for _ in range(int(rc.trailing_max_s / CHUNK_S)):
             if "commit" in rec.marks or rec.done.is_set() or not await send(b"\0" * CHUNK_BYTES):
