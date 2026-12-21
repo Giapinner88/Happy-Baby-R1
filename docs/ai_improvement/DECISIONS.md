@@ -30,6 +30,9 @@
 | D26 | Chủ dự án, 2026-12-21 | Policy là bản đang chọn trong code: `flat_plus_gait_0917_armfree` ở `controller/config/locomotion.yaml`. Hai cấu hình target-control của `assistant/` trước ghim `v2574_armtight_c`, nay ghim theo cùng bản. Lệnh `install_assistant.sh pin` vốn cũng tự làm việc này | Khi đổi `walk_policy` |
 | D27 | Astra 6.3 theo ủy quyền, 2026-12-21 | Sửa `visual_segments.py` trong `assistant/`: đã ở trong khoảng dừng thì tính là tới nơi, dù người robot lệch hướng. Trước đó robot tới đúng chỗ nhưng báo "chưa đi tới được". Giữ phần bù 0,24 m, nên có lúc dừng sớm tới 1,26 m | Khi có phân bố khoảng dừng trên robot thật. Đưa bản sửa về nguồn VLA trước lần xuất sau |
 | D28 | Chủ robot, 2026-12-22 | Khoảng dừng khi tiếp cận chấp nhận 1 m ± 20 cm (0,80–1,20 m, từ tâm hông tới mặt vật). Bỏ task T8, W2 dùng ngưỡng này. Giữ mục tiêu 1 m và mọi giới hạn an toàn | Robot thật dừng quá gần hoặc chạm vật |
+| D29 | Chủ robot duyệt nâng tốc độ, Astra 6.3 (high) chọn mức, 2026-12-22 | Tự đi mặc định 0,40 m/s, 0,30 m/s² trên nhánh cá nhân. Trần cứng trong bộ nhận lệnh và bộ lập kế hoạch là 0,40 m/s. Astra đề xuất trần 0,50, coordinator giữ 0,40 vì chủ robot mới duyệt tới đó. Lên robot theo bậc 0,16 → 0,20 → 0,30 → 0,40, mỗi bậc 10 lượt liên tiếp dừng trong 0,8–1,2 m, có giám sát, vật thử không phải người | Ước lượng khoảng cách tốt hơn, đo được quãng dừng khi hủy, thử robot đạt |
+| D30 | Astra 6.3 (high), 2026-12-22 | Giữ D25 cho S2/S3: chỉ nạp sẵn SDK, mở camera sau khi model gọi tool và lời nói cho phép, gửi ảnh cùng kết quả tool rồi tạo đúng một phản hồi | Nạp SDK làm mở camera, quyền không rõ, hoặc có phản hồi trùng |
+| D31 | Astra 6.3 (high), 2026-12-22 | Bật giữ hướng (quay nhẹ khi đi) mặc định cho kiểu đi một mạch, khi mọi lượt nghiệm thu lệch cuối ≤8°, không ngã, số lần đổi chiều quay trung bình ≤3,2. Các kiểu đi khác vẫn tắt | Bất kỳ tiêu chí nào không đạt |
 
 ## Ghi quyết định mới
 
