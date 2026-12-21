@@ -6,6 +6,8 @@ import json
 import math
 import os
 from pathlib import Path
+import re
+import unicodedata
 import urllib.error
 import urllib.request
 
@@ -95,6 +97,78 @@ def validate_proposal(value: dict) -> dict:
         if decision == 'ask' and len(candidates) == 2 and candidates[0]['bbox'] == candidates[1]['bbox']:
             raise ValueError('ambiguous candidates have identical boxes')
     return value
+
+
+# Query and label are free Vietnamese text, so only a clear contradiction blocks: two known colours or two known
+# kinds of object that cannot be the same thing. Anything unknown, partial or shade-like passes.
+_FILLER = set('cái chiếc quả trái con cây cuốn quyển một những các chú đôi tờ tấm bức'.split())
+_CUT = set('cạnh bên gần trên dưới trong ngoài ở sau trước giữa cùng với của có mà đang để phía nằm kế sát đặt đựng chứa '
+           'không khác trừ mặc đội đeo mang cầm'.split())  # what follows describes something else
+_PART = set('nắp viền sọc chấm quai dây tay bìa nhãn logo chữ hình mặt đáy đế nơ họa hoạ'.split())
+_COLOUR = {'đỏ': 'red', 'cam': 'orange', 'vàng': 'yellow', 'hồng': 'pink', 'tím': 'purple', 'nâu': 'brown',
+           'đen': 'black', 'trắng': 'white', 'xám': 'grey', 'ghi': 'grey', 'bạc': 'grey'}
+_BLUE = {'dương', 'lam', 'biển', 'da', 'nước', 'lơ'}
+_NEAR = {frozenset(p.split()) for p in ('red orange', 'red pink', 'red brown', 'orange yellow', 'orange brown',
+         'yellow brown', 'pink purple', 'purple blue', 'grey white', 'grey black', 'brown black')}
+# In these pairs the second word names a food or an animal, not the colour of the object.
+_NOT_COLOUR = {('cá', 'vàng'), ('trà', 'xanh'), ('chè', 'xanh'), ('đậu', 'xanh'), ('đậu', 'đỏ'), ('đậu', 'đen'),
+               ('phê', 'đen'), ('vang', 'đỏ'), ('vang', 'trắng')} | {
+               (w, c) for w in ('quả', 'trái', 'nước', 'hoa', 'cây', 'vỏ', 'bông') for c in ('cam', 'hồng')}
+_KIND = {phrase: kind for kind, phrases in {
+    'ball': ('bóng', 'banh'), 'drink': ('cốc', 'ly', 'tách', 'chai', 'bình', 'lon', 'phích'), 'box': ('hộp', 'thùng'),
+    'bag': ('túi', 'ba lô', 'balo', 'cặp sách'), 'chair': ('ghế', 'sofa'), 'table': ('bàn',),
+    'book': ('sách', 'vở', 'sổ', 'truyện'), 'phone': ('điện thoại',), 'computer': ('máy tính', 'laptop'),
+    'plush': ('gấu', 'gấu bông', 'thú bông', 'búp bê'), 'hat': ('mũ', 'nón'), 'shoe': ('giày', 'dép'), 'pen': ('bút',),
+    'key': ('chìa khóa', 'chìa khoá'), 'fan': ('quạt',), 'lamp': ('đèn', 'bóng đèn'), 'clock': ('đồng hồ',),
+    None: ('bóng bay', 'bình hoa', 'bình xịt', 'bình cứu', 'bàn chải', 'bàn phím', 'bàn là', 'bàn ủi', 'bàn tay',
+           'bàn cờ', 'hộp sữa', 'hộp nước', 'hộp trà', 'máy tính bảng', 'máy tính cầm', 'cốc giấy'),
+}.items() for phrase in phrases}
+
+
+def _head_phrase(text: str) -> tuple:
+    """(kind, colours) of the object itself; each is empty when the text does not clearly say it."""
+    words = re.findall(r'\w+|[^\w\s]', unicodedata.normalize('NFC', text).casefold())
+    start = 0
+    while start < len(words) - 1 and words[start] in _FILLER:
+        start += 1
+    before, words = words[start-1] if start else '', words[start:]
+    for i, word in enumerate(words):
+        joined = word in ('và', 'hay', 'hoặc') and words[i+1:i+2] and (
+            words[i+1] in _COLOUR or words[i+1] in ('màu', 'xanh'))
+        if word in _CUT or not word[0].isalnum() or (i and word in _PART) or (
+                word in ('và', 'hay', 'hoặc') and not joined):
+            words = words[:i]
+            break
+    kind = next((_KIND[p] for n in (3, 2, 1) for p in [' '.join(words[:n])] if len(words) >= n and p in _KIND), None)
+    colours = set()
+    for i, word in enumerate(words):
+        if (words[i-1] if i else before, word) in _NOT_COLOUR:
+            continue
+        if word == 'xanh':
+            following = words[i+1] if i+1 < len(words) else ''
+            colours |= {'blue'} if following in _BLUE else {'green'} if following in ('lá', 'lục') else {'blue', 'green'}
+        elif word in _COLOUR:
+            colours.add(_COLOUR[word])
+    return kind, colours
+
+
+def label_contradicts(query: str, label: str) -> str | None:
+    """'kind' or 'colour' when the selected label cannot be the requested object, else None."""
+    (kind_q, colour_q), (kind_l, colour_l) = _head_phrase(query), _head_phrase(label)
+    if kind_q and kind_l and kind_q != kind_l:
+        return 'kind'
+    if colour_q and colour_l and not any(a == b or frozenset((a, b)) in _NEAR for a in colour_q for b in colour_l):
+        return 'colour'
+    return None
+
+
+def check_label(proposal: dict, query: str) -> dict:
+    """Turn a selection that contradicts the request into a question, so nothing moves towards it."""
+    if proposal['decision'] != 'selected' or not label_contradicts(query, proposal['label']):
+        return proposal
+    return validate_proposal({'decision': 'ask', 'label': None, 'bbox': None, 'candidates': [],
+        'clarification': f"Mình thấy {proposal['label'].strip()}, nhưng bạn muốn {query.strip()}. "
+                         'Bạn mô tả lại giúp mình nhé?'})
 
 
 def pixel_box(box: dict, width: int, height: int) -> dict:
@@ -189,7 +263,7 @@ def query_openai(request: dict, timeout_s: float) -> dict:
         raise RuntimeError('OpenAI network request failed; no automatic retry') from None
 
 
-def extract_proposal(response: dict) -> dict:
+def extract_proposal(response: dict, query: str) -> dict:
     if response.get('status') != 'completed':
         raise ValueError(f"response not completed: {response.get('status')}")
     texts = []
@@ -206,4 +280,4 @@ def extract_proposal(response: dict) -> dict:
     parsed=json.loads(''.join(texts))
     if set(parsed) != set(SCHEMA['required']):
         raise ValueError('API response omitted required grounding fields')
-    return validate_proposal(parsed)
+    return check_label(validate_proposal(parsed), query)

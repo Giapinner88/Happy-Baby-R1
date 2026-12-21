@@ -156,7 +156,7 @@ class AssistantMixin:
         overlay.install()
 
     def write_owner(self, teleop):
-        self.owner_status.write_text("high_alive=1\nhigh_teleop=%d\nupdated_monotonic_ms=%d\n"
+        self.owner_status.write_text("high_alive=1\nhigh_teleop=%d\nhigh_armed=1\nupdated_monotonic_ms=%d\n"
                                      % (teleop, int(self.loop.time() * 1000)))
 
     def route(self, path, payload):
@@ -647,7 +647,7 @@ class FrameBook:
     def proposal(self, frame_id, query):
         for rule in self.specs[frame_id]["proposals"]:
             if rule["when"] == "*" or rule["when"] in query.lower():
-                return self.grounding.validate_proposal(copy.deepcopy(rule["proposal"]))
+                return self.grounding.check_label(self.grounding.validate_proposal(copy.deepcopy(rule["proposal"])), query)
         raise FixtureError("frame %s has no proposal for %r" % (frame_id, query))
 
     def observation(self, frame_id, query):

@@ -1,0 +1,87 @@
+{
+ "schema": 1,
+ "case": "S04_LABEL_MISMATCH_B",
+ "seed": 42,
+ "clock": "virtual",
+ "transport": "fake_only",
+ "driver": "vision_task",
+ "mode": "base",
+ "calibration": "present",
+ "frames": {
+  "f1": {
+   "scene": "contradiction-0",
+   "proposals": [
+    {
+     "when": "*",
+     "proposal": {
+      "decision": "selected",
+      "label": "quả bóng đỏ",
+      "bbox": {
+       "x_min": 400,
+       "y_min": 400,
+       "x_max": 520,
+       "y_max": 600
+      },
+      "clarification": null,
+      "candidates": []
+     }
+    }
+   ],
+   "depth": {
+    "value": 1.5,
+    "age_s": 0.1
+   },
+   "point": [
+    1.0,
+    0.0,
+    0.5
+   ],
+   "vlm_error": true
+  }
+ },
+ "events": [
+  {
+   "at_ms": 0,
+   "type": "turn_open",
+   "turn": 1
+  },
+  {
+   "at_ms": 2,
+   "type": "frame",
+   "frame_id": "f1"
+  },
+  {
+   "at_ms": 10,
+   "type": "transcript_final",
+   "text": "Đi tới quả bóng xanh dương"
+  },
+  {
+   "at_ms": 20,
+   "type": "tool_request",
+   "name": "approach_object",
+   "id": "r1",
+   "arguments": {
+    "query": "quả bóng xanh dương"
+   }
+  },
+  {
+   "at_ms": 410,
+   "type": "backend_finished"
+  }
+ ],
+ "expect": {
+  "admitted": [
+   "r1"
+  ],
+  "by_call": {
+   "r1": "accepted"
+  },
+  "motion_permitted": 0,
+  "acts": 0,
+  "backend_runs": 1,
+  "distance_claims": 0,
+  "ray_depth_exposed": 0,
+  "hardware_calls": 0,
+  "network_calls": 0
+ }
+}

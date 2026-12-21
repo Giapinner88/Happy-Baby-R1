@@ -7,7 +7,7 @@
   "rebuild": "python3 scripts/interaction/export_r1_assistant_hb.py --hb-root <HB> --force",
   "files_sha256": {
     "HB.md": "f0629602d9378409f4977dc63f24535f45a84e36a5d3be320c4d4f95ef7b0d6a",
-    "README.md": "2a882aab05b6fb450cf05021372a8f7f0099b9e605c80aa72786e5a5202058a1",
+    "README.md": "d813a36318579e45d595d39bf4a8fe1faacf5909b34a63b6fd3ed32ef0d4f4fc",
     "VALIDATION.md": "8970ffecb46bdfa37a6d838d8b94c526c307c8c81fa838736f3da9d6c3993204",
     "app/agent/capture_observation.py": "50db3a64fe316e6ba83ecff35eb15d1245d6b6dcaec749855f5c9f45512c940d",
     "app/agent/feedback.py": "00c33ab2d45211d81ef377f154a7880b77485499ef64920f91f46a870f5e64c3",
@@ -35,7 +35,7 @@
     "app/ai_modules/vision/look_at_geometry.py": "a32c55abf2d1c5e5b796db833bb0c0f1294857227a355b6a8d729a6f673994db",
     "app/ai_modules/vision/metric_depth.py": "3124df3524b465c5f96f6ac8db0f91c4e442f50cb3795169b86aca35c42a198d",
     "app/ai_modules/vision/odom_sync.py": "a107bdd77dc22504655cd31749de41a9173ad6b5a40f518579ea4c6ebb2bc8c6",
-    "app/ai_modules/vision/openai_grounding.py": "129d69e0cd8056a5326a7cc953a3e9c6abfa42041a79112f903dbf4e02d4b636",
+    "app/ai_modules/vision/openai_grounding.py": "cffd2b9d10b720938c4e1d645aee3499d3227b342bb626ef84cbbdad4c51468e",
     "app/ai_modules/vision/range_window.py": "ebcf267ad9182516ab583e7617ba06ed5d6ec2e68ffb8d8844476e5d84712644",
     "app/ai_modules/vision/state_sync.py": "1fd44468a7941ba0aadfa9a2dd2f66ae137bed66e09a9adea17db395c836e9eb",
     "app/ai_modules/vision/target_factory.py": "573a99c5831a2a26115315fa42fd197596d1c7cbe1c6cbd4bcd4039821062c9b",
@@ -43,7 +43,7 @@
     "app/data/calibration/r1_camera.npz": "b3ae04a2748858a4fcd848aa39bea01c2ff050b4b59202b023599b0ace1e919a",
     "app/experiments/r1_object_grounding/p2_bbox_baseline/config.json": "f47b68106a1b4576b29da4c859615a822ccc50cf175e0d7ed1445023e2fe0c3b",
     "app/experiments/r1_object_grounding/p2_bbox_baseline/p2_look_at_dryrun/capture_observation.py": "50db3a64fe316e6ba83ecff35eb15d1245d6b6dcaec749855f5c9f45512c940d",
-    "app/experiments/r1_object_grounding/p2_bbox_baseline/run.py": "5972dc4824cfed1f15a559d17ddffbc603b34c8c2c2804aafa20d0ef032ae2c3",
+    "app/experiments/r1_object_grounding/p2_bbox_baseline/run.py": "ee86d4dc988e1634691721b0a6c300bde1ba7398b9317467bdb52bb4c27a0803",
     "app/experiments/r1_object_grounding/p4_search/backends.py": "276b5ccea8db7210d1a657e134001e5b074e961f931799953917940da328ff3d",
     "app/experiments/r1_object_grounding/p4_search/config.json": "3c94b66195b886e30310c0b6401b568877b242913e7db9d0ced57d1bca106089",
     "app/experiments/r1_object_grounding/p4_search/feedback.py": "00c33ab2d45211d81ef377f154a7880b77485499ef64920f91f46a870f5e64c3",
@@ -75,7 +75,7 @@
     "app/experiments/r1_object_grounding/p6_robot_local/preflight.py": "e16daeb8c3c1be8588cdcc095149fe0be27b2575bc1a63220a63f62351b021ef",
     "app/experiments/r1_object_grounding/p6_robot_local/prepare_voice.py": "3f49cb2fe973d0dfbffe032b9f5ac7d59b89e2ffe21160abe7cd41b1322e24b7",
     "app/experiments/r1_object_grounding/p6_robot_local/replay_recovery.py": "a003c7e44e3c8f40e28fb3ec30f670096a0465b6c9c650464bc7ced744fbb8f2",
-    "app/experiments/r1_object_grounding/p6_robot_local/runtime.py": "b73f95452682b549592546b733f4b6eecdf5e86ea8b6b8d368d76dfd0e7c597b",
+    "app/experiments/r1_object_grounding/p6_robot_local/runtime.py": "9515cba76a6717a4a85ead9bfb0903e9d156f498415131b99d1e2dc0475abe54",
     "app/experiments/r1_object_grounding/p6_robot_local/simulate_gait_approach.py": "3cf8a8cf69bd6367b8a34778e2b6e64847ecb3881c7324f5a0e2ab77961197c4",
     "app/experiments/r1_object_grounding/p6_robot_local/simulate_turn_approach.py": "99694ef090255d14293954542ae2abec8807bde6315869040f80ccdaf3a1ff38",
     "app/experiments/r1_object_grounding/p6_robot_local/upload_model.py": "6d335119f84e2f8f76575eaec9088256094ce13b44a74d18381449358b6dc690",
@@ -105,7 +105,7 @@
     "runtime/r1_assistant/cli.py": "28608b71270c90221b1b5395f8403cfe81e497f98533a4220ca66158987ef56f",
     "runtime/r1_assistant/config.py": "85baaea09383f70156a48f5174bf1d074fc4f543c8f162bcadbc6684420b27c3",
     "runtime/r1_assistant/deploy.py": "246580478633b56d60ba37c5b9090e37fe961ff5f59cef16ff0ac05de076eed7",
-    "runtime/r1_assistant/service.py": "405d131f34c8ec7245d9899806220e33a2f659a6231ccbf340f859587eebcc54",
+    "runtime/r1_assistant/service.py": "ba2d7d5d57b9e384b748493c9f0733a05b708a96accd22de9adb8659bad2d576",
     "runtime/r1_assistant/voice.py": "11dade2068f280c8a5af99faf885703f8e4ae85b6af375c7da9ea9e6d76e3b59"
   }
 }

@@ -417,7 +417,7 @@ class Manager:
             box=payload.get('_test_bbox')
             if box is None:
                 request=build_request(jpeg,query,(image.shape[1],image.shape[0]),self.config['grounding'])
-                proposal=extract_proposal(query_openai(request,self.config['grounding_timeout_s']))
+                proposal=extract_proposal(query_openai(request,self.config['grounding_timeout_s']),query)
                 atomic(out/'grounding.json',proposal)
                 if proposal.get('decision')!='selected':
                     result_state='NEEDS_CLARIFICATION' if proposal.get('decision')=='ask' else 'NOT_FOUND'

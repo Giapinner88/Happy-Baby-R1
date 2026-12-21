@@ -109,7 +109,7 @@ def main():
         else:
             response=grounding.query_openai(request,cfg['timeout_s'])
             save('response.json',response)
-            proposal=grounding.extract_proposal(response)
+            proposal=grounding.extract_proposal(response,args.query)
             api={'source':'openai_responses','api_called':True,'response_id':response.get('id'),
                  'returned_model':response.get('model'),'usage':response.get('usage'),
                  'request_duration_ms':round((time.monotonic()-started)*1000,3)}

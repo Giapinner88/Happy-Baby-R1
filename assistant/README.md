@@ -143,7 +143,8 @@ Chưa có chuỗi tự quét toàn phòng rồi đi hoặc tránh người/vật
 
 Trên stack HB, tìm/chỉ và đi tới cần R2+A và **START tắt** (START là quyền của Quest;
 trợ lý dùng cổng riêng 5561, xem `docs/teleop.md`). START bật thì `hb_assistant` trả
-`teleop_on`; nhấn START để tắt rồi yêu cầu lại.
+`teleop_on`; nhấn START để tắt rồi yêu cầu lại. Owner chưa armed thì trả `not_armed`.
+Vật nhận ra trái màu hoặc trái loại với yêu cầu thì hỏi lại, không chỉ và không đi.
 Đầu không bám góc đích sẽ dừng tác vụ trước bước chụp ảnh; đó không phải lỗi
 người dùng giữ vật không ổn định.
 

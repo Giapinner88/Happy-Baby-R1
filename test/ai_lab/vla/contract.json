@@ -696,12 +696,12 @@
     },
     {
      "path": "assistant/app/ai_modules/vision/openai_grounding.py",
-     "line": 123,
+     "line": 197,
      "contains": "undistorted = cv2.fisheye.undistortPoints(point, K, D)"
     },
     {
      "path": "assistant/app/ai_modules/vision/openai_grounding.py",
-     "line": 115,
+     "line": 189,
      "contains": "image size does not match calibration; do not resize/crop"
     }
    ],
@@ -930,12 +930,12 @@
    "sources": [
     {
      "path": "assistant/app/ai_modules/vision/openai_grounding.py",
-     "line": 133,
+     "line": 207,
      "contains": "'axis_convention': 'x right, y down, z forward'"
     },
     {
      "path": "assistant/app/ai_modules/vision/openai_grounding.py",
-     "line": 43,
+     "line": 45,
      "contains": "x increases rightwards, y downwards"
     }
    ]
@@ -1279,12 +1279,12 @@
    "sources": [
     {
      "path": "assistant/app/ai_modules/vision/openai_grounding.py",
-     "line": 15,
+     "line": 17,
      "contains": "'enum': ['selected', 'ask', 'not_found']"
     },
     {
      "path": "assistant/app/ai_modules/vision/openai_grounding.py",
-     "line": 137,
+     "line": 211,
      "contains": "BBox-center ray only"
     }
    ],
@@ -1641,7 +1641,7 @@
     "sources": [
      {
       "path": "assistant/app/ai_modules/vision/openai_grounding.py",
-      "line": 32,
+      "line": 34,
       "contains": "'required': ['decision', 'label', 'bbox', 'clarification', 'candidates']"
      }
     ]

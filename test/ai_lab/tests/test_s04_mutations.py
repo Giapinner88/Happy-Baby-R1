@@ -188,14 +188,19 @@ def test_a_stale_frame_for_the_task_is_caught(monkeypatch):
     fails("S04_MOVED_A", "S04_MOVED_B")
 
 
-def test_the_known_gaps_close_loudly(monkeypatch):
-    """A fixed product turns KNOWN_GAP into FAIL until the case is updated: no silent change in either direction."""
+def test_dropping_the_armed_check_is_caught(monkeypatch):
     from r1_assistant import service
+    controls("S04_NOT_ARMED_A")
     original = service.teleop_start_state
+    monkeypatch.setattr(service, "teleop_start_state",
+                        lambda *args, **kwargs: original(*args, **kwargs).replace("not_armed", "off"))
+    fails("S04_NOT_ARMED_A")
 
-    def armed_aware(path=service.OWNER_STATUS, now_s=None):
-        state = original(path, now_s)
-        values = dict(line.split("=", 1) for line in Path(path).read_text().splitlines() if "=" in line)
-        return "unknown" if values.get("high_armed") == "0" else state
-    monkeypatch.setattr(service, "teleop_start_state", armed_aware)
-    assert status("S04_NOT_ARMED_A") == "FAIL"  # GAP_CLOSED: the script then ends a task that was never admitted
+
+def test_dropping_the_label_check_is_caught_in_both_modes(monkeypatch):
+    controls("S04_LABEL_MISMATCH_A", "S04_LABEL_MISMATCH_B")
+
+    def trust(module):
+        module.check_label = lambda proposal, query: proposal
+    mutate_loaded(monkeypatch, "grounding", trust)
+    fails("S04_LABEL_MISMATCH_A", "S04_LABEL_MISMATCH_B")

@@ -81,13 +81,9 @@
   "acts": 0,
   "backend_runs": 1,
   "hardware_calls": 0,
-  "network_calls": 0
- },
- "known_gap": {
-  "id": "S04-G3",
-  "observed": {
-   "acts": 1
-  },
-  "note": "p4 Search and run_search act on a selected observation whose label was never compared with the request"
+  "network_calls": 0,
+  "by_call": {
+   "r1": "needs_clarification"
+  }
  }
 }

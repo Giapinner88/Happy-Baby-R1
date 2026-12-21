@@ -41,13 +41,16 @@ TELEOP_ON_ANSWER = ("Mình đang ở chế độ điều khiển bằng kính n�
                     "Bạn nhấn START để tắt điều khiển bằng kính rồi nói lại giúp mình nhé.")
 TELEOP_UNKNOWN_ANSWER = ("Mình chưa kiểm tra được chế độ điều khiển bằng kính nên chưa {doing} được. "
                          "Bạn thử lại sau ít giây giúp mình nhé.")
+NOT_ARMED_ANSWER = ("Mình chưa ở chế độ đi lại nên chưa {doing} được. "
+                    "Bạn nhờ người phụ trách chuẩn bị cho mình rồi nói lại nhé.")
 
 
 def teleop_start_state(path=OWNER_STATUS, now_s=None):
-    """'off' / 'on' / 'unknown' from run_r1's START flag (status.env high_teleop).
+    """'off' / 'on' / 'not_armed' / 'unknown' from run_r1's flags (status.env high_teleop, high_armed).
 
     Quest teleop owns arms, head and base only while START is on; find/approach must not
-    start then. A missing, stale or unparsable status is 'unknown' and refuses too.
+    start then. 'not_armed' is START off while the owner cannot walk; the robot agent refuses that
+    too, but only after the task was accepted. A missing, stale or unparsable status is 'unknown'.
     """
     try:
         values = dict(line.split("=", 1) for line in Path(path).read_text().splitlines() if "=" in line)
@@ -57,7 +60,10 @@ def teleop_start_state(path=OWNER_STATUS, now_s=None):
     now_ms = int(1000 * (time.monotonic() if now_s is None else now_s))
     if stamp > now_ms + 100 or now_ms - stamp > 2000 or values.get("high_alive") != "1":
         return "unknown"
-    return {"0": "off", "1": "on"}.get(values.get("high_teleop"), "unknown")
+    teleop = {"0": "off", "1": "on"}.get(values.get("high_teleop"), "unknown")
+    if teleop != "off":
+        return teleop
+    return {"0": "not_armed", "1": "off"}.get(values.get("high_armed"), "unknown")
 
 
 def busy_answer(active_task, action, query="", gesture=None):
@@ -142,10 +148,13 @@ class Coordinator:
         signature = (action, query.strip(), gesture)
         if action in ("find_and_point", "approach"):
             teleop = teleop_start_state(self.config.get("owner_status", OWNER_STATUS))
+            if teleop == "not_armed" and self.config["mode"] == "shadow":
+                teleop = "off"  # observation only, nothing will move
             if teleop != "off":
-                template = TELEOP_ON_ANSWER if teleop == "on" else TELEOP_UNKNOWN_ANSWER
-                return 409, {"status": "teleop_on" if teleop == "on" else "teleop_unknown",
-                             "ok": False,
+                status, template = {"on": ("teleop_on", TELEOP_ON_ANSWER),
+                                    "not_armed": ("not_armed", NOT_ARMED_ANSWER)}.get(
+                                        teleop, ("teleop_unknown", TELEOP_UNKNOWN_ANSWER))
+                return 409, {"status": status, "ok": False,
                              "answer": template.format(doing=_doing(action, query.strip()))}
         with self.lock:
             if request_id in self.cancelled_requests:

@@ -17,15 +17,14 @@ sys.path[:0] = [str(LAB), str(ROOT / "voice"), str(ROOT / "assistant/runtime")]
 import replay  # noqa: E402
 
 CASES = sorted((LAB / "cases").glob("S04_*.json"))
-GAPS = {"S04_LABEL_MISMATCH_A": "S04-G3", "S04_NOT_ARMED_A": "S04-G2",
-        "S04_NO_DATA_ADMISSION_A": "S04-G1", "S04_NO_DATA_ADMISSION_B": "S04-G1"}
+GAPS = {"S04_NO_DATA_ADMISSION_A": "S04-G1", "S04_NO_DATA_ADMISSION_B": "S04-G1"}
 
 # scenario -> case per assistant mode ("A" = assistant overlay, "B" = stock voice with the marker approach tools).
 # A string is the key of an entry in test_s04_unsupported.UNSUPPORTED: the mode cannot do it, with evidence there.
 MATRIX = {
     "wrong target: two look-alikes": {"A": "S04_AMBIGUOUS_A", "B": "S04_AMBIGUOUS_B"},
     "wrong target: detection differs from the request": {"A": "S04_ABSENT_A", "B": "S04_ABSENT_B"},
-    "wrong target: mislabelled selection": {"A": "S04_LABEL_MISMATCH_A", "B": "label_check_needs_cloud_grounding"},
+    "wrong target: mislabelled selection": {"A": "S04_LABEL_MISMATCH_A", "B": "S04_LABEL_MISMATCH_B"},
     "object moved between look and task": {"A": "S04_MOVED_A", "B": "S04_MOVED_B"},
     "object gone at task time": {"A": "S04_GONE_A", "B": "S04_ABSENT_B"},
     "object lost during the task": {"A": "S04_MOVED_DURING_A", "B": "relocation_is_in_robot_backends_only"},
