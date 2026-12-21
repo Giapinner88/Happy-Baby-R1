@@ -4,7 +4,7 @@ So ba cách trả lời trên cùng câu: chỉ cloud, chỉ local, và hybrid (
 
 - `router.py`: luật chọn đường, chuyển đường tối đa một lần và chỉ trước tiếng đầu, một nơi duy nhất ghi nhận tool. Model local không được gọi tool.
 - `cloud.py`: gọi model cloud thật bằng chữ, dùng chỉ dẫn và tool của sản phẩm. Có trả phí.
-- `compare.py`: `cloud` thu câu trả lời, `faults` cắt mạng thật, `report` tính bảng so sánh.
+- `compare_routes.py`: `cloud` thu câu trả lời, `faults` cắt mạng thật, `report` tính bảng so sánh.
 - `../local/cases/route.json`: 40 câu, đóng băng trước khi viết luật.
 
 Kết quả: giữ cloud là đường chính (D23). Bảng số ở `docs/ai_improvement/MODEL_BENCHMARKS.md`.

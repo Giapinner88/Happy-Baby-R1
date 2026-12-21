@@ -141,9 +141,9 @@ def test_tolerance_reads_the_curve():
     assert an._crossing([(0, 0), (10, 2), (20, 6)], 5) == "18%" and an._crossing([(0, 0), (30, 4)], 5) == ">30%"
 
 
-def test_decision_record_is_a_proposal_without_private_details():
+def test_decision_record_has_its_status_and_no_private_details():
     text = (LAB / "P03_DECISION.md").read_text(encoding="utf-8")
-    assert "Trạng thái: đề xuất" in text and "NOT_RUN" in text
+    assert "Trạng thái: đã chốt no-go cho huấn luyện (D24" in text and "NOT_RUN" in text
     for path in [LAB / "P03_DECISION.md", *LAB.glob("*.py"), LAB / "p03_split.json", Path(__file__)]:
         assert not re.search(r"/ho" + r"me/\w|\b\d{1,3}(\.\d{1,3}){3}\b|sk-[A-Za-z0-9]{8}|[\w.]+@[\w-]+\.(com|vn|org)",
                              path.read_text(encoding="utf-8")), path.name

@@ -1,8 +1,8 @@
 """Cloud, local and hybrid on the same items (card L06). Everything is shadow: tools are recorded, never executed.
 
-    compare.py cloud   --out DIR [--passes 2]         real cloud, sentences and synthetic pictures written for the lab
-    compare.py faults  --out DIR --assets ...         real cloud links that are cut, with the real local model behind them
-    compare.py report  --out DIR --local FILE... --images FILE --hard FILE
+    compare_routes.py cloud   --out DIR [--passes 2]         real cloud, sentences and synthetic pictures written for the lab
+    compare_routes.py faults  --out DIR --assets ...         real cloud links that are cut, with the real local model behind them
+    compare_routes.py report  --out DIR --local FILE... --images FILE --hard FILE
 
 The key comes from OPENAI_API_KEY. The sentences of `route` were frozen before the rules in router.py were written.
 """

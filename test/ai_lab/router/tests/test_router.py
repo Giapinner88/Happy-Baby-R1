@@ -9,7 +9,7 @@ import pytest
 
 LAB = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(LAB / "router"), str(LAB / "local"), str(LAB / "vision")]
-import compare  # noqa: E402
+import compare_routes as compare  # noqa: E402
 import router  # noqa: E402
 from router import SAY, Gate, State, Turn, route  # noqa: E402
 
