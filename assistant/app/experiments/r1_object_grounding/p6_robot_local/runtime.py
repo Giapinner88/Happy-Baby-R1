@@ -542,6 +542,10 @@ class Manager:
                 request=build_request(jpeg,query,(image.shape[1],image.shape[0]),self.config['grounding'])
                 proposal=extract_proposal(query_openai(request,self.config['grounding_timeout_s']),query)
                 atomic(out/'grounding.json',proposal)
+                if (self.config['grounding'].get('verification') or {}).get('enabled'):
+                    from ai_modules.vision.grounding_verify import verify_selection
+                    proposal,verification=verify_selection(query,proposal,image,self.config['grounding'],cancel=self.cancel)
+                    atomic(out/'verification.json',verification)
                 if proposal.get('decision')!='selected':
                     result_state='NEEDS_CLARIFICATION' if proposal.get('decision')=='ask' else 'NOT_FOUND'
                     answer=proposal.get('clarification') or 'Chưa tìm thấy mục tiêu rõ ràng trong ảnh hiện tại.'
@@ -700,6 +704,8 @@ def validate_config(config):
     if any(type(config['orientation'][key]) is not bool for key in ['enabled','execute_enabled','orientation_only']):raise ValueError('invalid orientation flags')
     TurnThenApproach(config['execution'],config['orientation'],preview=True)
     build_navigation(config)
+    from ai_modules.vision.grounding_verify import validate_config as validate_verification
+    validate_verification(config.get('grounding',{}).get('verification'))
 
 
 def main():

@@ -16,6 +16,7 @@ import time
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT))
 from ai_modules.vision import openai_grounding as grounding
+from ai_modules.vision import grounding_verify as verify
 
 
 def main():
@@ -46,6 +47,9 @@ def main():
         parser.error('invalid image_max_edge or jpeg_quality')
     if cfg.get('image_encoding','png') not in ('png','jpeg'):
         parser.error('invalid image_encoding')
+    try:verify.validate_config(cfg.get('verification'))
+    except ValueError as exc:parser.error(str(exc))
+    verifying=bool((cfg.get('verification') or {}).get('enabled'))
     if not args.query.strip():parser.error('query is empty')
     if not args.prepare_only and args.proposal_json is None and not os.environ.get('OPENAI_API_KEY','').strip():
         parser.error('OPENAI_API_KEY is missing; use --prepare-only for offline preparation')
@@ -89,7 +93,7 @@ def main():
     (out/'prompt.txt').write_text(grounding.INSTRUCTIONS+'\n\n'+args.query+'\n')
     save('schema.json',grounding.SCHEMA)
     (out/'command.txt').write_text(shlex.join([sys.executable,*sys.argv])+'\n')
-    sources=[Path(__file__),Path(grounding.__file__),args.config]
+    sources=[Path(__file__),Path(grounding.__file__),args.config]+([Path(verify.__file__)] if verifying else [])
     snap=out/'source_snapshot';snap.mkdir()
     for i,path in enumerate(sources):shutil.copy2(path,snap/f'{i}_{path.name}')
     git_head=subprocess.run(['git','rev-parse','HEAD'],cwd=ROOT,text=True,capture_output=True)
@@ -113,6 +117,11 @@ def main():
             api={'source':'openai_responses','api_called':True,'response_id':response.get('id'),
                  'returned_model':response.get('model'),'usage':response.get('usage'),
                  'request_duration_ms':round((time.monotonic()-started)*1000,3)}
+        if verifying:
+            # A saved proposal is checked on its pixels only: replaying it never reaches the network.
+            vcfg={**cfg,'verification':{**cfg['verification'],'allow_cloud_on_doubt':False}} if args.proposal_json else cfg
+            proposal,verification=verify.verify_selection(args.query,proposal,np.asarray(png_path_image)[:,:,::-1],vcfg)
+            save('verification.json',verification)
         target=None
         overlay=png_path_image.copy();draw=ImageDraw.Draw(overlay)
         if proposal['decision']=='selected':

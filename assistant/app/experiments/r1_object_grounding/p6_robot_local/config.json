@@ -21,7 +21,16 @@
     "image_max_edge": 0,
     "max_output_tokens": 4096,
     "timeout_s": 90,
-    "calibration": "data/runs/r1_camera/20261027_combined_charuco_30mm/evaluation_v1/calibration_all/calibration.npz"
+    "calibration": "data/runs/r1_camera/20261027_combined_charuco_30mm/evaluation_v1/calibration_all/calibration.npz",
+    "verification": {
+      "enabled": false,
+      "allow_cloud_on_doubt": false,
+      "padding_fraction": 0.15,
+      "min_box_px": 16,
+      "min_colour_fraction": 0.6,
+      "timeout_s": 1.5,
+      "max_output_tokens": 128
+    }
   },
   "planner": {
     "controller": {

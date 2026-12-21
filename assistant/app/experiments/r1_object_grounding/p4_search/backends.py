@@ -214,14 +214,14 @@ class PipelineBackend:
         cfg=json.loads((old_bbox/'resolved_config.json').read_text())
         # The original resolved config records the exact calibration and model settings.
         saved_cfg=self.out/'cached_bbox_config.json'
-        saved_cfg.write_text(json.dumps({k:cfg[k] for k in ('model','reasoning_effort','image_detail','max_output_tokens','timeout_s','calibration')}))
+        saved_cfg.write_text(json.dumps({k:cfg[k] for k in ('model','reasoning_effort','image_detail','max_output_tokens','timeout_s','calibration','verification') if k!='verification' or k in cfg}))
         cmd=[sys.executable,str(script),'--image',str(directory/'frame.jpg'),
              '--query',query,'--config',str(saved_cfg),'--proposal-json',str(proposal_path),
              '--output-dir',str(bbox)]
         process=subprocess.run(cmd,text=True,capture_output=True,timeout=30)
         (self.out/'cached_bbox.log').write_text(process.stdout+process.stderr)
         if process.returncode:raise RuntimeError('cached bbox replay failed')
-        out=self.out/'cached_view'
+        out=self.out/'cached_view';withdrawn(bbox)
         pipeline=Path(__file__).resolve().parents[2]/'r1_target_control/pipeline.py'
         cmd=[sys.executable,str(pipeline),'--capture-dir',str(directory),'--bbox-run',str(bbox),
              '--query',query,'--output-dir',str(out),*self.args]
@@ -292,6 +292,15 @@ class PipelineBackend:
         if not isinstance(result,dict) or result.get('status') in ('failed','cancelled'):
             raise RuntimeError('target execution failed after body turn')
         return result
+
+
+def withdrawn(bbox):
+    """Stop a cached selection that the second look refused: no geometry, no plan, no execution."""
+    result=json.loads((bbox/'result.json').read_text())
+    if result['decision']=='selected':return
+    from search import Finished
+    if result['decision']=='ask':raise Finished('needs_clarification',result['proposal'].get('clarification'))
+    raise Finished('not_found_in_observed_views','Vật đã chọn không khớp với mô tả khi xem lại ảnh.')
 
 
 def math_degrees(value):
