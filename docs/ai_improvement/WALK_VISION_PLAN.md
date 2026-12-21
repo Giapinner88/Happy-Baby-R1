@@ -132,15 +132,25 @@ Chủ robot đề xuất ngày 2026-12-22: chụp một lần, đo khoảng các
 - Chỉ dừng để xoay khi `|b| > 15°`. Góc quá hạn thì không lái theo góc đó, mất dấu thì theo T5.
 - **Đo:** 64 cặp so với W2, thêm xuất phát lệch góc ±10° và ±15°. Đạt khi pha xoay tại chỗ gần bằng 0 với lệch đầu ≤15°, lệch hướng cuối ≤6°, số lần đổi chiều quay không tăng, không ngã. Nếu không hơn W2, để tắt.
 
-### W4. Tăng tốc có kiểm soát và nghiệm thu khoảng dừng
+### W4. Đi nhanh hơn 0,16 m/s
 
-**Ngoại tuyến → Robot · Sonnet xhigh · Sau W2, W3 nếu đạt**
+**Ngoại tuyến → Robot · Sonnet xhigh · Sau W2**
 
-- **File:** `K/approach.json`, `A/navigation/rolling_approach.py`, `M/trial.py::measure,drift`, tạo `M/speed_matrix.py`.
-- So sánh 0,16/0,18/0,20 m/s. Chỉ tăng tốc khi còn xa và đủ ảnh mới. Tính lại khoảng phanh theo từng mức.
-- Không vượt trần receiver, không sửa ngưỡng gait 0,15 hay tăng gia tốc để ép kết quả.
-- Chạy 32 lượt mỗi tốc độ mỗi khoảng cách, thêm 30 lượt robot ở mức được chọn. Đạt khi giảm thêm ≥10% thời gian, ≥95% dừng trong 0,80–1,20 m (D28), không ngã hoặc vượt giới hạn an toàn.
-- Nếu trượt, giữ 0,16 m/s hoặc mức đã được xác nhận thấp hơn.
+Đi 2 m ở 0,16 m/s đã mất 12,5 giây, nên tốc độ là phần chậm lớn nhất còn lại. Lái tay mức chậm là 0,4 m/s. Coordinator thử bản mẫu D trong MuJoCo với giới hạn được nới, 3 lượt mỗi ô, đo đúng:
+
+| Tốc độ / gia tốc | 2 m: giây, dừng | 3 m: giây, dừng |
+|---|---|---|
+| 0,16 / 0,10 | 9,5 s, 0,97 m | 15,2 s, 0,88 m |
+| 0,20 / 0,15 | 8,1 s, 0,97 m | 12,9 s, 0,89 m |
+| 0,30 / 0,20 | 6,6 s, 1,03 m | 9,9 s, 1,03 m |
+| 0,40 / 0,30 | 5,6 s, 1,05 m | 8,1 s, 1,08 m |
+
+Ở 0,30 và 0,40 m/s từ 3 m (2 lượt mỗi ca): đo thiếu 10% dừng 1,28–1,49 m, đo dư 10% dừng 0,72–0,92 m, ảnh trễ 0,5 giây dừng 0,96–1,19 m. Không ngã, không chạm. Ca đo sai chưa đạt D28, cần chỉnh cách ước lượng khi đi.
+
+- **Giới hạn phải nới:** `kMaxForwardMps=0,20` và độ dốc 0,2 m/s² trong `C/input/ApproachReceiver.hpp`, trần 0,16 m/s và 0,1 m/s² trong `A/navigation/visual_segments.py`. Đây là giới hạn an toàn, chỉ nới ở bản sản phẩm sau khi chủ robot duyệt và thử có giám sát, tăng dần 0,20 → 0,30 → 0,40.
+- **Đo:** 32 lượt mỗi tốc độ mỗi khoảng cách, thêm hủy, mất dấu, giành lái, dừng khẩn cấp, sàn trơn, vì quãng trượt khi dừng tăng theo tốc độ.
+- **Đạt** khi ≥95% dừng trong 0,80–1,20 m (D28), không ngã, không chạm, quãng đi thêm sau khi hủy được báo rõ.
+- Dữ liệu: `~/workspace/hb-assets/benchmarks/FIX/ONE/V*`, bản thử `prototype-V.patch`.
 
 ### Ước tính thời gian tiết kiệm
 
@@ -152,7 +162,7 @@ Chủ robot đề xuất ngày 2026-12-22: chụp một lần, đo khoảng các
 | 2,5 m | 16,5 s | 12–14 s |
 | 3 m | 26,7 s | 16–19 s |
 
-W4 có thể tiết kiệm thêm khoảng 1,4–2,5 giây ở 3 m nếu pha tiến 12,5 giây tỷ lệ nghịch với tốc độ tăng từ 0,16 lên 0,18–0,20. Chưa tính hao hụt do tăng tốc và phanh.
+Số đo của bản thử W2 và W4 ở trên thay cho ước tính này.
 
 ## 4. Phần B — Tăng tốc hỏi hình ảnh và tìm vật
 
