@@ -1,6 +1,6 @@
 # Sổ kiểm thử
 
-Chưa chạy trên R1. Mọi kết quả trên train là offline, không phải số đo độ trễ. Mỗi dòng chỉ báo một loại bằng chứng. Nếu có lỗi ghi thêm dòng mới khi thử lại cùng seed.
+Chưa chạy trên R1. Kết quả trên train là offline, trừ mục độ trễ live bên dưới. Mỗi dòng chỉ báo một loại bằng chứng. Nếu có lỗi ghi thêm dòng mới khi thử lại cùng seed.
 
 | Run ID | Thẻ | SHA | Lớp | Suite | Collected / pass / fail / skip | Kết luận | Lý do |
 |---|---|---|---|---|---|---|---|
@@ -32,6 +32,32 @@ Lớp bằng chứng: source+mock. Không có API, camera hay robot thật.
 - Số từ phải chờ trước khi gửi TTS, 8 câu trả lời tự soạn, trung vị: 14,5 (cả câu) và 8 (vế đầu). Chưa quy ra ms vì chưa đo tốc độ sinh chữ.
 - Gợi ý cử chỉ của GestureTurnGuardProcessor cũng không nhận được transcript, nên bộ đệm lời đệm cử chỉ chưa chạy. Chưa sửa: bật lên sẽ làm chậm các câu như "xin chào".
 - arecord chạy với period mặc định. Âm cuối còn trong bộ đệm lúc nhả nút sẽ bị bỏ. Cần đo trên mic thật ở H03.
+
+## Độ trễ live tới OpenAI Realtime (V03, V04, V06)
+
+Lớp bằng chứng: provider-live, model gpt-realtime-2.1, mạng của máy train, không gửi tool. Âm thanh là câu đọc FLEURS của người lớn. ElevenLabs được thay bằng sink im lặng trong lab, nên không có số PCM và không cộng được thành độ trễ nghe thấy.
+
+| Chế độ | n | Gốc thời gian | Chữ đầu từ model P50 / P95 | Chữ đầu gửi TTS P50 / P95 |
+|---|---|---|---|---|
+| PTT, sentence | 24 | nhả nút | 771 / 1188 ms | 986 / 1468 ms |
+| PTT, clause | 24 | nhả nút | 707 / 1201 ms | 767 / 1360 ms |
+| Auto, medium | 17 | hết tiếng nói | — | 1852 / 4657 ms |
+| Auto, low | 18 | hết tiếng nói | — | 1890 / 8113 ms |
+| Auto, high | 18 | hết tiếng nói | — | 1894 / 2946 ms |
+
+- PTT 48/48 lượt đạt. Mỗi lượt một yêu cầu và một câu trả lời.
+- Riêng phần chờ gom chữ (từ chữ đầu của model tới lúc gửi TTS), so 24 cặp cùng câu: clause trừ sentence có trung vị -47 ms, từ -540 tới +351 ms. Phần chênh còn lại giữa hai dòng PTT đến từ dao động của server, không phải do clause.
+- Auto: server tự chốt lượt, P50 khoảng 0,9–1,1 giây sau tiếng cuối. 6–7 trong 24 câu bị chốt khi người đọc mới nghỉ giữa câu. Sáu câu bị cắt giống nhau ở cả ba mức, đều có quãng nghỉ từ 0,96 giây. Đổi `vad_eagerness` không giải quyết được, giữ `medium`. Các lượt bị cắt không nằm trong P50 / P95.
+- Mức low có 1 và mức high có 2 lượt quá hạn chờ, đều thuộc nhóm bị cắt giữa câu.
+- Lỗi đã sửa: lượt đầu của mỗi phiên PTT gửi `response.create` hai lần kèm một bản chữ của câu hỏi (tái hiện 3/3 trên server thật, sau sửa 0/51). Kết quả tool đầu phiên auto cũng không còn kéo theo việc nạp lại hội thoại, phần này mới kiểm bằng mock.
+- Giới hạn: câu đọc dài 5–10 giây có quãng nghỉ, khác câu hỏi ngắn của trẻ. Cần đo lại bằng mic thật.
+
+## Đợt L01–L03, I03, I04, V06
+
+- Voice 69 PASS. Integration 162 PASS, 4 FAIL có từ trước. ai_lab, resources và vision 189 PASS, local 63 PASS. Replay 35 PASS, 0 KNOWN_GAP.
+- I04, 64 câu trên ảnh tổng hợp, model local: 384 đúng 54, 640 đúng 56, 960 đúng 56, gốc đúng 54. Chênh lệch quá nhỏ để chọn cỡ. Cả 5 câu hỏi khoảng cách, model đều nói "0 mét" thay vì từ chối. Đây không phải model robot đang dùng.
+- Chạy overlay mà không đặt PYTHONDONTWRITEBYTECODE sẽ ghi file .pyc dưới assistant/. Git bỏ qua nên không thấy trong status.
+- Thiếu depth ở mode `initial_median_then_diagnostic` bị từ chối nhờ một TypeError tình cờ (DEP02_MISSING_INITIAL). Kết quả đúng, lý do mong manh. Nằm trong assistant/, cần sửa ở nguồn export.
 
 ## Bằng chứng tối thiểu cho mỗi run
 

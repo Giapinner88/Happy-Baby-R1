@@ -28,6 +28,15 @@ Chỉ coordinator cập nhật. Dòng mới nhất cho cùng đợt và ID thay 
 | 2026-12-21 | P1 / V03 | PARTIAL | coordinator | 18c5ca3 → 43ac48d | v1 | Xả PTT cục bộ P50 2,88 ms (n=100). Endpoint auto do OpenAI quyết, live NOT_RUN | Cần khóa API |
 | 2026-12-21 | P1 / V04 | PARTIAL | coordinator | 18c5ca3 → 43ac48d | v1 | `tts.first_chunk: clause`, mặc định tắt. PASS logic, chưa nghe thử, latency live NOT_RUN | Cần khóa ElevenLabs và người nghe |
 | 2026-12-21 | P4 / S01 S02 S03 | PASS | coordinator | 43ac48d → xem Git | v1 | Ma trận tool ở INTERFACES. 5 ca mới qua Coordinator thật và backend giả | S04 chờ I04 |
+| 2026-12-21 | P3 / L02 | PASS | hb-edge | 0fbe16e → 1c64eb2 | v1 | Runner và monitor theo profile, chặn vượt trần GPU thật | L03 |
+| 2026-12-21 | P2 / I03 | PASS | hb-vision | 0fbe16e → 0f6ca27 | v1 | JPEG trong tmpfs lợi khoảng 1%. Chụp sẵn tiết kiệm bằng phần nhỏ hơn giữa thời gian model và camera | I04 |
+| 2026-12-21 | P3 / L01 | PASS | hb-local-ai | 0fbe16e → a3f8f28 | v1 | Manifest và adapter cho ASR, VLM | L03 |
+| 2026-12-21 | P3 / L03 | PASS | hb-local-ai | → 993d718 | v1 | Zipformer-vi và Qwen3-VL-4B F16 chạy thật, xem MODEL_BENCHMARKS | L04 |
+| 2026-12-21 | P1 / V05 | DROP | hb-voice | — | v1 | Mọi câu nói đều do model sinh nên cache gần như không trúng. Không ghép vào nhánh | — |
+| 2026-12-21 | P1 / V03 | PASS trên train | coordinator | → aa2e101 | v1 | Đo live PTT và auto. Sửa lượt đầu gửi hai yêu cầu trả lời. Xem TEST_RESULTS | Mic thật ở H03 |
+| 2026-12-21 | P1 / V04 | PARTIAL | coordinator | 43ac48d | v1 | Live tới TTS text: vế đầu nhanh hơn. Chưa có PCM và chưa nghe thử | Cần ElevenLabs và người nghe |
+| 2026-12-21 | P1 / V06 | PARTIAL | hb-validation + coordinator | → xem Git | v1 | Đo tới lúc gửi chữ cho TTS, sink im lặng thay ElevenLabs | Phần từ TTS tới PCM: NOT_RUN |
+| 2026-12-21 | P2 / I04 | PASS | hb-validation | 993d718 → 0565b3f | v1 | 64 câu cảnh khó đã đóng băng, 8 ca hợp đồng mới | S04, P01 |
 
 ## Mẫu chuyển phiên
 
