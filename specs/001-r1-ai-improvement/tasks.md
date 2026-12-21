@@ -38,8 +38,8 @@ Mốc 71f9d1c ngày 21/12/2026. [PROGRESS](../../docs/ai_improvement/PROGRESS.md
 - [X] T017 [US3] L02 · Tạo monitor và runner process riêng theo profile. [Nghiệm thu](../../docs/ai_improvement/PHASE_03_LOCAL_AI.md) · R08 · Cần A05 · PASS
 - [X] T018 [US3] L03 · Chọn một ASR và một model 2B/4B khả thi, chạy reference. [Nghiệm thu](../../docs/ai_improvement/PHASE_03_LOCAL_AI.md) · R08 · Cần L01 L02 · PASS
 - [X] T019 [US3] L04 · So bản 4-bit với reference, thêm 8-bit hoặc 5/6-bit khi cần. Tách PASS báo cáo khỏi kết quả từng tác vụ, loại cặp vi phạm Q53. [Nghiệm thu](../../docs/ai_improvement/PHASE_03_LOCAL_AI.md) · R08 · Cần L03 · PASS báo cáo
-- [ ] T020 [US3] L05 · Chỉ dùng cặp model/tác vụ đạt điều kiện P3. Chạy integrated model stack ở edge_8gb trước, sau đó theo cây quyết định profile. [Nghiệm thu](../../docs/ai_improvement/PHASE_03_LOCAL_AI.md) · R08 · Cần L04 · READY
-- [ ] T021 [US3] L06 · Chạy shadow router theo loại câu. [Nghiệm thu](../../docs/ai_improvement/PHASE_03_LOCAL_AI.md) · R08 · Cần L05 · WAIT
+- [X] T020 [US3] L05 · Chỉ dùng cặp model/tác vụ đạt điều kiện P3. Chạy integrated model stack ở edge_8gb trước, sau đó theo cây quyết định profile. [Nghiệm thu](../../docs/ai_improvement/PHASE_03_LOCAL_AI.md) · R08 · Cần L04 · PASS sàng lọc train
+- [ ] T021 [US3] L06 · Chạy shadow router theo loại câu. [Nghiệm thu](../../docs/ai_improvement/PHASE_03_LOCAL_AI.md) · R08 · Cần L05 · READY
 
 ## Nhóm 6 — US4 · P1 · Tác vụ và hủy
 
@@ -51,8 +51,8 @@ Mốc 71f9d1c ngày 21/12/2026. [PROGRESS](../../docs/ai_improvement/PROGRESS.md
 ## Nhóm 7 — US5 · P3 · Nghiên cứu chỉ hướng
 
 - [X] T026 [P] [US5] P01 · Kiểm kê robot description, extrinsics, timestamp, frame, action representation, dữ liệu hợp lệ và metric thành công. Áp dụng D04, giữ unknown khi thiếu căn cứ. [Nghiệm thu](../../docs/ai_improvement/PHASE_05_VLA.md) · R09 · Cần S01 I04 · PASS kiểm kê
-- [ ] T027 [US5] P02 · Dựng đối chứng nhận dạng → chọn mục tiêu → hình học → đề xuất skill trong lab riêng. Áp dụng [PolicyProposal.observation_id, PolicyProposal.contract_id, PolicyProposal.actions, PolicyProposal.dt_s, PolicyProposal.horizon, PolicyProposal.confidence_optional](data-model.md). [Nghiệm thu](../../docs/ai_improvement/PHASE_05_VLA.md) · R09 · Cần P01 · READY
-- [ ] T028 [US5] P03 · Phân loại lỗi do perception, grounding, calibration hay hành vi theo thời gian. [Nghiệm thu](../../docs/ai_improvement/PHASE_05_VLA.md) · R09 · Cần P02 · WAIT
+- [X] T027 [US5] P02 · Dựng đối chứng nhận dạng → chọn mục tiêu → hình học → đề xuất skill trong lab riêng. Áp dụng [PolicyProposal.observation_id, PolicyProposal.contract_id, PolicyProposal.actions, PolicyProposal.dt_s, PolicyProposal.horizon, PolicyProposal.confidence_optional](data-model.md). [Nghiệm thu](../../docs/ai_improvement/PHASE_05_VLA.md) · R09 · Cần P01 · PASS lab
+- [ ] T028 [US5] P03 · Phân loại lỗi do perception, grounding, calibration hay hành vi theo thời gian. [Nghiệm thu](../../docs/ai_improvement/PHASE_05_VLA.md) · R09 · Cần P02 · READY
 - [ ] T029 [US5] P04 · Chỉ khi có nhu cầu, dữ liệu và budget được duyệt mới thử overfit một tập nhỏ, train dev, đánh giá held-out và rollout mô phỏng. [Nghiệm thu](../../docs/ai_improvement/PHASE_05_VLA.md) · R09 · Cần P03 · CONDITIONAL
 
 ## Nhóm 8 — US6 · P2 · Bản tích hợp độc lập

@@ -70,8 +70,12 @@ Lớp bằng chứng: source+mock. Coordinator, Search, consent, kiểm hiệu c
 | ID | Ca | Hành vi | Nơi sửa |
 |---|---|---|---|
 | S04-G1 | S04_NO_DATA_ADMISSION_A, _B | Việc đi tới vật được nhận trước khi biết có depth và hiệu chuẩn hay không. Di chuyển vẫn bị chặn sau đó | service.py, runtime.py trong assistant/ |
-| S04-G2 | S04_NOT_ARMED_A | Robot chưa armed vẫn nhận việc. Bước thực thi sau đó mới kiểm | teleop_start_state trong service.py |
-| S04-G3 | S04_LABEL_MISMATCH_A | Bộ nhận dạng chọn nhầm loại vật thì vẫn đi tiếp, không có bước so nhãn với yêu cầu | search.py trong assistant/ |
+| S04-G2 | S04_NOT_ARMED_A | **Đã sửa** ở 6454931: robot chưa armed thì từ chối ngay lúc nhận việc, trả `not_armed`. Chế độ shadow vẫn cho quan sát | service.py |
+| S04-G3 | S04_LABEL_MISMATCH_A, _B | **Đã sửa** ở 6454931: nhãn trái màu hoặc trái loại với yêu cầu thì hỏi lại, không chỉ và không đi | openai_grounding.py |
+
+Kiểm bản sửa: 28 cặp chữ phải cho qua và 10 cặp phải chặn đều đúng. Gọi model cloud thật 30 lần trên ảnh hình khối tổng hợp: 26 lần chọn vật, không lần nào bị chặn nhầm; 4 lần vật không có trong ảnh, model tự từ chối. Mẫu nhỏ, chưa có ảnh thật.
+
+Phần kiểm nhãn chỉ bắt mâu thuẫn rõ. Nhãn đúng mà khung sai vị trí, từ lạ, trái/phải và hai vật cùng loại cùng màu thì không bắt được. `object_search/` (bản cũ) chưa có phần kiểm này.
 
 ## Bằng chứng tối thiểu cho mỗi run
 

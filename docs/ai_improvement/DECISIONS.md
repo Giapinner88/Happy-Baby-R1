@@ -23,6 +23,7 @@
 | D19 | Chủ dự án, 2026-12-21 | Khoảng cách giả định tới vật khi chỉ tay là 1,5 m, thay 2,0 m (ban đầu chọn 1,0 m, đổi cùng ngày để giảm lệch ở cả hai phía). Đây là giả định khi chưa đo, không phải khoảng cách dừng của D04. Áp dụng cho lab và assistant/. Gói object_search/ cũ vẫn là 2,0 m | Khi có khoảng cách đo được |
 | D20 | Chủ dự án giao coordinator, 2026-12-21 | Góc đầu lấy giao của giới hạn planner và tầng gửi lệnh: pitch -0,14 tới 0,608 rad, yaw -0,63 tới 0,44 rad. Trong assistant/: vật lệch ngang quá tầm đầu thì robot xoay người, vật quá cao thì đầu dừng ở giới hạn và tay vẫn chỉ. Lab từ chối ngoài vùng | Khi đổi giới hạn trong RobotSpec.hpp |
 | D21 | Coordinator, 2026-12-21 | Không xuất lại toàn bộ assistant/. Bốn file đã được sửa tay sau lần xuất trước, trong đó có chốt chặn khi Quest START đang bật; xuất lại sẽ xóa chốt này và đổi policy cùng cổng UDP. Hai file của D19, D20 sửa ở nhánh cục bộ của nguồn VLA rồi chép sang, cập nhật hash trong EXPORT.json | Khi nguồn VLA đã nhận lại bốn sửa đó |
+| D22 | Chủ dự án duyệt sửa, Astra 6.3 chọn cách làm, 2026-12-21 | Nhãn vật trái màu hoặc trái loại với yêu cầu thì đổi thành câu hỏi lại; từ lạ hoặc không rõ thì cho qua. Đặt trong extract_proposal để cả chỉ vật và đi tới đều qua. Khác đề xuất của Astra một điểm: vật người dùng tự chọn sau khi được hỏi lại thì không kiểm nữa, để không hỏi vòng. Tìm và đi tới bị từ chối ngay khi robot chưa armed. |
 
 ## Ghi quyết định mới
 
