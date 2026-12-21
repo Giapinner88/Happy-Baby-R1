@@ -81,6 +81,7 @@ class Coordinator:
     def __init__(self, config, backends):
         self.config, self.backends = config, backends
         self.lock = threading.RLock()
+        self.changed = threading.Condition(self.lock)  # notified under the lock when a task ends, faults or is cancelled
         self.active = None
         self.results = OrderedDict()
         self.requests = OrderedDict()
@@ -128,6 +129,16 @@ class Coordinator:
             result["active"] = bool(self.active and self.active["task"]["task_id"] == task["task_id"])
             result["mode"] = self.config["mode"]
             return result
+
+    def wait_status(self, task_id, wait_ms):
+        """snapshot(task_id) once the task ended, faulted or is unknown, or after wait_ms. The lock is free while waiting."""
+        def settled():
+            task = self.results.get(task_id)
+            running = self.active is not None and self.active["task"]["task_id"] == task_id
+            return task is None or not running or task.get("status") == "fault"
+        with self.changed:
+            self.changed.wait_for(settled, wait_ms / 1000)
+            return self.snapshot(task_id)
 
     def _start_refusal(self, action, query):
         """(status, answer) while the owner does not allow find/approach, else None."""
@@ -194,11 +205,13 @@ class Coordinator:
                     task.update(status="fault", reason=type(exc).__name__,
                                 answer="Chưa xác nhận được trạng thái cử chỉ. Hãy yêu cầu dừng.")
                     self._persist(task)
+                    self.changed.notify_all()
                     return 503, dict(self.snapshot(), ok=False)
                 if owner.get("status") == "shadow" or owner.get("ok") is not True:
                     task.update(status=owner.get("status", "rejected"), result=owner)
                     self.active = None
                     self._persist(task)
+                    self.changed.notify_all()
                     reply = dict(owner, task_id=task["task_id"])
                     self.requests[request_id] = signature, reply
                     self._trim()
@@ -206,6 +219,7 @@ class Coordinator:
                 if owner.get("status") != "accepted":
                     task.update(status="fault", result=owner)
                     self._persist(task)
+                    self.changed.notify_all()
                     return 503, dict(self.snapshot(), ok=False)
             # An approach is only "checking" until _admit; a backend without check_inputs has nothing to check.
             record["checking"] = action == "approach" and hasattr(self.backends, "check_inputs")
@@ -286,6 +300,7 @@ class Coordinator:
                     self.active = None
                 while len(self.results) > 64:
                     self.results.popitem(last=False)
+                self.changed.notify_all()
         except BaseException as exc:
             cancel.set()
             try:
@@ -297,6 +312,7 @@ class Coordinator:
                             answer="Tác vụ lỗi; chưa xác nhận đã dừng. Hãy dùng tay cầm và kiểm tra trạng thái.")
                 # Retain ownership until recovery confirms idle; do not admit motion.
                 self._persist(task)
+                self.changed.notify_all()
 
     def cancel(self, task_id=None, request_id=None):
         with self.lock:
@@ -324,6 +340,7 @@ class Coordinator:
                     self._persist(task)
                     if self.active is record:
                         self.active = None
+                    self.changed.notify_all()
             except Exception as exc:
                 result = {"status": "stop_unconfirmed", "reason": type(exc).__name__}
         return 200, {"status": "cancel_requested", "task_id": task["task_id"],
@@ -347,6 +364,7 @@ class Coordinator:
                 return 409, {"status": "task_id_mismatch"}
             self.active["task"]["status"] = "completed"
             self.active = None
+            self.changed.notify_all()
             return 200, {"status": "released"}
 
     def tick(self):
@@ -366,6 +384,7 @@ class Coordinator:
                             return
                         self.active = None
                         task["status"] = "expired"
+                        self.changed.notify_all()
                 return
             expired = age > self.config["task_timeout_s"] and not record["cancel"].is_set()
         if expired:
@@ -378,6 +397,11 @@ class Coordinator:
             return self.submit(payload)
         if path == "/status":
             return 200, self.snapshot(payload.get("task_id"))
+        if path == "/status/wait":
+            task_id, wait_ms = payload.get("task_id"), payload.get("wait_ms")
+            if not isinstance(task_id, str) or not task_id or type(wait_ms) is not int or not 50 <= wait_ms <= 1500:
+                return 400, {"status": "invalid_request"}
+            return 200, self.wait_status(task_id, wait_ms)
         if path == "/cancel":
             if self.active and self.active["task"]["action"] == "inspect_camera":
                 return 200, {"status": "camera_busy", "answer": "Đang chờ camera; không có chuyển động do tác vụ này."}

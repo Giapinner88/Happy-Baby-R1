@@ -1,0 +1,301 @@
+"""S4a: /status/wait ends as soon as a task ends, faults, is cancelled or is unknown; the voice loop uses it only when asked."""
+import asyncio
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "assistant" / "runtime"))
+from r1_assistant import service, voice  # noqa: E402
+
+
+class Backend(object):
+    """run() blocks until `release` is set or the task is cancelled; `outcome` is what it then returns or raises."""
+
+    def __init__(self):
+        self.release, self.outcome, self.recovered = threading.Event(), {"status": "completed", "answer": "xong"}, True
+
+    def run(self, task, cancel, progress):
+        while not (self.release.is_set() or cancel.is_set()):
+            time.sleep(0.002)
+        if isinstance(self.outcome, Exception) and not cancel.is_set():
+            raise self.outcome
+        return {"status": "cancelled"} if cancel.is_set() else self.outcome
+
+    def cancel(self, task):
+        return {"status": "cancel_requested"}
+
+    def recover(self, task):
+        return self.recovered
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "teleop_start_state", lambda *args, **kwargs: "off")
+    backend = Backend()
+    config = {"runs_dir": str(tmp_path / "runs"), "mode": "execute", "host": "127.0.0.1", "port": 0,
+              "task_timeout_s": 300, "camera_lock": str(tmp_path / "camera.lock"), "camera_lease_s": 30}
+    coordinator = service.Coordinator(config, backend)
+    yield coordinator, backend
+    backend.release.set()
+    time.sleep(0.05)
+
+
+def start(coordinator, request_id="r1"):
+    code, reply = coordinator.submit({"action": "find_and_point", "query": "cốc", "request_id": request_id})
+    assert code == 202
+    return reply["task_id"]
+
+
+def waiter(coordinator, task_id, wait_ms):
+    """Runs wait_status on a thread; .join() gives (snapshot, seconds)."""
+    box = {}
+
+    def target():
+        begin = time.monotonic()
+        box["snapshot"] = coordinator.wait_status(task_id, wait_ms)
+        box["seconds"] = time.monotonic() - begin
+    thread = threading.Thread(target=target)
+    thread.start()
+
+    def join(timeout=5):
+        thread.join(timeout)
+        assert not thread.is_alive()
+        return box["snapshot"], box["seconds"]
+    return join
+
+
+def finished(coordinator, task_id):
+    end = time.monotonic() + 5
+    while coordinator.snapshot(task_id).get("active"):
+        assert time.monotonic() < end
+        time.sleep(0.002)
+
+
+def test_finish_before_wait(world):
+    coordinator, backend = world
+    task_id = start(coordinator)
+    backend.release.set()
+    finished(coordinator, task_id)
+    begin = time.monotonic()
+    snapshot = coordinator.wait_status(task_id, 1500)
+    assert time.monotonic() - begin < 0.05
+    assert snapshot["active"] is False and snapshot["status"] == "completed"
+    assert snapshot == coordinator.snapshot(task_id)
+
+
+def test_finish_during_wait(world):
+    coordinator, backend = world
+    task_id = start(coordinator)
+    join = waiter(coordinator, task_id, 1500)
+    time.sleep(0.1)
+    backend.release.set()
+    snapshot, seconds = join()
+    assert snapshot["active"] is False and snapshot["status"] == "completed"
+    assert 0.1 <= seconds < 0.5
+
+
+def test_wait_times_out_with_a_running_snapshot(world):
+    coordinator, _ = world
+    task_id = start(coordinator)
+    snapshot, seconds = waiter(coordinator, task_id, 100)()
+    assert snapshot["active"] is True and snapshot["status"] == "running"
+    assert 0.09 <= seconds < 0.5
+
+
+def test_fault_ends_the_wait_while_the_task_stays_active(world):
+    coordinator, backend = world
+    backend.outcome = RuntimeError("boom")
+    task_id = start(coordinator)
+    join = waiter(coordinator, task_id, 1500)
+    time.sleep(0.05)
+    backend.release.set()
+    snapshot, seconds = join()
+    assert snapshot["status"] == "fault" and snapshot["active"] is True and seconds < 0.5
+
+
+def test_cancel_while_waiting(world):
+    coordinator, _ = world
+    task_id = start(coordinator)
+    join = waiter(coordinator, task_id, 1500)
+    time.sleep(0.05)
+    begin = time.monotonic()
+    code, reply = coordinator.cancel(task_id)
+    assert code == 200 and reply["status"] == "cancel_requested" and time.monotonic() - begin < 0.2
+    snapshot, seconds = join()
+    assert snapshot["active"] is False and snapshot["status"] == "cancelled" and seconds < 0.5
+
+
+def test_unknown_task_returns_immediately(world):
+    coordinator, _ = world
+    begin = time.monotonic()
+    code, reply = coordinator.route("/status/wait", {"task_id": "nope", "wait_ms": 1500})
+    assert code == 200 and time.monotonic() - begin < 0.05
+    assert reply["status"] == "unknown_task" and reply["ok"] is False
+
+
+def test_wait_does_not_block_camera_or_cancel(world):
+    coordinator, _ = world
+    task_id = start(coordinator)
+    join = waiter(coordinator, task_id, 1500)
+    time.sleep(0.05)
+    assert coordinator.lock.acquire(timeout=0.05)  # not held while waiting
+    coordinator.lock.release()
+    begin = time.monotonic()
+    code, reply = coordinator.route("/camera/acquire", {})
+    assert code == 409 and reply["status"] == "busy"
+    assert coordinator.snapshot(task_id)["active"] is True
+    assert coordinator.route("/cancel", {"task_id": task_id})[0] == 200
+    assert time.monotonic() - begin < 0.3
+    assert join()[0]["status"] == "cancelled"
+
+
+def test_camera_reservation_release_ends_a_wait(world):
+    coordinator, _ = world
+    code, reply = coordinator.route("/camera/acquire", {})
+    assert code == 200
+    join = waiter(coordinator, reply["task_id"], 1500)
+    time.sleep(0.05)
+    assert coordinator.route("/camera/release", {"task_id": reply["task_id"]})[0] == 200
+    snapshot, seconds = join()
+    assert snapshot["status"] == "completed" and snapshot["active"] is False and seconds < 0.5
+
+
+@pytest.mark.parametrize("payload", [
+    {"task_id": "x", "wait_ms": 49}, {"task_id": "x", "wait_ms": 1501}, {"task_id": "x", "wait_ms": "100"},
+    {"task_id": "x", "wait_ms": 100.5}, {"task_id": "x", "wait_ms": True}, {"task_id": "x"},
+    {"task_id": 7, "wait_ms": 100}, {"task_id": "", "wait_ms": 100}, {"wait_ms": 100}])
+def test_wait_arguments_are_checked(world, payload):
+    coordinator, _ = world
+    begin = time.monotonic()
+    assert coordinator.route("/status/wait", payload) == (400, {"status": "invalid_request"})
+    assert time.monotonic() - begin < 0.05
+
+
+@pytest.mark.parametrize("wait_ms", [50, 1500])
+def test_wait_bounds_are_accepted(world, wait_ms):
+    coordinator, _ = world
+    assert coordinator.route("/status/wait", {"task_id": "nope", "wait_ms": wait_ms})[0] == 200
+
+
+class Params(object):
+    def __init__(self):
+        self.arguments, self.tool_call_id, self.results = {"query": "cốc"}, "call-1", []
+
+    async def result_callback(self, value):
+        self.results.append(value)
+
+
+def serve(monkeypatch, replies):
+    """voice.call stand-in: replies[path] is a list of replies (the last repeats) or a function(payload)."""
+    log = []
+
+    def call(path, payload):
+        log.append((path, payload))
+        reply = replies[path]
+        if callable(reply):
+            return reply(payload)
+        return reply.pop(0) if len(reply) > 1 else reply[0]
+    monkeypatch.setattr(voice, "call", call)
+    return log
+
+
+RUNNING = {"status": "running", "active": True, "task_id": "t"}
+DONE = {"status": "completed", "active": False, "task_id": "t", "result": {"status": "completed", "answer": "xong"}}
+ADMIT = {"status": "accepted", "task_id": "t"}
+
+
+def test_flag_off_polls_and_never_waits(monkeypatch):
+    monkeypatch.delenv("R1_ASSISTANT_WAIT_STATUS", raising=False)
+    log = serve(monkeypatch, {"/tasks": [ADMIT], "/status": [RUNNING, DONE]})
+    params = Params()
+    asyncio.run(voice.invoke(params, "find_and_point"))
+    assert [path for path, _ in log] == ["/tasks", "/status", "/status"]
+    assert params.results == [{"status": "completed", "answer": "xong", "task_id": "t"}]
+
+
+def test_flag_on_waits_and_reports_the_same_result(monkeypatch):
+    monkeypatch.setenv("R1_ASSISTANT_WAIT_STATUS", "1")
+    log = serve(monkeypatch, {"/tasks": [ADMIT], "/status/wait": [RUNNING, DONE]})
+    params = Params()
+    begin = time.monotonic()
+    asyncio.run(voice.invoke(params, "find_and_point"))
+    assert time.monotonic() - begin < 0.15  # no sleep between the two waits
+    assert [path for path, _ in log] == ["/tasks", "/status/wait", "/status/wait"]
+    assert log[1][1] == {"task_id": "t", "wait_ms": 1000}
+    assert params.results == [{"status": "completed", "answer": "xong", "task_id": "t"}]
+
+
+def test_old_server_poll_fallback(monkeypatch):
+    monkeypatch.setenv("R1_ASSISTANT_WAIT_STATUS", "1")
+    log = serve(monkeypatch, {"/tasks": [ADMIT], "/status/wait": [{"status": "unknown_endpoint"}],
+                              "/status": [RUNNING, DONE]})
+    params = Params()
+    asyncio.run(voice.invoke(params, "find_and_point"))
+    assert [path for path, _ in log] == ["/tasks", "/status/wait", "/status", "/status"]
+    assert params.results == [{"status": "completed", "answer": "xong", "task_id": "t"}]
+
+
+def test_lost_contact_still_cancels_by_request_id(monkeypatch):
+    monkeypatch.setenv("R1_ASSISTANT_WAIT_STATUS", "1")
+
+    def lost(payload):
+        raise OSError("gone")
+    log = serve(monkeypatch, {"/tasks": [ADMIT], "/status/wait": lost, "/cancel": [{"status": "cancel_requested"}]})
+    params = Params()
+    asyncio.run(voice.invoke(params, "find_and_point"))
+    assert log[-1] == ("/cancel", {"request_id": "call-1"})
+    assert params.results[0]["status"] == "unavailable"
+
+
+def test_total_limit_is_kept(monkeypatch):
+    monkeypatch.setenv("R1_ASSISTANT_WAIT_STATUS", "1")
+    monkeypatch.setattr(voice, "TASK_LIMIT_S", 0.3)
+    log = serve(monkeypatch, {"/tasks": [ADMIT], "/status/wait": lambda payload: (time.sleep(payload["wait_ms"] / 1000), RUNNING)[1],
+                              "/cancel": [{"status": "cancel_requested"}]})
+    params = Params()
+    begin = time.monotonic()
+    asyncio.run(voice.invoke(params, "find_and_point"))
+    assert 0.3 <= time.monotonic() - begin < 0.6
+    assert log[-1] == ("/cancel", {"task_id": "t"}) and params.results[0]["status"] == "cancel_requested"
+    assert all(50 <= payload["wait_ms"] <= 1000 for path, payload in log if path == "/status/wait")
+
+
+@pytest.mark.parametrize("value", ["2", "true", "", "01", " 1"])
+def test_bad_flag_is_a_configuration_error_before_any_request(monkeypatch, value):
+    monkeypatch.setenv("R1_ASSISTANT_WAIT_STATUS", value)
+    log = serve(monkeypatch, {"/tasks": [ADMIT]})
+    with pytest.raises(ValueError):
+        asyncio.run(voice.invoke(Params(), "find_and_point"))
+    assert log == []
+    with pytest.raises(ValueError):
+        voice.wait_status_enabled()
+
+
+def test_flag_default_is_off(monkeypatch):
+    monkeypatch.delenv("R1_ASSISTANT_WAIT_STATUS", raising=False)
+    assert voice.wait_status_enabled() is False
+    monkeypatch.setenv("R1_ASSISTANT_WAIT_STATUS", "1")
+    assert voice.wait_status_enabled() is True
+
+
+def test_http_round_trip_through_the_real_server(world, monkeypatch):
+    coordinator, backend = world
+    server = service.make_server(coordinator)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("R1_ASSISTANT_PORT", str(server.server_address[1]))
+        monkeypatch.setenv("R1_ASSISTANT_WAIT_STATUS", "1")
+        params = Params()
+        threading.Timer(0.2, backend.release.set).start()
+        asyncio.run(voice.invoke(params, "find_and_point"))
+        assert params.results[0]["status"] == "completed"
+        assert voice.call("/status/wait", {"task_id": "nope", "wait_ms": 50})["status"] == "unknown_task"
+        assert voice.call("/status/wait", {"task_id": "nope", "wait_ms": 5})["status"] == "invalid_request"
+    finally:
+        server.shutdown()
+        server.server_close()

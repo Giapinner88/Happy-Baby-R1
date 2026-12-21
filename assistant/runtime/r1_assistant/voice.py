@@ -136,7 +136,17 @@ def call(path, payload):
     return value
 
 
+def wait_status_enabled():
+    """R1_ASSISTANT_WAIT_STATUS: 0 (default) polls /status every 0.2 s, 1 waits on /status/wait. Anything else is an error."""
+    value = os.environ.get("R1_ASSISTANT_WAIT_STATUS", "0")
+    if value not in ("0", "1"):
+        raise ValueError("R1_ASSISTANT_WAIT_STATUS must be 0 or 1, got %r" % value)
+    return value == "1"
+
+
 SPOKEN_KEYS = ("status", "answer", "task_id")
+STATUS_WAIT_MS = 1000
+TASK_LIMIT_S = 320
 
 
 def spoken(result):
@@ -149,6 +159,7 @@ def spoken(result):
 
 async def invoke(params, action):
     task_id = None
+    waiting = wait_status_enabled()
     try:
         admitted = await asyncio.to_thread(call, "/tasks", {
             "action": action, "query": params.arguments.get("query", ""),
@@ -158,12 +169,21 @@ async def invoke(params, action):
             return
         task_id = admitted["task_id"]
         began = time.monotonic()
-        while time.monotonic() - began < 320:
-            state = await asyncio.to_thread(call, "/status", {"task_id": task_id})
+        while time.monotonic() - began < TASK_LIMIT_S:
+            state = None
+            if waiting:
+                left_ms = int((TASK_LIMIT_S - (time.monotonic() - began)) * 1000)
+                state = await asyncio.to_thread(call, "/status/wait", {
+                    "task_id": task_id, "wait_ms": max(50, min(STATUS_WAIT_MS, left_ms))})
+                if state.get("status") == "unknown_endpoint":  # an older service: poll for this task
+                    waiting, state = False, None
+            if state is None:
+                state = await asyncio.to_thread(call, "/status", {"task_id": task_id})
             if not state.get("active") or state.get("status") == "fault":
                 await params.result_callback(spoken(dict(state.get("result", state), task_id=task_id)))
                 return
-            await asyncio.sleep(.2)
+            if not waiting:
+                await asyncio.sleep(.2)
         await asyncio.to_thread(call, "/cancel", {"task_id": task_id})
         await params.result_callback({"status": "cancel_requested", "task_id": task_id,
                                       "answer": "Tác vụ quá thời gian; đã yêu cầu dừng, chưa xác nhận kết quả."})
@@ -210,6 +230,7 @@ def install():
     from hb_voice import vision_tools, gesture_tools
     from pipecat.adapters.schemas.function_schema import FunctionSchema
     controller = vision_tools.VisionToolController
+    wait_status_enabled()  # a bad R1_ASSISTANT_WAIT_STATUS stops the voice process before any camera or motion
     if getattr(controller, "_r1_assistant_installed", False):
         return
     original_tools = controller.tools.fget
