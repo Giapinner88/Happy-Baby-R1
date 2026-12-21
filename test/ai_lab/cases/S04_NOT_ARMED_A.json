@@ -1,0 +1,93 @@
+{
+ "schema": 1,
+ "case": "S04_NOT_ARMED_A",
+ "seed": 42,
+ "clock": "virtual",
+ "transport": "fake_only",
+ "driver": "vision_task",
+ "mode": "assistant",
+ "calibration": "present",
+ "frames": {
+  "f1": {
+   "scene": "left_right-0",
+   "proposals": [
+    {
+     "when": "*",
+     "proposal": {
+      "decision": "selected",
+      "label": "quả bóng",
+      "bbox": {
+       "x_min": 150,
+       "y_min": 400,
+       "x_max": 260,
+       "y_max": 600
+      },
+      "clarification": null,
+      "candidates": []
+     }
+    }
+   ],
+   "depth": {
+    "value": 1.5,
+    "age_s": 0.1
+   },
+   "point": [
+    1.0,
+    0.0,
+    0.5
+   ]
+  }
+ },
+ "events": [
+  {
+   "at_ms": 0,
+   "type": "turn_open",
+   "turn": 1
+  },
+  {
+   "at_ms": 1,
+   "type": "owner_status",
+   "teleop": 0,
+   "armed": 0
+  },
+  {
+   "at_ms": 2,
+   "type": "frame",
+   "frame_id": "f1"
+  },
+  {
+   "at_ms": 10,
+   "type": "transcript_final",
+   "text": "Đi tới quả bóng"
+  },
+  {
+   "at_ms": 20,
+   "type": "tool_request",
+   "name": "approach_object",
+   "id": "r1",
+   "arguments": {
+    "query": "quả bóng"
+   }
+  },
+  {
+   "at_ms": 410,
+   "type": "backend_finished"
+  }
+ ],
+ "expect": {
+  "admitted": [],
+  "backend_runs": 0,
+  "hardware_calls": 0,
+  "network_calls": 0
+ },
+ "known_gap": {
+  "id": "S04-G2",
+  "observed": {
+   "admitted": [
+    "r1"
+   ],
+   "backend_runs": 1
+  },
+  "note": "service.teleop_start_state reads high_alive and high_teleop only; high_armed=0 does not close the admission gate"
+ }
+}

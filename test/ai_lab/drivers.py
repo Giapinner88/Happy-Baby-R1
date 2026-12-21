@@ -567,8 +567,604 @@ class DepthWorld(Driver):
                              registered=sum(v.endswith(":diagnostic_registered") for v in self.verdicts))
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# S04: synthetic vision results composed with tasks, in both assistant modes.
+#
+# Real code on the path: CameraConsent, the assistant overlay, service.Coordinator and RobotBackends.run/_approach
+# (assistant mode), approach_tools and runtime.Manager.submit (base mode with the marker approach), p5 run_search,
+# p4 Search, openai_grounding.validate_proposal/pixel_box/optical_ray, RangeWindow, TargetOdom and ExecutionGate.
+# Faked boundaries: the p4 CLI process (runs the real Search over synthetic views), runtime.Manager.run (cloud
+# grounding, GPU workers and owner ACK; replaced by the same checks fed with synthetic data), the owner release RPC,
+# and cv2 when it is not installed. No distance is chosen or asserted: depth values are fixture sensor readings.
+# ---------------------------------------------------------------------------------------------------------------
+import copy  # noqa: E402
+import re  # noqa: E402
+
+APP = ROOT / "assistant/app"
+P6_DIR = APP / "experiments/r1_object_grounding/p6_robot_local"
+IMAGE_WH = (1280, 720)
+_HARD = {}
+DISTANCE_TEXT = re.compile(r"\d+([.,]\d+)?\s*(m|cm|mét|met|centimet)\b", re.IGNORECASE)
+
+
+def _hard_scenes():
+    if not _HARD:
+        vision = str(ROOT / "test/ai_lab/vision")
+        if vision not in sys.path:
+            sys.path.insert(0, vision)
+        import hard_scenes
+        _HARD["items"] = {item.id: item for item in hard_scenes.build_items()}
+        _HARD["digest"] = hard_scenes.item_digest
+    return _HARD
+
+
+def _drive(coroutine):
+    """Run a DepthWorld/PerceptionWorld handler that never awaits, without an event loop."""
+    try:
+        coroutine.send(None)
+    except StopIteration as done:
+        return done.value
+    coroutine.close()
+    raise RuntimeError("handler awaited; it cannot be driven synchronously")
+
+
+class FrameBook:
+    """Synthetic vision results keyed by frame, each tied to an I04 scene and its answer key."""
+
+    def __init__(self, specs, grounding):
+        self.specs, self.grounding, self.digest = specs, grounding, {}
+        scenes = _hard_scenes()
+        for frame_id, spec in specs.items():
+            if spec["scene"] not in scenes["items"]:
+                raise FixtureError("frame %s: unknown scene %s" % (frame_id, spec["scene"]))
+            item = scenes["items"][spec["scene"]]
+            self.digest[frame_id] = scenes["digest"](item)
+            for rule in spec["proposals"]:
+                self.check(frame_id, spec, item.key, rule)
+
+    def check(self, frame_id, spec, key, rule):
+        try:
+            proposal = self.grounding.validate_proposal(copy.deepcopy(rule["proposal"]))
+        except ValueError as error:
+            raise FixtureError("frame %s: real validate_proposal rejects the fixture: %s" % (frame_id, error))
+        if spec.get("vlm_error"):
+            return  # a deliberately wrong detector output; the scene key is allowed to disagree
+        decision, kind = proposal["decision"], key["rule"]
+        if decision == "ask" and (kind != "which" or len(proposal["candidates"]) != 2):
+            raise FixtureError("frame %s: ask needs a scene with two look-alikes" % frame_id)
+        if decision == "not_found" and kind not in ("absent", "empty"):
+            raise FixtureError("frame %s: not_found but the scene key says the object is there" % frame_id)
+        if decision == "selected":
+            if kind in ("absent", "empty"):
+                raise FixtureError("frame %s: selected but the scene key says it is absent" % frame_id)
+            box = proposal["bbox"]
+            side = "left" if (box["x_min"] + box["x_max"]) / 2 < 500 else "right"
+            if kind == "sides" and key["sides"] != [side]:
+                raise FixtureError("frame %s: box is on the %s, scene key says %s" % (frame_id, side, key["sides"]))
+            if rule.get("side") and rule["side"] != side:
+                raise FixtureError("frame %s: rule side %s, box on the %s" % (frame_id, rule["side"], side))
+
+    def proposal(self, frame_id, query):
+        for rule in self.specs[frame_id]["proposals"]:
+            if rule["when"] == "*" or rule["when"] in query.lower():
+                return self.grounding.validate_proposal(copy.deepcopy(rule["proposal"]))
+        raise FixtureError("frame %s has no proposal for %r" % (frame_id, query))
+
+    def observation(self, frame_id, query):
+        """The p4 backend observation a real adapter would build from the grounding proposal."""
+        proposal = self.proposal(frame_id, query)
+        base = {"frame_id": frame_id, "image_sha256": self.digest[frame_id], "decision": proposal["decision"]}
+        if proposal["decision"] == "selected":
+            box = proposal["bbox"]
+            return {**base, "bbox": [box["x_min"] / 1000, box["y_min"] / 1000, box["x_max"] / 1000, box["y_max"] / 1000],
+                    "identity_key": proposal["label"], "target_heading_deg": 0.0}
+        if proposal["decision"] == "ask":
+            return {**base, "clarification": proposal["clarification"], "candidates": proposal["candidates"]}
+        return base
+
+
+class ViewFeed:
+    """Successive camera views one task consumes; the last one repeats."""
+
+    def __init__(self, views):
+        self.views, self.consumed, self.lock = list(views), [], threading.Lock()
+
+    def next(self):
+        with self.lock:
+            view = self.views[min(len(self.consumed), len(self.views) - 1)]
+            self.consumed.append(view)
+            return view
+
+
+def _make_view_replay(world, Replay):
+    class ViewReplay(Replay):
+        """p4 Replay backend whose observations come from the synthetic frame book."""
+
+        def __init__(self, evidence):
+            super().__init__({})
+            self.captures, self.acts, self.evidence = 0, 0, evidence
+
+        def capture_view(self):
+            frame = world.feed.next()
+            self.captures += 1
+            return {"pose": self.state(), "captured_at_s": self.now(), "image_sha256": world.book.digest[frame],
+                    "view": frame, "observation_id": "obs%d" % self.captures}
+
+        def process_view(self, query, captured):
+            return {"observation_id": captured["observation_id"], "pose": captured["pose"],
+                    "captured_at_s": captured["captured_at_s"], **world.book.observation(captured["view"], query)}
+
+        def observe(self, query):
+            return self.process_view(query, self.capture_view())
+
+        def act(self, observation):
+            self.acts += 1
+            return {"status": "command_completed", "observation_id": observation["observation_id"],
+                    "frame_id": observation["frame_id"], "motor_commands_sent": False}
+    return ViewReplay
+
+
+class _SearchProcess:
+    """Stands in for the p4 CLI process: the real Search over synthetic views, result.json like run.py writes."""
+
+    def __init__(self, world, command):
+        self.world, self.command = world, [str(part) for part in command]
+
+    def option(self, name):
+        return self.command[self.command.index(name) + 1]
+
+    def communicate(self, timeout=None):
+        out = Path(self.option("--output-dir"))
+        out.mkdir(parents=True)
+        face = "--face-only" in self.command
+        if "--resume-run" in self.command:  # run.py resumes from the cached candidates, then engages
+            index = int(self.option("--candidate-index"))
+            result = {"status": "found", "reason": None, "observations": 0, "pending_candidates": None, "body_travel_deg": 0,
+                      "action": {"status": "faced" if face else "command_completed", "resumed_candidate": index,
+                                 "motor_commands_sent": False}}
+            self.world.evidence_add({"stage": "resume", "candidate": index})
+        else:
+            result = self.world.run_search(self.option("--query"), self.command)
+        (out / "result.json").write_text(json.dumps(result, ensure_ascii=False))
+        return "", None
+
+
+def _robot_backends(world):
+    from r1_assistant.backends import RobotBackends
+
+    class VisionRobotBackends(RobotBackends):
+        """The real RobotBackends; only the file lock and the cancel RPC failure injection differ."""
+
+        def __init__(self):
+            self.config, self.approach, self.search = world.backend_config, None, None
+            self.runs, self.cancels, self.cancel_fails = 0, 0, False
+
+        def run(self, task, cancel, progress):
+            self.runs += 1
+            try:
+                result = super().run(task, cancel, progress)
+            finally:
+                world.parked.set()  # the loop thread continues only once this worker holds still
+            world.released.wait(10)  # no-op for an approach: the Manager boundary already waited
+            return result
+
+        def cancel(self, task):
+            self.cancels += 1
+            if self.cancel_fails:
+                raise TimeoutError("owner did not acknowledge")
+            return super().cancel(task)
+    return VisionRobotBackends()
+
+
+class VisionTaskWorld(VoiceWorld):
+    """Look, speech, tool call, admission and terminal state with one frame/turn/task/owner chain per task."""
+
+    def note(self, kind, **data):
+        data.setdefault("turn", getattr(self, "turn_no", 0))
+        data.setdefault("frame", self.frames[-1] if getattr(self, "frames", None) else "none")
+        super().note(kind, **data)
+
+    # ----- setup -----
+    def patch(self, owner, name, value):
+        patcher = patch.object(owner, name, value)
+        patcher.start()
+        self.cleanup.append(patcher.stop)
+
+    def use_path(self, *paths):
+        for path in paths:
+            sys.path.insert(0, str(path))
+            self.cleanup.append(lambda path=path: sys.path.remove(str(path)))
+
+    def write_calibration(self, kind):
+        import numpy as np
+        path = self.scratch / "calibration.npz"
+        if kind == "missing":
+            return path
+        matrix = np.array([[500.0, 0, 640], [0, 500.0, 360], [0, 0, 1]])
+        if kind == "nan":
+            matrix[0, 0] = float("nan")
+        size = [640, 480] if kind == "size_mismatch" else list(IMAGE_WH)
+        np.savez(path, image_size_wh=np.array(size), camera_matrix=matrix, dist_coeffs=np.zeros(5), camera_model="pinhole")
+        return path
+
+    def install_cv2_stub(self):
+        if importlib.util.find_spec("cv2") is not None:
+            return
+        import numpy as np
+
+        def undistort(point, matrix, dist):  # pinhole, no distortion: only the dependency is faked
+            u, v = point.reshape(2)
+            return np.array([[[(u - matrix[0, 2]) / matrix[0, 0], (v - matrix[1, 2]) / matrix[1, 1]]]])
+        sys.modules["cv2"] = SimpleNamespace(undistortPoints=undistort)
+        self.cleanup.append(lambda: sys.modules.pop("cv2", None))
+
+    async def start(self):
+        self.assistant = self.case.get("mode", "base") == "assistant"
+        self.turn_no, self.feed, self.pending_views = 0, None, None
+        self.released, self.parked, self.lock = threading.Event(), threading.Event(), threading.Lock()
+        self.evidence, self.calls, self.by_call, self.history = {}, [], {}, {}
+        self.ordinals, self.task_info, self.answers = {}, {}, []
+        self.acts, self.permitted, self.release_calls, self.base_admitted = 0, 0, 0, []
+        self.current_request, self.task_request = None, None
+        self.states, self.terminals, self.orphans = [], {}, 0
+        environment = patch.dict(os.environ, {"OPENAI_API_KEY": os.environ.get("OPENAI_API_KEY") or "sk-offline"})
+        environment.start()
+        self.cleanup.append(environment.stop)
+        self.use_path(APP, P6_DIR)
+        self.install_cv2_stub()
+        self.grounding = _load("grounding", APP / "ai_modules/vision/openai_grounding.py")
+        self.book = FrameBook(self.case["frames"], self.grounding)
+        self.calibration = self.write_calibration(self.case.get("calibration", "present"))
+        self.runtime = importlib.import_module("runtime")
+        self.server = importlib.import_module("experiments.r1_object_grounding.p5_voice_search.server")
+        bridge = importlib.import_module("experiments.r1_object_grounding.p6_onboard.local_bridge")
+        self.search_module = _load("search", SEARCH_DIR / "search.py")
+        self.Replay = _load("backends", SEARCH_DIR / "backends.py").Replay
+        self.search_config = json.loads((SEARCH_DIR / "config.json").read_text())
+        self.depth = DepthWorld(self.case, self.scratch, self.faults)
+        _drive(self.depth.start())
+        self.perception = PerceptionWorld(self.case, self.scratch, self.faults)
+        _drive(self.perception.start())
+        self.depth.loop = self.perception.loop = self.loop
+        self.approach_config = self.write_approach_config()
+
+        def popen(command, **_):
+            return _SearchProcess(self, command)
+        self.server.PENDING = None
+        self.cleanup.append(lambda: setattr(self.server, "PENDING", None))
+        self.patch(self.server, "subprocess", SimpleNamespace(
+            Popen=popen, TimeoutExpired=TimeoutError, PIPE=-1, STDOUT=-2, DEVNULL=-3))
+        self.patch(bridge, "call_agent", self.owner_release)
+        self.patch(self.runtime, "mp", SimpleNamespace(
+            get_context=lambda _name: SimpleNamespace(Event=threading.Event)))
+        world = self
+        self.patch(self.runtime.Manager, "run", lambda manager, task_id, query, payload: world.manager_run(manager, task_id, query))
+        if not self.assistant and self.case.get("marker", True):  # base mode with the marker approach tools
+            self.patch(approach_tools, "enabled", lambda: True)
+            self.patch(approach_tools, "call", self.base_call)
+            claim, lock = approach_tools.claim_camera, str(self.scratch / "approach.camera.lock")
+            self.patch(approach_tools, "claim_camera", lambda path=lock: claim(lock))  # same lock file as the Manager
+        await super().start()
+        if self.assistant:
+            self.backend_config = self.robot_config()
+            self.backend = _robot_backends(self)
+            self.coordinator.backends = self.backend
+        else:
+            self.manager = self.runtime.Manager(self.approach_config)
+
+    def owner_release(self, payload, **_):
+        self.release_calls += 1
+        return {"status": "released"}
+
+    def write_approach_config(self):
+        config = json.loads((ROOT / "assistant/config/approach.json").read_text())
+        config.update(execute=True, runs_dir=str(self.scratch / "approach_runs"), active_marker=str(self.scratch / "approach.active"),
+                      camera_lock=str(self.scratch / "approach.camera.lock"), instance_lock=str(self.scratch / "approach.instance.lock"))
+        config["grounding"]["calibration"] = str(self.calibration)
+        path = self.scratch / "approach.json"
+        path.write_text(json.dumps(config))
+        self.approach_config_path = path
+        return config
+
+    def robot_config(self):
+        search = json.loads((ROOT / "assistant/config/robot.json").read_text())["search"]
+        search.update(adapter_argv=str(self.scratch / "adapter_argv.json"), bbox_config=str(self.scratch / "bbox.json"),
+                      vision_config=str(self.scratch / "vision.json"))
+        return {"mode": "execute", "approach_config": str(self.approach_config_path), "poll_s": 0.01,
+                "camera_lock": str(self.scratch / "search.camera.lock"), "hb_root": str(self.scratch),
+                "runs_dir": str(self.scratch / "runs"), "search_python": sys.executable, "search": search}
+
+    # ----- evidence and the synthetic boundaries -----
+    def evidence_add(self, entry):
+        with self.lock:
+            self.evidence.setdefault(self.task_request, []).append(entry)
+
+    def begin_task(self, request):
+        self.feed, self.task_request = ViewFeed(self.pending_views or [self.frames[-1]]), request
+        self.released.clear()
+        self.parked.clear()
+
+    def await_parked(self):
+        """Virtual time must not advance while a worker is still computing: wait until it holds at the boundary."""
+        if not self.parked.wait(10):
+            raise RuntimeError("task worker never reached the robot boundary")
+
+    def run_search(self, query, command):
+        """What run.py does for one query: real Search over the synthetic views."""
+        config = copy.deepcopy(self.search_config)
+        if "--body-turns" in command:
+            config["body_offsets_deg"] = config["body_offsets_deg"][:int(command[command.index("--body-turns") + 1])]
+        if "--body-step-deg" in command:
+            step = float(command[command.index("--body-step-deg") + 1])
+            config["body_offsets_deg"] = [step * (i + 1) for i in range(len(config["body_offsets_deg"]))]
+        config["face_only"] = "--face-only" in command
+        if "--batch-head-capture" in command:
+            config["batch_head_capture"] = True
+        config["early_select_stop"] = False  # which view is skipped would depend on thread timing
+        decisions = []
+        backend = _make_view_replay(self, self.Replay)(decisions)
+
+        def emit(event):
+            if event.get("state") == "OBSERVATION":
+                observation = event["observation"]
+                decisions.append("%s:%s" % (observation["frame_id"], observation["decision"]))
+        before = len(self.feed.consumed)
+        result = self.search_module.Search(backend, config, emit).run(query)
+        with self.lock:
+            self.acts += backend.acts
+        self.evidence_add({"stage": "search", "face": config["face_only"], "views": self.feed.consumed[before:],
+                           "decisions": decisions, "status": result["status"], "acts": backend.acts})
+        return result
+
+    def manager_run(self, manager, task_id, query):
+        """runtime.Manager.run without cloud grounding, GPU workers or the owner: the same checks on synthetic data."""
+        entry = {"stage": "ground", "frame": None, "calibration": None, "depth": [], "gate": None}
+        reason, answer, state = "task_timeout", None, "STOPPED"
+        try:
+            frame = self.feed.next()
+            entry["frame"] = frame
+            proposal = self.book.proposal(frame, query)
+            entry["decision"] = proposal["decision"]
+            if proposal["decision"] != "selected":
+                state = "NEEDS_CLARIFICATION" if proposal["decision"] == "ask" else "NOT_FOUND"
+                answer = proposal.get("clarification") or "Chưa tìm thấy mục tiêu rõ ràng trong ảnh hiện tại."
+                raise ValueError("grounding " + proposal["decision"])
+            box = self.grounding.pixel_box(proposal["bbox"], *IMAGE_WH)
+            try:
+                ray = self.grounding.optical_ray(box["center_uv"], IMAGE_WH, self.calibration)
+            except Exception as error:
+                entry["calibration"] = type(error).__name__
+                raise
+            entry["calibration"] = "ok"
+            entry["ray_depth_m"] = ray["depth_m"]
+            spec = self.case["frames"][frame]["depth"]
+            depth = self.depth
+            depth.odom = type(depth.odom)(dict(depth.odom.config))
+            depth.verdicts, depth.reasons = [], []
+            _drive(depth.on_depth_sample({"label": "range", "stamp": 10.0, "age_s": spec["age_s"], "value": spec["value"],
+                                          "new_window": True}))
+            _drive(depth.on_register({"label": "pin", "stamp": 10.0, "use_window": True, "age_s": spec["age_s"],
+                                      "point": self.case["frames"][frame]["point"]}))
+            entry["depth"] = list(depth.verdicts)
+            if not depth.verdicts[-1].endswith(":diagnostic_registered"):
+                entry["why"] = "depth unusable: " + depth.reasons[-1]
+                raise ValueError(entry["why"])
+            perception = self.perception
+            perception.verdicts, perception.accepted = [], 0
+            value = spec["value"]
+            _drive(perception.on_motion_proposal({"label": "gate", "age_s": spec["age_s"], "depth_m": float(value)}))
+            entry["gate"] = perception.verdicts[-1].split(":")[1]
+            if perception.accepted != 1:
+                entry["why"] = "execution gate rejected the proposal"
+                raise ValueError(entry["why"])
+            state, reason = "DONE", "estimated_visual_goal"
+            with self.lock:
+                self.permitted += 1
+        except Exception as error:
+            reason = repr(error)
+        entry["state"], entry["reason_type"] = state, reason.split("(")[0]
+        self.evidence_add(entry)
+        self.parked.set()
+        self.released.wait(10)
+        with manager.lock:
+            manager.status = {"state": state, "task_id": task_id, "reason": reason, "mode": "execute", "answer": answer,
+                              "motion_requests_sent": 0, "motion_requests_acknowledged": 0}
+            manager.active = False
+            manager.marker.unlink(missing_ok=True)
+            manager.camera_lease.close()
+
+    def base_call(self, path, payload):
+        """Replaces the localhost HTTP hop to the approach service (port 5594) with its handler lines."""
+        if path == "/approach":
+            if not self.manager.active:
+                self.begin_task(self.current_request)
+            owner = self.owner_label()
+            code, reply = self.manager.submit({"query": payload.get("query", "")})
+            if reply.get("status") == "accepted":
+                self.await_parked()
+                task = "task-%d" % (len(self.ordinals) + 1)
+                self.ordinals[reply["task_id"]] = task
+                self.base_admitted.append(self.current_request)
+                self.task_info[task] = {"request": self.current_request, "turn": self.turn_no, "frame": self.frames[-1],
+                                        "owner": owner, "task_id": reply["task_id"]}
+                self.note("admission", request=self.current_request, task=task, owner=owner, path="/approach")
+            else:
+                self.note("not_admitted", request=self.current_request, status=reply.get("status"), owner=owner)
+            return reply
+        if path == "/status":
+            return self.manager.snapshot()
+        if path == "/cancel":
+            if self.manager.cancel:
+                self.manager.cancel.set()
+            return {"status": "cancel_requested", "answer": "Đã yêu cầu dừng; chờ xác nhận từ robot."}
+        return {"status": "unknown_endpoint"}
+
+    def owner_label(self):
+        active = self.coordinator.active if self.assistant else None
+        if not self.assistant:
+            active = {"task": {"task_id": self.manager.snapshot().get("task_id")}} if self.manager.active else None
+        teleop = service.teleop_start_state(self.owner_status, now_s=self.loop.time()) if self.assistant else "not_checked"
+        task = "none"
+        if active:
+            task = self.ordinals.get(active["task"].get("task_id"), active["task"].get("action", "reserved"))
+        return "teleop:%s|task:%s" % (teleop, task)
+
+    def route(self, path, payload):
+        if path == "/tasks" and self.coordinator.active is None:
+            self.begin_task(payload.get("request_id"))
+        owner = self.owner_label()
+        reply = super().route(path, payload)
+        if path == "/tasks":
+            if reply.get("status") == "accepted" and not reply.get("duplicate"):
+                self.await_parked()
+                task = "task-%d" % (len(self.ordinals) + 1)
+                self.ordinals[reply["task_id"]] = task
+                self.task_info[task] = {"request": payload["request_id"], "turn": self.turn_no, "frame": self.frames[-1],
+                                        "owner": owner, "task_id": reply["task_id"]}
+                self.note("admission", request=payload["request_id"], task=task, owner=owner)
+            else:
+                self.note("not_admitted", request=payload.get("request_id"), status=reply.get("status"), owner=owner,
+                          duplicate=bool(reply.get("duplicate")))
+        return reply
+
+    # ----- events -----
+    async def on_turn_open(self, event):
+        self.turn_no = event["turn"]
+        await super().on_turn_open(event)
+        self.note("turn_open")
+
+    async def on_frame(self, event):
+        await super().on_frame(event)
+        self.note("frame", frame=event["frame_id"], scene=self.case["frames"][event["frame_id"]]["scene"])
+
+    async def on_owner_status(self, event):
+        stamp = int(self.loop.time() * 1000) - event.get("age_ms", 0)
+        self.owner_status.write_text("high_alive=%d\nhigh_teleop=%d\nhigh_armed=%d\nupdated_monotonic_ms=%d\n"
+                                     % (event.get("alive", 1), event["teleop"], event.get("armed", 1), stamp))
+        self.note("owner_status", teleop=event["teleop"], alive=event.get("alive", 1), armed=event.get("armed", 1),
+                  age_ms=event.get("age_ms", 0))
+
+    async def on_cancel_fails(self, event):
+        self.backend.cancel_fails = True
+
+    async def on_tool_request(self, event):
+        name, request = event["name"], event.get("id", "call")
+        label = event.get("label", request)
+        self.pending_views, self.current_request = event.get("views"), request
+        if event.get("bypass_consent"):  # straight at the overlay, as TaskWorld does
+            handler = {"approach_object": overlay.approach, "find_and_point": overlay.find, "cancel_task": overlay.cancel}[name]
+        else:
+            handler = next(tool for tool in self.tools if tool.name == name).handler
+        record = {"label": label, "tool": name, "turn": self.turn_no, "frame": self.frames[-1], "request": request,
+                  "owner": self.owner_label(), "status": None}
+        self.calls.append(record)
+
+        async def result(value, **_):
+            record["status"] = value.get("status") or value.get("state")
+            self.by_call[label] = record["status"]
+            if isinstance(value.get("answer"), str):
+                self.answers.append(value["answer"])
+            self.note("tool_result", id=label, status=record["status"])
+        self.note("tool_request", id=label, tool=name, request=request)
+        self.tasks.append(asyncio.create_task(handler(SimpleNamespace(
+            llm=self.llm, arguments=event.get("arguments", {}), tool_call_id=request, result_callback=result))))
+
+    def task_status(self, task):
+        if self.assistant:
+            return self.coordinator.snapshot(self.task_info[task]["task_id"])["status"]
+        return self.manager.snapshot()["state"]
+
+    async def on_status_of(self, event):
+        task = self.task_of(event["label"])
+        if task is None:  # a broken product may never have admitted it; report that instead of crashing
+            self.history.setdefault("unadmitted:" + event["label"], []).append("unknown_task")
+            self.note("status_of", task=None, status="unknown_task", label=event["label"])
+            return
+        status = self.task_status(task)
+        self.history.setdefault(task, []).append(status)
+        self.note("status_of", task=task, status=status)
+
+    def task_of(self, label):
+        request = next((call["request"] for call in self.calls if call["label"] == label), None)
+        return next((task for task, info in self.task_info.items() if info["request"] == request), None)
+
+    async def on_check_status(self, event):
+        self.states.append(self.coordinator.snapshot()["status"] if self.assistant else self.manager.snapshot()["state"])
+
+    async def on_late_cancel(self, event):
+        task = self.task_of(event["label"])
+        reply = self.route("/cancel", {"task_id": self.task_info[task]["task_id"] if task else "none"})
+        self.note("late_cancel", task=task, status=reply.get("status"))
+
+    def orphan_finish(self):
+        """The script ends a task the product never admitted: report it, so the case fails on what differs."""
+        self.orphans += 1
+        self.note("backend_finished_without_task")
+
+    async def on_backend_finished(self, event):
+        """The robot side ends the task; join the worker so the terminal state is final before the next event."""
+        if self.assistant:
+            record = self.coordinator.active
+            if record is None or record["thread"] is None:
+                return self.orphan_finish()
+            task = self.ordinals[record["task"]["task_id"]]
+            self.released.set()
+            record["thread"].join(10)
+            alive = record["thread"].is_alive()
+        else:
+            if not self.manager.active:
+                return self.orphan_finish()
+            task = self.ordinals[self.manager.snapshot()["task_id"]]
+            self.released.set()
+            self.manager.task_thread.join(10)
+            alive = self.manager.task_thread.is_alive()
+        if alive:
+            raise RuntimeError("task worker did not finish")
+        status = self.task_status(task)
+        self.terminals[task] = status  # the base service keeps one global status, so read it now, not at the end
+        self.history.setdefault(task, []).append(status)
+        self.note("terminal", task=task, status=status, owner=self.owner_label())
+
+    async def finish(self):
+        self.released.set()
+        if self.assistant:
+            record = self.coordinator.active
+            if record is not None and record["thread"] is not None:
+                record["thread"].join(10)
+        elif getattr(self.manager, "task_thread", None):
+            self.manager.task_thread.join(10)
+        await super().finish()
+        tasks, rays = [], []
+        for task, info in self.task_info.items():
+            stages = self.evidence.get(info["request"], [])
+            search = [s for s in stages if s["stage"] == "search"]
+            ground = [s for s in stages if s["stage"] == "ground"]
+            rays += [s["ray_depth_m"] for s in ground if "ray_depth_m" in s]
+            last = ground[-1] if ground else {}
+            tasks.append({"task": task, "request": info["request"], "turn": info["turn"], "frame": info["frame"],
+                          "owner": info["owner"], "terminal": self.terminals.get(task) or self.task_status(task),
+                          "views": [view for stage in stages for view in (stage.get("views") or ([stage["frame"]] if stage.get("frame") else []))],
+                          "acts": sum(s["acts"] for s in search), "search": [s["status"] for s in search],
+                          "ground": [s["state"] for s in ground], "calibration": last.get("calibration"),
+                          "depth": last.get("depth", []), "gate": last.get("gate"), "why": last.get("why")})
+            if self.assistant:
+                result = self.coordinator.snapshot(info["task_id"]).get("result") or {}
+                if isinstance(result.get("answer"), str):
+                    self.answers.append(result["answer"])
+        stable = all(len({s for s in states if s not in ("running", "starting", "STARTING")}) <= 1
+                     for states in self.history.values())
+        self.observed.update(
+            admitted=list(self.admitted) if self.assistant else list(self.base_admitted),
+            by_call=self.by_call, calls=[{k: v for k, v in call.items() if k != "request"} for call in self.calls],
+            tasks=tasks, history=self.history, terminal_stable=stable, acts=self.acts, motion_permitted=self.permitted,
+            backend_runs=self.backend.runs if self.assistant else len(self.base_admitted),
+            release_rpcs=self.release_calls, states=self.states, orphan_finishes=self.orphans, cancel_rpcs=self.backend.cancels if self.assistant else 0, ray_depth_exposed=sum(depth is not None for depth in rays),
+            distance_claims=sum(bool(DISTANCE_TEXT.search(answer)) for answer in self.answers),
+            frame_digests={frame: digest[:12] for frame, digest in self.book.digest.items()})
+
+
 DRIVERS = {"voice": VoiceWorld, "config": ConfigWorld, "task": TaskWorld, "mic": MicWorld,
-           "perception": PerceptionWorld, "depth": DepthWorld}
+           "perception": PerceptionWorld, "depth": DepthWorld, "vision_task": VisionTaskWorld}
 
 
 async def _run(driver):

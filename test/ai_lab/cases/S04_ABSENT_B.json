@@ -1,0 +1,110 @@
+{
+ "schema": 1,
+ "case": "S04_ABSENT_B",
+ "seed": 42,
+ "clock": "virtual",
+ "transport": "fake_only",
+ "driver": "vision_task",
+ "mode": "base",
+ "calibration": "present",
+ "frames": {
+  "f1": {
+   "scene": "contradiction-0",
+   "proposals": [
+    {
+     "when": "*",
+     "proposal": {
+      "decision": "not_found",
+      "label": null,
+      "bbox": null,
+      "clarification": null,
+      "candidates": []
+     }
+    }
+   ],
+   "depth": {
+    "value": 1.5,
+    "age_s": 0.1
+   },
+   "point": [
+    1.0,
+    0.0,
+    0.5
+   ]
+  }
+ },
+ "events": [
+  {
+   "at_ms": 0,
+   "type": "turn_open",
+   "turn": 1
+  },
+  {
+   "at_ms": 2,
+   "type": "frame",
+   "frame_id": "f1"
+  },
+  {
+   "at_ms": 10,
+   "type": "transcript_final",
+   "text": "Đi tới quả bóng xanh dương"
+  },
+  {
+   "at_ms": 20,
+   "type": "tool_request",
+   "name": "approach_object",
+   "id": "r1",
+   "arguments": {
+    "query": "quả bóng xanh dương"
+   }
+  },
+  {
+   "at_ms": 410,
+   "type": "backend_finished"
+  },
+  {
+   "at_ms": 610,
+   "type": "tool_request",
+   "name": "approach_status",
+   "id": "s1"
+  }
+ ],
+ "expect": {
+  "admitted": [
+   "r1"
+  ],
+  "by_call": {
+   "r1": "accepted",
+   "s1": "NOT_FOUND"
+  },
+  "acts": 0,
+  "motion_permitted": 0,
+  "backend_runs": 1,
+  "distance_claims": 0,
+  "ray_depth_exposed": 0,
+  "tasks": [
+   {
+    "task": "task-1",
+    "request": "r1",
+    "turn": 1,
+    "frame": "f1",
+    "owner": "teleop:not_checked|task:none",
+    "terminal": "NOT_FOUND",
+    "views": [
+     "f1"
+    ],
+    "acts": 0,
+    "search": [],
+    "ground": [
+     "NOT_FOUND"
+    ],
+    "calibration": null,
+    "depth": [],
+    "gate": null,
+    "why": null
+   }
+  ],
+  "hardware_calls": 0,
+  "network_calls": 0
+ }
+}

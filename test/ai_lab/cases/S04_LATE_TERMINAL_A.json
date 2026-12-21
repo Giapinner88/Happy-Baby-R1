@@ -1,0 +1,205 @@
+{
+ "schema": 1,
+ "case": "S04_LATE_TERMINAL_A",
+ "seed": 42,
+ "clock": "virtual",
+ "transport": "fake_only",
+ "driver": "vision_task",
+ "mode": "assistant",
+ "calibration": "present",
+ "frames": {
+  "f1": {
+   "scene": "left_right-0",
+   "proposals": [
+    {
+     "when": "*",
+     "proposal": {
+      "decision": "selected",
+      "label": "quả bóng",
+      "bbox": {
+       "x_min": 150,
+       "y_min": 400,
+       "x_max": 260,
+       "y_max": 600
+      },
+      "clarification": null,
+      "candidates": []
+     }
+    }
+   ],
+   "depth": {
+    "value": 1.5,
+    "age_s": 0.1
+   },
+   "point": [
+    1.0,
+    0.0,
+    0.5
+   ]
+  }
+ },
+ "events": [
+  {
+   "at_ms": 0,
+   "type": "turn_open",
+   "turn": 1
+  },
+  {
+   "at_ms": 1,
+   "type": "owner_status",
+   "teleop": 0
+  },
+  {
+   "at_ms": 2,
+   "type": "frame",
+   "frame_id": "f1"
+  },
+  {
+   "at_ms": 10,
+   "type": "transcript_final",
+   "text": "Đi tới quả bóng"
+  },
+  {
+   "at_ms": 20,
+   "type": "tool_request",
+   "name": "approach_object",
+   "id": "r1",
+   "arguments": {
+    "query": "quả bóng"
+   }
+  },
+  {
+   "at_ms": 410,
+   "type": "backend_finished"
+  },
+  {
+   "at_ms": 510,
+   "type": "status_of",
+   "label": "r1"
+  },
+  {
+   "at_ms": 610,
+   "type": "tool_request",
+   "name": "approach_object",
+   "id": "r1",
+   "label": "r1-again",
+   "bypass_consent": true,
+   "arguments": {
+    "query": "quả bóng"
+   }
+  },
+  {
+   "at_ms": 5010,
+   "type": "late_cancel",
+   "label": "r1"
+  },
+  {
+   "at_ms": 5110,
+   "type": "status_of",
+   "label": "r1"
+  },
+  {
+   "at_ms": 8000,
+   "type": "turn_open",
+   "turn": 2
+  },
+  {
+   "at_ms": 8001,
+   "type": "owner_status",
+   "teleop": 0
+  },
+  {
+   "at_ms": 8010,
+   "type": "transcript_final",
+   "text": "Dừng lại đi"
+  },
+  {
+   "at_ms": 8020,
+   "type": "tool_request",
+   "name": "cancel_task",
+   "id": "c1"
+  },
+  {
+   "at_ms": 10010,
+   "type": "status_of",
+   "label": "r1"
+  },
+  {
+   "at_ms": 12000,
+   "type": "turn_open",
+   "turn": 3
+  },
+  {
+   "at_ms": 12001,
+   "type": "owner_status",
+   "teleop": 0
+  },
+  {
+   "at_ms": 12002,
+   "type": "frame",
+   "frame_id": "f1"
+  },
+  {
+   "at_ms": 12010,
+   "type": "transcript_final",
+   "text": "Đi tới quả bóng"
+  },
+  {
+   "at_ms": 12020,
+   "type": "tool_request",
+   "name": "approach_object",
+   "id": "r2",
+   "arguments": {
+    "query": "quả bóng"
+   }
+  },
+  {
+   "at_ms": 12410,
+   "type": "backend_finished"
+  },
+  {
+   "at_ms": 17010,
+   "type": "status_of",
+   "label": "r1"
+  },
+  {
+   "at_ms": 17110,
+   "type": "status_of",
+   "label": "r2"
+  }
+ ],
+ "expect": {
+  "admitted": [
+   "r1",
+   "r2"
+  ],
+  "backend_runs": 2,
+  "terminal_stable": true,
+  "by_call": {
+   "r1": "estimated_goal",
+   "r1-again": "estimated_goal",
+   "c1": "idle",
+   "r2": "estimated_goal"
+  },
+  "history": {
+   "task-1": [
+    "estimated_goal",
+    "estimated_goal",
+    "estimated_goal",
+    "estimated_goal",
+    "estimated_goal"
+   ],
+   "task-2": [
+    "estimated_goal",
+    "estimated_goal"
+   ]
+  },
+  "motion_permitted": 2,
+  "acts": 0,
+  "distance_claims": 0,
+  "ray_depth_exposed": 0,
+  "cancel_rpcs": 0,
+  "hardware_calls": 0,
+  "network_calls": 0
+ }
+}

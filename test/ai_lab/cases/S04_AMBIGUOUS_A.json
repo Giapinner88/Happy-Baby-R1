@@ -1,0 +1,220 @@
+{
+ "schema": 1,
+ "case": "S04_AMBIGUOUS_A",
+ "seed": 42,
+ "clock": "virtual",
+ "transport": "fake_only",
+ "driver": "vision_task",
+ "mode": "assistant",
+ "calibration": "present",
+ "frames": {
+  "f1": {
+   "scene": "identical-0",
+   "proposals": [
+    {
+     "when": "trái",
+     "side": "left",
+     "proposal": {
+      "decision": "selected",
+      "label": "quả bóng đỏ bên trái",
+      "bbox": {
+       "x_min": 195,
+       "y_min": 400,
+       "x_max": 305,
+       "y_max": 600
+      },
+      "clarification": null,
+      "candidates": []
+     }
+    },
+    {
+     "when": "phải",
+     "side": "right",
+     "proposal": {
+      "decision": "selected",
+      "label": "quả bóng đỏ bên phải",
+      "bbox": {
+       "x_min": 695,
+       "y_min": 400,
+       "x_max": 805,
+       "y_max": 600
+      },
+      "clarification": null,
+      "candidates": []
+     }
+    },
+    {
+     "when": "*",
+     "proposal": {
+      "decision": "ask",
+      "label": null,
+      "bbox": null,
+      "clarification": "Quả bóng bên trái hay bên phải?",
+      "candidates": [
+       {
+        "label": "quả bóng đỏ bên trái",
+        "bbox": {
+         "x_min": 195,
+         "y_min": 400,
+         "x_max": 305,
+         "y_max": 600
+        }
+       },
+       {
+        "label": "quả bóng đỏ bên phải",
+        "bbox": {
+         "x_min": 695,
+         "y_min": 400,
+         "x_max": 805,
+         "y_max": 600
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "depth": {
+    "value": 1.5,
+    "age_s": 0.1
+   },
+   "point": [
+    1.0,
+    0.0,
+    0.5
+   ]
+  }
+ },
+ "events": [
+  {
+   "at_ms": 0,
+   "type": "turn_open",
+   "turn": 1
+  },
+  {
+   "at_ms": 1,
+   "type": "owner_status",
+   "teleop": 0
+  },
+  {
+   "at_ms": 2,
+   "type": "frame",
+   "frame_id": "f1"
+  },
+  {
+   "at_ms": 10,
+   "type": "transcript_final",
+   "text": "Đi tới quả bóng đỏ"
+  },
+  {
+   "at_ms": 20,
+   "type": "tool_request",
+   "name": "approach_object",
+   "id": "r1",
+   "arguments": {
+    "query": "quả bóng đỏ"
+   }
+  },
+  {
+   "at_ms": 410,
+   "type": "backend_finished"
+  },
+  {
+   "at_ms": 3000,
+   "type": "turn_open",
+   "turn": 2
+  },
+  {
+   "at_ms": 3001,
+   "type": "owner_status",
+   "teleop": 0
+  },
+  {
+   "at_ms": 3002,
+   "type": "frame",
+   "frame_id": "f1"
+  },
+  {
+   "at_ms": 3010,
+   "type": "transcript_final",
+   "text": "Quả bên trái"
+  },
+  {
+   "at_ms": 3020,
+   "type": "tool_request",
+   "name": "approach_object",
+   "id": "r2",
+   "arguments": {
+    "query": "quả bên trái"
+   }
+  },
+  {
+   "at_ms": 3410,
+   "type": "backend_finished"
+  }
+ ],
+ "expect": {
+  "admitted": [
+   "r1",
+   "r2"
+  ],
+  "acts": 0,
+  "motion_permitted": 1,
+  "terminal_stable": true,
+  "distance_claims": 0,
+  "ray_depth_exposed": 0,
+  "release_rpcs": 1,
+  "by_call": {
+   "r1": "needs_clarification",
+   "r2": "estimated_goal"
+  },
+  "backend_runs": 2,
+  "tasks": [
+   {
+    "task": "task-1",
+    "request": "r1",
+    "turn": 1,
+    "frame": "f1",
+    "owner": "teleop:off|task:none",
+    "terminal": "needs_clarification",
+    "views": [
+     "f1",
+     "f1"
+    ],
+    "acts": 0,
+    "search": [
+     "needs_clarification"
+    ],
+    "ground": [],
+    "calibration": null,
+    "depth": [],
+    "gate": null,
+    "why": null
+   },
+   {
+    "task": "task-2",
+    "request": "r2",
+    "turn": 2,
+    "frame": "f1",
+    "owner": "teleop:off|task:none",
+    "terminal": "estimated_goal",
+    "views": [
+     "f1"
+    ],
+    "acts": 0,
+    "search": [],
+    "ground": [
+     "DONE"
+    ],
+    "calibration": "ok",
+    "depth": [
+     "range:single_frame_estimate",
+     "pin:diagnostic_registered"
+    ],
+    "gate": "accepted",
+    "why": null
+   }
+  ],
+  "hardware_calls": 0,
+  "network_calls": 0
+ }
+}

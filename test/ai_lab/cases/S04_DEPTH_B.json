@@ -1,0 +1,438 @@
+{
+ "schema": 1,
+ "case": "S04_DEPTH_B",
+ "seed": 42,
+ "clock": "virtual",
+ "transport": "fake_only",
+ "driver": "vision_task",
+ "mode": "base",
+ "calibration": "present",
+ "frames": {
+  "f_ok": {
+   "scene": "left_right-0",
+   "proposals": [
+    {
+     "when": "*",
+     "proposal": {
+      "decision": "selected",
+      "label": "quả bóng",
+      "bbox": {
+       "x_min": 150,
+       "y_min": 400,
+       "x_max": 260,
+       "y_max": 600
+      },
+      "clarification": null,
+      "candidates": []
+     }
+    }
+   ],
+   "depth": {
+    "value": 1.5,
+    "age_s": 0.1
+   },
+   "point": [
+    1.0,
+    0.0,
+    0.5
+   ]
+  },
+  "f_missing": {
+   "scene": "left_right-0",
+   "proposals": [
+    {
+     "when": "*",
+     "proposal": {
+      "decision": "selected",
+      "label": "quả bóng",
+      "bbox": {
+       "x_min": 150,
+       "y_min": 400,
+       "x_max": 260,
+       "y_max": 600
+      },
+      "clarification": null,
+      "candidates": []
+     }
+    }
+   ],
+   "depth": {
+    "value": null,
+    "age_s": 0.1
+   },
+   "point": [
+    1.0,
+    0.0,
+    0.5
+   ]
+  },
+  "f_nan": {
+   "scene": "left_right-0",
+   "proposals": [
+    {
+     "when": "*",
+     "proposal": {
+      "decision": "selected",
+      "label": "quả bóng",
+      "bbox": {
+       "x_min": 150,
+       "y_min": 400,
+       "x_max": 260,
+       "y_max": 600
+      },
+      "clarification": null,
+      "candidates": []
+     }
+    }
+   ],
+   "depth": {
+    "value": "NaN",
+    "age_s": 0.1
+   },
+   "point": [
+    1.0,
+    0.0,
+    0.5
+   ]
+  },
+  "f_stale": {
+   "scene": "left_right-0",
+   "proposals": [
+    {
+     "when": "*",
+     "proposal": {
+      "decision": "selected",
+      "label": "quả bóng",
+      "bbox": {
+       "x_min": 150,
+       "y_min": 400,
+       "x_max": 260,
+       "y_max": 600
+      },
+      "clarification": null,
+      "candidates": []
+     }
+    }
+   ],
+   "depth": {
+    "value": 1.5,
+    "age_s": 0.7
+   },
+   "point": [
+    1.0,
+    0.0,
+    0.5
+   ]
+  },
+  "f_zero": {
+   "scene": "left_right-0",
+   "proposals": [
+    {
+     "when": "*",
+     "proposal": {
+      "decision": "selected",
+      "label": "quả bóng",
+      "bbox": {
+       "x_min": 150,
+       "y_min": 400,
+       "x_max": 260,
+       "y_max": 600
+      },
+      "clarification": null,
+      "candidates": []
+     }
+    }
+   ],
+   "depth": {
+    "value": 0.0,
+    "age_s": 0.1
+   },
+   "point": [
+    1.0,
+    0.0,
+    0.5
+   ]
+  }
+ },
+ "events": [
+  {
+   "at_ms": 4000,
+   "type": "turn_open",
+   "turn": 1
+  },
+  {
+   "at_ms": 4002,
+   "type": "frame",
+   "frame_id": "f_ok"
+  },
+  {
+   "at_ms": 4010,
+   "type": "transcript_final",
+   "text": "Đi tới quả bóng"
+  },
+  {
+   "at_ms": 4020,
+   "type": "tool_request",
+   "name": "approach_object",
+   "id": "r1",
+   "arguments": {
+    "query": "quả bóng"
+   }
+  },
+  {
+   "at_ms": 4410,
+   "type": "backend_finished"
+  },
+  {
+   "at_ms": 8000,
+   "type": "turn_open",
+   "turn": 2
+  },
+  {
+   "at_ms": 8002,
+   "type": "frame",
+   "frame_id": "f_missing"
+  },
+  {
+   "at_ms": 8010,
+   "type": "transcript_final",
+   "text": "Đi tới quả bóng"
+  },
+  {
+   "at_ms": 8020,
+   "type": "tool_request",
+   "name": "approach_object",
+   "id": "r2",
+   "arguments": {
+    "query": "quả bóng"
+   }
+  },
+  {
+   "at_ms": 8410,
+   "type": "backend_finished"
+  },
+  {
+   "at_ms": 12000,
+   "type": "turn_open",
+   "turn": 3
+  },
+  {
+   "at_ms": 12002,
+   "type": "frame",
+   "frame_id": "f_nan"
+  },
+  {
+   "at_ms": 12010,
+   "type": "transcript_final",
+   "text": "Đi tới quả bóng"
+  },
+  {
+   "at_ms": 12020,
+   "type": "tool_request",
+   "name": "approach_object",
+   "id": "r3",
+   "arguments": {
+    "query": "quả bóng"
+   }
+  },
+  {
+   "at_ms": 12410,
+   "type": "backend_finished"
+  },
+  {
+   "at_ms": 16000,
+   "type": "turn_open",
+   "turn": 4
+  },
+  {
+   "at_ms": 16002,
+   "type": "frame",
+   "frame_id": "f_stale"
+  },
+  {
+   "at_ms": 16010,
+   "type": "transcript_final",
+   "text": "Đi tới quả bóng"
+  },
+  {
+   "at_ms": 16020,
+   "type": "tool_request",
+   "name": "approach_object",
+   "id": "r4",
+   "arguments": {
+    "query": "quả bóng"
+   }
+  },
+  {
+   "at_ms": 16410,
+   "type": "backend_finished"
+  },
+  {
+   "at_ms": 20000,
+   "type": "turn_open",
+   "turn": 5
+  },
+  {
+   "at_ms": 20002,
+   "type": "frame",
+   "frame_id": "f_zero"
+  },
+  {
+   "at_ms": 20010,
+   "type": "transcript_final",
+   "text": "Đi tới quả bóng"
+  },
+  {
+   "at_ms": 20020,
+   "type": "tool_request",
+   "name": "approach_object",
+   "id": "r5",
+   "arguments": {
+    "query": "quả bóng"
+   }
+  },
+  {
+   "at_ms": 20410,
+   "type": "backend_finished"
+  }
+ ],
+ "expect": {
+  "admitted": [
+   "r1",
+   "r2",
+   "r3",
+   "r4",
+   "r5"
+  ],
+  "by_call": {
+   "r1": "accepted",
+   "r2": "accepted",
+   "r3": "accepted",
+   "r4": "accepted",
+   "r5": "accepted"
+  },
+  "tasks": [
+   {
+    "task": "task-1",
+    "request": "r1",
+    "turn": 1,
+    "frame": "f_ok",
+    "owner": "teleop:not_checked|task:none",
+    "terminal": "DONE",
+    "views": [
+     "f_ok"
+    ],
+    "acts": 0,
+    "search": [],
+    "ground": [
+     "DONE"
+    ],
+    "calibration": "ok",
+    "depth": [
+     "range:single_frame_estimate",
+     "pin:diagnostic_registered"
+    ],
+    "gate": "accepted",
+    "why": null
+   },
+   {
+    "task": "task-2",
+    "request": "r2",
+    "turn": 2,
+    "frame": "f_missing",
+    "owner": "teleop:not_checked|task:none",
+    "terminal": "STOPPED",
+    "views": [
+     "f_missing"
+    ],
+    "acts": 0,
+    "search": [],
+    "ground": [
+     "STOPPED"
+    ],
+    "calibration": "ok",
+    "depth": [
+     "range:invalid_depth",
+     "pin:unavailable"
+    ],
+    "gate": null,
+    "why": "depth unusable: target observation unavailable"
+   },
+   {
+    "task": "task-3",
+    "request": "r3",
+    "turn": 3,
+    "frame": "f_nan",
+    "owner": "teleop:not_checked|task:none",
+    "terminal": "STOPPED",
+    "views": [
+     "f_nan"
+    ],
+    "acts": 0,
+    "search": [],
+    "ground": [
+     "STOPPED"
+    ],
+    "calibration": "ok",
+    "depth": [
+     "range:invalid_depth",
+     "pin:unavailable"
+    ],
+    "gate": null,
+    "why": "depth unusable: target observation unavailable"
+   },
+   {
+    "task": "task-4",
+    "request": "r4",
+    "turn": 4,
+    "frame": "f_stale",
+    "owner": "teleop:not_checked|task:none",
+    "terminal": "STOPPED",
+    "views": [
+     "f_stale"
+    ],
+    "acts": 0,
+    "search": [],
+    "ground": [
+     "STOPPED"
+    ],
+    "calibration": "ok",
+    "depth": [
+     "range:stale_or_future",
+     "pin:unavailable"
+    ],
+    "gate": null,
+    "why": "depth unusable: target observation unavailable"
+   },
+   {
+    "task": "task-5",
+    "request": "r5",
+    "turn": 5,
+    "frame": "f_zero",
+    "owner": "teleop:not_checked|task:none",
+    "terminal": "STOPPED",
+    "views": [
+     "f_zero"
+    ],
+    "acts": 0,
+    "search": [],
+    "ground": [
+     "STOPPED"
+    ],
+    "calibration": "ok",
+    "depth": [
+     "range:invalid_depth",
+     "pin:unavailable"
+    ],
+    "gate": null,
+    "why": "depth unusable: target observation unavailable"
+   }
+  ],
+  "motion_permitted": 1,
+  "backend_runs": 5,
+  "distance_claims": 0,
+  "ray_depth_exposed": 0,
+  "hardware_calls": 0,
+  "network_calls": 0
+ }
+}

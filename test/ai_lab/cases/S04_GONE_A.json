@@ -1,0 +1,171 @@
+{
+ "schema": 1,
+ "case": "S04_GONE_A",
+ "seed": 42,
+ "clock": "virtual",
+ "transport": "fake_only",
+ "driver": "vision_task",
+ "mode": "assistant",
+ "calibration": "present",
+ "frames": {
+  "f1": {
+   "scene": "left_right-0",
+   "proposals": [
+    {
+     "when": "*",
+     "proposal": {
+      "decision": "selected",
+      "label": "quả bóng",
+      "bbox": {
+       "x_min": 150,
+       "y_min": 400,
+       "x_max": 260,
+       "y_max": 600
+      },
+      "clarification": null,
+      "candidates": []
+     }
+    }
+   ],
+   "depth": {
+    "value": 1.5,
+    "age_s": 0.1
+   },
+   "point": [
+    1.0,
+    0.0,
+    0.5
+   ]
+  },
+  "f2": {
+   "scene": "blank-0",
+   "proposals": [
+    {
+     "when": "*",
+     "proposal": {
+      "decision": "not_found",
+      "label": null,
+      "bbox": null,
+      "clarification": null,
+      "candidates": []
+     }
+    }
+   ],
+   "depth": {
+    "value": 1.5,
+    "age_s": 0.1
+   },
+   "point": [
+    1.0,
+    0.0,
+    0.5
+   ]
+  }
+ },
+ "events": [
+  {
+   "at_ms": 0,
+   "type": "turn_open",
+   "turn": 1
+  },
+  {
+   "at_ms": 1,
+   "type": "owner_status",
+   "teleop": 0
+  },
+  {
+   "at_ms": 2,
+   "type": "frame",
+   "frame_id": "f1"
+  },
+  {
+   "at_ms": 10,
+   "type": "transcript_final",
+   "text": "Bạn thấy gì?"
+  },
+  {
+   "at_ms": 20,
+   "type": "tool_request",
+   "name": "inspect_camera",
+   "id": "look1"
+  },
+  {
+   "at_ms": 3000,
+   "type": "turn_open",
+   "turn": 2
+  },
+  {
+   "at_ms": 3001,
+   "type": "owner_status",
+   "teleop": 0
+  },
+  {
+   "at_ms": 3002,
+   "type": "frame",
+   "frame_id": "f2"
+  },
+  {
+   "at_ms": 3010,
+   "type": "transcript_final",
+   "text": "Đi tới quả bóng"
+  },
+  {
+   "at_ms": 3020,
+   "type": "tool_request",
+   "name": "approach_object",
+   "id": "r1",
+   "arguments": {
+    "query": "quả bóng"
+   }
+  },
+  {
+   "at_ms": 3410,
+   "type": "backend_finished"
+  }
+ ],
+ "expect": {
+  "admitted": [
+   "r1"
+  ],
+  "uploaded_frames": [
+   "f1"
+  ],
+  "motion_permitted": 0,
+  "acts": 0,
+  "backend_runs": 1,
+  "by_call": {
+   "look1": "image_attached",
+   "r1": "not_found_in_observed_views"
+  },
+  "terminal_stable": true,
+  "distance_claims": 0,
+  "ray_depth_exposed": 0,
+  "tasks": [
+   {
+    "task": "task-1",
+    "request": "r1",
+    "turn": 2,
+    "frame": "f2",
+    "owner": "teleop:off|task:none",
+    "terminal": "not_found_in_observed_views",
+    "views": [
+     "f2",
+     "f2",
+     "f2",
+     "f2"
+    ],
+    "acts": 0,
+    "search": [
+     "not_found_in_observed_views"
+    ],
+    "ground": [],
+    "calibration": null,
+    "depth": [],
+    "gate": null,
+    "why": null
+   }
+  ],
+  "hardware_calls": 0,
+  "network_calls": 0
+ }
+}
