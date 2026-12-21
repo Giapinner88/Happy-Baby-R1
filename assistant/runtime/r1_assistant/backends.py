@@ -79,10 +79,24 @@ class RobotBackends:
             return self._approach(task, cancel, progress, admit)
         raise ValueError("unknown action")
 
-    # Reasons a look-once round can end with; see VisualSegments / runtime.
+    # Reasons a look-once round can end with; see VisualSegments / runtime. Any reason starting with "target_lost" is a loss too.
     CAMERA_GOAL = ("estimated_visual_goal", "goal_reached_kinematic")
     LOST_TARGET = ("look_once alignment not converged", "initial visual measurement timeout", "target_lost_latched",
                    "visual recheck timeout")
+    MIN_ROUND_S = 15.  # a new round needs this much of the shared time budget to be worth starting
+
+    def _search_blocked(self, state, config):
+        """Why the robot may not look around again after a lost-target round, or None. Search moves it, so ask first."""
+        stop = state.get("stop") or {}
+        if (stop or state.get("motion_requests_sent", 0)) and stop.get("stop_acknowledged") is not True:
+            return "stop not acknowledged"
+        if config.get("release_owner_after_stop") and stop and stop.get("release_acknowledged") is not True:
+            return "release not acknowledged"
+        try:
+            importlib.import_module("runtime").owner_permits()
+        except Exception as exc:
+            return "owner does not permit: %s" % exc
+        return None
 
     def _face(self, task, cancel, progress):
         """P4 search in face-only mode, then release the search owner so approach can take the APV."""
@@ -124,10 +138,10 @@ class RobotBackends:
     def _approach(self, task, cancel, progress, admit=None):
         """Find + face, then walk; if the object is gone or moved when a round ends, look for it again and re-approach.
 
-        A round that ends by camera (estimated_visual_goal) is final. A round that ends by dead reckoning (tracker lost) is
-        followed by another round, whose fresh grounding either confirms the goal without moving or walks to the object's
-        new place; a round that cannot see the object at all triggers a new find + face (head scan / 180 deg turn).
-        Bounded by relocate_rounds, the shared commanded-distance budget and relocate_time_s.
+        A round that ends by camera (estimated_visual_goal) is final. A round that loses the target stops at once (STOP and
+        RELEASE acknowledged, owner still permitting), then triggers a new find + face (head scan / 180 deg turn) and a new
+        round, whose fresh grounding and depth either confirm the goal without moving or walk to the object's new place.
+        Bounded by relocate_rounds, the shared commanded-distance budget and relocate_time_s (shared by all rounds).
         """
         settings = self.config.get("search", {})
         execute = self.config["mode"] == "execute"
@@ -144,10 +158,13 @@ class RobotBackends:
         relocations = settings.get("relocate_rounds", 0) if search else 0
         budget = config.get("visual_segments", {}).get("max_total_commanded_m", 3.)
         began = time.monotonic();used_total = 0.;moved = False;rounds = []
+        time_budget = settings.get("relocate_time_s", 150.)
         while True:
             round_config = json.loads(json.dumps(config))
-            if "visual_segments" in round_config:  # one distance budget shared by all rounds
-                round_config["visual_segments"]["max_total_commanded_m"] = budget - used_total
+            if "visual_segments" in round_config:  # one distance and one time budget shared by all rounds
+                segments = round_config["visual_segments"]
+                segments["max_total_commanded_m"] = budget - used_total
+                segments["max_duration_s"] = min(segments["max_duration_s"], max(time_budget - (time.monotonic() - began), 1.))
             state, used = self._approach_round(task, cancel, progress, round_config, admit)
             used_total += used
             reason = state.get("reason");kind = state.get("state")
@@ -163,34 +180,32 @@ class RobotBackends:
                 answer = "Mình tìm lại được rồi, tới nơi rồi nè." if moved else "Tới nơi rồi nè."
                 return dict(state, status="estimated_goal", camera_confirmed=True, object_moved=moved,
                             physical_arrival_verified=False, answer=answer)
-            lost = kind == "NOT_FOUND" or reason in self.LOST_TARGET
-            done_by_estimate = reason == "estimated_goal_dead_reckoned"
+            lost = kind == "NOT_FOUND" or reason in self.LOST_TARGET or str(reason).startswith("target_lost")
             exhausted = (len(rounds) > relocations or budget - used_total < .3
-                         or time.monotonic() - began > settings.get("relocate_time_s", 150.))
+                         or time_budget - (time.monotonic() - began) < self.MIN_ROUND_S)
             if "owner ACK rejected" in str(reason):
                 # The leg controller revoked the approach session (manual stick input, mode/eligibility change,
                 # emergency stop). Never reopen it automatically: that would override the operator.
                 return dict(state, status="failed", owner_revoked=True,
                             answer="Mình dừng lại vì tay cầm vừa lấy lại quyền điều khiển. Bạn nói lại khi sẵn sàng nhé.")
-            if exhausted or not (lost or done_by_estimate):
-                if done_by_estimate:
-                    return dict(state, status="estimated_goal", camera_confirmed=False, object_moved=moved,
-                                physical_arrival_verified=False,
-                                answer="Mình tới gần rồi.")
-                if kind == "NOT_FOUND" or lost:
+            if exhausted or not lost:
+                if lost:
                     return dict(state, status="not_found", object_moved=moved,
                                 answer="Mình không thấy nó nữa, bạn chỉ lại giúp mình nhé.")
                 return dict(state, status="failed", answer="Mình chưa đi tới được, bạn thử lại giúp mình nhé.")
-            if lost:
-                # The object is not where the robot is looking: search again (head scan, 180 deg turn) and face it.
-                moved = True
-                faced = self._face(task, cancel, progress)
-                if faced.get("status") != "found":
-                    return dict(faced, object_moved=True, approach_rounds=rounds,
-                                answer="Mình không tìm lại được nó, bạn chỉ giúp mình nhé.")
-                if cancel.is_set():
-                    return {"status": "cancelled", "answer": "Mình dừng rồi."}
-            # After a dead-reckoned stop the next round's fresh grounding confirms the goal or follows the object.
+            blocked = self._search_blocked(state, config)
+            if blocked:
+                # Searching turns the robot: not before it is known to be stopped and released, and never against the operator.
+                return dict(state, status="failed", search_blocked=blocked,
+                            answer="Mình dừng lại và chưa tìm lại được, bạn nói lại khi sẵn sàng nhé.")
+            # The target is lost: search again (head scan, 180 deg turn) and face it; the next round walks only after a fresh look.
+            moved = True
+            faced = self._face(task, cancel, progress)
+            if faced.get("status") != "found":
+                return dict(faced, object_moved=True, approach_rounds=rounds,
+                            answer="Mình không tìm lại được nó, bạn chỉ giúp mình nhé.")
+            if cancel.is_set():
+                return {"status": "cancelled", "answer": "Mình dừng rồi."}
 
 
     def _search(self, task, cancel, face_only):

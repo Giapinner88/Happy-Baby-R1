@@ -105,9 +105,14 @@ def main():
     p.add_argument("--friction", type=float, default=.9)
     p.add_argument("--motor-delay-ms", type=int, default=0)
     p.add_argument("--seed", type=int, default=1)
-    p.add_argument("--fault", default="none", choices=["none", "cancel", "stick", "estop", "vision_lost", "runtime_killed"])
+    p.add_argument("--fault", default="none", choices=["none", "cancel", "stick", "estop", "vision_lost", "runtime_killed",
+                                                       "lost_align", "lost_advance", "lost_recheck"])
     p.add_argument("--fault-after-s", type=float, default=8., help="after the first motion command")
     p.add_argument("--steer", default="none", help="experiment while walking straight: bias:RAD_S or imu:GAIN")
+    p.add_argument("--loop", action="store_true", help="run the assistant's own approach loop (rounds, budgets, search again) instead of one round")
+    p.add_argument("--rounds", type=int, default=2, help="with --loop: how many times it may search again")
+    p.add_argument("--search-s", type=float, default=3., help="with --loop: how long the stand-in head scan takes")
+    p.add_argument("--gate", type=float, default=0., help="tracker loses the target once its range falls below this fraction of the range at its seed (0 = never)")
     a = p.parse_args()
     a.out = a.out.resolve()
     a.out.mkdir(parents=True)
@@ -179,7 +184,7 @@ def main():
         centre = x + (a.distance + radius) * math.cos(heading), y + (a.distance + radius) * math.sin(heading)
         place(*centre, a.height)
         scenario = {"object": [*centre, .5 if a.task == "approach" else a.height], "radius": radius, "range_noise": a.range_noise, "range_bias": a.range_bias,
-                    "delay_s": a.delay_s, "seed": a.seed, "fault": a.fault}
+                    "delay_s": a.delay_s, "seed": a.seed, "fault": a.fault, "gate": a.gate, "marks": str(a.out / "marks.jsonl")}
         os.environ["HB_SIM_SCENARIO"] = json.dumps(scenario)
         time.sleep(.2)
 
@@ -212,20 +217,28 @@ def main():
         result["standoff_m"] = profile["planner"]["controller"]["standoff_m"]
         if a.steer != "none":
             steer(a.steer, truth)
-        manager = runtime.Manager(profile)
+        if a.loop:
+            robot, cancel, outcome = backend(runtime, profile, a)
+            running, current, limit = outcome["thread"].is_alive, lambda: robot.approach, 200
+        else:
+            manager = runtime.Manager(profile)
+            running, current, limit = lambda: manager.active, lambda: manager, 110
         began = time.monotonic()
-        code, reply = manager.submit({"query": "vật thử", "_test_bbox": [10, 10, 20, 20]})
-        assert code == 202, reply
+        if a.loop:
+            outcome["thread"].start()
+        else:
+            code, reply = manager.submit({"query": "vật thử", "_test_bbox": [10, 10, 20, 20]})
+            assert code == 202, reply
         moving = fault_at = None
-        while manager.active and time.monotonic() - began < 110:
-            state = manager.snapshot()
+        while running() and time.monotonic() - began < limit:
+            state = current().snapshot() if current() else {}
             if moving is None and any((state.get("hardware_command") or {}).values()):
                 moving = time.monotonic()
             if a.fault in ("cancel", "stick", "estop", "runtime_killed") and moving and not fault_at \
                     and time.monotonic() - moving > a.fault_after_s and state.get("hardware_command", {}).get("vx_mps", 0) > .15:
                 fault_at = time.monotonic()
                 if a.fault == "cancel":
-                    manager.cancel.set()
+                    (cancel if a.loop else manager.cancel).set()
                 elif a.fault == "stick":
                     remote(ly=-.3)
                 elif a.fault == "estop":
@@ -239,7 +252,13 @@ def main():
             time.sleep(.5)
             remote()
         time.sleep(3)
-        result.update(manager.snapshot(), seconds=round(ended - began, 2), fault=a.fault, final_state=status.values.get("state"))
+        sensor_marks = sim_sensor.marks(scenario["marks"])
+        fault_at = fault_at or next((m["monotonic_s"] for m in sensor_marks if m["kind"] == a.fault), None)  # the sensor knows when
+        if a.loop:
+            result.update(outcome.get("state", {}), approach_error=outcome.get("error"), searches=robot.searches)
+        else:
+            result.update(manager.snapshot())
+        result.update(seconds=round(ended - began, 2), fault=a.fault, final_state=status.values.get("state"), marks=sensor_marks)
         stop.set()
         recorder.join()
         result.update(measure(trace, scenario, scene, moving, fault_at, ended), **hold_stats(a.out / "controller.log"))
@@ -260,6 +279,41 @@ def main():
         np.save(a.out / "trace.npy", np.array(trace))
         (a.out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1))
         print(json.dumps(result, ensure_ascii=False))
+
+
+def backend(runtime, profile, a):
+    """The assistant's own approach loop (rounds, shared budgets, STOP and RELEASE before searching again).
+
+    Only the head scan and the body turn are a stand-in: the robot already faces the object, so the stand-in waits and says found.
+    """
+    sys.path.insert(0, str(REPO / "assistant/runtime"))
+    from r1_assistant import backends
+    path = a.out / "approach_profile.json"
+    path.write_text(json.dumps(profile))
+    robot = object.__new__(backends.RobotBackends)
+    robot.config = {"mode": "execute", "approach_config": str(path), "poll_s": .05,
+                    "search": {"approach_search": True, "relocate_rounds": a.rounds, "relocate_time_s": 150}}
+    robot.approach = robot.search = None
+    robot.searches, cancel, outcome = [], threading.Event(), {}
+
+    def face(task, cancel, progress):
+        last = robot.approach.snapshot() if robot.approach else {}
+        robot.searches.append({"monotonic_s": time.monotonic(), "after": last.get("reason"), "stop": last.get("stop")})
+        end = time.monotonic() + (a.search_s if len(robot.searches) > 1 else 0)
+        while time.monotonic() < end and not cancel.is_set():
+            time.sleep(.02)
+        return {"status": "cancelled" if cancel.is_set() else "found"}
+    robot._face = face
+    submit = runtime.Manager.submit  # the assistant sends only the words; the stand-in has no grounding
+    runtime.Manager.submit = lambda self, payload: submit(self, dict(payload, _test_bbox=[10, 10, 20, 20]))
+
+    def work():
+        try:
+            outcome["state"] = robot._approach({"action": "approach", "query": "vật thử"}, cancel, lambda state: None, lambda: not cancel.is_set())
+        except BaseException as exc:
+            outcome["error"] = repr(exc)
+    outcome["thread"] = threading.Thread(target=work, daemon=True)
+    return robot, cancel, outcome
 
 
 def point(truth, scenario, scene):

@@ -46,8 +46,9 @@ class VisualSegments:
         self.transition_stamp=None;self.early_sequence=None;self.early_measurement=None;self.capture_epoch=0
         self.terminal=None;self.reset_segment_stats()
         # Opt-in 'look once' mode (operator-selected 2026-11-19, exploratory): one valid look at ACQUIRE sets a
-        # bounded planned length; ADVANCE/BRAKE then ignore perception (no freshness, tracker or goal checks).
-        # Still enforced: planned length, max_drive_s, max_total_commanded_m, duration, cancel. No obstacle sensing.
+        # bounded planned length; ADVANCE/BRAKE then take no new measurement (no freshness or goal checks).
+        # Still enforced: planned length, max_drive_s, max_total_commanded_m, duration, cancel, and an explicit loss
+        # (see watch). No obstacle sensing.
         self.look_once=bool(config.get('look_once',False));self.blind=False;self.plan_m=None
         self.look_once_fraction=config.get('look_once_fraction',1.);self.look_once_max_m=config.get('look_once_max_m',.3)
         # Ramp+brake also move the robot (0.116+0.124 m measured, ruler/total-command ~1.0 in 3 runs); not part of plan_m.
@@ -57,10 +58,13 @@ class VisualSegments:
         # Turn in place toward the target before walking when |bearing| exceeds this tolerance (0 disables).
         # Yaw is a command integral (no yaw-displacement validation); each turn ends with a stationary re-look.
         self.align_tol=config.get('look_once_align_tolerance_rad',0.);self.align_target=None;self.yaw_done=0.;self.align_count=0
-        # Look-once never aborts on perception after a first valid look: a lost tracker, perception error or missing
-        # stationary frames switch to dead reckoning from the last look (remaining = look distance - commands since).
-        self.look_distance=None;self.look_total=0.;self.vision_lost=None
+        # A lost target ends the round at once (see lose): no command, no plan, no dead reckoning from an older look.
+        # The caller searches again and starts a new round, which walks only after a fresh measurement.
+        # While a segment walks, 'lost' is an explicit signal; a frame that has not arrived yet is not one (see watch).
+        self.look_distance=None;self.vision_lost=None;self.last_seen=None
+        self.expiry_s=config.get('observation_expiry_s',2.0)
         if self.look_once:
+            if type(self.expiry_s) not in (int,float) or not math.isfinite(self.expiry_s) or not .5<=self.expiry_s<=5.:raise ValueError('invalid observation_expiry_s')
             if type(self.look_once_fraction) not in (int,float) or not 0<self.look_once_fraction<=1.:raise ValueError('invalid look_once_fraction')
             if type(self.look_once_max_m) not in (int,float) or not 0<self.look_once_max_m<=.5:raise ValueError('invalid look_once_max_m')
             if type(self.look_once_overhead_m) not in (int,float) or not 0<=self.look_once_overhead_m<=.4:raise ValueError('invalid look_once_overhead_m')
@@ -104,21 +108,28 @@ class VisualSegments:
                 if abs(bearing)>self.gait['arc_heading_rad']:self.terminal=('ABORTED','look_once alignment not converged');return
             else:
                 self.look_buf=[];self.look_distance=distance;self.align_target=bearing;self.yaw_done=0.;self.align_count+=1
-                self.blind=True;self.transition('ALIGN',now);return
+                self.blind=True;self.last_seen=now;self.transition('ALIGN',now);return
         try:self.plan_m=self.plan_look_once(distance,bearing)
         except ValueError as exc:self.terminal=('ABORTED',str(exc));return
-        self.look_buf=[];self.look_distance=distance;self.look_total=self.total_m
+        self.look_buf=[];self.look_distance=distance
         if self.plan_m is None:self.terminal=('DONE','estimated_visual_goal')
-        else:self.blind=True;self.start_segment(now)
+        else:self.blind=True;self.last_seen=now;self.start_segment(now)
 
-    def dead_reckon(self,now,why):
-        """Continue without vision from the last look; abort only if there never was one."""
-        self.vision_lost=self.vision_lost or why;self.look_buf=[]
-        if self.look_distance is None:self.terminal=('ABORTED',why);return
-        remaining=self.look_distance-(self.total_m-self.look_total)
-        plan=min(self.look_once_max_m,self.look_once_fraction*(remaining-self.controller['standoff_m'])-self.look_once_overhead_m)
-        if plan<self.look_once_min_plan_m:self.terminal=('DONE','estimated_goal_dead_reckoned');return
-        self.plan_m=plan;self.look_distance=remaining;self.look_total=self.total_m;self.blind=True;self.start_segment(now)
+    def lose(self,why):
+        """The target is gone: stop, drop the plan, end the round. Only a new round with a fresh look may walk again."""
+        self.vision_lost=self.vision_lost or why;self.look_buf=[];self.plan_m=None;self.blind=False
+        self.terminal=('ABORTED',why if why.startswith('target_lost') or why=='visual recheck timeout' else 'target_lost: '+why)
+
+    def watch(self,event,now):
+        """While a segment walks without measuring, only an explicit loss counts: error of sensor, worker or perception,
+        tracker latched lost, another target, or no tracked frame for observation_expiry_s. No new frame yet is not a loss."""
+        if event:
+            track=event.get('tracker') or {}
+            if event.get('error'):raise ValueError(event['error'])
+            if track.get('status')=='lost_latched':raise ValueError('target_lost_latched')
+            if self.identity and track.get('target_id') not in (None,self.identity):raise ValueError('target identity changed')
+            if track.get('status')=='tracked':self.last_seen=now
+        if now-self.last_seen>self.expiry_s:raise ValueError('not tracked for %.1f s'%(now-self.last_seen))
 
     def plan_look_once(self,distance,bearing):
         """Planned commanded length from one look; None means no motion is warranted."""
@@ -179,10 +190,14 @@ class VisualSegments:
                 except ValueError as exc:
                     if not self.look_once:raise
                     self.vision_lost=str(exc);self.measurement=None
+            elif self.look_once and self.blind:
+                try:self.watch(event,now)
+                except ValueError as exc:self.vision_lost=str(exc);self.measurement=None
             if cancelled:raise ValueError('cancelled')
             if now-self.start>=self.config['max_duration_s']:raise ValueError('visual segment time budget')
             if self.total_m>=self.config['max_total_commanded_m']:raise ValueError('commanded distance budget')
         except ValueError as exc:self.terminal=('ABORTED',str(exc))
+        if self.vision_lost and not self.terminal:self.lose(self.vision_lost)
         recovering=(event or {}).get('tracker') or {}
         if not self.terminal and not self.blind and recovering.get('status')=='recovering' and self.phase not in ('ACQUIRE','RECHECK'):
             self.vx=self.wz=0.;self.transition('RECHECK',now)
@@ -193,11 +208,10 @@ class VisualSegments:
         goal=fresh and distance<=self.controller['standoff_m']+self.controller['goal_tolerance_m']
         if not self.terminal:
             if self.phase=='ACQUIRE':
-                look=self.collect_look(now) if self.look_once and not self.vision_lost else None
+                look=self.collect_look(now) if self.look_once else None
                 if look is not None:self.begin_look_once(look,now)
                 elif self.look_once and not self.terminal:
-                    if self.vision_lost:self.dead_reckon(now,self.vision_lost)
-                    elif now-self.phase_start>=self.config['recheck_timeout_s']:self.terminal=('ABORTED','initial visual measurement timeout')
+                    if now-self.phase_start>=self.config['recheck_timeout_s']:self.terminal=('ABORTED','initial visual measurement timeout')
                 elif fresh:
                     if goal:self.terminal=('DONE','estimated_visual_goal')
                     else:self.start_segment(now)
@@ -218,12 +232,11 @@ class VisualSegments:
                 if self.max_segments is not None and self.segment_index>=self.max_segments:
                     self.terminal=('DONE','segment_trial_complete')
                 elif self.look_once:
-                    look=None if self.vision_lost else self.collect_look(now,after=self.zero_since)
+                    look=self.collect_look(now,after=self.zero_since)
                     if look is not None:self.begin_look_once(look,now)
-                    elif self.vision_lost:self.dead_reckon(now,self.vision_lost)
                     elif now-self.phase_start>=self.config['recheck_timeout_s']:
                         if self.look_buf:self.look_once_frames_short=len(self.look_buf);self.begin_look_once(self.median_buf(),now)
-                        else:self.dead_reckon(now,'visual recheck timeout')
+                        else:self.lose('visual recheck timeout')
                 elif fresh and self.measurement['stamp']>self.zero_since:
                     if goal:self.terminal=('DONE','estimated_visual_goal')
                     else:self.start_segment(now)

@@ -579,7 +579,7 @@ class Manager:
                         if not look_once:raise ValueError(sensor.error)
                         if not perception_fault_sent:incoming={'error':'sensor: '+str(sensor.error)};perception_fault_sent=True
                     if worker_fault and not perception_fault_sent:incoming={'error':'inference worker stopped'};perception_fault_sent=True
-                    event=recovery.update(incoming,now)
+                    event=None if (incoming or {}).get('error') else recovery.update(incoming,now)   # a fault report has no frame to age; the controller alone reads it
                     computed=time.perf_counter()
                     status=hybrid.update(incoming,now,self.cancel.is_set()) if hybrid is not None else recovery.limit(engine.update(event,now,self.cancel.is_set()))
                     if hybrid is not None and status['capture_epoch']!=capture_epoch:

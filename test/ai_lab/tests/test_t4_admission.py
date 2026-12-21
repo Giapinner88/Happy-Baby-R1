@@ -459,7 +459,7 @@ def test_a_failed_probe_is_not_remembered(world, probes):
     ({"state": "STOPPED", "reason": "cancelled", "accepted": False}, True, False),
     ({"state": "STOPPED", "reason": "TimeoutError('GPU ready deadline')"}, False, False),
     ({"state": "STOPPED", "reason": "initial visual measurement timeout"}, False, False),
-    ({"state": "STOPPED", "reason": "estimated_goal_dead_reckoned", "accepted": True}, False, False)])  # vision was lost
+    ({"state": "STOPPED", "reason": "target_lost_latched", "accepted": True}, False, False)])  # the target was lost
 def test_a_round_that_may_hide_a_depth_fault_forgets_the_probe(world, probes, state, cancelled, kept):
     check(world)
     cancel = threading.Event()
