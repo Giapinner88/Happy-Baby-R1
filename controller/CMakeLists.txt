@@ -464,6 +464,13 @@ if(BUILD_TESTING)
     target_compile_options(approach_heading_test PRIVATE -UNDEBUG)
     add_test(NAME approach_heading_test COMMAND approach_heading_test)
 
+    add_executable(approach_speed_test tests/approach_speed_test.cpp src/config/Tuning.cpp)
+    target_include_directories(approach_speed_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(approach_speed_test PRIVATE
+        HB_TUNING_CONFIG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/config/tuning.yaml")
+    target_compile_options(approach_speed_test PRIVATE -UNDEBUG)
+    add_test(NAME approach_speed_test COMMAND approach_speed_test)
+
     add_executable(gait_scheduler_test tests/gait_scheduler_test.cpp src/config/Tuning.cpp)
     target_compile_definitions(gait_scheduler_test PRIVATE
         HB_TUNING_CONFIG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/config/tuning.yaml")

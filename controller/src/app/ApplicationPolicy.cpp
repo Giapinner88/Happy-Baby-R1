@@ -382,7 +382,7 @@ void Application::UpdateBaseCommand(const InputCommand& cmd, const PolicyOverlay
         state_fresh_ && armed_.load() && cmd.is_active &&
             state_ == AppState::kLocomotion && loco_mode_ == LocoMode::kWalk &&
             !holding && !teleop_locks_base && !history_gesture_holds_base,
-        cmd.want_emergency_stop);
+        cmd.want_emergency_stop, tuning_.approach_high_speed_enabled);
     if (heading_hold_.SetOwner(tuning_.approach_heading_hold_enabled, approach_walking))
         OnWalkOwnerChange();
     if (state_ == AppState::kLocomotion && !holding && !teleop_locks_base &&
