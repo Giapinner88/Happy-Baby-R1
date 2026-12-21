@@ -124,6 +124,48 @@ class CaptureOwnershipTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(running, 1)
         call.llm.send_client_event.assert_not_awaited()
 
+    async def test_a_stop_after_the_capture_or_before_a_retry_sends_nothing(self):
+        loop = asyncio.get_running_loop()
+        for broken in (False, True):
+            with self.subTest(broken=broken):
+                self.setUp()
+                consent, shots, call = CameraConsent.for_controller(self.vision), [], params()
+
+                def shoot():
+                    shots.append(1)
+                    time.sleep(0.01)  # an instant camera would be sent before any stop can arrive
+                    loop.call_soon_threadsafe(consent.revoke)  # lands before the result does
+                    if broken:
+                        raise OSError("probe failed")
+                    return frame("late")
+                self.vision._capture_frame = shoot
+                self.vision.prefetch()
+                running = asyncio.create_task(self.vision.inspect_camera(call))
+                await asyncio.wait_for(running, 1)
+                self.assertEqual(len(shots), 1)
+                call.llm.send_client_event.assert_not_awaited()
+
+    async def test_a_stop_while_the_assistant_admits_the_capture_keeps_the_camera_closed(self):
+        with tempfile.TemporaryDirectory() as root:
+            opened, probe = Path(root) / "opened", Path(root) / "probe.py"
+            probe.write_text("open(%r, 'w').close()\n" % str(opened))
+            for stopped in (True, False):
+                vision = VisionToolController(network_interface="offline", camera_probe=probe,
+                                              python_executable=Path(sys.executable))
+                consent, admitted, call = CameraConsent.for_controller(vision), asyncio.Event(), params()
+
+                async def overlay_capture():  # as in assistant/runtime/r1_assistant/voice.py
+                    await admitted.wait()
+                    return await asyncio.create_task(asyncio.to_thread(vision._capture_frame))
+                vision._capture_serialized = overlay_capture
+                running = asyncio.create_task(vision.inspect_camera(call))
+                await asyncio.sleep(0.02)
+                if stopped:
+                    consent.revoke()
+                admitted.set()
+                await asyncio.wait_for(running, 5)
+                self.assertEqual(opened.exists(), not stopped)
+
     async def test_the_end_of_a_reply_does_not_drop_a_running_tool_call(self):
         call = params()
         self.vision.prefetch()

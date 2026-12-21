@@ -42,19 +42,28 @@ _REFUSAL = re.compile(
     rf"(?:{_VIEW})\b(?!\s+(?:rõ|ra|thấy))"
     rf"|\b{_ACT}\b[^,.!?…]*\b(?:không được|không cần|không nên|bị cấm)(?:\s+(?:đâu|nhé|nha|ạ))*\s*(?:[,.!…]|$)"
     r"|\b(?:đóng|che|cất|bịt|xóa|xoá)\b(?:\s+\w+){0,2}?\s+(?:camera|máy ảnh|ảnh|hình)\b"
+    # An unwilling verb rules the rest of its clause: "không đồng ý cho bạn chụp ảnh".
+    r"|\b(?:không|chẳng|chả|ko|chưa)\s+(?:\w+\s+){0,2}?(?:muốn|đồng ý|cho|cho phép|cần|thích|nên|chịu|bằng lòng)\b"
+    rf"[^,.!?…]*\b(?:{_VIEW}|đọc|trông|thấy|ảnh|hình)\b"
     r"|\b(?:sao|ai cho|ghét|sợ|ngại)\b(?:\s+\w+){0,4}?\s+(?:chụp|quay)\b"
 )
 
 # Parts of a sentence that never ask for a look: a forbidden act the list above does
-# not know (up to the next comma), and a question about cameras or pictures as such.
+# not know (up to "nữa" or the next comma), and a question about cameras or pictures as such.
 _NOT_ASKED = re.compile(
-    r"\b(?:đừng|chớ|cấm)\b[^,.!?…]*"
-    r"|\b(?:camera|máy ảnh|chụp|chụp ảnh|chụp hình|quan sát|mô tả|miêu tả|ngắm|soi)\s+(?:của\s+\w+\s+)?"
-    r"(?:(?:có\s+)?nghĩa\s+)?(?:là\s+(?:cái\s+|việc\s+)?gì|để\s+làm|dùng\s+để|hoạt động)\b"
+    r"\b(?:đừng|chớ|cấm)\b(?:(?!\bnữa\b)[^,.!?…])*"
+    r"|\b(?:camera|máy ảnh|chụp|chụp ảnh|chụp hình|quan sát|mô tả|miêu tả|ngắm|soi)\s+(?:(?:có\s+)?nghĩa\s+)?là\s+(?:cái\s+|việc\s+)?gì\b"
+)
+
+# Taking a picture early only saves time, so any doubt at all leaves it to the model.
+_DOUBT = re.compile(
+    r"\b(?:không|chẳng|chả|ko|chưa|đừng|chớ|cấm|thôi|khỏi|ngừng|dừng|ngưng|tắt|hủy|huỷ|sợ|ghét|ngại)\b"
+    r"(?!(?:\s+(?:nhỉ|ạ|vậy|thế|nha|nhé|bạn|robot))*\s*[?.!…]*$)"
 )
 
 _LOOK = re.compile(
-    r"\b(?:nhìn|ngắm|quan sát|chụp|camera|soi|mô tả|miêu tả)\b"
+    r"\b(?:nhìn|ngắm|quan sát|chụp|soi|mô tả|miêu tả)\b"
+    r"|\b(?:bật|mở|dùng|qua|bằng)\s+(?:cái\s+)?camera\b"
     r"|\bxem\b(?!\s+(?:phim|tivi|ti vi|hoạt hình|youtube|video|ca nhạc|bóng đá))"
     rf"|\bthấy\b[^,.!?…]*\b(?:{_ASK}|đâu)\b"
     rf"|\bđây\b[^,.!?…]*\b{_ASK}\b"
@@ -114,6 +123,10 @@ def is_refusal(text: str) -> bool:
 def requests_look(text: str) -> bool:
     text = _normalise(text)
     return not _REFUSAL.search(text) and bool(_LOOK.search(_NOT_ASKED.sub(" ", text)))
+
+
+def may_prefetch(text: str) -> bool:
+    return requests_look(text) and not requests_task(text) and not _DOUBT.search(_normalise(text))
 
 
 def requests_task(text: str) -> bool:
@@ -210,8 +223,7 @@ class CameraConsent:
         if (
             self._on_look_request
             and not self._used
-            and requests_look(self._text)
-            and not requests_task(self._text)
+            and may_prefetch(self._text)
         ):
             self._on_look_request()
 

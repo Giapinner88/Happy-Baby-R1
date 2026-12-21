@@ -8,6 +8,7 @@ import hashlib
 import subprocess
 import tempfile
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -58,13 +59,17 @@ class CaptureStopped(RuntimeError):
 
 
 class _Permit:
-    """Whether one capture is still wanted; asked before the camera opens and before the image is used."""
+    """One turn's right to use the camera. Asked at every step: queue, camera, retry and sending."""
 
     valid = True
 
     def check(self) -> None:
         if not self.valid:
             raise CaptureStopped("the turn that asked for this picture is over")
+
+
+# Reaches _capture_frame through whatever runs in between, such as the overlay's camera admission.
+_PERMIT: ContextVar[_Permit | None] = ContextVar("camera_permit", default=None)
 
 
 class VisionToolController:
@@ -108,7 +113,8 @@ class VisionToolController:
         self._capture_queue = asyncio.Lock()
         self._prefetch_task: asyncio.Task[CameraCapture] | None = None
         self._prefetch_started_at = 0.0
-        self._captures: dict[asyncio.Task[CameraCapture], _Permit] = {}
+        self._captures: set[asyncio.Task[CameraCapture]] = set()
+        self._permit = _Permit()
         self._tool_capture_active = False
         self._camera_tool_consumed = False
         self._latency_tracker = latency_tracker
@@ -127,40 +133,36 @@ class VisionToolController:
             if not task.done() or age_s <= self.prefetch_ttl_s:
                 return True
         self._prefetch_started_at = now
-        self._prefetch_task = self._start_capture()
+        self._prefetch_task = self._start_capture(self._permit)
         logger.info("Vision prefetch started from transcript hint")
         return True
 
     def discard_prefetch(self) -> None:
         """Prevent an unused image from leaking into a later conversation turn."""
-        permit = self._captures.get(self._prefetch_task)
-        if permit:
-            permit.valid = False
         self._prefetch_task = None
         self._prefetch_started_at = 0.0
         self._camera_tool_consumed = False
 
     def stop_captures(self) -> None:
-        """The turn that asked is over: start no waiting capture and drop a running one's image."""
-        for permit in self._captures.values():
-            permit.valid = False
+        """The turn is over: nothing it asked for may still open the camera or send an image."""
+        self._permit.valid = False
+        self._permit = _Permit()
         self.discard_prefetch()
 
-    def _start_capture(self) -> asyncio.Task[CameraCapture]:
+    def _start_capture(self, permit: _Permit) -> asyncio.Task[CameraCapture]:
         """Capture in a task of its own, which owns the camera until the probe ends.
 
         A barge-in cancels the tool call, not the probe process. Awaiting this
         task through a shield frees the caller at once while the lock and lease
         stay held, so the next capture cannot overlap the abandoned one.
         """
-        permit = _Permit()
         task = asyncio.create_task(self._capture_if_wanted(permit))
-        self._captures[task] = permit
+        self._captures.add(task)
         task.add_done_callback(self._capture_finished)
         return task
 
     def _capture_finished(self, task: asyncio.Task[CameraCapture]) -> None:
-        self._captures.pop(task, None)
+        self._captures.discard(task)
         if task.cancelled():
             return
         if isinstance(task.exception(), CaptureStopped):
@@ -172,9 +174,8 @@ class VisionToolController:
         """Queue here, not in _capture_serialized: the assistant overlay replaces that one."""
         async with self._capture_queue:
             permit.check()
-            capture = await self._capture_serialized()
-            permit.check()
-            return capture
+            _PERMIT.set(permit)
+            return await self._capture_serialized()
 
     async def _capture_serialized(self) -> CameraCapture:
         async with self._capture_lock:
@@ -186,7 +187,7 @@ class VisionToolController:
                 if lease is not None:
                     lease.close()
 
-    async def _capture_for_tool(self) -> tuple[CameraCapture, bool, float]:
+    async def _capture_for_tool(self, permit: _Permit) -> tuple[CameraCapture, bool, float]:
         task = self._prefetch_task
         age_s = time.monotonic() - self._prefetch_started_at
         prefetch_hit = task is not None and age_s <= self.prefetch_ttl_s
@@ -196,11 +197,10 @@ class VisionToolController:
             wait_started = time.monotonic()
             try:
                 return await asyncio.shield(task), True, (time.monotonic() - wait_started) * 1000.0
-            except CaptureStopped:
-                raise  # a retry would be the capture that was just stopped
             except Exception as error:
+                permit.check()  # a stopped turn gets no second try
                 logger.warning("Vision prefetch was unusable; retrying capture: {}", error)
-        return await asyncio.shield(self._start_capture()), False, 0.0
+        return await asyncio.shield(self._start_capture(permit)), False, 0.0
 
     @property
     def tools(self) -> list:
@@ -229,12 +229,13 @@ class VisionToolController:
 
     async def inspect_camera(self, params) -> None:
         """Append a fresh JPEG before returning the result that resumes the model."""
+        permit = self._permit
         try:
             self._tool_capture_active = True
             self._camera_tool_consumed = True
             if self._latency_tracker:
                 self._latency_tracker.mark_tool("camera")
-            capture, prefetched, prefetch_wait_ms = await self._capture_for_tool()
+            capture, prefetched, prefetch_wait_ms = await self._capture_for_tool(permit)
             if self._latency_tracker:
                 self._latency_tracker.camera_capture(
                     subprocess_ms=capture.subprocess_ms,
@@ -252,6 +253,7 @@ class VisionToolController:
                     )
                 ],
             )
+            permit.check()
             await params.llm.send_client_event(
                 events.ConversationItemCreateEvent(item=item)
             )
@@ -295,6 +297,9 @@ class VisionToolController:
         await params.result_callback(result)
 
     def _capture_frame(self) -> CameraCapture:
+        permit = _PERMIT.get()
+        if permit:
+            permit.check()
         if not self.camera_probe.is_file():
             raise RuntimeError(f"camera probe not found: {self.camera_probe}")
         if not self.python_executable.is_file():
