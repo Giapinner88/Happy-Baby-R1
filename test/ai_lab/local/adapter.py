@@ -52,6 +52,7 @@ class Reply:
     text: str
     proposals: tuple = ()
     timing: Timing = field(default_factory=Timing)
+    detail: dict = field(default_factory=dict)  # intent, token counts; never trusted for actions
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,7 @@ class Result:
     text: Optional[str] = None  # None when error is set
     proposals: tuple = ()
     timing: Timing = field(default_factory=Timing)
+    detail: dict = field(default_factory=dict)
     error: Optional[Error] = None
 
     def to_dict(self):
@@ -201,7 +203,8 @@ class LocalAdapter:
             return Result(**base, error=Error("backend_error", type(exc).__name__))
         # The stub measures nothing, so it may not report any time.
         return Result(**base, text=reply.text, proposals=proposals,
-                      timing=Timing() if stub else reply.timing)
+                      timing=Timing() if stub else reply.timing,
+                      detail={} if stub else reply.detail)
 
 
 class StubBackend:

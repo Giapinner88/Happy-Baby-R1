@@ -332,12 +332,12 @@
    "install": [
     "export PATH=/usr/local/cuda-12.8/bin:$PATH",
     "git clone --depth 1 -b b13559 https://github.com/ggml-org/llama.cpp",
-    "cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 -DGGML_CUDA_NCCL=OFF -DGGML_CUDA_CCCL_VERSION=v3.4.3 -DLLAMA_BUILD_TESTS=OFF",
+    "cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 -DGGML_CUDA_NCCL=OFF -DGGML_CUDA_CCCL_VERSION=v3.4.3 -DLLAMA_BUILD_TESTS=OFF -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON",
     "cmake --build build --target llama-server llama-mtmd-cli llama-bench -j 16"
    ],
    "serve": "llama-server -m WEIGHTS --mmproj PROJECTOR -ngl 99 -c 4096 -np 1 --host 127.0.0.1 --port PORT --offline",
    "routes": {
-    "source": "CHẠY: nvcc 12.8.93 có sẵn ở /usr/local/cuda-12.8/bin, chỉ thiếu trong PATH. Đã build trên train với gcc 11.4, 3 phút 30 giây, thoát 0, --version chạy được. Bản build: $HB_ASSETS/benchmarks/L01/runtime-probe/llama.cpp/build/bin. Chưa chạy trên GPU, chưa nạp model.",
+    "source": "CHẠY: nvcc 12.8.93 có sẵn ở /usr/local/cuda-12.8/bin, chỉ thiếu trong PATH. Đã build trên train với gcc 11.4, 3 phút 30 giây, thoát 0, --version chạy được. Bản build: $HB_ASSETS/environments/llama.cpp-b13559/build/bin, dựng lại ở L03 với RPATH tương đối vì bản cũ không chạy được sau khi chuyển thư mục.",
     "prebuilt_cuda_12.8_x64": "KHÔNG chạy trên train: build trên Ubuntu 24.04, cần GLIBC_2.38 và GLIBCXX_3.4.32, máy có glibc 2.35. Đã tải và thử, thoát 1.",
     "docker": "ghcr.io/ggml-org/llama.cpp:server-cuda có sẵn, nhưng user không có quyền vào docker socket nên không dùng được.",
     "pip": "llama-cpp-python 0.3.38 trên PyPI chỉ có sdist, vẫn phải build. Không cần."
