@@ -923,6 +923,9 @@ cmd_rollback() {
             impact red "bản controller trong backup lỗi build/preflight: chưa restart, robot vẫn chạy tiến trình hiện tại"
         fi
     fi
+    if grep -q '^voice/' <<<"$members" && [[ "$(probe assistant_enabled)" == 1 ]]; then
+        impact yellow "backup KHÔNG có assistant/: chỉ voice về bản cũ. Nếu voice báo lệch interface hoặc không lên: checkout đúng commit cũ, ./hb deploy assistant, ./hb deploy voice, rồi install_assistant.sh enable (docs/assistant.md mục 4.4)"
+    fi
     if grep -qE '^(voice|voice_presets)/|^integration/src' <<<"$members"; then
         step "voice: build" robot build presets
         if (( STEP_RC == 0 )); then
@@ -961,6 +964,8 @@ case "$COMMAND" in
         [[ "$OPTION" == --dry-run ]] && args=(--dry-run)
         sync_assistant "${args[@]}"
         sync_tools "${args[@]}"
+        [[ "$OPTION" == --dry-run ]] || \
+            hb_warn "assistant/ đã chép, chưa restart gì. Chạy tiếp ./hb deploy voice, rồi install_assistant.sh enable trên robot (docs/assistant.md mục 4)"
         ;;
     rollback) cmd_rollback ;;
     status)

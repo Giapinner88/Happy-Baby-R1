@@ -1,14 +1,12 @@
-"""bench.py bbox: S4b, the bbox stage of pipeline.py in a child process (cli), in the pipeline process (inline), or called in a
-warm process (direct), over a fake OpenAI server on loopback.
+"""bench.py bbox: S4b, one saved capture through pipeline.py in a process of its own (cli) or through a call in a warm process
+(direct), over a fake OpenAI server on loopback. The bbox stage is a call in both.
 
 Every pair runs one case of CASES through each variant, in an order from --seed, in its own output folder. Each run is a real
-`pipeline.py --capture-dir` (cli, inline) or a `view_core.run_captured_view` call in a warm driver (direct), under an interpreter
+`pipeline.py --capture-dir` (cli) or a `view_core.run_captured_view` call in a warm driver (direct), under an interpreter
 that has cv2 (cv2_python). The runs of a pair must leave the same files: JSON compared field by field (1e-9 for floats) without
 timestamps, durations, our own paths, command lines and version fields; images, sources and calibration compared by hash. They
-must also make the same provider calls. Time is the wall time of the whole pipeline.py run (cli, inline) or of the call (direct).
-Pass: every pair equal, no bbox process in inline and direct (a `git rev-parse` for provenance is counted apart), P50 of cli minus
-inline at least --min-gain-ms, no blocked network attempt. --sim-start-ms delays the start of the bbox child of cli, to model a
-slower host; report that row apart from the real one."""
+must also make the same provider calls. Time is the wall time of the whole pipeline.py run (cli) or of the call (direct).
+Pass: every pair equal, no child process (a `git rev-parse` for provenance is counted apart), no blocked network attempt."""
 import functools
 import hashlib
 import json
@@ -30,8 +28,8 @@ TARGET = APP / "experiments" / "r1_target_control"
 P2 = APP / "experiments" / "r1_object_grounding" / "p2_bbox_baseline"
 DRIVER = Path(__file__).resolve().with_name("bbox_driver.py")
 
-DESCRIPTION = "S4b: pipeline.py bbox stage as a child process, inline, or called in a warm process (fake OpenAI, same output)"
-VARIANTS = ("cli", "inline", "direct")
+DESCRIPTION = "S4b: one view by pipeline.py in its own process or by a call in a warm process (fake OpenAI, same output)"
+VARIANTS = ("cli", "direct")
 WIDTH, HEIGHT = 1280, 720
 VOLATILE_KEYS = {"created_utc", "loaded_at_utc", "request_duration_ms", "local_ms", "ms", "python", "opencv", "numpy", "git_head"}
 VOLATILE_FILES = {"command.txt"}
@@ -66,9 +64,6 @@ if _LOG:
                                     default=str) + "\\n")
         _init(self, args, *a, **k)
     subprocess.Popen.__init__ = _popen
-_SIM = float(os.environ.get("HB_SIM_BBOX_START_MS") or 0)
-if _SIM and sys.argv and sys.argv[0].endswith("p2_bbox_baseline/run.py"):
-    time.sleep(_SIM / 1000)
 '''
 
 
@@ -179,11 +174,11 @@ class World:
             "rpc_midpoint_proxy_monotonic_s": 50.0, "state_near_rpc_midpoint_proxy": {"received_monotonic_s": 50.0, "q_rad": q}}))
         item["dir"] = directory
 
-    def env(self, name, popen_log, sim_start_ms=0):
+    def env(self, name, popen_log):
         env = {k: v for k, v in os.environ.items() if k not in ("ELEVENLABS_API_KEY", "PYTHONPATH")}
         env.update(PYTHONPATH=str(self.shim), PYTHONDONTWRITEBYTECODE="1", OPENAI_API_KEY="sk-offline",
                    HB_FAKE_OPENAI=self.provider.url, HB_CASE=name, HB_SPEED_NETGUARD_LOG=str(self.netlog),
-                   HB_POPEN_LOG=str(popen_log), HB_SIM_BBOX_START_MS=str(sim_start_ms))
+                   HB_POPEN_LOG=str(popen_log))
         return env
 
     def arguments(self, item, out):
@@ -192,20 +187,20 @@ class World:
                 "vision_config": str(TARGET / "vision_config.json"),
                 "runtime_root": str(self.runtime), "control_config": str(self.control)}
 
-    def command(self, item, out, inline):
+    def command(self, item, out):
         a = self.arguments(item, out)
         return [self.python, str(TARGET / "pipeline.py"), "--capture-dir", a["capture_dir"], "--query", a["query"],
                 "--control-config", a["control_config"], "--vision-config", a["vision_config"], "--bbox-config", a["bbox_config"],
-                "--runtime-root", a["runtime_root"], "--output-dir", a["output_dir"]] + (["--inline-bbox"] if inline else [])
+                "--runtime-root", a["runtime_root"], "--output-dir", a["output_dir"]]
 
     def tag(self, item, out):
         return "%s#%s" % (item["id"], Path(out).name)
 
-    def run_cli(self, item, out, inline, sim_start_ms=0):
+    def run_cli(self, item, out):
         """One pipeline.py run: {"returncode", "stdout", "ms", "popen"} (popen: what the run started, from the shim's log)."""
         log = out.parent / (out.name + ".popen")
         started = time.monotonic()
-        process = subprocess.run(self.command(item, out, inline), env=self.env(self.tag(item, out), log, sim_start_ms),
+        process = subprocess.run(self.command(item, out), env=self.env(self.tag(item, out), log),
                                  capture_output=True, text=True, timeout=180)
         ms = (time.monotonic() - started) * 1000
         return {"returncode": process.returncode, "stdout": process.stdout, "stderr": process.stderr, "ms": ms,
@@ -307,8 +302,6 @@ def started_processes(entries):
 
 # ---------------------------------------------------------------- the run
 def add_arguments(parser):
-    parser.add_argument("--min-gain-ms", type=float, default=100.0)
-    parser.add_argument("--sim-start-ms", type=float, default=0.0, help="delay at the start of the cli bbox child")
     parser.add_argument("--provider-ms", type=float, default=0.0)
     parser.add_argument("--keep", action="store_true", help="keep the output folders of equal pairs too")
 
@@ -325,7 +318,7 @@ def run(ctx):
     started = time.monotonic()
     work = ctx.out / "work"
     work.mkdir(exist_ok=True)
-    variants = ctx.variants or ["cli", "inline"]
+    variants = ctx.variants if len(ctx.variants) == 2 else list(VARIANTS)
     times = {v: [] for v in variants}
     unequal, children, git_calls, provider_calls = [], {v: [] for v in variants}, {v: [] for v in variants}, {}
     with Provider(ctx.provider_ms) as provider:
@@ -344,7 +337,7 @@ def run(ctx):
                         shots[variant] = {"ms": reply["ms"], "popen": reply["popen"], "error": reply["error"],
                                           "stdout": stdout_value(json.dumps(reply["result"]), out) if reply["result"] else None}
                     else:
-                        result = world.run_cli(item, out, variant == "inline", ctx.sim_start_ms)
+                        result = world.run_cli(item, out)
                         shots[variant] = {**result, "stdout": stdout_value(result["stdout"], out) if result["returncode"] == 0 else None,
                                           "error": None if result["returncode"] == 0 else result["stderr"][-300:]}
                     shots[variant]["calls"] = provider.calls(world.tag(item, out))
@@ -377,15 +370,10 @@ def run(ctx):
     if getattr(ctx, "guard", None):
         blocked += ctx.guard.blocked()
     spawned = {v: metrics.describe(children[v])["max"] for v in variants}
-    no_bbox_process = (all(c == 0 for c in children.get("inline", [])) and all(c == 0 for c in children.get("direct", []))
-                       and all(c >= 1 for c in children.get("cli", [1])))
-    p50 = {v: metrics.describe(times[v])["p50"] for v in variants}
-    gain = round(p50["cli"] - p50["inline"], 3) if "cli" in p50 and "inline" in p50 else None
     checks = {"pairs": ctx.pairs, "pairs_equal": ctx.pairs - len(unequal), "cases": len(world.cases),
-              "bbox_processes_max": spawned, "git_calls_per_run_max": {v: max(git_calls[v] or [0]) for v in variants},
-              "p50_gain_cli_minus_inline_ms": gain, "min_gain_ms": ctx.min_gain_ms, "sim_start_ms": ctx.sim_start_ms,
+              "child_processes_max": spawned, "git_calls_per_run_max": {v: max(git_calls[v] or [0]) for v in variants},
               "blocked_network_attempts": len(blocked), "provider_calls_by_case": provider_calls}
-    ok = (not unequal and no_bbox_process and not blocked and (gain is None or gain >= ctx.min_gain_ms))
+    ok = (not unequal and not any(spawned.values()) and not blocked)
     table = [row(v + " (wall, ms)", times[v]) for v in variants]
     return {"ok": ok, "table": table, "checks": checks, "unequal": unequal,
             "elapsed_s": round(time.monotonic() - started, 1)}

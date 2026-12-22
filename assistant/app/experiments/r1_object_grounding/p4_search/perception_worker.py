@@ -2,6 +2,8 @@
 
 A worker only turns an already captured view into bbox and target files with view_core, in this P4 run's interpreter. It has
 no camera, motor or agent access and calls no provider until it is handed a view. It never outlives the P4 process.
+A worker that dies before it holds a view is replaced, a few times per search. One that is slow to start is left alone. One that is lost while it holds a view is
+not: the provider may have been called for that view, so the view fails and with it the search.
 """
 import json
 import multiprocessing
@@ -16,10 +18,6 @@ import traceback
 HERE=Path(__file__).resolve().parent
 APP=HERE.parents[2]
 TARGET=APP/'experiments/r1_target_control'
-
-
-class PoolNotReady(Exception):
-    """No view was handed to any worker: the caller may still use the pipeline subprocess."""
 
 
 def settings_from_args(args):
@@ -64,7 +62,7 @@ def process_request(view_core,settings,request):
               !=request['capture_sha256']):reply['error_code']='capture_changed'
         else:
             argv=[str(TARGET/'pipeline.py'),'--capture-dir',request['capture_dir'],'--query',request['query'],
-                  '--output-dir',request['output_dir'],*settings['args'],'--inline-bbox']
+                  '--output-dir',request['output_dir'],*settings['args']]
             result=view_core.run_captured_view(capture_dir=request['capture_dir'],query=request['query'],
                 output_dir=request['output_dir'],bbox_config=settings['bbox_config'],
                 vision_config=settings['vision_config'],runtime_root=settings['runtime_root'],argv=argv)
@@ -76,32 +74,47 @@ def process_request(view_core,settings,request):
 
 
 class _Worker:
-    def __init__(self,process,connection):
-        self.process=process;self.connection=connection;self.state='starting'
+    """state: starting, idle, busy, dead (gone without a view, may be replaced) or lost (gone with a view)."""
+    def __init__(self,process,connection,state='starting'):
+        self.process=process;self.connection=connection;self.state=state
 
 
 class ViewPool:
-    """start() returns at once. process() is called from at most two threads; each worker holds one view at a time.
+    """start() returns at once and process() calls it if nobody did. process() is called from at most two threads; each worker holds one view at a time.
     A view handed to a worker is never handed out again, whatever happens to that worker."""
     def __init__(self,count,settings,ready_timeout_s=10,view_timeout_s=120,cancelled=lambda:False,target=worker_main):
         if count not in (1,2):raise ValueError('perception workers must be 1 or 2')
         self.count=count;self.settings=settings;self.target=target
         self.ready_timeout_s=ready_timeout_s;self.view_timeout_s=view_timeout_s;self.cancelled=cancelled
+        self.restarts=count  # replacements left for workers that never held a view
         self.workers=[];self.lock=threading.RLock();self.dispatched=0;self.ready=0;self.closed=False;self.aborted=False
         self.started=None
-        self.stats={'workers':count,'ready_ms':[],'views':[],'not_ready':0}
+        self.stats={'workers':count,'ready_ms':[],'views':[],'replaced':0}
 
     def start(self):
-        self.started=time.monotonic()
+        with self.lock:
+            if self.started is not None or self.closed:return
+            self.started=time.monotonic()
+            self.workers=[self._spawn() for _ in range(self.count)]
+
+    def _spawn(self):
         try:
             context=multiprocessing.get_context('spawn')
-            for _ in range(self.count):
-                ours,theirs=context.Pipe()
-                process=context.Process(target=self.target,args=(theirs,self.settings),daemon=True)
-                process.start();theirs.close()
-                self.workers.append(_Worker(process,ours))
-        except Exception:  # whatever did start still serves; with none, process() raises PoolNotReady
+            ours,theirs=context.Pipe()
+            process=context.Process(target=self.target,args=(theirs,self.settings),daemon=True)
+            process.start();theirs.close()
+            return _Worker(process,ours)
+        except Exception:  # treated like a worker that died while warming
             traceback.print_exc()
+            return _Worker(None,None,'dead')
+
+    def _replace_dead(self):
+        """Start new workers for those that died without a view. A living one that is still starting is not touched."""
+        for index,worker in enumerate(self.workers):
+            if worker.state=='dead' and self.restarts>0:
+                self._reap(worker)
+                self.restarts-=1;self.stats['replaced']+=1
+                self.workers[index]=self._spawn()
 
     def _collect_ready(self):
         for worker in self.workers:
@@ -119,24 +132,21 @@ class ViewPool:
             self.cancel();raise InterruptedError('cancelled')
 
     def _acquire(self):
-        began=time.monotonic()
+        self.start();began=time.monotonic()
         while True:
             self._check_cancel()
             with self.lock:
-                if self.closed:
-                    if self.dispatched:raise RuntimeError('vision pipeline failed; inspect view log')
-                    raise PoolNotReady('pool closed')
-                self._collect_ready()
+                if self.closed:raise RuntimeError('perception pool is closed')
+                self._collect_ready();self._replace_dead()
                 for worker in self.workers:
                     if worker.state=='idle':
                         worker.state='busy';self.dispatched+=1
                         return worker
-                if all(worker.state=='dead' for worker in self.workers):
+                if all(worker.state in ('dead','lost') for worker in self.workers):
                     if self.dispatched:raise RuntimeError('vision pipeline failed; inspect view log')
-                    raise PoolNotReady('no perception worker')
-                if not self.dispatched and not self.ready and time.monotonic()-self.started>=self.ready_timeout_s:
-                    raise PoolNotReady('perception workers not ready')
+                    raise RuntimeError('perception workers did not start')
                 if time.monotonic()-began>self.view_timeout_s+self.ready_timeout_s:
+                    if not self.ready:raise RuntimeError('perception workers did not start')
                     raise TimeoutError('vision pipeline timeout')
             time.sleep(.01)
 
@@ -149,15 +159,15 @@ class ViewPool:
             while not worker.connection.poll(.01):
                 self._check_cancel()
                 if time.monotonic()>deadline:
-                    self._reap(worker);raise TimeoutError('vision pipeline timeout')
+                    self._reap(worker,'lost');raise TimeoutError('vision pipeline timeout')
                 if not worker.process.is_alive() and not worker.connection.poll(0):raise EOFError
             reply=worker.connection.recv()
         except (EOFError,OSError) as exc:
             if isinstance(exc,(TimeoutError,InterruptedError)):raise
-            self._reap(worker);self._check_cancel()
+            self._reap(worker,'lost');self._check_cancel()
             raise RuntimeError('vision pipeline failed; inspect view log') from None
         if any(reply.get(k)!=request[k] for k in ('v','task_id','view_id','capture_sha256','output_dir')):
-            self._reap(worker);raise RuntimeError('vision worker reply does not match its view')
+            self._reap(worker,'lost');raise RuntimeError('vision worker reply does not match its view')
         done=time.monotonic()
         work_ms=(reply['finished_ns']-reply['started_ns'])/1e6
         with self.lock:
@@ -168,9 +178,10 @@ class ViewPool:
                 'overhead_ms':round((done-sent)*1000-work_ms,3)})
         return reply
 
-    def _reap(self,worker):
+    def _reap(self,worker,state='dead'):
         with self.lock:
-            worker.state='dead'
+            worker.state=state
+            if worker.process is None:return
             if worker.process.is_alive():worker.process.terminate()
             worker.process.join(2)
             if worker.process.is_alive():

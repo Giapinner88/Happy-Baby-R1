@@ -83,6 +83,7 @@ step_probe() {
     echo "bin_r1_bridge=$([[ -x "$DEST/voice/unitree_bridge/build/r1_bridge" ]] && echo 1 || echo 0)"
     echo "bin_integration=$([[ -x "$DEST/integration/build/hb_integration" ]] && echo 1 || echo 0)"
     echo "bin_venv=$([[ -x "$DEST/voice/.venv/bin/python" ]] && echo 1 || echo 0)"
+    echo "assistant_enabled=$([[ -f /etc/hb/assistant_enabled ]] && echo 1 || echo 0)"
     echo "teleop_installed=$(systemctl is-enabled --quiet hb_teleop_runtime.service 2>/dev/null && echo 1 || echo 0)"
 }
 

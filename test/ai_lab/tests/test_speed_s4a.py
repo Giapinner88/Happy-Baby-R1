@@ -1,4 +1,4 @@
-"""S4a: /status/wait ends as soon as a task ends, faults, is cancelled or is unknown; the voice loop uses it only when asked."""
+"""S4a: /status/wait ends as soon as a task ends, faults, is cancelled or is unknown; the voice loop has no other way to follow a task."""
 import asyncio
 import sys
 import threading
@@ -208,17 +208,7 @@ DONE = {"status": "completed", "active": False, "task_id": "t", "result": {"stat
 ADMIT = {"status": "accepted", "task_id": "t"}
 
 
-def test_flag_off_polls_and_never_waits(monkeypatch):
-    monkeypatch.delenv("R1_ASSISTANT_WAIT_STATUS", raising=False)
-    log = serve(monkeypatch, {"/tasks": [ADMIT], "/status": [RUNNING, DONE]})
-    params = Params()
-    asyncio.run(voice.invoke(params, "find_and_point"))
-    assert [path for path, _ in log] == ["/tasks", "/status", "/status"]
-    assert params.results == [{"status": "completed", "answer": "xong", "task_id": "t"}]
-
-
-def test_flag_on_waits_and_reports_the_same_result(monkeypatch):
-    monkeypatch.setenv("R1_ASSISTANT_WAIT_STATUS", "1")
+def test_voice_waits_and_reports_the_result(monkeypatch):
     log = serve(monkeypatch, {"/tasks": [ADMIT], "/status/wait": [RUNNING, DONE]})
     params = Params()
     begin = time.monotonic()
@@ -229,19 +219,66 @@ def test_flag_on_waits_and_reports_the_same_result(monkeypatch):
     assert params.results == [{"status": "completed", "answer": "xong", "task_id": "t"}]
 
 
-def test_old_server_poll_fallback(monkeypatch):
-    monkeypatch.setenv("R1_ASSISTANT_WAIT_STATUS", "1")
-    log = serve(monkeypatch, {"/tasks": [ADMIT], "/status/wait": [{"status": "unknown_endpoint"}],
-                              "/status": [RUNNING, DONE]})
+@pytest.mark.parametrize("reply", [{"status": "unavailable"}, {"status": "invalid_request"},
+                                   {"status": "completed", "active": False, "task_id": "another"}, {}])
+def test_a_reply_that_is_not_about_the_task_cancels_it_after_the_retries(monkeypatch, reply):
+    monkeypatch.setattr(voice, "STATUS_RETRY_S", 0.2)
+    monkeypatch.setattr(voice, "STATUS_RETRY_PAUSE_S", 0.05)
+    log = serve(monkeypatch, {"/tasks": [ADMIT], "/status/wait": [RUNNING, reply], "/cancel": [{"status": "cancel_requested"}]})
     params = Params()
     asyncio.run(voice.invoke(params, "find_and_point"))
-    assert [path for path, _ in log] == ["/tasks", "/status/wait", "/status", "/status"]
+    paths = [path for path, _ in log]
+    assert paths[0] == "/tasks" and paths[-1] == "/cancel" and set(paths[1:-1]) == {"/status/wait"} and 4 <= len(paths[1:-1]) <= 6
+    assert log[-1][1] == {"request_id": "call-1"}  # it may still be moving
+    assert [result["status"] for result in params.results] == ["unavailable"]
+
+
+def test_a_task_the_service_does_not_know_is_reported_as_it_is(monkeypatch):
+    log = serve(monkeypatch, {"/tasks": [ADMIT], "/status/wait": [{"status": "unknown_task", "task_id": "t", "ok": False}]})
+    params = Params()
+    asyncio.run(voice.invoke(params, "find_and_point"))
+    assert len(log) == 2 and params.results[0]["status"] == "unknown_task"
+
+
+@pytest.mark.parametrize("failures", [1, 6])
+def test_a_short_loss_of_status_does_not_cancel_the_task(monkeypatch, failures):
+    """Six failures in a row last 1.5 s. The next loss gets the full time again."""
+    seen = []
+
+    def flaky(payload):
+        seen.append(payload["task_id"])
+        if len(seen) in (failures + 1, 2 * failures + 2):
+            return RUNNING if len(seen) == failures + 1 else DONE
+        raise OSError("gone")
+    log = serve(monkeypatch, {"/tasks": [ADMIT], "/status/wait": flaky})
+    params = Params()
+    asyncio.run(voice.invoke(params, "find_and_point"))
     assert params.results == [{"status": "completed", "answer": "xong", "task_id": "t"}]
+    assert set(seen) == {"t"} and [path for path, _ in log].count("/tasks") == 1
+
+
+def test_a_user_cancel_during_the_retries_is_immediate(monkeypatch):
+    def lost(payload):
+        raise OSError("gone")
+    log = serve(monkeypatch, {"/tasks": [ADMIT], "/status/wait": lost, "/cancel": [{"status": "cancel_requested"}]})
+    monkeypatch.setattr(voice, "STATUS_RETRY_PAUSE_S", 2.0)
+
+    async def main():
+        params = Params()
+        task = asyncio.create_task(voice.invoke(params, "find_and_point"))
+        await asyncio.sleep(0.2)
+        assert log[-1][0] == "/status/wait" and not task.done()
+        begin = time.monotonic()
+        task.cancel()
+        await asyncio.wait({task})
+        assert task.cancelled() and time.monotonic() - begin < 0.2 and params.results == []
+    asyncio.run(main())
+    assert log[-1] == ("/cancel", {"request_id": "call-1"})
 
 
 def test_lost_contact_still_cancels_by_request_id(monkeypatch):
-    monkeypatch.setenv("R1_ASSISTANT_WAIT_STATUS", "1")
-
+    monkeypatch.setattr(voice, "STATUS_RETRY_S", 0.2)
+    monkeypatch.setattr(voice, "STATUS_RETRY_PAUSE_S", 0.05)
     def lost(payload):
         raise OSError("gone")
     log = serve(monkeypatch, {"/tasks": [ADMIT], "/status/wait": lost, "/cancel": [{"status": "cancel_requested"}]})
@@ -252,7 +289,6 @@ def test_lost_contact_still_cancels_by_request_id(monkeypatch):
 
 
 def test_total_limit_is_kept(monkeypatch):
-    monkeypatch.setenv("R1_ASSISTANT_WAIT_STATUS", "1")
     monkeypatch.setattr(voice, "TASK_LIMIT_S", 0.3)
     log = serve(monkeypatch, {"/tasks": [ADMIT], "/status/wait": lambda payload: (time.sleep(payload["wait_ms"] / 1000), RUNNING)[1],
                               "/cancel": [{"status": "cancel_requested"}]})
@@ -264,22 +300,30 @@ def test_total_limit_is_kept(monkeypatch):
     assert all(50 <= payload["wait_ms"] <= 1000 for path, payload in log if path == "/status/wait")
 
 
-@pytest.mark.parametrize("value", ["2", "true", "", "01", " 1"])
-def test_bad_flag_is_a_configuration_error_before_any_request(monkeypatch, value):
-    monkeypatch.setenv("R1_ASSISTANT_WAIT_STATUS", value)
-    log = serve(monkeypatch, {"/tasks": [ADMIT]})
-    with pytest.raises(ValueError):
-        asyncio.run(voice.invoke(Params(), "find_and_point"))
-    assert log == []
-    with pytest.raises(ValueError):
-        voice.wait_status_enabled()
+def test_an_old_service_without_status_wait_is_cancelled_at_once(world, monkeypatch):
+    """hb_assistant still runs the code from before /status/wait: the task must not go on unwatched."""
+    coordinator, backend = world
+    route, seen = coordinator.route, []
 
-
-def test_flag_default_is_off(monkeypatch):
-    monkeypatch.delenv("R1_ASSISTANT_WAIT_STATUS", raising=False)
-    assert voice.wait_status_enabled() is False
-    monkeypatch.setenv("R1_ASSISTANT_WAIT_STATUS", "1")
-    assert voice.wait_status_enabled() is True
+    def old_route(path, payload):
+        seen.append(path)
+        return route("/no/such/path" if path == "/status/wait" else path, payload)
+    monkeypatch.setattr(coordinator, "route", old_route)
+    server = service.make_server(coordinator)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("R1_ASSISTANT_PORT", str(server.server_address[1]))
+        params, begin = Params(), time.monotonic()
+        asyncio.run(voice.invoke(params, "find_and_point"))
+        assert time.monotonic() - begin < 1 and params.results[0]["status"] == "unavailable"
+        assert seen == ["/tasks", "/status/wait", "/cancel"]
+        end = time.monotonic() + 2
+        while coordinator.route("/status", {})[1].get("active") and time.monotonic() < end:
+            time.sleep(0.01)
+        assert not coordinator.route("/status", {})[1].get("active")
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_http_round_trip_through_the_real_server(world, monkeypatch):
@@ -289,7 +333,6 @@ def test_http_round_trip_through_the_real_server(world, monkeypatch):
     thread.start()
     try:
         monkeypatch.setenv("R1_ASSISTANT_PORT", str(server.server_address[1]))
-        monkeypatch.setenv("R1_ASSISTANT_WAIT_STATUS", "1")
         params = Params()
         threading.Timer(0.2, backend.release.set).start()
         asyncio.run(voice.invoke(params, "find_and_point"))

@@ -34,7 +34,7 @@ DEPLOY  (máy trạm -> robot; robot tự dò, hoặc ROBOT=unitree@<ip>). Bản
     [--no-restart]             chép + build + preflight, chưa restart (./hb deploy sau để kích hoạt)
     [--dry-run]                chỉ xem kế hoạch
   diff                         = deploy --dry-run
-  rollback                     trả bản trước lần deploy gần nhất (không gồm dance)
+  rollback                     trả bản trước lần deploy gần nhất (không gồm dance, assistant)
   pull [--dry-run]             kéo cấu hình đã sửa trên robot về máy trạm
   field [đối tượng] [...]      như deploy nhưng đi qua Tailscale (HB_ROBOT_TAILSCALE=<ip>)
   ssh [lệnh...]                mở shell (hoặc chạy lệnh) trên robot qua Tailscale

@@ -9,6 +9,7 @@ import shlex
 import signal
 import sys
 from backends import Replay,FeedbackReplay,ProcessBackend,AgentBackend,PipelineBackend
+from perception_worker import ViewPool,settings_from_args
 from search import Finished,Search,validate_config
 
 HERE=Path(__file__).resolve().parent
@@ -35,7 +36,7 @@ def main():
     p.add_argument('--candidate-index',type=int,choices=(0,1))
     p.add_argument('--cancel-file',type=Path)
     p.add_argument('--output-dir',type=Path,required=True)
-    p.add_argument('--perception-workers',type=int,choices=(0,1,2),default=0,help='Warm worker processes for the views of a live search; 0: one pipeline.py per view')
+    p.add_argument('--perception-workers',type=int,choices=(1,2),default=2,help='Warm worker processes for the views of a live search')
     p.add_argument('--perception-ready-timeout-s',type=float,default=10)
     p.add_argument('--perception-view-timeout-s',type=float,default=120)
     a=p.parse_args()
@@ -70,10 +71,11 @@ def main():
                                 'runtime_root_override':str(a.runtime_root.resolve()) if a.runtime_root else None,
                                 'bbox_config_override':str(a.bbox_config.resolve()) if a.bbox_config else None})
     (out/'command.txt').write_text(shlex.join([sys.executable,*sys.argv])+'\n')
-    sources=([HERE/'hardware/workstation_bridge.py',HERE/'hardware/robot_agent.py',HERE/'hardware/SearchYawReceiver.hpp',HERE/'hardware/prepare_owner.py'] if a.robot else [])+[v for v in [a.vision_config,a.bbox_config] if v]+[HERE/n for n in ['run.py','search.py','backends.py','feedback.py']]+[a.config,a.replay or a.adapter_argv]+([HERE/'perception_worker.py'] if a.perception_workers else [])
+    sources=([HERE/'hardware/workstation_bridge.py',HERE/'hardware/robot_agent.py',HERE/'hardware/SearchYawReceiver.hpp',HERE/'hardware/prepare_owner.py'] if a.robot else [])+[v for v in [a.vision_config,a.bbox_config] if v]+[HERE/n for n in ['run.py','search.py','backends.py','feedback.py']]+[a.config,a.replay or a.adapter_argv]+([] if a.replay else [HERE/'perception_worker.py'])
     snapshot=out/'source_snapshot';snapshot.mkdir()
     for i,f in enumerate(sources):(snapshot/(str(i)+'_'+f.name)).write_bytes(f.read_bytes())
     save('source_sha256.json',{str(f.resolve()):hashlib.sha256(f.read_bytes()).hexdigest() for f in sources})
+    pool=None
     if a.replay:
         b=FeedbackReplay(json.loads(a.replay.read_text()))
     else:
@@ -86,20 +88,19 @@ def main():
         args=['--vision-config',str(a.vision_config.resolve())] if a.vision_config else []
         if a.runtime_root:args+=['--runtime-root',str(a.runtime_root.resolve())]
         if a.bbox_config:args+=['--bbox-config',str(a.bbox_config.resolve())]
-        b=PipelineBackend(transport,out,args)
+        pool=ViewPool(a.perception_workers,settings_from_args(args),a.perception_ready_timeout_s,a.perception_view_timeout_s)
+        b=PipelineBackend(transport,out,args,pool)
     original=b.cancelled;cancelled=[False]
     b.cancelled=lambda:cancelled[0] or (a.cancel_file is not None and a.cancel_file.exists()) or original()
     handlers={}
     for sig in [signal.SIGINT,signal.SIGTERM]:
         handlers[sig]=signal.signal(sig,lambda *_:cancelled.__setitem__(0,True))
-    pool=None
     try:
-        if a.perception_workers and not a.replay and not a.resume_run:
-            # Warmed while the arms rest and the head turns; the search does not wait for it.
-            from perception_worker import ViewPool,settings_from_args
-            pool=ViewPool(a.perception_workers,settings_from_args(args),a.perception_ready_timeout_s,
-                          a.perception_view_timeout_s,cancelled=b.cancelled)
-            pool.start();b.pool=pool
+        if pool:
+            pool.cancelled=b.cancelled
+            # Warmed while the arms rest and the head turns; the search does not wait for it. A resumed run reuses its
+            # captured view and starts the workers only if it has to look again.
+            if not a.resume_run:pool.start()
         with (out/'events.jsonl').open('w') as log:
             def emit(event):log.write(json.dumps({'round':round_index+1,**event},ensure_ascii=False)+'\n');log.flush()
             episodes=[];query=a.query;round_index=0

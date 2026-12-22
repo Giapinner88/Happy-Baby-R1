@@ -559,7 +559,7 @@ def test_base_voice_leaves_no_check_behind(monkeypatch):
 
 def test_overlay_waits_for_the_outcome_of_a_check(monkeypatch):
     replies = {"/tasks": {"status": "checking", "task_id": "t1"},
-               "/status": {"active": False, "result": {"status": "not_ready", "answer": "chưa"}}}
+               "/status/wait": {"active": False, "task_id": "t1", "result": {"status": "not_ready", "answer": "chưa"}}}
     monkeypatch.setattr(overlay, "call", lambda path, payload: replies[path])
     said = []
 

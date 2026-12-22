@@ -133,11 +133,11 @@ class TurnLatencyTracker:
             elapsed_ms,
         )
 
-    def camera_capture(self, *, subprocess_ms: float, total_ms: float) -> None:
+    def camera_capture(self, *, rpc_ms: float, total_ms: float) -> None:
         logger.info(
-            "VOICE_LATENCY turn={} kind=camera metric=camera_subprocess_ms ms={:.1f}",
+            "VOICE_LATENCY turn={} kind=camera metric=camera_rpc_ms ms={:.1f}",
             self._sequence,
-            subprocess_ms,
+            rpc_ms,
         )
         logger.info(
             "VOICE_LATENCY turn={} kind=camera metric=camera_capture_total_ms ms={:.1f}",

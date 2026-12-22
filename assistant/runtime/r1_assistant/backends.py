@@ -428,11 +428,6 @@ class RobotBackends:
         if cancel.is_set():
             return {"status": "cancelled"}
         settings = self.config["search"]
-        workers = {}
-        if settings.get("worker_enabled", False):
-            workers = {"perception_workers": settings.get("worker_count", 2),
-                       "worker_ready_timeout_s": settings.get("worker_ready_timeout_s", 10),
-                       "worker_view_timeout_s": settings.get("worker_view_timeout_s", 120)}
         with open(self.config["camera_lock"], "a") as lease:
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return self.search.run_search(
@@ -444,7 +439,9 @@ class RobotBackends:
                 head_only=settings["head_only"], body_turns=settings["body_turns"],
                 body_step_deg=settings["body_step_deg"], batch_head_capture=True,
                 python_executable=self.config["search_python"], cancel_event=cancel,
-                face_only=face_only, **workers)
+                face_only=face_only, perception_workers=settings.get("worker_count", 2),
+                worker_ready_timeout_s=settings.get("worker_ready_timeout_s", 10),
+                worker_view_timeout_s=settings.get("worker_view_timeout_s", 120))
 
     def cancel(self, task):
         if self.config["mode"] == "shadow":

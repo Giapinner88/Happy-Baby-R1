@@ -124,7 +124,7 @@ def check_capture(directory,control,info):
 
 
 def inline_bbox(out,stages,*,image,query,bbox_config,bbox_dir,query_fn=None):
-    """The bbox stage without a child process: same files, log and failure message; no 180 s cap, the provider timeout_s bounds it."""
+    """The bbox stage as a call: files, bbox.log and a short failure message. The provider timeout_s bounds it."""
     argv=[str(BBOX_SCRIPT),'--image',str(image),'--query',query,'--config',str(bbox_config),'--output-dir',str(bbox_dir)]
     record={'stage':'bbox','command':'inline '+shlex.join(argv),'returncode':None}
     stages.append(record);save(out/'stages.json',stages)
@@ -193,7 +193,7 @@ def save_failure(out,stages,exc,execute_requested):
 
 def run_captured_view(*,capture_dir,query,output_dir,bbox_config,vision_config,runtime_root,control_config=None,
                       assumed_range_m=None,query_fn=None,argv=None):
-    """pipeline.py --capture-dir DIR --inline-bbox as one call: same checks and files, no child process, no robot.
+    """pipeline.py --capture-dir DIR as one call: same checks and files, no child process, no robot.
     Returns pipeline.json's summary with output_dir; a failure is raised and written to failure.json."""
     capture_dir,bbox_config,vision_config,runtime_root=map(Path,(capture_dir,bbox_config,vision_config,runtime_root))
     control_config=Path(control_config) if control_config else HERE/'config.json'

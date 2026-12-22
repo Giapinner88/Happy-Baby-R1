@@ -77,20 +77,36 @@ Camera không thay đổi gate của gesture:
 - khi rời Dev locomotion hoặc cập nhật gesture lỗi: chỉ gesture bị gỡ, camera
   vẫn còn; controller vẫn là tiến trình duy nhất sở hữu chuyển động.
 
-Capture dùng Python hệ thống để gọi probe ngoài repository:
+Ảnh được đọc bởi một tiến trình camera chạy sẵn (`hb_voice/camera_worker.py`), dùng
+Python hệ thống ở `camera.python` vì cần `unitree_sdk2py`. Tiến trình này khởi động
+cùng voice và dựng sẵn một `VideoClient`. Nó chỉ đọc ảnh khi model đã gọi tool, lượt
+nói cho phép và khóa camera đang được giữ. Không còn đường gọi probe theo từng ảnh.
 
-```text
-/home/unitree/Foundation_Unitree/tools/r1_video_rpc_probe.py
-```
+Khi tiến trình camera lỗi:
 
-Nếu probe hoặc camera không sẵn sàng, tool trả `camera_unavailable`; voice,
-mic, TTS và service vẫn tiếp tục chạy. Việc có file probe mới chỉ xác nhận
-interface phần mềm, chưa thay thế kiểm tra camera thật trên robot.
+- chưa chạy hoặc đã chết trước khi gửi yêu cầu: khởi động lại ngay trong lượt đó;
+- quá hạn khi đang đọc: khởi động một tiến trình mới và đọc lại đúng một lần trong lượt
+  đó, vẫn kiểm tra quyền và giữ khóa camera như lần đầu; chưa có ảnh nào được gửi trước đó;
+- lỗi SDK, chết khi đang đọc hoặc quá hạn lần thứ hai: lượt đó trả `camera_unavailable`
+  và không đọc lại, tiến trình mới được khởi động cho lượt sau;
+- ảnh hỏng hoặc quá cũ: đọc lại trong cùng lượt, tối đa `camera.attempts` lần;
+- ba lần lỗi trong 60 giây: tạm ngừng khởi động, tool trả `camera_unavailable` cho tới
+  khi lần lỗi đầu đã qua 60 giây.
 
-Các timeout, số lần thử, đường dẫn probe/Python và giới hạn JPEG nằm trong
-`camera` của `config/tuning.yaml`. Log `VOICE_LATENCY` tách
-`camera_subprocess_ms` khỏi thời gian đến audio đầu tiên; chỉ triển khai camera
-worker thường trú nếu số đo trên robot cho thấy cold-start chiếm phần chính.
+`camera.process_timeout_s` tính từ lúc tiến trình đầu tiên sẵn sàng. Cả lượt có thêm giới
+hạn chung bằng `worker_warm_timeout_ms` cộng `process_timeout_s`; quá mốc đó không bắt đầu
+lần đọc nào nữa.
+
+Trong mọi trường hợp này voice, mic, TTS và service vẫn chạy. Kiểm tra bằng phần mềm
+chưa thay thế kiểm tra camera thật trên robot.
+
+Ảnh, kết quả tool và yêu cầu trả lời được gửi liền nhau, mỗi thứ một lần
+(`hb_voice/vision_reply.py`). Nếu cùng phản hồi còn tool khác thì Pipecat gửi kết quả và
+xin câu trả lời.
+
+Các timeout, số lần thử, đường dẫn Python và giới hạn JPEG nằm trong `camera` của
+`config/tuning.yaml`. Log `VOICE_LATENCY` ghi `camera_rpc_ms` (thời gian gọi SDK) và
+`camera_capture_total_ms` (cả lượt chụp).
 
 Mọi tool dùng camera (`inspect_camera`, `find_and_point`, `approach_object`) đi qua
 `hb_voice/camera_consent.py`: chỉ chạy khi lời nói của chính lượt đó là một yêu cầu.
@@ -100,7 +116,7 @@ Một yêu cầu mở đúng một lần dùng. Lời từ chối trả `decline
 
 Camera chỉ mở khi model đã gọi tool và lời nói của lượt đó cho phép. Runtime không chụp
 đón trước theo transcript: đón trước nhanh hơn, nhưng không luật chữ nào biết hết các cách
-từ chối. `camera.prefetch_ttl_s` hiện không có tác dụng. Khi bấm Select hai lần hoặc người
+từ chối. Khi bấm Select hai lần hoặc người
 dùng nói lượt mới, ảnh đang chờ không được chụp và ảnh đang chụp không được gửi. Ảnh đã
 gửi trước đó thì không thu hồi được. Không có camera loop chạy liên tục.
 

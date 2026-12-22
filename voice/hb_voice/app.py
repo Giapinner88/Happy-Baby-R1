@@ -214,7 +214,7 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
             if "perform_gesture" in self._functions and "perform_gesture" not in names:
                 logger.error("Realtime session is missing perform_gesture; voice gestures cannot run")
 
-    # Hooks for VisionReplyCoordinator (camera.direct_tool_reply): Pipecat 1.5 has no public API for these.
+    # Hooks for VisionReplyCoordinator: Pipecat 1.5 has no public API for these.
     def track_tool_responses(self) -> None:
         if self._tool_responses is None:
             self._tool_responses = {}
@@ -351,28 +351,20 @@ async def run_bot(
             "gesture_control.mode={} is ignored at startup; Dev locomotion owns gesture availability",
             config.gesture_mode,
         )
-    camera_worker = (
-        CameraWorkerClient(
-            network_interface=config.network_interface,
-            camera_python=config.camera_python,
-            warm_timeout_ms=config.camera_worker_warm_timeout_ms,
-            kill_grace_ms=config.camera_worker_kill_grace_ms,
-            frame_max_age_ms=config.camera_worker_frame_max_age_ms,
-            rpc_timeout_ms=round(config.camera_timeout_s * 1000),
-            max_jpeg_bytes=config.camera_max_jpeg_bytes,
-        )
-        if config.camera_worker_enabled
-        else None
+    camera_worker = CameraWorkerClient(
+        network_interface=config.network_interface,
+        camera_python=config.camera_python,
+        warm_timeout_ms=config.camera_worker_warm_timeout_ms,
+        kill_grace_ms=config.camera_worker_kill_grace_ms,
+        frame_max_age_ms=config.camera_worker_frame_max_age_ms,
+        rpc_timeout_ms=round(config.camera_timeout_s * 1000),
+        max_jpeg_bytes=config.camera_max_jpeg_bytes,
     )
     vision_controller = VisionToolController(
         network_interface=config.network_interface,
-        camera_probe=config.camera_probe,
-        python_executable=config.camera_python,
         camera_timeout_s=config.camera_timeout_s,
         camera_attempts=config.camera_attempts,
         process_timeout_s=config.camera_process_timeout_s,
-        max_jpeg_bytes=config.camera_max_jpeg_bytes,
-        prefetch_ttl_s=config.camera_prefetch_ttl_s,
         latency_tracker=latency_tracker,
         camera_worker=camera_worker,
     )
@@ -397,10 +389,9 @@ async def run_bot(
         ),
     )
     consent.attach(llm)
-    if config.camera_direct_tool_reply:
-        vision_controller.reply = VisionReplyCoordinator(
-            llm, timeout_ms=config.camera_reply_timeout_ms, latency_tracker=latency_tracker
-        )
+    vision_controller.reply = VisionReplyCoordinator(
+        llm, timeout_ms=config.camera_reply_timeout_ms, latency_tracker=latency_tracker
+    )
     # SessionProperties advertises tools to OpenAI, but Pipecat does not bind
     # their Python handlers until a later tool/context update. Bind the always-on
     # camera handler before the first user turn can call it.
@@ -886,7 +877,6 @@ async def run_bot(
     ):
         llm.set_turn_gesture_guard(False)
         gesture_guard_processor.reset_turn()
-        vision_controller.discard_prefetch()
         consent.note_assistant(message.content or "")
         timestamp = f"[{message.timestamp}] " if message.timestamp else ""
         logger.info(f"Transcript: {timestamp}assistant: {message.content}")
@@ -951,8 +941,8 @@ async def run_bot(
     watchdog_task: asyncio.Task | None = None
     camera_warm_task: asyncio.Task | None = None
     try:
-        if camera_worker is not None:  # warm in the background; the Realtime connection does not wait for it
-            camera_warm_task = asyncio.create_task(vision_controller.start_camera_worker(), name="hb-camera-warm")
+        # Warm in the background; the Realtime connection does not wait for it.
+        camera_warm_task = asyncio.create_task(vision_controller.start_camera_worker(), name="hb-camera-warm")
         await runner.add_workers(worker)
         # A coordinator datagram can arrive before callbacks are registered.
         # Reconcile once after the pipeline is attached.

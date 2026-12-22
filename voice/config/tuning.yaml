@@ -161,15 +161,20 @@ audio:
   echo_tail_robot_s: 0.8
 
 # Camera chỉ đọc ảnh; mọi tham số vận hành nằm ở đây để không phải sửa source.
+# Một tiến trình camera chạy sẵn bằng `python` bên dưới (cần unitree_sdk2py) và chỉ
+# đọc ảnh khi model đã gọi tool và lời nói của lượt cho phép.
 camera:
-  probe: "/home/unitree/Foundation_Unitree/tools/r1_video_rpc_probe.py"
   python: "/usr/bin/python3"
   capture_timeout_s: 0.5
   attempts: 3
   process_timeout_s: 5.0
   max_jpeg_bytes: 5000000
-  # Hiện không có tác dụng: runtime không chụp đón trước khi model gọi tool.
-  prefetch_ttl_s: 15.0
+  # Tiến trình camera: thời gian tối đa để khởi động, để dừng hẳn, và tuổi ảnh tối đa.
+  worker_warm_timeout_ms: 5000
+  worker_kill_grace_ms: 250
+  worker_frame_max_age_ms: 1000
+  # Chờ phản hồi chứa lời gọi tool kết thúc, rồi mới gửi ảnh và xin câu trả lời.
+  reply_timeout_ms: 2000
 
 activation:
   # both | high_disarmed | high_armed

@@ -1,12 +1,11 @@
-"""bench.py s2b: the voice camera path with and without the warm camera worker, over a fake SDK.
+"""bench.py s2b: the voice camera path through the warm camera worker, over a fake SDK.
 
 `World` is one VisionToolController. mode "overlay" runs the real `capture` of assistant/runtime/r1_assistant/voice.py (lease
-request, flock, read); mode "base" runs the controller's own capture. Variant legacy has no worker: the old probe, a script
-that sleeps SDK init + client constructor + read like the SDK would. Variant worker has a warmed CameraWorkerClient.
-A turn is the tool call up to the result callback; the image goes to a mock client, so provider time is 0 and own = total.
-Pass: P50 own time of the worker below legacy by `--min-gain-ms`, P95 of the warm capture below `--max-p95-ms`, every sample
-an attached, right image, no probe or JPEG directory on the warm path, no RPC outside the camera lock or overlapping another,
-no leaked process or descriptor, no network."""
+request, flock, read); mode "base" runs the controller's own capture.
+A turn is the tool call up to the result callback; the image goes to a double of VisionReplyCoordinator, so provider time is
+0 and own = total. The first turn finds no process and pays for the start; the other rows are warm.
+Pass: P95 of the warm capture below `--max-p95-ms`, every sample an attached, right image, one process, no RPC outside the
+camera lock or overlapping another, no leaked process or descriptor, no network."""
 import asyncio
 import base64
 import contextvars
@@ -15,7 +14,6 @@ import os
 import re
 import struct
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -30,8 +28,7 @@ for _path in (ROOT / "voice", ROOT / "assistant" / "runtime"):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-DESCRIPTION = "S2b voice camera path: legacy probe against the warm camera worker, own time of a tool turn (fake SDK)"
-VARIANTS = ("legacy", "worker")
+DESCRIPTION = "S2b voice camera path through the warm camera worker, own time of a tool turn (fake SDK)"
 SHOT = re.compile(rb"n=(\d+)")
 
 COMMON = r'''
@@ -111,14 +108,6 @@ class VideoClient:  # like the real one: the constructor sleeps, there is no Clo
         return 0, (frame[:-2] if mode == "short" else frame)
 '''
 
-PROBE = COMMON + r'''
-import sys
-out = sys.argv[sys.argv.index("--save-dir") + 1]
-log("probe", locked=under_lock())
-time.sleep((CONFIG["init_ms"] + CONFIG["ctor_ms"] + CONFIG["rpc_ms"]) / 1000.0)
-open(os.path.join(out, "frame.jpg"), "wb").write(jpeg())
-'''
-
 ACTIVE = contextvars.ContextVar("s2b_world", default=None)  # the World of the calling context
 _SHARED = {"users": 0, "undo": [], "overlay": None}
 
@@ -146,22 +135,16 @@ def overlay_capture():
 
 def _share():
     """Process-wide doubles for every World, each asking the World of its own context: the assistant HTTP calls of the
-    overlay, the camera lock of the base capture and a count of JPEG directories made by the old probe path."""
-    from hb_voice import approach_tools, vision_tools
+    overlay and the camera lock of the base capture."""
+    from hb_voice import approach_tools
     from r1_assistant import voice as overlay
     if _SHARED["users"] == 0:
-        original_claim, original_tmp = approach_tools.claim_camera, tempfile.TemporaryDirectory
-
-        def tmp(*args, **kwargs):
-            if kwargs.get("prefix") == "hb-voice-camera-":
-                ACTIVE.get().tempdirs += 1
-            return original_tmp(*args, **kwargs)
+        original_claim = approach_tools.claim_camera
         _SHARED["undo"] = [(overlay, "call", overlay.call), (approach_tools, "enabled", approach_tools.enabled),
-                           (approach_tools, "claim_camera", original_claim), (vision_tools, "tempfile", vision_tools.tempfile)]
+                           (approach_tools, "claim_camera", original_claim)]
         overlay.call = lambda path, payload: ACTIVE.get().assistant(path, payload)
         approach_tools.enabled = lambda: ACTIVE.get() is not None and ACTIVE.get().base_lock
         approach_tools.claim_camera = lambda: original_claim(str(ACTIVE.get().lock))
-        vision_tools.tempfile = SimpleNamespace(TemporaryDirectory=tmp)
     _SHARED["users"] += 1
 
 
@@ -187,18 +170,37 @@ def counting_permit(world, revoke_at):
     return Permit(next(world.vision._turns))
 
 
+class Reply(object):
+    """Stands for VisionReplyCoordinator: keeps the images instead of sending them. The real one is tested in S3a."""
+
+    def __init__(self):
+        self.images = []
+
+    def invalidate_turn(self, turn_id):
+        pass
+
+    def cancelled(self, call_id):
+        pass
+
+    async def abandon(self, *, call_id, result_callback):
+        await result_callback({"ok": False, "status": "turn_over"})
+
+    async def complete_image_call(self, *, turn_id, call_id, permit, image_item, result, result_callback):
+        permit.check()
+        self.images.append(base64.b64decode(image_item.content[0].image_url.split(",", 1)[1]))
+        await result_callback(result)
+
+
 class Turn(object):
     """What one tool call did."""
 
-    def __init__(self, tasks, paramses, before, after, began, ended):
-        sent = [call for params in paramses for call in params.llm.send_client_event.await_args_list]
+    def __init__(self, tasks, paramses, images, before, after, began, ended):
         results = [{} if task.cancelled() else params.result_callback.await_args.args[0]
                    for task, params in zip(tasks, paramses)]
         self.cancelled = tasks[0].cancelled()
         self.result, self.statuses = results[0], [result.get("status") for result in results]
         self.status = self.statuses[0]
-        self.images = [base64.b64decode(c.args[0].item.content[0].image_url.split(",", 1)[1]) for c in sent]
-        self.sdk, self.probes = after["sdk"] - before["sdk"], after["probe"] - before["probe"]
+        self.images, self.sdk = images, after["sdk"] - before["sdk"]
         self.acquires, self.releases = after["acquire"] - before["acquire"], after["release"] - before["release"]
         self.own_ms = (ended - began) / 1e6
         match = SHOT.search(self.images[0][:64]) if self.images else None
@@ -206,12 +208,12 @@ class Turn(object):
 
 
 class World(object):
-    def __init__(self, root, *, worker, mode="overlay", base_lock=True, init_ms=250, ctor_ms=0, rpc_ms=80,
+    def __init__(self, root, *, mode="overlay", base_lock=True, init_ms=250, ctor_ms=0, rpc_ms=80,
                  camera_timeout_s=0.5, attempts=3, jpeg=None, frame_max_age_ms=1000):
         from hb_voice import vision_tools
         from hb_voice.camera_client import CameraWorkerClient
         self.root = Path(root)
-        self.mode, self.base_lock, self.tempdirs = mode, base_lock, 0
+        self.mode, self.base_lock = mode, base_lock
         self.jpeg = jpeg or lab.sized_jpeg(512 * 1024)
         self.camera = lab.FakeCamera(self.root / "sdk", init_ms=init_ms, ctor_ms=ctor_ms, rpc_ms=rpc_ms, jpeg=self.jpeg)
         self.lock, self.modes = self.root / "camera.lock", self.root / "modes"
@@ -220,18 +222,16 @@ class World(object):
         config = dict(json.loads(self.camera.env["HB_FAKE_SDK"]), lock=str(self.lock), modes=str(self.modes))
         self.camera.env["HB_FAKE_SDK"] = json.dumps(config)
         (self.root / "sdk" / "unitree_sdk2py" / "_fake.py").write_text(FAKE_SDK)
-        self.probe = self.root / "probe.py"
-        self.probe.write_text(PROBE)
-        self.client = (CameraWorkerClient(network_interface="lo", camera_python=sys.executable, env=self.camera.env,
-                                          rpc_timeout_ms=round(camera_timeout_s * 1000), frame_max_age_ms=frame_max_age_ms)
-                       if worker else None)
+        self.client = CameraWorkerClient(network_interface="lo", camera_python=sys.executable, env=self.camera.env,
+                                         rpc_timeout_ms=round(camera_timeout_s * 1000), frame_max_age_ms=frame_max_age_ms)
 
         class Controller(vision_tools.VisionToolController):
             pass
         if mode == "overlay":
             Controller._capture_serialized = overlay_capture()
-        self.vision = Controller(network_interface="lo", camera_probe=self.probe, python_executable=Path(sys.executable),
-                                 camera_timeout_s=camera_timeout_s, camera_attempts=attempts, camera_worker=self.client)
+        self.vision = Controller(network_interface="lo", camera_timeout_s=camera_timeout_s, camera_attempts=attempts,
+                                 camera_worker=self.client)
+        self.vision.reply = self.reply = Reply()
         self.events, self.hold = [], threading.Event()
         self.hold.set()  # clear it to keep /camera/acquire pending
         self._env = {key: os.environ.get(key) for key in ("HB_FAKE_SDK", "R1_ASSISTANT_CAMERA_LOCK")}
@@ -251,22 +251,21 @@ class World(object):
         """Warm the worker as run_bot does. Returns the warm time in ms."""
         began = time.monotonic()
         await self.vision.start_camera_worker()
-        if self.client is not None and self.client.state != "WARM":
+        if self.client.state != "WARM":
             raise RuntimeError("camera worker is " + self.client.state)
         return (time.monotonic() - began) * 1000.0
 
     def counts(self):
         names = [call["name"] for call in self.camera.calls()]
         paths = [path for path, _ in self.events]
-        return {"sdk": names.count("GetImageSample"), "probe": names.count("probe"),
-                "acquire": paths.count("/camera/acquire"), "release": paths.count("/camera/release")}
+        return {"sdk": names.count("GetImageSample"), "acquire": paths.count("/camera/acquire"), "release": paths.count("/camera/release")}
 
     def modes_next(self, *modes):
         """The behaviour of the next SDK reads: ok, short, timeout, transport, raise."""
         self.modes.write_text(" ".join(modes))
 
     def activate(self):
-        """Make this World the one the process-wide doubles and the probe's environment answer for."""
+        """Make this World the one the process-wide doubles answer for."""
         ACTIVE.set(self)
         os.environ.update(HB_FAKE_SDK=self.camera.env["HB_FAKE_SDK"], R1_ASSISTANT_CAMERA_LOCK=str(self.lock))
 
@@ -280,9 +279,8 @@ class World(object):
         self.vision.hold_permit()
         if revoke_first:
             self.vision.stop_captures()
-        paramses = [SimpleNamespace(llm=SimpleNamespace(send_client_event=AsyncMock()), result_callback=AsyncMock())
-                    for _ in range(calls)]
-        before, began = self.counts(), time.monotonic_ns()
+        paramses = [SimpleNamespace(tool_call_id="call_%d" % n, result_callback=AsyncMock()) for n in range(calls)]
+        sent, before, began = len(self.reply.images), self.counts(), time.monotonic_ns()
         tasks = [asyncio.create_task(self.vision.inspect_camera(params)) for params in paramses]
         if during is not None:
             await during(tasks[0])
@@ -292,7 +290,7 @@ class World(object):
             for task in tasks:
                 task.cancel()
             raise TimeoutError("the tool call did not end")
-        return Turn(tasks, paramses, before, self.counts(), began, ended)
+        return Turn(tasks, paramses, self.reply.images[sent:], before, self.counts(), began, ended)
 
     async def until(self, predicate, timeout=5.0):
         end = time.monotonic() + timeout
@@ -326,17 +324,15 @@ class World(object):
 
 
 def same_frame(image, jpeg):
-    """The SDK's frame has a numbering comment after the SOI marker; the probe copies the file."""
-    return image == jpeg or (image[:2] == jpeg[:2] and image.endswith(jpeg[2:]) and SHOT.search(image[:64]) is not None)
+    """The fake SDK's frame has a numbering comment after the SOI marker."""
+    return image[:2] == jpeg[:2] and image.endswith(jpeg[2:]) and SHOT.search(image[:64]) is not None
 
 
 def add_arguments(parser):
-    parser.add_argument("--init-ms", type=int, default=250, help="fake DDS init, paid per capture by the probe")
+    parser.add_argument("--init-ms", type=int, default=250, help="fake DDS init, paid once per process")
     parser.add_argument("--ctor-ms", type=int, default=0, help="fake VideoClient constructor (0.5 s in the real SDK)")
     parser.add_argument("--rpc-ms", type=int, default=80)
     parser.add_argument("--jpeg-kib", type=int, default=512)
-    parser.add_argument("--cold", type=int, default=5, help="turns before the worker is warm; they use the probe")
-    parser.add_argument("--min-gain-ms", type=float, default=150.0)
     parser.add_argument("--max-p95-ms", type=float, default=150.0)
 
 
@@ -348,44 +344,28 @@ def summary(name, turns):
 
 async def run(ctx):
     started = time.monotonic()
-    names = ctx.variants or list(VARIANTS)
     options = dict(init_ms=ctx.init_ms, ctor_ms=ctx.ctor_ms, rpc_ms=ctx.rpc_ms, jpeg=lab.sized_jpeg(ctx.jpeg_kib * 1024))
-    root, fds_before = ctx.out / "s2b", lab.open_fds()
-    worlds = {name: World(root / name, worker=name == "worker", **options) for name in names}
-    turns, bad, cold, warm_ms = {name: [] for name in names}, {name: 0 for name in names}, [], None
+    fds_before, turns, bad = lab.open_fds(), [], 0
+    world = World(ctx.out / "s2b", **options)
     try:
-        if "worker" in worlds:
-            for _ in range(ctx.cold):  # before the first start(): the worker is COLD and the old probe answers
-                cold.append(await worlds["worker"].turn())
-            warm_ms = await worlds["worker"].start()
-        for order in metrics.pair_orders(ctx.seed, ctx.pairs, names):
-            for name in order:
-                turn = await worlds[name].turn()
-                bad[name] += not (turn.status == "image_attached" and len(turn.images) == 1
-                                  and same_frame(turn.images[0], options["jpeg"]))
-                turn.images = []
-                turns[name].append(turn)
+        for _ in range(ctx.pairs + 1):
+            turn = await world.turn()
+            bad += not (turn.status == "image_attached" and len(turn.images) == 1
+                        and same_frame(turn.images[0], options["jpeg"]))
+            turn.images = []
+            world.reply.images.clear()
+            turns.append(turn)
     finally:
-        leaked = [pid for world in worlds.values() for pid in await world.close()]
-    rows = [summary(name, turns[name]) for name in names]
-    if cold:
-        rows.insert(0, summary("worker-cold", cold))
-    own = {name: metrics.describe([t.own_ms for t in turns[name]]) for name in names}
-    gain = round(own["legacy"]["p50"] - own["worker"]["p50"], 3) if {"legacy", "worker"} <= set(names) else None
-    warm = metrics.describe([t.result.get("capture_ms") for t in turns.get("worker", [])])
-    audit = worlds["worker"].audit() if "worker" in worlds else {}
+        leaked = await world.close()
+    warm = metrics.describe([t.result.get("capture_ms") for t in turns[1:]])
+    audit = world.audit()
     blocked = len(ctx.guard.blocked()) if getattr(ctx, "guard", None) else None
-    checks = {"own_p50_gain_ms": gain, "gain_ok": gain is not None and gain >= ctx.min_gain_ms,
-              "warm_capture_p95_ms": warm["p95"], "p95_ok": warm["p95"] is not None and warm["p95"] < ctx.max_p95_ms,
-              "bad_samples": bad, "warm_probes": sum(t.probes for t in turns.get("worker", [])),
-              "warm_jpeg_dirs": worlds["worker"].tempdirs - len(cold) if "worker" in worlds else None,
-              "legacy_jpeg_dirs": worlds["legacy"].tempdirs if "legacy" in worlds else None,
-              "cold_probes": sum(t.probes for t in cold), "cold_state": "COLD", "warm_start_ms": warm_ms and round(warm_ms, 1),
-              "rpc_audit": audit, "leaked_pids": leaked, "leaked_fds": lab.open_fds() - fds_before,
-              "blocked_network_attempts": blocked}
-    ok = (not sum(bad.values()) and not checks["warm_probes"] and not checks["warm_jpeg_dirs"] and not leaked
-          and not checks["leaked_fds"] and blocked == 0 and not audit.get("overlapping") and not audit.get("unlocked")
-          and checks["cold_probes"] == len(cold) and (gain is None or (checks["gain_ok"] and checks["p95_ok"])))
-    return {"ok": ok, "table": rows, "checks": checks, "pairs": ctx.pairs, "jpeg_bytes": len(options["jpeg"]),
+    checks = {"warm_capture_p95_ms": warm["p95"], "p95_ok": warm["p95"] is not None and warm["p95"] < ctx.max_p95_ms,
+              "bad_samples": bad, "processes": world.client.generation, "rpc_audit": audit, "leaked_pids": leaked,
+              "leaked_fds": lab.open_fds() - fds_before, "blocked_network_attempts": blocked}
+    ok = (not bad and checks["p95_ok"] and checks["processes"] == 1 and not leaked and not checks["leaked_fds"]
+          and blocked == 0 and not audit["overlapping"] and not audit["unlocked"] and audit["rpcs"] == len(turns))
+    return {"ok": ok, "table": [summary("first turn, no process yet", turns[:1]), summary("warm", turns[1:])],
+            "checks": checks, "jpeg_bytes": len(options["jpeg"]),
             "fake_sdk_ms": {"init": ctx.init_ms, "ctor": ctx.ctor_ms, "rpc": ctx.rpc_ms},
             "fake_provider_ms": 0, "elapsed_s": round(time.monotonic() - started, 1)}

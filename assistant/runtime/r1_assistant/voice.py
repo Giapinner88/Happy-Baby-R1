@@ -4,8 +4,12 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import sys
 import time
 from urllib import error, request
+
+# The hb_voice internals this module patches and calls. Must equal hb_voice.ASSISTANT_INTERFACE; raise both together.
+VOICE_INTERFACE = 2
 
 INSTRUCTIONS = """
 # Tác vụ thống nhất
@@ -136,17 +140,11 @@ def call(path, payload):
     return value
 
 
-def wait_status_enabled():
-    """R1_ASSISTANT_WAIT_STATUS: 0 (default) polls /status every 0.2 s, 1 waits on /status/wait. Anything else is an error."""
-    value = os.environ.get("R1_ASSISTANT_WAIT_STATUS", "0")
-    if value not in ("0", "1"):
-        raise ValueError("R1_ASSISTANT_WAIT_STATUS must be 0 or 1, got %r" % value)
-    return value == "1"
-
-
 SPOKEN_KEYS = ("status", "answer", "task_id")
 STATUS_WAIT_MS = 1000
 TASK_LIMIT_S = 320
+STATUS_RETRY_S = 3.0  # how long status may stay unreadable before the task is cancelled
+STATUS_RETRY_PAUSE_S = 0.25
 
 
 def spoken(result):
@@ -158,8 +156,6 @@ def spoken(result):
 
 
 async def invoke(params, action):
-    task_id = None
-    waiting = wait_status_enabled()
     try:
         admitted = await asyncio.to_thread(call, "/tasks", {
             "action": action, "query": params.arguments.get("query", ""),
@@ -168,23 +164,26 @@ async def invoke(params, action):
             await params.result_callback(spoken(admitted))
             return
         task_id = admitted["task_id"]
-        began = time.monotonic()
+        began, lost_at = time.monotonic(), None
         while time.monotonic() - began < TASK_LIMIT_S:
-            state = None
-            if waiting:
-                left_ms = int((TASK_LIMIT_S - (time.monotonic() - began)) * 1000)
+            left_ms = int((TASK_LIMIT_S - (time.monotonic() - began)) * 1000)
+            try:
                 state = await asyncio.to_thread(call, "/status/wait", {
                     "task_id": task_id, "wait_ms": max(50, min(STATUS_WAIT_MS, left_ms))})
-                if state.get("status") == "unknown_endpoint":  # an older service: poll for this task
-                    waiting, state = False, None
-            if state is None:
-                state = await asyncio.to_thread(call, "/status", {"task_id": task_id})
+            except Exception as exc:
+                state = {"status": type(exc).__name__}
+            if state.get("task_id") != task_id:  # says nothing about the task, which may be fine: ask again for a while
+                now = time.monotonic()
+                lost_at = now if lost_at is None else lost_at
+                if state.get("status") == "unknown_endpoint" or now - lost_at >= STATUS_RETRY_S:  # an old service never answers
+                    raise RuntimeError("no task status: %s" % state.get("status"))
+                await asyncio.sleep(STATUS_RETRY_PAUSE_S)
+                continue
+            lost_at = None
             ended = not state.get("active") or state.get("status") == "fault"
             if ended or "say" in state:  # "say": the arm is on the object now; the task goes on and lowers it without this call
                 await params.result_callback(spoken(dict(state.get("result", state) if ended else state["say"], task_id=task_id)))
                 return
-            if not waiting:
-                await asyncio.sleep(.2)
         await asyncio.to_thread(call, "/cancel", {"task_id": task_id})
         await params.result_callback({"status": "cancel_requested", "task_id": task_id,
                                       "answer": "Tác vụ quá thời gian; đã yêu cầu dừng, chưa xác nhận kết quả."})
@@ -228,10 +227,16 @@ async def status(params):
 
 
 def install():
+    import hb_voice
+    theirs = getattr(hb_voice, "ASSISTANT_INTERFACE", None)
+    if theirs != VOICE_INTERFACE:
+        message = ("assistant interface %s but hb_voice interface %s: deploy both, ./hb deploy assistant then ./hb deploy voice"
+                   % (VOICE_INTERFACE, theirs))
+        print(message, file=sys.stderr, flush=True)  # sitecustomize only prints the type of the error
+        raise RuntimeError(message)
     from hb_voice import vision_tools, gesture_tools
     from pipecat.adapters.schemas.function_schema import FunctionSchema
     controller = vision_tools.VisionToolController
-    wait_status_enabled()  # a bad R1_ASSISTANT_WAIT_STATUS stops the voice process before any camera or motion
     if getattr(controller, "_r1_assistant_installed", False):
         return
     original_tools = controller.tools.fget
@@ -264,11 +269,9 @@ def install():
             try:
                 lease = open(os.environ.get("R1_ASSISTANT_CAMERA_LOCK", "/run/hb-approach/camera.lock"), "a")
                 fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                read = self._capture_frame
-                if getattr(self, "_camera_worker", None) is not None:  # camera.worker_enabled: the lock goes to the worker
-                    permit, fd, lease_id = vision_tools._PERMIT.get() or self._permit, lease.fileno(), admitted["task_id"]
-                    read = lambda: self._capture_authorized(permit, lease_fd=fd, lease_id=lease_id)
-                worker = asyncio.create_task(asyncio.to_thread(read))
+                worker = asyncio.create_task(asyncio.to_thread(  # the camera worker keeps a copy of the lock while it reads
+                    self._capture_authorized, vision_tools._PERMIT.get() or self._permit,
+                    lease_fd=lease.fileno(), lease_id=admitted["task_id"]))
                 try:
                     return await asyncio.shield(worker)
                 except asyncio.CancelledError:
@@ -310,6 +313,6 @@ def install():
     # installing a voice stack whose camera gate has no transcript source.
     controller.tools = property(tools)
     controller._capture_serialized = capture
-    controller._r1_assistant_installed = True
+    controller._r1_assistant_installed = VOICE_INTERFACE
     gesture_tools.GestureToolController._send_owner_request = owner
     vision_tools.VISION_TOOL_INSTRUCTIONS += "\n\n" + INSTRUCTIONS

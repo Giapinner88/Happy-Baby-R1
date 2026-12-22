@@ -566,15 +566,19 @@ def cached_world(tmp_path, p4, decision, monkeypatch):
 
     def run(cmd, **kwargs):
         ran.append(cmd)
-        if cmd[1].endswith("p2_bbox_baseline/run.py"):  # what the real script writes: the verdict of the second look
-            bbox = Path(cmd[cmd.index("--output-dir") + 1])
-            bbox.mkdir()
-            proposal = {"decision": decision, "label": None, "bbox": None, "clarification": ASK if decision == "ask" else None,
-                        "candidates": []}
-            (bbox / "result.json").write_text(json.dumps({"decision": decision, "proposal": proposal, "observation_id": "o1"}))
-            if decision == "selected":
-                (bbox / "result.json").write_text(json.dumps({"decision": "selected", "proposal": selected(), "observation_id": "o1"}))
-        return SimpleNamespace(returncode=0 if decision != "selected" or "pipeline.py" not in cmd[1] else 1, stdout="", stderr="")
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    def bbox_stage(*, output_dir, proposal_json, **options):  # what the real one writes: the verdict of the second look
+        ran.append("bbox")
+        assert proposal_json.name == "cached_selection.json" and "query_fn" not in options
+        output_dir.mkdir()
+        proposal = selected() if decision == "selected" else {
+            "decision": decision, "label": None, "bbox": None, "clarification": ASK if decision == "ask" else None,
+            "candidates": []}
+        value = {"decision": decision, "proposal": proposal, "observation_id": "o1"}
+        (output_dir / "result.json").write_text(json.dumps(value))
+        return value
+    monkeypatch.setattr(p4.backends, "run_bbox", bbox_stage)
     monkeypatch.setattr(p4.backends.subprocess, "run", run)
     return backend, prior, transport, ran
 
@@ -585,11 +589,9 @@ def test_cached_selection_cannot_bypass(tmp_path, p4, monkeypatch, decision, sta
     with pytest.raises(p4.Finished) as caught:
         backend.resume_candidate(prior, 0, QUERY)
     assert caught.value.status == status
-    assert backend.plans == {} and transport.calls == [] and len(ran) == 1  # no pipeline, no geometry, no execute_target
-    assert "geometry.json" not in " ".join(map(str, ran))
+    assert backend.plans == {} and transport.calls == [] and ran == ["bbox"]  # no pipeline, no geometry, no execute_target
     saved = json.loads((backend.out / "cached_bbox_config.json").read_text())
     assert saved["verification"] == {**VERIFICATION, "allow_cloud_on_doubt": True}  # the block is carried into the replay
-    assert "--proposal-json" in ran[0] and "--api" not in ran[0]
 
 
 def test_a_cached_selection_that_stays_selected_goes_on(tmp_path, p4, monkeypatch):
@@ -613,5 +615,5 @@ def test_a_cached_config_without_the_block_is_replayed_as_before(tmp_path, p4, m
 
 def test_the_p01_contract_lines_of_backends_did_not_move():
     lines = (GROUNDING / "p4_search/backends.py").read_text(encoding="utf-8").splitlines()
-    assert "result['target_heading_deg']=captured['pose']['body_heading_deg']" in lines[179]
-    assert "'range_is_measured':False" in lines[288]
+    assert "result['target_heading_deg']=captured['pose']['body_heading_deg']" in lines[171]
+    assert "'range_is_measured':False" in lines[278]

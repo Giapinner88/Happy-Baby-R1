@@ -563,10 +563,8 @@ class Live:
         return max(q[self.agent.elbow] for on, q, _ in self.agent.packets if on)
 
 
-@pytest.fixture(params=["0", "1"], ids=["poll", "wait"])
-def live(request, robot, agent, tmp_path, monkeypatch):
-    monkeypatch.setenv("R1_ASSISTANT_WAIT_STATUS", request.param)
-
+@pytest.fixture
+def live(robot, agent, tmp_path, monkeypatch):
     def make(action="approach"):
         made = robot()
         made.look["point"] = [1.0, -.05, -.1]   # to the right: the scripted elbow is the right one

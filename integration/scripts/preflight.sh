@@ -23,6 +23,16 @@ fi
 
 fail() { hb_fail "$*"; exit 1; }
 ok() { hb_ok "$*"; }
+# The assistant overlay patches hb_voice from the inside, so both trees must come from the same version.
+check_assistant_interface() {
+    local overlay="${HB_ASSISTANT_ROOT:-$HB_ROOT/assistant}" ours theirs
+    [[ -f "$overlay/overlay/sitecustomize.py" && -f /etc/hb/assistant_enabled ]] || return 0
+    ours="$(sed -n 's/^ASSISTANT_INTERFACE = //p' "$VOICE_DIR/hb_voice/__init__.py" 2>/dev/null || true)"
+    theirs="$(sed -n 's/^VOICE_INTERFACE = //p' "$overlay/runtime/r1_assistant/voice.py" 2>/dev/null || true)"
+    [[ -n "$ours" && "$ours" == "$theirs" ]] || \
+        fail "voice interface=${ours:-none} but assistant interface=${theirs:-none}: deploy both, ./hb deploy assistant then ./hb deploy voice"
+    ok "voice and assistant interface=$ours"
+}
 includes() { [[ "$MODE" == "all" || "$MODE" == "$1" ]]; }
 TEMP_FILES=()
 HIGH_PREFLIGHT_LOG=""
@@ -163,6 +173,7 @@ if includes voice; then
     fi
     check_ldd "r1_bridge" "$BRIDGE"
     command -v ffmpeg >/dev/null || fail "ffmpeg is missing"
+    check_assistant_interface
 
     [[ -n "${OPENAI_API_KEY:-}" && "${OPENAI_API_KEY}" != "sk-your-openai-key-here" ]] || fail "OPENAI_API_KEY is missing/placeholder"
 
