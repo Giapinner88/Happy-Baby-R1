@@ -155,7 +155,7 @@ class Ledger:
                 continue
             if any("remember" not in self._grants[g] for g in _grants(evidence)):
                 continue
-            self._past.append(Past(evidence.kind, evidence.value, self.turn, evidence.taken, self._destinations(evidence)))
+            self._past.append(Past(evidence.kind, evidence.value, self.turn, evidence.taken, self.destinations(evidence)))
         self._drop()
         self.active = False
 
@@ -227,7 +227,8 @@ class Ledger:
     def _accepted(self, evidence):
         return self._ready.get(evidence.link.request, (None, None))[1] == evidence
 
-    def _destinations(self, evidence):
+    def destinations(self, evidence):
+        """Where a usable piece of evidence may be sent."""
         allowed = {"local", "cloud"}
         for e in _tree(evidence):
             if e.link.grant:
@@ -272,6 +273,10 @@ class Ledger:
             raise Rejected("memory")
         return evidence
 
+    def drop(self, evidence):
+        """Take back what was posted and is not needed after all."""
+        self._ready.pop(evidence.link.request, None)
+
     def forget(self, subject=None):
         """Also takes away what this turn already built on it."""
         self._ready = {k: v for k, v in self._ready.items() if subject is not None
@@ -284,7 +289,7 @@ class Ledger:
             raise Rejected("destination")
         lines = []
         for e in self.usable():
-            if e.state in ("denied", "cancelled", "expired") or destination not in self._destinations(e):
+            if e.state in ("denied", "cancelled", "expired") or destination not in self.destinations(e):
                 continue
             row = {"loại": e.kind, "nguồn": e.link.source, "trạng thái": e.state}
             if e.value:

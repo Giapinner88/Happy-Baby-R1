@@ -34,9 +34,9 @@ def count(evidence, turn=0):
     return "Bạn đang nắm tay lại mà." if n == 0 else _pick(("Bạn đang giơ %d ngón tay.", "Mình thấy %d ngón tay nè."), turn) % n
 
 
-def suppose(evidence, words):
-    """`words` is the change as the person said it, e.g. "thêm 3 người"."""
-    base, v = evidence.inputs[0].value, evidence.value
+def suppose(evidence, words, base=None):
+    """`words` is the change as the person said it, e.g. "thêm 3 người". `base` is where a chain of changes began."""
+    base, v = (base or evidence.inputs[0]).value, evidence.value
     if v is None or v.unit in ("người", "ngón") and (type(v.amount) is not int or v.amount < 0):
         return "Có %s %s thôi, nên mình không tính vậy được." % (spoken(base.amount), base.unit)
     if v.amount == 0:
@@ -44,7 +44,9 @@ def suppose(evidence, words):
     return "Nếu từ %s %s mà %s thì có %s %s." % (spoken(base.amount), base.unit, words, spoken(v.amount), v.unit)
 
 
-def past(value, turn=0):
+def past(value, turn=0, unclear=False):
+    if value is None and unclear:
+        return "Lúc nãy mình nhìn chưa rõ nên không có số chắc chắn."
     if value is None:
         return "Lúc nãy mình chưa đếm nên không có số để nhắc lại."
     if value.amount == 0:

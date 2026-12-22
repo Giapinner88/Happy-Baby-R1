@@ -295,3 +295,204 @@ def test_what_is_left_of_the_sentence_is_answered_too():
     assert "12" in w.ask("Mình tên là Lan, 7 cộng 5 bằng mấy?").said[-1]
     assert w.memory_name() == "Lan"
     assert "3,5" in w.ask("Mình tên là Lan, 1,5 cộng 2 bằng mấy?").said[-1]
+
+
+# found by the independent review of 2026-12-22
+STOPS = ["Dừng lại đi bạn", "Dừng lại, đừng đi nữa", "Thôi dừng đi", "Đừng đi nữa", "Dừng dừng", "Dừng tay", "À dừng lại",
+         "Dừng lại. Có mấy người?", "Có mấy người? Dừng lại"]
+
+
+@pytest.mark.parametrize("text", STOPS)
+def test_a_stop_waits_for_nothing(text):
+    async def go(w):
+        w.d.busy = True
+        return await asyncio.wait_for(w.d.answer(text, asyncio.Event()), .05)  # the end of the sentence never comes
+    w = World(cloud=["drop"], local=["Ừ, mình dừng nhé."])
+    assert asyncio.run(go(w)).end == "tool" and w.asked == [] and w.looks == 0
+    assert [a["name"] for a in w.d.gate.admitted] == ["cancel_task"]
+
+
+def test_a_sentence_that_never_ends_ends():
+    w = World(confirm_s=.02)
+    assert asyncio.run(w.d.answer("Có mấy người?", asyncio.Event())).end == "cancelled" and w.looks == 0
+    assert "4" in w.ask("Có mấy người?").said[0]
+
+
+@pytest.mark.parametrize("how", ["call", "Mình là người khác đây", "Quên hết đi"])
+def test_an_interrupted_turn_does_not_bring_back_the_person_before(how):
+    async def go(w):
+        old = asyncio.create_task(w.d.answer("Mình tên là Lan, kể chuyện đi"))
+        await asyncio.sleep(.01)
+        assert w.spoken
+        if how == "call":
+            w.d.new_person()
+        else:
+            await w.d.answer(how)
+        await old
+    w = World(cloud=["Ngày xưa có con thỏ. ", "hang"])
+    asyncio.run(go(w))
+    w.ask("Hát đi")
+    assert "Lan" not in str(w.d.history) and "Lan" not in str(w.asked[-1][1])
+
+
+@pytest.mark.parametrize("text", ["Không được đếm người", "Không cho đếm người ở đây", "Mấy bạn ơi", "Mấy bạn ơi, lại đây đi",
+                                  "Mình có mấy người bạn", "Bạn có mấy người bạn?", "Bạn có mấy ngón tay?", "Tất cả mấy người lên đây đi"])
+def test_these_words_are_no_request_to_count(text):
+    w = World()
+    w.ask(text)
+    assert w.looks == 0
+
+
+@pytest.mark.parametrize("text", ["Có mấy bạn ở đây?", "Đếm giúp mình có mấy người", "Trước mặt bạn có mấy người?", "Bạn thấy mấy bạn?"])
+def test_these_words_still_are(text):
+    w = World()
+    assert "4 người" in w.ask(text).said[0]
+
+
+@pytest.mark.parametrize("text", ["Ok, khỏi nhìn nữa", "Ừ khỏi", "Được rồi, khỏi cần", "Dạ chưa cần", "Được rồi, để sau", "Ừ, kể chuyện cười đi",
+                                  "Có chuyện này mình muốn hỏi", "Ừ, 2 cộng 3 bằng mấy?"])
+def test_only_a_plain_yes_accepts_the_offer(text):
+    w = World(sees=[4, 5])
+    w.ask("Có mấy người?")
+    w.ask("Bây giờ thì sao?")
+    w.ask(text)
+    assert w.looks == 1
+
+
+@pytest.mark.parametrize("text", ["Ừ", "Ừ nhìn đi", "Được bạn", "Dạ có ạ", "Đếm lại đi"])
+def test_a_plain_yes_does(text):
+    w = World(sees=[4, 5])
+    w.ask("Có mấy người?")
+    w.ask("Bây giờ thì sao?")
+    assert "5" in w.ask(text).said[0]
+
+
+@pytest.mark.parametrize("text,tool", [("Đừng tìm nữa", "find_and_point"), ("Hôm nay mình buồn quá", "inspect_camera"),
+                                       ("Có thấy bạn mình không, đừng nhìn", "inspect_camera")])
+def test_a_tool_against_the_sentence_is_refused_and_not_even_offered(text, tool):
+    offered = []
+    w = World()
+
+    async def cloud(messages, tools):
+        offered.extend(tools)
+        yield "tool", tool, {"query": "cốc"}
+    w.d.models["cloud"] = cloud
+    w.ask(text, forbidden=())
+    assert w.d.gate.admitted == [] and tool not in offered
+
+
+def test_no_action_rests_on_a_count():
+    w = World(cloud=[("tool", "find_and_point", {"query": "4 người"})], look_uses=("local", "cloud"))
+    asyncio.run(w.d.answer("Có mấy người? Tìm họ giúp mình đi"))
+    assert w.d.gate.admitted == [] and [e["inputs"] for e in w.d.events if e["type"] == "propose"] != [[]]
+
+
+def test_a_local_count_does_not_leave_through_the_history():
+    w = World()
+    w.ask("Có mấy người?")
+    w.ask("Kể chuyện đi")
+    assert w.asked[-1][0] == "cloud" and "4" not in prompt(w)
+    w = World(prefer=lambda group: "local")
+    w.ask("Có mấy người?")
+    w.ask("Kể chuyện đi")
+    assert "4 người" in prompt(w)
+    w.d.prefer = lambda group: "cloud"  # the local answer had read it
+    w.ask("Kể tiếp đi")
+    assert w.asked[-1][0] == "cloud" and "4" not in prompt(w) and "Mình ở đây" not in prompt(w)
+
+
+def test_nothing_is_kept_after_do_not_remember_me():
+    w = World()
+    w.ask("Đừng nhớ gì về mình nữa")
+    w.ask("Mình tên là Nam")
+    w.ask("Kể chuyện đi")
+    assert "Nam" not in prompt(w)
+
+
+def test_what_is_forgotten_is_not_sent_once_more():
+    w = World()
+    w.ask("Mình thích trà sữa")
+    w.ask("Quên chuyện mình thích trà sữa đi, kể chuyện vui đi")
+    assert "trà sữa" not in prompt(w) and "kể chuyện vui đi" in prompt(w)
+
+
+def test_two_overlapping_turns_keep_two_whole_logs():
+    async def go(w):
+        old = asyncio.create_task(w.d.answer("Kể chuyện đi"))
+        await asyncio.sleep(.01)
+        return await w.d.answer("Có mấy người?"), await old
+    w = World(cloud=["Ngày xưa có con thỏ. ", "hang"])
+    new, old = asyncio.run(go(w))
+    assert (old.end, new.end) == ("cancelled", "answered")
+    for reply in (old, new):
+        assert oracle.judge(reply.events, voice="approved", forbidden=MOTION) == []
+    assert "cancel" in [e["type"] for e in old.events]
+
+
+def test_a_fact_that_is_withdrawn_while_the_person_still_speaks_is_not_told():
+    async def go(w):
+        over = asyncio.Event()
+        turn = asyncio.create_task(w.d.answer("Sự kiện này gửi xe ở đâu vậy?", over))
+        await asyncio.sleep(.01)
+        w.d.knowledge.deactivate()
+        over.set()
+        return await turn
+    w = World()
+    w.d.knowledge = kb.Knowledge(kb.Library(events=(kb.DATA / "samples",)), w.ledger, lambda: 1_907_000_000.0)
+    w.d.knowledge.activate(["may-em"])
+    assert "tầng hầm" not in str(asyncio.run(go(w)).said)
+    w.judged()
+
+
+def test_an_old_count_supports_nothing_in_an_unrelated_turn():
+    w = World(prefer=lambda group: "local", local=["Bây giờ có 4 người ở đây."])
+    w.ask("Có mấy người?")
+    w.ask("Kể thêm 2 chuyện nữa đi")
+    assert "Dữ kiện" not in str(w.asked[-1][1][-1]) and "reported" not in str(w.asked[-1][1])
+
+
+def test_every_part_of_a_question_is_answered():
+    w = World(sees=[4, 5])
+    w.ask("Có mấy người?")
+    said = w.ask("Lúc nãy có mấy người, bây giờ có mấy người?").said
+    assert len(said) == 2 and "4" in said[0] and "5" in said[1]
+    w = World(sees=[4, 3])
+    said = w.ask("Có mấy người? Mình đang giơ mấy ngón tay?").said
+    assert "4 người" in said[0] and "3 ngón" in said[1]
+    assert "4 người" in World().ask("Chào bạn, có mấy người?").said[0]
+    said = World().ask("Có mấy người, 2 cộng 3 bằng mấy?").said
+    assert "4 người" in said[0] and "5" in said[1]
+    w = World()
+    said = w.ask("Có mấy người? Kể chuyện vui đi").said
+    assert "4 người" in said[0] and said[1] == "Mình nghe đây." and "mấy người" not in w.asked[-1][1][-1]["content"]
+    said = World().ask("Đếm giúp mình có mấy người rồi cộng thêm 3 rồi trừ 1").said[0]
+    assert "4 người" in said and "có 6 người" in said
+
+
+@pytest.mark.parametrize("text", ["Hà Nội cách Hải Phòng bao nhiêu km?", "Từ đây ra Hồ Gươm bao xa?"])
+def test_a_distance_on_the_map_is_no_measurement(text):
+    assert "chưa đo" not in World().ask(text).said[0]
+
+
+def test_an_unclear_look_is_remembered_as_unclear_and_offers_another():
+    w = World(sees=[None, 4])
+    w.ask("Có mấy người?")
+    assert "4 người" in w.ask("Ừ").said[0]
+    w = World(sees=[None])
+    w.ask("Có mấy người?")
+    assert "chưa rõ" in w.ask("Lúc nãy có mấy người?").said[0]
+
+
+def test_a_broken_camera_or_speaker_leaves_a_working_robot():
+    w = World()
+    good = w.d.look
+
+    async def broken(*_):
+        raise OSError
+    w.d.look = broken
+    assert "chưa nhìn được" in w.ask("Có mấy người?").said[0]
+    w.d.look, speak, w.d.speak = good, w.d.speak, broken
+    reply = w.ask("Có mấy người?")
+    assert reply.end == "failed" and reply.said == [] and w.d.history == [] or "4" not in str(w.d.history)
+    w.sees, w.d.speak = [2], speak
+    assert "2 người" in w.ask("Có mấy người?").said[0]

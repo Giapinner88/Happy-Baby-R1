@@ -151,8 +151,6 @@ def test_a_change_of_mind_about_looking():
     assert "?" in replies[2].said[0] and replies[3].said == [dialogue.DECLINED] and "4" in replies[4].said[0] and w.looks == 1
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="dispatch._counts treats 'à không' in front as part of another question, so no look is made")
 def test_a_change_of_mind_about_what_to_count():
     w = World(sees=[4, 2])
     talk(w, "Đếm giúp mình có mấy người", "À không, đếm ngón tay mình đi")

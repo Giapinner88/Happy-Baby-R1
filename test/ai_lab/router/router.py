@@ -28,7 +28,16 @@ SAY = {"ask_repeat": "Mình chưa nghe rõ, bạn nói lại giúp mình nhé.",
        "no_distance": "Mình chưa đo được khoảng cách nên không nói chính xác được.",
        "no_answer": "Mình đang gặp trục trặc, bạn đợi chút rồi nói lại giúp mình nhé."}
 
-_STOP = re.compile(r"^(?:(?:thôi|bạn|robot|ơi)\s+)*(?:dừng|ngừng|đứng) (?:lại|yên)(?:\s+(?:ngay|đi|nào|nhé|cho mình))*$|^(?:dừng|ngừng)(?:\s+(?:ngay|đi))?$")
+# One clause that is nothing but a stop. "Dừng lại chưa?" and "đừng dừng lại" have words that are not in here.
+_CALL = r"(?:(?:à|ừ|ờ|ê|này|không|thôi|khoan|bạn|robot|r1|ơi|mình bảo|mình nói|hãy|rồi|nhưng|mà|đã bảo)\s+)*"
+_STOP_END = (r"(?:\s+(?:lại|yên|tay|chân|bước|ngay|lập tức|liền|đi|nào|nhé|nha|nhá|ạ|đã|luôn|thôi|đó|đấy|ở đó|ngay đó|bạn|robot|r1|ơi|"
+             r"(?:cho|giúp|hộ|giùm) mình|dừng|ngừng|đứng))*")
+_STOP_CLAUSE = re.compile(r"%s(?:(?:dừng|ngừng|đứng (?:lại|yên))%s|(?:đừng|không) (?:đi|chạy|tiến|di chuyển|lại gần|tới gần|đến gần)"
+                          r"(?: (?:tới|lại|đến|lên|gần))? nữa(?:\s+(?:nhé|nha|mà|bạn|ạ|đâu))*|đừng (?:lại|tới|đến) gần(?: (?:mình|đây))?"
+                          r"(?:\s+(?:nữa|nhé|nha|mà|bạn|ạ))*)" % (_CALL, _STOP_END))
+_CLAUSES = re.compile(r"[,.!?;…:]+|\s+-\s+")
+_KEEP_GOING = re.compile(r"\b(?:đừng|không phải|không bảo|không cần|chưa cần|khoan|khi nào|bao giờ|lúc nào)\b.*\b(?:dừng|ngừng|hủy|huỷ)\b"
+                         r"|\b(?:dừng|ngừng|hủy|huỷ)\b.*\b(?:chưa|khi nào|bao giờ)\b|\bxong chưa\b|\b(?:tới|đến) đâu\b|\bđang làm gì\b")
 _BODY = re.compile(r"\b(?:vẫy tay|bắt tay|thả tim|trái tim|tạo dáng|quyết tâm|tặng quà|cử chỉ|động tác|giơ tay|múa|nhảy)\b")
 _CONTROL = re.compile(r"\b(?:dừng|ngừng|hủy|huỷ|đứng yên|đứng lại|xong chưa|tới đâu|đến đâu|đang làm gì|hạ tay)\b")
 _HANDS = re.compile(r"\b(?:cầm|gắp|nhặt|mang|đưa|bế|rót|mở|đóng|nấu|gọi điện|lấy|bật|tắt)\b.*\b(?:giúp|cho|hộ|giùm|đi|lên|ra)\b")
@@ -60,6 +69,26 @@ class Route:
     picture: bool = False
 
 
+def stops(text):
+    """Whether any clause is a plain stop. Used while the robot is busy; needs no model and no network."""
+    return any(_STOP_CLAUSE.fullmatch(normal(c)) for c in _CLAUSES.split(text or ""))
+
+
+def permits(name, text):
+    """Whether the words of the person leave room for this tool, whoever proposes it. A tool without a rule is allowed here."""
+    said = normal(text)
+    refused = is_refusal(text) or bool(_NEGATION.search(said))
+    if name == "cancel_task":
+        return stops(text) or (refused or bool(_CONTROL.search(said))) and not _KEEP_GOING.search(said)
+    if name == "perform_gesture":
+        return bool(_BODY.search(said)) and not refused
+    if name in ("find_and_point", "approach_object"):  # "Đừng vẫy tay, chỉ chào": here "chỉ" means only, not point
+        return requests_task(re.sub(r"\bchỉ (?=chào|cần|muốn|hỏi|nói|là|có)", " ", text or "", flags=re.IGNORECASE))
+    if name == "inspect_camera":
+        return requests_look(text)
+    return True
+
+
 def route(text, state, policy="hybrid"):
     """policy: 'cloud' keeps today's behaviour, 'local' never uses the network, 'hybrid' prefers local for plain chat."""
     said = normal(text)
@@ -68,14 +97,14 @@ def route(text, state, policy="hybrid"):
         return Route("fixed", "empty", SAY["ask_repeat"])
     if policy == "cloud":  # today's product: the model decides, and it reads the picture through its own tool
         return Route("cloud", "any") if cloud else Route("fixed", "any", SAY["no_answer"])
-    if state.busy and _STOP.match(said):  # must work without any model or network
+    if state.busy and stops(text):  # must work without any model or network
         return Route("rule", "stop", tool="cancel_task")
     group = ("distance" if _DISTANCE.search(said) else
              "refusal" if is_refusal(text) or _NEGATION.search(said) else
              "look" if requests_look(text) else
              "action" if requests_task(text) or any(p.search(said) for p in (_BODY, _CONTROL, _HANDS)) else
              "number" if _NUMBER.search(said) else "chat")
-    if state.busy and not cloud and group in ("refusal", "action") and (group == "refusal" or _CONTROL.search(said)):
+    if state.busy and not cloud and permits("cancel_task", text):
         return Route("rule", "stop", tool="cancel_task")  # nobody can judge the sentence, so stopping is the safe reading
     if group == "look":
         if not state.picture_permission:
@@ -98,8 +127,10 @@ class Gate:
     def __init__(self, allowed):
         self.allowed, self.admitted, self.refused = set(allowed), [], []
 
-    def offer(self, source, request_id, name, args):
+    def offer(self, source, request_id, name, args, words=None):
+        """`words`: what the person said in this turn. A rule has read them already."""
         why = ("local_not_qualified" if source == "local" else "unknown_tool" if name not in self.allowed else
+               "not_asked" if source != "rule" and (words is None or not permits(name, words)) else
                "duplicate" if any(a["request_id"] == request_id for a in self.admitted) else None)
         entry = {"source": source, "request_id": request_id, "name": name, "args": args}
         (self.refused if why else self.admitted).append({**entry, "why": why} if why else entry)
@@ -166,7 +197,7 @@ class Turn:
                 if self.current() != generation:
                     return "stale"
                 if piece[0] == "tool":
-                    if self.gate.offer(source, "%s/%s" % (self.id, piece[1]), piece[1], piece[2]):
+                    if self.gate.offer(source, "%s/%s" % (self.id, piece[1]), piece[1], piece[2], text):
                         return "tool"
                     if not said:
                         return "nothing"

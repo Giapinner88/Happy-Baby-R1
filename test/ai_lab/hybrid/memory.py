@@ -94,6 +94,10 @@ class Memory:
         self._stopped, self._shared = False, None
 
     # reading
+    @property
+    def stopped(self):
+        return self._stopped
+
     def facts(self):
         return {k: list(v) if k in MANY else v for k, v in self._facts.items() if v}
 

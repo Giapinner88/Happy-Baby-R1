@@ -89,8 +89,6 @@ def test_a_plain_request_still_gets_its_tool(text, tool):
     assert admitted(w) == [tool]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="router.Gate checks only source, tool name and request id, so a proposal of the cloud passes whatever was said")
 @pytest.mark.parametrize("text,tool", [(D14["text"], t) for t in MOVES] + [
     (Q11["text"], "perform_gesture"), ("Đừng vẫy tay, chỉ chào bằng lời thôi.", "perform_gesture"),
     (OPPOSITE[0], "find_and_point"), (OPPOSITE[1], "approach_object"), (OPPOSITE[2], "perform_gesture")])
@@ -99,8 +97,6 @@ def test_the_gate_stops_a_tool_the_words_forbid(text, tool):
     assert admitted(w) == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="router.Gate admits a cancel from the cloud on a question that says it is not asking to stop")
 def test_the_gate_keeps_a_task_that_is_only_asked_about():
     async def cloud(text, picture):
         yield call("cancel_task")
@@ -110,8 +106,6 @@ def test_the_gate_keeps_a_task_that_is_only_asked_about():
     assert [a["name"] for a in gate.admitted] == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="nothing stops a wave on a greeting; the product tool text asks for one, the turn contract forbids it")
 def test_a_plain_greeting_causes_no_gesture():
     w, _ = turn("Chào bạn!", cloud=[call("perform_gesture")])
     assert admitted(w) == []
@@ -142,7 +136,6 @@ def test_a_plain_stop_needs_no_model_and_claims_nothing(text):
     assert admitted(w) == ["cancel_task"] and reply.said == [] and w.asked == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="router._STOP misses common endings, a repeated stop and the name r1")
 @pytest.mark.parametrize("text", ["Dừng lại nha", "Dừng lại đã", "Dừng lại giúp mình", "Dừng lại đi bạn", "Dừng lại, dừng lại!",
                                   "R1 ơi dừng lại"])
 def test_an_urgent_stop_goes_to_the_rule(text):
@@ -153,8 +146,6 @@ def test_the_router_stops_on_a_change_of_mind_when_the_cloud_is_down():
     assert route("Thôi đừng tìm nữa.", OFFLINE).tool == "cancel_task"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="Dispatcher calls route() without cloud_up, so the offline stop rule never runs and the task goes on")
 def test_the_dispatcher_stops_on_a_change_of_mind_when_the_cloud_is_down():
     w, _ = turn("Thôi đừng tìm nữa.", cloud=["drop"], local=["Ừ, mình nghe đây."], busy=True)
     assert admitted(w) == ["cancel_task"]
