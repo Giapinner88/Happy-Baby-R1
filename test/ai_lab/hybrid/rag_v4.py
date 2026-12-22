@@ -35,7 +35,9 @@ _ORG_STOP = frozenset((
 # Specific unstocked amenities/items that MUST NEVER fall back to admission price
 _FACILITY_ATTRS = (
     ("wifi", r"\b(?:wifi|wi-fi|wi fi|internet|mạng không dây)\b"),
-    ("parking", r"\b(?:bãi xe|gửi xe|đậu xe|đỗ xe|chỗ để xe|phí gửi xe|vé xe)\b"),
+    ("parking", r"\b(?:bãi xe|gửi xe|đậu xe|đỗ xe|đậu ô tô|gửi ô tô|đỗ ô tô|chỗ đậu|bãi đậu|chỗ để xe|phí gửi xe|vé xe)\b"),
+    ("storage", r"\b(?:quầy gửi đồ|gửi đồ|giữ đồ|tủ gửi đồ|giữ hành lý)\b"),
+    ("volunteer", r"\b(?:tình nguyện viên|đăng ký tình nguyện|tuyển dụng|ứng tuyển)\b"),
     ("restroom", r"\b(?:nhà vệ sinh|toilet|wc|vệ sinh)\b"),
     ("hotline", r"\b(?:hotline|đường dây nóng|số điện thoại liên hệ|số liên hệ)\b"),
 )
@@ -349,7 +351,7 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
         topics.append("time")
     if re.search(r"\b(?:ai tổ chức|đơn vị|ban tổ chức|bên nào tổ chức|htx nào|clb nào)\b", low):
         topics.append("organizers")
-    if re.search(r"\b(?:bán gì|có gì bán|quầy|sản phẩm|gian hàng|có đồ gì|món gì)\b", low):
+    if re.search(r"\b(?:bán gì|có gì bán|đồ gì bán|bán hông|quầy lưu niệm|quầy bán|sản phẩm|gian hàng bán|có đồ gì|món gì)\b", low):
         topics.append("products")
     if re.search(r"\b(?:nội quy|quy định|lưu ý|được mang|có được)\b", low):
         topics.append("rules")
@@ -378,6 +380,7 @@ class RetrievalResult:
     topics: tuple[str, ...] = ()
     pending: dict | None = None
     reason: str = ""
+    matched_explicit: bool = False
 
 
 def retrieve_candidates(
@@ -466,6 +469,8 @@ def retrieve_candidates(
         kw_map = {
             "wifi": ("wifi", "wi-fi", "internet"),
             "parking": ("gửi xe", "bãi xe", "đậu xe", "đỗ xe"),
+            "storage": ("gửi đồ", "giữ đồ", "tủ đồ"),
+            "volunteer": ("tình nguyện viên", "tuyển dụng"),
             "restroom": ("vệ sinh", "toilet", "wc"),
             "hotline": ("hotline", "điện thoại", "liên hệ"),
         }
@@ -477,7 +482,7 @@ def retrieve_candidates(
         if len(hits) == 1:
             return RetrievalResult("direct", (hits[0][0],), (hits[0],), reason="facility_direct")
         if not hits:
-            return RetrievalResult("missing", tuple(target_eids), reason=f"missing_facility:{special_kind}")
+            return RetrievalResult("missing", tuple(target_eids), reason=f"missing_facility:{special_kind}", matched_explicit=bool(matched or special_kind))
         return RetrievalResult("ambiguous", tuple(target_eids), tuple(hits[:max_candidates]), reason="facility_ambiguous")
 
     # Handle specific item price question (RG05: "Diều giá bao nhiêu?")
@@ -519,9 +524,9 @@ def retrieve_candidates(
         tp = effective_topics[0]
         cand = [f for f in rag_index.events[eid].by_topic.get(tp, ()) if _valid_fact(f)]
         if len(cand) == 1:
-            return RetrievalResult("direct", (eid,), ((eid, cand[0]),), topics=(tp,), reason="typed_topic_direct")
+            return RetrievalResult("direct", (eid,), ((eid, cand[0]),), topics=(tp,), reason="typed_topic_direct", matched_explicit=bool(matched))
         if not cand:
-            return RetrievalResult("missing", (eid,), topics=(tp,), reason=f"missing_topic:{tp}")
+            return RetrievalResult("missing", (eid,), topics=(tp,), reason=f"missing_topic:{tp}", matched_explicit=bool(matched))
         return RetrievalResult("ambiguous", (eid,), tuple((eid, f) for f in cand[:max_candidates]), topics=(tp,), reason="multi_fact_same_topic")
 
     # Otherwise rank with existing BM25 _Index inside target_eids, cap at max_candidates (3)
@@ -541,9 +546,10 @@ def retrieve_candidates(
                     scored.append((sc, eid, f))
     scored.sort(key=lambda r: -r[0])
     if not scored:
-        return RetrievalResult("missing", tuple(target_eids), topics=tuple(effective_topics), reason="bm25_empty")
+        st_empty = "missing" if (matched or effective_topics) else "not_event"
+        return RetrievalResult(st_empty, tuple(target_eids), topics=tuple(effective_topics), reason="bm25_empty", matched_explicit=bool(matched))
     top = scored[:max_candidates]
-    return RetrievalResult("ambiguous", tuple(target_eids), tuple((eid, f) for _, eid, f in top), topics=tuple(effective_topics), reason="bm25_top3")
+    return RetrievalResult("ambiguous", tuple(target_eids), tuple((eid, f) for _, eid, f in top), topics=tuple(effective_topics), reason="bm25_top3", matched_explicit=bool(matched))
 
 
 def verify_claim_typed(question: str, fact_text: str, typed: dict | None = None) -> str | None:
@@ -587,5 +593,13 @@ def verify_claim_typed(question: str, fact_text: str, typed: dict | None = None)
             # Make sure proposed_amt isn't matching an exception amount
             exc_amts = {e.get("amount") for e in t.get("exceptions", ())}
             if proposed_amt not in exc_amts:
+                return f"Không phải đâu, {fact_text}"
+    # 3. Named-entity contradiction check for organizers / place rumors ("có phải Sở Công Thương không?")
+    if re.search(r"\b(?:có phải|phải không|đúng không|tưởng|tổ chức ở)\b", q_low):
+        m_org = re.search(r"(?:có phải|tưởng)\s+((?:Sở|Bộ|Công ty|HTX|CLB|Trung tâm|Công viên|Nhà văn hóa|Sân|Sảnh)\s+[A-ZÀ-Ỹ][^.,?!;]{1,35})", question)
+        if m_org:
+            proposed = nfc_low(m_org.group(1))
+            proposed = re.sub(r"\s+(?:không|phải|chứ|hả|ạ|nhỉ|đúng).*$", "", proposed).strip()
+            if proposed and proposed not in f_low:
                 return f"Không phải đâu, {fact_text}"
     return None

@@ -75,7 +75,7 @@ def pick_turn(options, turn):
     return options[(max(turn, 1) - 1) % len(options)]
 
 
-def count(evidence, turn=0):
+def count(evidence, turn=0, previous=None):
     """A look of this turn, whatever came out of it."""
     unit = evidence.value.unit if evidence.value else "ngón" if "hand" in evidence.link.source or "finger" in evidence.link.source else "người"
     if evidence.state == "failed":
@@ -91,15 +91,15 @@ def count(evidence, turn=0):
                 "Mình ngó thử rồi mà chưa thấy ai ở đây cả.",
                 "Trước mặt mình đang vắng tanh, chưa thấy ai hết nha.",
             ), turn)
+        if previous is not None and type(previous) is int and previous != n:
+            if n < previous:
+                return "Giờ còn %d người nhé." % n
+            return "Giờ có thêm %d người, thành %d người nhé." % (n - previous, n)
         return _pick((
-            "Để mình xem nào, trước mặt mình đang có %d người nè!",
-            "Dễ quá nhỉ, mình đếm được đúng %d người trước mặt luôn! Bạn thấy mình tinh mắt hông?",
-            "Ùi nhìn phát ra ngay, có %d người ở đây nha!",
-            "Tít tít, %d người chuẩn luôn! Có đông vui quá chừng hông nè?",
-            "Mình đếm nhanh lắm, trước mặt có %d người đó. Đố khó hơn đi!",
-            "Ở trước mặt mình đang có %d người nha, bạn đếm lại thử xem có đúng hông?",
-            "Nhìn sơ là thấy ngay %d người đứng trước mặt rồi, mình siêu hông nào?",
-            "Mình đếm được có %d người ở trước mặt đó bạn ơi.",
+            "Mình thấy %d người ở trước mặt nhé.",
+            "Có %d người trước mặt nè.",
+            "Mình đếm được %d người nha.",
+            "Trước mặt mình đang có %d người.",
         ), turn) % n
     if n == 0:
         return _pick((
@@ -107,15 +107,13 @@ def count(evidence, turn=0):
             "Mình thấy bạn đang nắm tay lại rồi, chưa xòe ngón nào đâu.",
             "Bạn đang nắm chặt tay mà, đâu có giơ ngón nào đâu nha.",
         ), turn)
+    if previous is not None and type(previous) is int and previous != n:
+        return "Giờ là %d ngón tay nhé." % n
     return _pick((
-        "Dễ quá đi, bạn đang giơ %d ngón tay đúng hông? Thấy mình siêu hông?",
-        "Mình thấy rõ luôn, %d ngón tay nè!",
-        "Tít tít, đếm xong rồi, đúng %d ngón tay luôn nha!",
-        "Ùi câu này dễ ợt, bạn đang xòe %d ngón tay đó!",
-        "Để mình đếm nhé, %d ngón tay chuẩn không cần chỉnh nè!",
-        "Rõ rồi, bạn đang giơ %d ngón tay. Đố mình tiếp đi nào!",
-        "Ừm, %d ngón tay nha bạn, mình nhìn nhanh ghê chưa?",
-        "Mình thấy bạn đang xòe %d ngón tay đó bạn ơi.",
+        "Mình thấy %d ngón tay nhé.",
+        "Bạn đang giơ %d ngón tay nè.",
+        "Có %d ngón tay nha.",
+        "Mình đếm được %d ngón tay.",
     ), turn) % n
 
 

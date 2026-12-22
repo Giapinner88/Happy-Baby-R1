@@ -283,7 +283,7 @@ _OBS_NOW_RE = re.compile(
     r"^(?:(?:thế|vậy|còn|rồi)\s+)?(?:bây giờ|giờ)(?:\s+(?:thì sao|sao|có ai|còn ai|đứng đây|thế|nhỉ|rồi|không|ạ))*[?!.]*$",
     re.I,
 )
-_OBS_COUNT_VERB_RE = re.compile(r"\b(?:đếm|thấy|giơ|xòe|có mấy|có bao nhiêu|bao nhiêu|mấy)\b", re.I)
+_OBS_COUNT_VERB_RE = re.compile(r"\b(?:đếm|giơ|xòe|có mấy|có bao nhiêu|bao nhiêu|mấy|còn ai|có ai)\b", re.I)
 _OBS_EXCLUDE_RE = re.compile(
     r"\b(?:tên|xưng|tuổi|giá|vé|hội|chợ|lễ hội|phiên chợ|vẫy|thả tim|bắt tay|tạo dáng|động tác|"
     r"mấy giờ|chuyến|xe|bánh|kẹo|tiền|đồng|nghìn|ngàn|nói gì|bảo gì|kể gì|hỏi gì)\b",
@@ -312,9 +312,9 @@ def resolve_observation_query(text: str, last_unit: str | None = None, last_act:
         return {"op": "now", "unit": last_unit}
     if not has_past_count_marker(low):
         return None
-    # Require either an explicit count unit or a count verb + remembered unit (avoid stealing generic chat).
-    explicit_unit = bool(_OBS_FINGERS_RE.search(low) or _OBS_PEOPLE_RE.search(low))
-    if not explicit_unit and not (_OBS_COUNT_VERB_RE.search(low) and unit):
+    # Require an explicit count/observation question cue (never hijack "đứng đón khách nãy giờ có mệt không")!
+    has_count_cue = bool(_OBS_COUNT_VERB_RE.search(low))
+    if not has_count_cue or not unit:
         return None
     if not unit:
         return None
@@ -323,6 +323,16 @@ def resolve_observation_query(text: str, last_unit: str | None = None, last_act:
     if re.search(r"\b(?:lần trước|lượt trước|trước đó)\b", low):
         return {"op": "previous", "unit": unit}
     return {"op": "latest_past", "unit": unit}
+
+
+def is_negated_gesture_only(text: str) -> bool:
+    """True for single-clause refusal of a gesture with no positive replacement ('Đừng bắt tay nữa nha')."""
+    low = _nfc_low(text)
+    if not low or "," in low or re.search(r"\b(?:mà|nhưng|thay vào đó)\b", low):
+        return False
+    if not re.search(r"\b(?:đừng|khoan|chớ|không cần|khỏi|thôi đừng)\b", low):
+        return False
+    return bool(stage2.has_gesture_cue(low))
 
 
 def is_single_clause_deferral(text: str) -> bool:
@@ -855,4 +865,9 @@ def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = N
         return f"{call.capitalize()} chưa cho {self_w} biết tên mà, {call} tên gì nhỉ?"
     if act == "robot_identity":
         return ROBOT_IDENTITY_TEXT
-    return f"{self_w.capitalize()} nghe rõ rồi, {call} kể thêm cho {self_w} nghe với!"
+    chat_pool = (
+        f"{self_w.capitalize()} nghe đây, {call} kể thêm cho {self_w} nghe với nhé!",
+        f"Ừm, {self_w} hiểu rồi nè. {call.capitalize()} muốn nói tiếp điều gì nào?",
+        f"{self_w.capitalize()} vẫn đang lắng nghe {call} đây nhé!",
+    )
+    return chat_pool[turn % len(chat_pool)]

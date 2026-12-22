@@ -573,7 +573,9 @@ class Dispatcher:
             if told:
                 self._evidence(reply, seen)
                 return [seen] + await self._rule(reply, told[1], [told[0]])
-        return await self._rule(reply, dialogue.count(seen, self.ledger.turn), [seen])
+        prev_obs = self.ledger.recall(PEOPLE if unit == 'người' else FINGERS)
+        prev_amt = prev_obs.value.amount if prev_obs and prev_obs.value else None
+        return await self._rule(reply, dialogue.count(seen, self.ledger.turn, previous=prev_amt), [seen])
 
     async def _rule(self, reply, text, told=()):
         told = [e for e in told if e]
@@ -941,6 +943,12 @@ class Dispatcher:
                     await self._say(reply, f"Chào {call}!")
                     return await self._answer_v3_event(reply, greet_rest, prev_user, active_ids)
 
+        if v3.is_negated_gesture_only(question):
+            reply.why = "refusal"
+            self.v3_state.last_speech_act = "refusal"
+            reply.trace["handler"] = "negated_gesture"
+            return await self._rule(reply, "Ừ, mình giữ yên nhé.")
+
         fast_gid = v3.fast_gesture_id(question)
         if fast_gid:
             if "perform_gesture" not in self.tools:
@@ -1073,11 +1081,13 @@ class Dispatcher:
             return await self._rule(reply, dialogue.past(before and before.value, self.ledger.turn, bool(u in self._unseen)), told)
 
         # Direct pure arithmetic fast path (when NOT an event question or refusal).
-        if group.group != "refusal" and not self.knowledge.asks_event(question) and not v3.grounded_event_match(question, active_ids, self.knowledge.library):
+        is_clock_math_fast = bool(re.search(r"\d{1,2}\s*(?:giờ|:|h)", said) and re.search(r"\b(?:tới sớm|sớm hơn|muộn hơn|trễ hơn|lùi lại|cộng thêm|trừ đi|trước đó \d+|sau đó \d+|\d+ phút.*mấy giờ)\b", said))
+        if group.group != "refusal" and (is_clock_math_fast or (not self.knowledge.asks_event(question) and not v3.grounded_event_match(question, active_ids, self.knowledge.library))):
             q_math = re.sub(r"\b(\d{1,2}):(\d{2})\b", r"\1 giờ \2", question)
             follow = stage2.follow_calculation(q_math, self.ledger.recall(kind="calculation"))
             v4_res, v4_msg = (None, None) if follow else stage2.solve_math_v4(q_math)
-            direct = follow or v4_res or arithmetic.solve(q_math)
+            clk_det = stage2.solve_clock_deterministic(stage2.normalize_vi_math(q_math)) if is_clock_math_fast else None
+            direct = follow or v4_res or clk_det or arithmetic.solve(q_math)
             if direct is not None:
                 self.v3_state.last_speech_act = "math"
                 evidence = arithmetic.to_evidence(self.ledger, direct)
@@ -1095,7 +1105,8 @@ class Dispatcher:
 
         # Tier 1D: Direct RAG V4 fast path for unambiguous keyed/pending event queries (0 LLM calls!)
         rag_corr_ok = stage2.has_self_correction(question) and not re.search(r"\b(?:đừng|không muốn|từ chối|hủy|ngừng|dừng)\b", said)
-        if (group.group != "refusal" or rag_corr_ok) and not re.search(r"\b(?:vẫy|thả tim|bắt tay|tạo dáng|quyết tâm|đưa quà|đếm|mấy người|mấy ngón)\b", said):
+        is_clock_math = bool(re.search(r"\d{1,2}\s*(?:giờ|:|h)", said) and re.search(r"\b(?:tới sớm|sớm hơn|muộn hơn|trễ hơn|lùi lại|cộng thêm|trừ đi|trước đó \d+|sau đó \d+|\d+ phút.*mấy giờ)\b", said))
+        if (group.group != "refusal" or rag_corr_ok) and not is_clock_math and not re.search(r"\b(?:vẫy|thả tim|bắt tay|tạo dáng|quyết tâm|đưa quà|đếm|mấy người|mấy ngón)\b", said):
             rag_idx = self.knowledge.library.rag_index
             topics_q, spec_q = rag_v4.detect_requested_topics(question)
             if not active_ids:
@@ -1115,7 +1126,7 @@ class Dispatcher:
                     and re.match(r"^(?:còn|thế|vậy)\b", said)
                 )
                 has_demo_ref = bool(re.search(r"\b(?:hội chợ|sự kiện|lễ hội|phiên chợ|ngày hội|hội)\s+(?:đó|này|kia|ấy)\b", said))
-                has_item_spec = bool(spec_q and (spec_q.startswith("item:") or spec_q in ("wifi", "parking", "restroom", "hotline")))
+                has_item_spec = bool(spec_q and (spec_q.startswith("item:") or spec_q in ("wifi", "parking", "storage", "volunteer", "restroom", "hotline")))
                 if (is_pending_reply or is_event_switch_followup or (ev_hits_q and (topics_q or spec_q)) or (has_demo_ref and topics_q) or (has_item_spec and (self.v3_state.active_event_id or ev_hits_q or re.search(r"\b(?:hội|chợ|sự kiện|lễ hội)\b", said))) or ((topics_q or spec_q) and re.search(r"\b(?:vé|vào cửa|vào cổng|hội chợ|lễ hội|phiên chợ|ngày hội|tổ chức|wifi|bãi xe|gửi xe|đậu xe|đơn vị|bán gì|giờ mở|mở cửa|đóng cửa)\b", said))):
                     return await self._answer_v3_event(reply, question, prev_user, active_ids)
 
@@ -1282,8 +1293,13 @@ class Dispatcher:
         if domain == "event":
             return await self._answer_v3_event(reply, question, prev_user, active_ids)
 
-        # Social domain: tiny isolated 7-way sub-classifier
-        sub = await asyncio.to_thread(v3.classify_social, question, self.v3_llm)
+        # Social domain: skip extra sub-classifier call on unambiguous conversational chat (saves 1 LLM roundtrip!)
+        if re.search(r"\b(?:buồn|vui|mệt|chán|sợ|khóc|tâm sự|hôm nay|ăn cơm|làm gì đó|nghĩa là gì|thích màu|thích ăn)\b", said) and not re.search(r"\b(?:đố|kể chuyện|chuyện cười|chào|cảm ơn|tạm biệt|bye)\b", said):
+            sub = "chat"
+        else:
+            sub = await asyncio.to_thread(v3.classify_social, question, self.v3_llm)
+            self._alive(reply)
+            reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
         self.v3_state.last_speech_act = sub
         if sub in ("greet", "thank", "farewell", "clarify_needed"):
             reply.why = "chat" if sub != "clarify_needed" else "clarify_needed"
@@ -1339,6 +1355,10 @@ class Dispatcher:
                 if names:
                     return await self._rule(reply, f"Bạn đang hỏi về sự kiện nào: {names}?", [marker] if marker else [])
             return await self._rule(reply, self.knowledge.say(marker), [marker] if marker else [])
+
+        if res.status == "not_event":
+            reply.why = "chat"
+            return await self._answer_v3_chat(reply, question)
 
         if res.status == "missing":
             self.v3_state.pending_query = None
@@ -1421,8 +1441,9 @@ class Dispatcher:
             kind, fid = "unknown", None
 
         if kind == "not_event":
-            if verify_mode or res.event_ids or re.search(r"\b(?:vé|giá|mở cửa|đóng cửa|tổ chức|địa điểm|ở đâu|bán gì|wifi|vệ sinh|gửi xe|đậu xe|hotline)\b", question.lower()) or reply.why == "look":
+            if verify_mode or res.matched_explicit or re.search(r"\b(?:vé|giá|mở cửa|đóng cửa|địa điểm|bán gì|wifi|vệ sinh|gửi xe|đậu xe|hotline|gửi đồ)\b", question.lower()):
                 return await self._missing_fact(reply)
+            reply.why = "chat"
             return await self._answer_v3_chat(reply, question)
         if kind != "fact" or not fid:
             return await self._missing_fact(reply)
@@ -1461,14 +1482,16 @@ class Dispatcher:
         role_note = f"Khách gọi là '{self.v3_state.call_user()}', robot xưng '{self.v3_state.robot_self()}'."
         if user_name:
             role_note += f" Tên của khách là {user_name} (tên robot là R1, KHÔNG phải {user_name})."
-        history = [m for where, turn in self._turns if "local" in where for m in turn]
+        history = [m for where, turn in self._turns[-3:] if "local" in where for m in turn]
         messages = [
             {"role": "system", "content": v3.V3_SYSTEM + "\n" + role_note},
             *history,
             {"role": "user", "content": question},
         ]
         try:
-            raw = await asyncio.wait_for(asyncio.to_thread(self.v3_llm, messages, max_tokens=112), self.first_piece_s)
+            raw = await asyncio.wait_for(asyncio.to_thread(self.v3_llm, messages, max_tokens=88), self.first_piece_s)
+            self._alive(reply)
+            reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
         except Exception as error:
             reply.problems.append(("v3_chat", type(error).__name__))
             raw = ""
@@ -1477,9 +1500,12 @@ class Dispatcher:
         ok, reason = (False, "empty") if not text else await asyncio.to_thread(
             v3.check_v3_reply, question, text, usable, self.v3_state, user_name, self.v3_llm
         )
+        self._alive(reply)
+        if text:
+            reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
         if not ok:
             reply.problems.append((text, [reason]))
-            text = v3.safe_chat_fallback("chat", self.v3_state, user_name, reason=reason)
+            text = v3.safe_chat_fallback("chat", self.v3_state, user_name, reason=reason, turn=self.ledger.turn)
         reply.owner, reply.end = "local", "answered"
         await self._say(reply, text)
         return []
