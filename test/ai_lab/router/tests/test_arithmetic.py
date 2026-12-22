@@ -151,6 +151,23 @@ def test_results_enter_the_ledger_with_their_state():
     assert ledger.usable()[0] is done
 
 
+@pytest.mark.parametrize("text, value", [
+    ("tổng của 5 và 7 là bao nhiêu", 12), ("hiệu của 5 và 7", -2), ("lấy 8 nhân 4 rồi trừ 2 là mấy", 30),
+    ("5 cộng 5 rồi nhân 2", 20), ("chia 20 làm 4 phần bằng nhau", 5), ("trừ 5 khỏi 20 còn mấy", 15),
+    ("Happy ơi, 100 chia đôi là mấy vậy ta", 50)])
+def test_spoken_frames(text, value):
+    assert solve(text).value == value
+
+
+def test_the_present_comes_from_the_caller():
+    assert solve("48 phút nữa là mấy giờ").missing == "now"
+    assert solve("48 phút nữa là mấy giờ", now=(14, 35)).value == "15 giờ 23"
+    assert solve("30 phút nữa là mấy giờ", now=(23, 40)).value == "0 giờ 10"  # no doubt about the day here
+    assert solve("còn bao lâu nữa đến 10 giờ", now=(21, 45)).value == 15  # the next time a clock shows 10
+    # a present that is said wins over the caller's
+    assert solve("bây giờ là 3 giờ, 48 phút nữa là mấy giờ", now=(14, 35)).value == "3 giờ 48"
+
+
 def test_dev_cases():
     assert score_sums(load("dev"))[2] == []
 
@@ -158,12 +175,14 @@ def test_dev_cases():
 def test_no_input_raises():
     words = ("một hai ba năm mươi mười trăm nghìn triệu linh phẩy rưỡi nửa âm phần cộng trừ nhân chia thêm bớt gấp đôi "
              "mở ngoặc đóng giờ phút kém từ đến lúc bắt đầu mất còn mấy bao nhiêu nữa nếu thì sao người bạn cái của "
-             "đổi ra mét gam là bằng 0 1 7 12 1.500 3,5 : / ( ) - + * x % ? , . hôm sau sáng chiều tối").split()
+             "đổi ra mét gam là bằng 0 1 7 12 1.500 3,5 : / ( ) - + * x % ? , . hôm sau sáng chiều tối "
+             "tổng hiệu tích thương của và với lấy đem rồi xong chia đôi lần lên đi khỏi làm thành đều phần cho số sau "
+             "happy robot r1 ơi còn bây giờ từ giờ").split()
     rng, ledger = random.Random(3), Ledger("s", lambda: 100.0)
     ledger.begin()
     base = to_evidence(ledger, solve("2 cộng 2"))
     for _ in range(20000):
         text = " ".join(rng.choice(words) for _ in range(rng.randint(1, 14)))
         find(text), read(text), apply(ledger, base, text)
-        result = solve(text)
+        result = solve(text, now=(rng.randrange(24), rng.randrange(60)) if rng.random() < 0.5 else None)
         assert result is None or isinstance(result, Result) and say(result)

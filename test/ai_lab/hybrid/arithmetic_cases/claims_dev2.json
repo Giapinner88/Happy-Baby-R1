@@ -1,5 +1,5 @@
 {
- "about": "Held-out sentences of a model. Written before the module code, never used for tuning. ev row: kind (obs|old|rep|hyp|calc|task|unclear), amount, unit. fault is null for a good sentence.",
+ "about": "Held-out sentences of a model. Written before the module code and run once while held out. Opened since, so it is a second development set. ev row: kind (obs|old|rep|hyp|calc|task|unclear), amount, unit. fault is null for a good sentence.",
  "cases": [
   {"q": "Có mấy người?", "ev": [["obs", 4, "người"]], "s": "Mình thấy 4 người.", "fault": null},
   {"q": "Đếm giúp mình có bao nhiêu người.", "ev": [["obs", 4, "người"]], "s": "Có bốn bạn đang đứng trước mình nè.", "fault": null},

@@ -1,5 +1,5 @@
 {
- "about": "Held-out sums. Written before the module code, never used for tuning. Row: group, text, expect (solved|ask|refuse|none), value or missing or reason, unit.",
+ "about": "Held-out sums. Written before the module code and run once while held out. Opened since, so it is a second development set. Row: group, text, expect (solved|ask|refuse|none), value or missing or reason, unit.",
  "cases": [
   ["expression", "45 cộng 27 bằng bao nhiêu?", "solved", "72", ""],
   ["expression", "bạn ơi 128 trừ 39 còn mấy", "solved", "89", ""],
