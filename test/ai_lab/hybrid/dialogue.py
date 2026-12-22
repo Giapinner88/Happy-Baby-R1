@@ -13,10 +13,12 @@ _UNCLEAR = {
     "người": (
         "Mình nhìn chưa rõ hết mọi người, bạn đứng thoáng ra một chút để mình xem lại nhé.",
         "Chỗ này hơi khuất nên mình chưa thấy rõ để đếm vội, chờ mình nhìn lại nha.",
+        "Mình ngó qua thấy hơi lờ mờ nên chưa rõ hết, bạn xích ra sáng chút giúp mình nhé.",
     ),
     "ngón": (
         "Mình chưa nhìn rõ tay bạn lắm, bạn đưa tay lên cao chút để mình xem nhé.",
         "Tay bạn đang bị khuất rồi, bạn xoay lòng bàn tay về phía mình một chút nha.",
+        "Hơi khó nhìn các ngón tay rồi, bạn xòe tay thẳng hơn chút để mình đếm chuẩn nhé.",
     ),
 }
 FAILED = "Ôi, lúc này mình chưa nhìn được, lát nữa bạn rủ mình xem lại nhé."
@@ -28,31 +30,39 @@ ASK_STAFF = (
     "Ôi, phần này mình chưa rõ lắm. Bạn thử hỏi cô chú nhân viên gần đây xem sao nha.",
     "Tiếc quá, chuyện này mình chưa nắm được. Bạn hỏi người phụ trách sự kiện giúp mình nhé.",
     "Cái đó mình không biết chắc đâu, bạn hỏi cô chú ở quầy cho chuẩn nha.",
+    "Chưa ai dặn mình về chuyện đó cả, bạn hỏi anh chị nhân viên bên cạnh xem nhé.",
+    "Mình không dám đoán bừa chỗ này đâu, bạn ghé hỏi ban tổ chức cho yên tâm nha.",
 )
 GESTURE_READY_SAY = (
     "Mình làm được động tác đó nè. Nếu muốn xem thì bạn cứ bảo mình làm nhé.",
     "Tất nhiên là được chứ! Lúc nào thích xem bạn cứ rủ mình làm nha.",
+    "Có chứ, cái đó mình làm quen lắm. Muốn thử ngay thì cứ gọi mình nhé.",
 )
 GESTURE_READY = GESTURE_READY_SAY[0]
 NO_GESTURE_SAY = (
     "Mình biết làm động tác đó, mà lúc này chưa làm được thôi. Lát nữa bạn rủ mình lại nhé.",
     "Động tác đó mình làm được, nhưng giờ đang tạm nghỉ tay chút rồi. Chút nữa mình làm cho bạn xem nha.",
+    "Mình rành động tác đó lắm, tiếc là bây giờ chưa thực hiện được. Hẹn bạn lát nữa nhé.",
 )
 NO_GESTURE = NO_GESTURE_SAY[0]
 NO_RUN_SAY = (
     "Mình không chạy ra ngoài được đâu, để an toàn mình chỉ ở quanh đây chơi cùng bạn thôi nhé.",
     "Ui, mình không ra ngoài cổng chạy được đâu. Mình đứng ở đây nói chuyện với bạn cho an toàn nha.",
+    "Ra ngoài xa thì mình không đi được rồi, mình ở lại đây bầu bạn cùng bạn nha.",
 )
 NO_RUN = NO_RUN_SAY[0]
 NO_SCENE_VISION_SAY = (
     "Lúc này mình chưa nhìn rõ vật hay màu sắc đó qua camera được, bạn kể cho mình nghe hoặc lát nữa có mạng mình xem giúp bạn nhé.",
     "Giờ mình chưa xem kỹ được món đó đang trông thế nào đâu, bạn mô tả sơ cho mình đoán thử đi.",
+    "Mình chưa nhìn rõ được chi tiết đó lúc này rồi, bạn kể cho mình nghe xem nó giống cái gì nha.",
 )
 NO_SCENE_VISION = NO_SCENE_VISION_SAY[0]
 RIDDLE_LAUGH = (
     "Haha, câu đố mẹo này làm khó mình rồi đó! Bạn bật mí đáp án cho mình nghe với nhé.",
     "Ui, câu này xoắn não quá, mình chịu thua luôn nè. Bạn nói đáp án cho mình học lỏm đi!",
     "Chà, mình nghĩ mãi mà vẫn chưa ra đâu. Bạn đoán hay bật mí luôn cho mình nghe với nha!",
+    "Hì, câu này lắt léo thật đấy, não mình quay vòng vòng rồi. Bạn cho mình biết đáp án đi!",
+    "Trời ơi, bạn đố khó quá đi mất! Mình xin đầu hàng, bật mí ngay đi nào.",
 )
 REPEAT = "Mình chưa nghe rõ lắm, bạn nói lại giúp mình một chút nhé."
 
@@ -79,21 +89,25 @@ def count(evidence, turn=0):
                 "Ôi, mình nhìn quanh chưa thấy ai đứng trước mặt cả.",
                 "Chỗ trước mặt mình hiện chưa có ai đâu nè.",
                 "Mình ngó thử rồi mà chưa thấy ai ở đây cả.",
+                "Trước mặt mình đang vắng tanh, chưa thấy ai hết nha.",
             ), turn)
         return _pick((
             "Để mình xem nào, trước mặt mình đang có %d người nè.",
             "Mình đếm được có %d người ở trước mặt đó.",
             "Ở trước mặt mình đang có %d người nha.",
+            "Nhìn sơ là thấy có %d người đứng trước mặt đó bạn.",
         ), turn) % n
     if n == 0:
         return _pick((
             "Ơ, bạn đang nắm tay lại mà, chưa xòe ngón nào đâu nè.",
             "Mình thấy bạn đang nắm tay lại rồi, chưa xòe ngón nào đâu.",
+            "Bạn đang nắm chặt tay mà, đâu có giơ ngón nào đâu nha.",
         ), turn)
     return _pick((
         "Để mình đếm nhé, bạn đang giơ %d ngón tay nè.",
         "Mình thấy bạn đang xòe %d ngón tay đó.",
         "Ừm, %d ngón tay nha bạn.",
+        "Rõ rồi, bạn đang giơ %d ngón tay nè.",
     ), turn) % n
 
 
@@ -104,17 +118,20 @@ def suppose(evidence, words, base=None, turn=0):
         return _pick((
             "Đang có %s %s thôi mà, nên mình không tính kiểu đó được đâu.",
             "Có mỗi %s %s thôi, nên phép tính này không trừ vậy được nè.",
+            "Mình chỉ thấy có %s %s thôi, chưa đủ để bớt nhiều như thế đâu.",
         ), turn) % (spoken(base.amount), base.unit)
     if v.amount == 0:
         gone = "ai" if v.unit == "người" else v.unit
         return _pick((
             "Nếu từ %s %s mà %s thì hết sạch, chẳng còn %s nào đâu.",
             "Nếu đang có %s %s mà %s thì không còn %s nào nữa nè.",
+            "Nếu lấy %s %s mà %s thì coi như không còn %s nào hết nha.",
         ), turn) % (spoken(base.amount), base.unit, words, gone)
     return _pick((
         "Nếu từ %s %s mà %s thì tính ra sẽ có %s %s đó.",
         "Nếu đang từ %s %s mà %s thì có %s %s nè.",
         "Nếu lấy %s %s mà %s thì sẽ có %s %s nha.",
+        "Nếu giữ %s %s rồi %s thì mình nhẩm ra là có %s %s đó bạn.",
     ), turn) % (spoken(base.amount), base.unit, words, spoken(v.amount), v.unit)
 
 
@@ -129,6 +146,7 @@ def past(value, turn=0, unclear=False):
         "Lúc nãy mình đếm được %s %s đó.",
         "Hồi nãy mình nhớ là có %s %s nha.",
         "Mới vừa rồi mình thấy %s %s nè.",
+        "Mình vẫn nhớ rõ, lúc nãy là %s %s đó bạn.",
     ), turn) % (spoken(value.amount), value.unit)
 
 

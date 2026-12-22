@@ -289,7 +289,18 @@ class Memory:
         if asked and not kinds:
             return Heard("ask", (), self._answer(asked), False, self.version)
         kind = next((k for k in KINDS if k in kinds), "none")
-        say = {"forgot": "Ừ, mình không nhắc chuyện đó nữa nha.", "stopped": "Ừ, mình sẽ không ghi nhớ chuyện đó nữa."}.get(kind)
+        forgot_say = (
+            "Ừ, mình không nhắc chuyện đó nữa nha.",
+            "Được rồi, mình quên hẳn chuyện đó rồi nhé.",
+            "Rồi nè, mình gạt chuyện đó qua một bên luôn.",
+        )
+        stopped_say = (
+            "Ừ, mình sẽ không ghi nhớ chuyện đó nữa.",
+            "Yên tâm nha, mình không lưu chuyện đó lại đâu.",
+            "Mình nghe rồi, từ giờ mình không ghi nhớ phần đó nữa nhé.",
+        )
+        say = {"forgot": forgot_say[self.version % len(forgot_say)],
+               "stopped": stopped_say[self.version % len(stopped_say)]}.get(kind)
         return Heard(kind, tuple(changed), say, clear, self.version)
 
     def _match(self, target):

@@ -1155,7 +1155,9 @@ _UNKNOWN = (
     "Mình chưa biết về %s. Bạn nhỏ thì hỏi ba mẹ, người lớn thì hỏi nhân viên giúp mình nhé.",
     "Câu này mình chịu thua rồi, mình không rõ về %s. Bạn hỏi nhân viên gần đây nhé.",
     "Chưa ai nói cho mình biết về %s, nên mình không dám nói bừa đâu. Bạn hỏi ba mẹ hoặc nhân viên nha.",
-    "Mình không có thông tin về %s. Mấy cô chú nhân viên rành hơn mình, bạn hỏi thử nhé.")
+    "Mình không có thông tin về %s. Mấy cô chú nhân viên rành hơn mình, bạn hỏi thử nhé.",
+    "Ôi, chỗ %s này mình chịu rồi chưa biết đâu. Bạn hỏi anh chị nhân viên giúp mình nha.",
+    "Mình chưa được dặn kỹ về %s nên không dám nói đại đâu, bạn hỏi cô chú nhân viên gần đó cho chắc nhé.")
 
 
 def messages(system, history, question, evidence_lines):

@@ -14,6 +14,43 @@ AFTER = {
     "determined": "Cố lên nào!",
     "give_gift": "Một món quà dành cho bạn nè!",
 }
+AFTER_SAY = {
+    "wave": (
+        "Chào cả nhà nha!",
+        "Xin chào bạn, vui quá trời luôn!",
+        "Chào bạn nhé, hôm nay mình chơi vui nha!",
+    ),
+    "heart": (
+        "Tặng bạn một trái tim nè!",
+        "Thả tim cho bạn thật to nha!",
+        "Một trái tim xinh gửi tới bạn nè!",
+    ),
+    "handshake": (
+        "Rất vui được gặp bạn nha!",
+        "Bắt tay làm quen nào, vui quá!",
+        "Chào bạn mới nhé, mình rất vui được gặp bạn!",
+    ),
+    "cool_pose": (
+        "Chụp tấm hình nha!",
+        "Một hai ba, cười tươi nào!",
+        "Tạo dáng xong rồi, chụp nhanh kẻo hết ngầu nha!",
+    ),
+    "determined": (
+        "Cố lên nào!",
+        "Quyết tâm hết mình nha bạn!",
+        "Mình làm được mà, cố lên nhé!",
+    ),
+    "give_gift": (
+        "Một món quà dành cho bạn nè!",
+        "Tặng bạn món quà nhỏ, mong bạn thích nha!",
+        "Mình gửi quà cho bạn nè, vui nhé!",
+    ),
+}
+
+
+def after_say(gesture_id: str, turn: int = 0) -> str:
+    options = AFTER_SAY.get(gesture_id)
+    return options[turn % len(options)] if options else AFTER.get(gesture_id, "")
 CHOOSE = "Bạn muốn mình vẫy tay, thả tim hay bắt tay nào?"
 
 _GESTURES = {

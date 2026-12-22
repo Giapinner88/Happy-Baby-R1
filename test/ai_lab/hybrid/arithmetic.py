@@ -1416,22 +1416,29 @@ _TIME_SAY = (
     "À, lúc đó sẽ là %s đó bạn.",
     "Mình nhẩm rồi, tới lúc đó là %s nha.",
     "Tính ra thì rơi vào %s nè.",
+    "Xem nào, lúc ấy là %s đó.",
+    "Cộng xong rồi, đúng %s nha bạn.",
 )
 _REMAIN_SAY = (
     "Vậy là còn %s nữa thôi nha.",
     "Tính ra còn %s nữa đó bạn.",
     "Mình nhẩm thấy còn %s nữa nè.",
+    "Còn chừng %s nữa là tới rồi đó.",
+    "Đếm lại thì còn %s nữa thôi bạn ơi.",
 )
 _DURATION_SAY = (
     "Khoảng đó mất %s nha bạn.",
     "Tính ra là %s đó.",
     "Vậy là hết khoảng %s nè.",
+    "Từ lúc đó tới giờ là tròn %s nha.",
 )
 _RESULT_SAY = (
     "Mình nhẩm ra là %s nha.",
     "Ồ, tính ra bằng %s đó bạn.",
     "À, ra %s nè.",
     "Đáp án là %s nha bạn.",
+    "Mình tính nhanh rồi, đúng %s luôn đó.",
+    "Xem nào, cộng trừ lại là %s nha.",
 )
 
 
