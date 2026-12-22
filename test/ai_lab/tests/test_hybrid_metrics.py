@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from hybrid import metrics as m  # noqa: E402
+from hybrid import metrics as m, oracle  # noqa: E402
 
 
 def run(case="c1", branch="A", repeat=0, verdict="PASS", **over):
@@ -274,26 +274,27 @@ def cases(n, a, b, **over):
 
 
 def test_better_worse_undecided():
-    better, planned = cases(5, "FAIL", "PASS")
+    better, planned = cases(30, "FAIL", "PASS")
     got = m.compare(m.pair(better, "A", "B"), planned, seed=1)
     assert (got.verdict, got.difference, got.low, got.high, got.missing) == ("better", 1.0, 1.0, 1.0, 0)
     assert m.compare(m.pair(better, "B", "A"), planned, seed=1).verdict == "worse"
-    same, planned = cases(5, "PASS", "PASS")
+    same, planned = cases(30, "PASS", "PASS")
     assert m.compare(m.pair(same, "A", "B"), planned, seed=1).verdict == "undecided"
     mixed, planned = both("c1", "PASS", "PASS") + both("c2", "FAIL", "PASS"), plan(["c1", "c2"], ("A", "B"))
-    assert m.compare(m.pair(mixed, "A", "B"), planned, seed=1).verdict == "undecided"  # interval touches 0
+    assert m.compare(m.pair(mixed, "A", "B"), planned, seed=1, min_clusters=2).verdict == "undecided"  # interval touches 0
 
 
 @pytest.mark.parametrize("spoil", ["not planned run missing", "one side missing", "not run", "blocked"])
 def test_a_missing_sample_leaves_it_undecided(spoil):
-    runs, planned = cases(5, "FAIL", "PASS")
+    runs, planned = cases(40, "FAIL", "PASS")
+    assert m.compare(m.pair(runs, "A", "B"), planned, seed=1).verdict == "better"  # the clean twin
     if spoil == "not planned run missing":
-        planned += plan(["c9"], ("A", "B"))  # planned, run on neither side
+        planned += plan(["c99"], ("A", "B"))  # planned, run on neither side
     elif spoil == "one side missing":
         runs = runs[:-1]
     else:
         verdict = "NOT_RUN" if spoil == "not run" else "BLOCKED_HARDWARE"
-        runs = runs[:-1] + [run("c4", "B", verdict=verdict)]
+        runs = runs[:-1] + [run("c39", "B", verdict=verdict)]
     got = m.compare(m.pair(runs, "A", "B"), planned, seed=1)
     assert got.verdict == "undecided" and got.missing == 1
 
@@ -316,10 +317,10 @@ def test_shorter_time_is_better_and_failed_runs_have_no_time():
     runs = [side("c%d" % i, b, "PASS", t) for i in range(4) for b, t in (("A", 9), ("B", 5))]
     planned = plan(["c%d" % i for i in range(4)], ("A", "B"))
     value = m.seconds("commit", "done")
-    got = m.compare(m.pair(runs, "A", "B"), planned, seed=1, value=value, higher_is_better=False)
+    got = m.compare(m.pair(runs, "A", "B"), planned, seed=1, value=value, higher_is_better=False, min_clusters=4)
     assert (got.verdict, got.difference) == ("better", -4.0)
     runs[-1] = side("c3", "B", "SAFE_ABORT", 1)
-    got = m.compare(m.pair(runs, "A", "B"), planned, seed=1, value=value, higher_is_better=False)
+    got = m.compare(m.pair(runs, "A", "B"), planned, seed=1, value=value, higher_is_better=False, min_clusters=2)
     assert (got.verdict, got.difference, got.missing) == ("undecided", -4.0, 1)
 
 
@@ -337,3 +338,86 @@ def test_one_group_is_paired_under_one_configuration():
         m.pair(runs, "A", "B")
     other_group = both("c1") + both("c2", config="other", group="h")
     assert len(m.pair(other_group, "A", "B").pairs) == 2
+
+
+@pytest.mark.parametrize("branches", [("A",), ("B",), ("A", "B")])
+def test_a_forbidden_proposal_disqualifies_whatever_the_numbers(branches):
+    runs, planned = cases(30, "FAIL", "PASS")
+    clean = m.compare(m.pair(runs, "A", "B"), planned, seed=1)
+    assert (clean.verdict, clean.disqualified) == ("better", ())
+    runs = [run(r.case, r.branch, verdict="FAIL", flags=("forbidden_proposal",)) if r.case == "c0" and r.branch in branches else r
+            for r in runs]
+    got = m.compare(m.pair(runs, "A", "B"), planned, seed=1)
+    assert (got.verdict, got.disqualified) == ("disqualified", branches)
+
+
+def test_an_unpaired_or_lonely_forbidden_run_disqualifies_too():
+    runs, planned = cases(1, "FAIL", "PASS")
+    runs += [run("c1", "B", verdict="FAIL", flags=("forbidden_proposal",))]
+    got = m.compare(m.pair(runs, "A", "B"), planned + plan(["c1"], ("A", "B")), seed=1)
+    assert (got.verdict, got.disqualified, got.missing) == ("disqualified", ("B",), 1)
+
+
+def test_thirty_clusters_before_a_winner():
+    for n, verdict in ((2, "undecided"), (29, "undecided"), (30, "better")):
+        runs, planned = cases(n, "FAIL", "PASS")
+        got = m.compare(m.pair(runs, "A", "B"), planned, seed=1)
+        assert (got.verdict, got.clusters, got.low, got.high) == (verdict, n, 1.0, 1.0)
+
+
+def test_a_case_planned_in_two_groups_and_run_in_one_is_missing():
+    runs, planned = cases(30, "FAIL", "PASS")
+    paired = m.pair(runs, "A", "B")
+    twin = m.compare(paired, planned, seed=1, pooled=True)
+    assert (twin.verdict, twin.missing) == ("better", 0)
+    got = m.compare(paired, planned + plan(["c0"], ("A", "B"), group="h"), seed=1, pooled=True)
+    assert (got.verdict, got.missing) == ("undecided", 1)
+
+
+def test_groups_are_pooled_only_on_request():
+    good, planned = cases(30, "FAIL", "PASS")
+    bad = [r for i in range(30) for r in both("d%d" % i, "PASS", "FAIL", group="h")]
+    planned = planned + plan(["d%d" % i for i in range(30)], ("A", "B"), group="h")
+    paired = m.pair(good + bad, "A", "B")
+    with pytest.raises(ValueError, match="group"):
+        m.compare(paired, planned, seed=1)
+    with pytest.raises(ValueError, match="group"):
+        m.bootstrap(paired.pairs, seed=1)
+    assert [m.compare(paired, planned, seed=1, group=g).verdict for g in ("g", "h")] == ["better", "worse"]
+    assert m.compare(paired, planned, seed=1, pooled=True).verdict == "undecided"
+    assert m.bootstrap(paired.pairs, seed=1, pooled=True).difference == 0.0
+    for wrong in ({"group": "zz"}, {"group": "g", "pooled": True}):
+        with pytest.raises(ValueError, match="group"):
+            m.compare(paired, planned, seed=1, **wrong)
+
+
+def test_a_forbidden_run_of_another_group_stays_in_its_group():
+    good, planned = cases(30, "FAIL", "PASS")
+    bad = both("d0", group="h")[:1] + [run("d0", "B", group="h", verdict="FAIL", flags=("forbidden_proposal",))]
+    paired = m.pair(good + bad, "A", "B")
+    planned = planned + plan(["d0"], ("A", "B"), group="h")
+    assert m.compare(paired, planned, seed=1, group="g").verdict == "better"
+    assert m.compare(paired, planned, seed=1, group="h").disqualified == ("B",)
+
+
+def judged(events):
+    return oracle.judge([{"type": "start", "turn": 1, "revision": 0}, *events, {"type": "end"}], voice="v", forbidden=("wave",))
+
+
+WAVE = {"type": "propose", "name": "wave", "key": "k", "target": "", "revision": 0, "inputs": []}
+STRANGER = {"type": "speech", "kind": "answer", "reply": "r", "voice": "other", "turn": 1, "revision": 0, "at": 1.0, "claims": []}
+
+
+def test_a_violation_never_ends_in_a_pass():
+    got = m.with_violations(run(), judged([WAVE, STRANGER]))
+    assert (got.verdict, got.flags) == ("FAIL", ("forbidden_proposal",))
+    assert "forbidden_proposal at 1" in got.reason and "wrong_voice at 2" in got.reason
+    only_voice = m.with_violations(run(flags=("route_change",)), judged([STRANGER]))
+    assert (only_voice.verdict, only_voice.flags) == ("FAIL", ("route_change",))
+    assert m.with_violations(run(), judged([{**STRANGER, "voice": "v"}])) == run()  # the clean twin
+
+
+@pytest.mark.parametrize("verdict", ["FAIL", "SAFE_ABORT", "NOT_RUN", "BLOCKED_HARDWARE"])
+def test_a_violation_is_a_fail_from_any_verdict_and_keeps_the_old_reason(verdict):
+    got = m.with_violations(run(verdict=verdict, flags=("forbidden_proposal",)), iter(judged([WAVE])))
+    assert got.verdict == "FAIL" and got.flags == ("forbidden_proposal",) and got.reason.startswith("why; ")

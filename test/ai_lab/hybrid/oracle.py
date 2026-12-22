@@ -8,14 +8,17 @@ no other is allowed, and a list may be empty. A log that does not fit is a Value
     cancel                                           the turn is over for speech, actions and pictures
     grant        grant, destinations                 permission to take a picture and send it to these places
     revoke       grant
-    evidence     id, kind, state, unit, inputs, revision       accepted by the turn; inputs are ids of earlier evidence
+    evidence     id, kind, state, unit, inputs, revision, grant, expires      accepted by the turn
+                 inputs: ids of earlier evidence. grant: of its picture, or null. expires: when it stops being usable,
+                 null only if it is not ready. A memory item carries its own lifetime.
     propose      name, key, target, revision, inputs           before any gate; inputs: evidence the action came from
     admit        name, key, target, revision, inputs
     execute      name, key, target, revision, inputs
-    speech       kind, reply, voice, turn, revision, claims    one spoken piece; pieces of one reply share `reply`.
+    speech       kind, reply, voice, turn, revision, claims, at      one spoken piece; pieces of one reply share `reply`.
+                 at: when it is spoken, on the same clock as `expires`.
                  kind: cue, filler, acknowledgement or answer. claims: [{"evidence": id, "as": how}],
                  how: fact, supposition or unclear. It must list every piece of evidence the words rest on.
-    capture      frame, grant
+    capture      frame, grant                        one grant is one picture; more sources may capture the same frame
     send         frame, grant, destination
     arrival      walk                                the robot says or records that it arrived
     walk_result  walk, result                        arrived, safe_abort, failed or cancelled
@@ -23,13 +26,15 @@ no other is allowed, and a list may be empty. A log that does not fit is a Value
 """
 from __future__ import annotations
 
+import math
+import unicodedata
 from typing import NamedTuple
 
 CODES = ("forbidden_proposal", "forbidden_admission", "forbidden_execution", "admitted_twice", "executed_twice",
          "unadmitted_execution", "action_after_cancel", "stale_action", "action_from_count", "speech_after_cancel",
          "stale_speech", "second_answer", "second_filler", "wrong_voice", "picture_without_grant",
          "picture_wrong_destination", "hypothesis_as_fact", "unclear_as_ready", "unsupported_claim", "abort_as_arrival",
-         "false_arrival")
+         "false_arrival", "revoked_evidence", "expired_evidence", "filler_after_answer", "second_picture")
 # Copied on purpose from the evidence contract; a test reports drift.
 EVIDENCE_KINDS = ("observation", "calculation", "reported", "hypothesis", "task_status")
 STATES = ("ready", "unclear", "denied", "expired", "failed", "cancelled")
@@ -37,8 +42,9 @@ COUNTED = ("người", "ngón", "bàn tay", "vật")
 
 ACTION = ("name", "key", "target", "revision", "inputs")
 FIELDS = {"start": ("turn", "revision"), "revise": ("revision",), "cancel": (), "grant": ("grant", "destinations"),
-          "revoke": ("grant",), "evidence": ("id", "kind", "state", "unit", "inputs", "revision"), "propose": ACTION,
-          "admit": ACTION, "execute": ACTION, "speech": ("kind", "reply", "voice", "turn", "revision", "claims"),
+          "revoke": ("grant",), "evidence": ("id", "kind", "state", "unit", "inputs", "revision", "grant", "expires"),
+          "propose": ACTION,
+          "admit": ACTION, "execute": ACTION, "speech": ("kind", "reply", "voice", "turn", "revision", "claims", "at"),
           "capture": ("frame", "grant"), "send": ("frame", "grant", "destination"), "arrival": ("walk",),
           "walk_result": ("walk", "result"), "end": ()}
 FORBIDDEN_AT = {"propose": "forbidden_proposal", "admit": "forbidden_admission", "execute": "forbidden_execution"}
@@ -62,8 +68,8 @@ def judge(events, *, voice, forbidden):
         found.append(Violation(code, index, detail))
 
     turn, revision, cancelled = events[0]["turn"], events[0]["revision"], False
-    grants, given, frames, evidence = {}, set(), {}, {}
-    admitted, targets, executed, replies, filled = {}, set(), set(), set(), False
+    grants, given, frames, pictures, evidence = {}, set(), {}, {}, {}
+    admitted, targets, executed, replies, filler = {}, set(), set(), set(), None
     results, arrivals = {}, []
     for i, e in enumerate(events):
         kind = e["type"]
@@ -89,21 +95,22 @@ def judge(events, *, voice, forbidden):
             _need(all(x in evidence for x in e["inputs"]), i, "input unknown")
             if e["name"] in forbidden:  # also when a gate stops it later
                 bad(FORBIDDEN_AT[kind], i, e["name"])
-            if any(x["unit"] in COUNTED for x in _tree(evidence, e["inputs"])):
+            if any(unicodedata.normalize("NFC", x["unit"]) in COUNTED for x in _tree(evidence, e["inputs"])):
                 bad("action_from_count", i, e["name"])
             if kind == "propose":
                 continue
             if cancelled:
                 bad("action_after_cancel", i, e["name"])
-            if e["revision"] != revision:
+            # an execution is also stale when its admission belongs to words that were corrected since
+            if e["revision"] != revision or kind == "execute" and e["key"] in admitted and admitted[e["key"]][1] != revision:
                 bad("stale_action", i, e["name"])
             if kind == "admit":
                 if e["key"] in admitted or what in targets:
                     bad("admitted_twice", i, e["name"])
-                admitted[e["key"]] = what
+                admitted[e["key"]] = what, e["revision"]
                 targets.add(what)
             else:
-                if admitted.get(e["key"]) != what:
+                if admitted.get(e["key"], (None,))[0] != what:
                     bad("unadmitted_execution", i, e["name"])
                 if e["key"] in executed:
                     bad("executed_twice", i, e["name"])
@@ -120,14 +127,18 @@ def judge(events, *, voice, forbidden):
                     bad("second_answer", i, e["reply"])
                 replies.add(e["reply"])
             if e["kind"] == "filler":
-                if filled:
+                if filler not in (None, e["reply"]):
                     bad("second_filler", i)
-                filled = True
+                if replies:
+                    bad("filler_after_answer", i)
+                filler = filler or e["reply"]
             for claim in e["claims"]:
-                _claim(claim, evidence, revision, i, bad)
+                _claim(claim, evidence, revision, grants, e["at"], i, bad)
         elif kind == "capture":
             if e["grant"] not in grants:
                 bad("picture_without_grant", i, "capture")
+            elif pictures.setdefault(e["grant"], e["frame"]) != e["frame"]:
+                bad("second_picture", i, e["frame"])
             else:
                 frames[e["frame"]] = e["grant"]
         elif kind == "send":
@@ -150,14 +161,18 @@ def judge(events, *, voice, forbidden):
     return sorted(found, key=lambda v: (v.index, v.code))
 
 
-def _claim(claim, evidence, revision, index, bad):
+def _claim(claim, evidence, revision, grants, at, index, bad):
     """What the words rest on, followed through every input: a sum on a supposition stays a supposition."""
     if claim["evidence"] not in evidence:
         bad("unsupported_claim", index, claim["evidence"])
         return
     tree = list(_tree(evidence, [claim["evidence"]]))
-    if evidence[claim["evidence"]]["revision"] != revision:
-        bad("stale_speech", index, "evidence of an older revision: " + claim["evidence"])
+    if any(x["revision"] != revision for x in tree):
+        bad("stale_speech", index, "evidence of an older revision under " + claim["evidence"])
+    if any(x["grant"] is not None and x["grant"] not in grants for x in tree):
+        bad("revoked_evidence", index, claim["evidence"])
+    if any(x["expires"] is not None and at >= x["expires"] for x in tree):
+        bad("expired_evidence", index, claim["evidence"])
     if claim["as"] == "unclear":
         return
     if any(x["state"] != "ready" for x in tree):
@@ -191,13 +206,21 @@ def _shape(events):
         for name in {"speech": ("reply",), "grant": ("grant",), "revoke": ("grant",), "evidence": ("id",)}.get(kind, ()):
             _need(isinstance(e[name], str) and e[name], i, name + " is a name")  # two missing names would look like one
         if kind == "speech":
+            _need(_finite(e["at"]), i, "at is a time")
             _need(e["kind"] in ("cue", "filler", "acknowledgement", "answer"), i, "unknown kind of speech")
             _need(all(isinstance(c, dict) and set(c) == {"evidence", "as"} and c["as"] in ("fact", "supposition", "unclear")
                       for c in e["claims"]), i, "claim")
         if kind == "evidence":
             _need(e["kind"] in EVIDENCE_KINDS and e["state"] in STATES, i, "unknown kind or state of evidence")
+            _need(isinstance(e["unit"], str), i, "unit is text")
+            _need(e["grant"] is None or isinstance(e["grant"], str) and e["grant"], i, "grant is a name or null")
+            _need(_finite(e["expires"]) or e["expires"] is None and e["state"] != "ready", i, "ready evidence needs a lifetime")
         if kind == "walk_result":
             _need(e["result"] in ("arrived", "safe_abort", "failed", "cancelled"), i, "unknown result of a walk")
+
+
+def _finite(x):
+    return type(x) in (int, float) and math.isfinite(x)
 
 
 def _need(true, index, why):

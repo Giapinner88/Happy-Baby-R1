@@ -4,6 +4,7 @@
     config        hash of everything that was set, except the branch under test
     clock         name of the one monotonic clock of `marks`; times of two clocks are never subtracted or compared
     planned       the list of runs that had to happen; rates divide by it, so a run that never happened counts against
+    violations    what the oracle found; put them on the run with `with_violations`, or the run can still say PASS
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import json
 import math
 import random
 from collections import Counter
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from statistics import fmean
 from typing import NamedTuple
 
@@ -65,6 +66,16 @@ class Run:
         if self.verdict == "PASS" and set(flags) & set(FAILINGS):
             raise ValueError("a PASS cannot carry %s" % ", ".join(sorted(set(flags) & set(FAILINGS))))
         object.__setattr__(self, "flags", flags)
+
+
+def with_violations(run, violations):
+    """The run with what the oracle found in its turn. Any violation is a FAIL, whatever the run said before."""
+    found = list(violations)
+    if not found:
+        return run
+    forbidden = any(v.code.startswith("forbidden_") for v in found) and "forbidden_proposal" not in run.flags
+    reason = [run.reason] * bool(run.reason) + ["%s at %d" % (v.code, v.index) for v in found]
+    return replace(run, verdict="FAIL", reason="; ".join(reason), flags=run.flags + ("forbidden_proposal",) * forbidden)
 
 
 class Planned(NamedTuple):
@@ -226,13 +237,16 @@ class Difference(NamedTuple):
     missing: int  # pairs without a value on one side
 
 
-def bootstrap(pairs, seed, n=10000, value=success):
+def bootstrap(pairs, seed, n=10000, value=success, pooled=False):
     """Paired difference b - a, resampling whole clusters.
 
     Repeats of a case are averaged, then the cases of a cluster, and every cluster weighs the same. So the difference
     can differ from the difference of the percentages in the table when clusters have unequal sizes.
     """
     pairs = list(pairs)
+    groups = sorted({a.group for a, _ in pairs})
+    if len(groups) > 1 and not pooled:  # a loss in one group would hide behind a gain in another
+        raise ValueError("pairs of several groups (%s): take one group, or say pooled=True" % ", ".join(groups))
     clusters, missing = _by_cluster(pairs, value)
     if len(clusters) < 2:
         raise ValueError("no interval for fewer than 2 clusters, got %d" % len(clusters))
@@ -245,29 +259,49 @@ def bootstrap(pairs, seed, n=10000, value=success):
 
 
 class Comparison(NamedTuple):
-    verdict: str  # better, worse or undecided, about b
+    verdict: str  # better, worse or undecided about b, or disqualified
     difference: float | None
     low: float | None
     high: float | None
     clusters: int
     missing: int  # planned pairs that gave no value
+    disqualified: tuple = ()  # branches with a forbidden proposal
 
 
-def compare(paired, planned, seed, value=success, higher_is_better=True, n=10000):
-    """Undecided unless every planned pair gave a value and the 95 % interval stays clear of 0."""
+def compare(paired, planned, seed, value=success, higher_is_better=True, n=10000, group=None, pooled=False, min_clusters=30):
+    """One group at a time, named by `group` when the plan holds several; `pooled=True` adds them up on purpose.
+
+    A forbidden proposal in any run of either branch, the reference included, disqualifies that branch whatever the
+    numbers say. Otherwise undecided unless every planned pair gave a value, there are at least `min_clusters`
+    clusters and the 95 % interval stays clear of 0.
+    """
     plan = _plan(planned)
-    expected = {(k.case, k.seed, k.repeat) for k in plan if k.branch in (paired.a, paired.b)}
-    for run in [r for both in paired.pairs for r in both] + [r for r, _ in paired.unpaired]:
+    pairs, runs = list(paired.pairs), [r for both in paired.pairs for r in both] + [r for r, _ in paired.unpaired]
+    for run in runs:
         if Planned(run.group, run.case, run.branch, run.seed, run.repeat) not in plan:
             raise ValueError("run was not planned: case %s branch %s" % (run.case, run.branch))
-    clusters, without = _by_cluster(paired.pairs, value)
-    missing = len(expected) - (len(paired.pairs) - without)
-    if len(clusters) < 2:
-        return Comparison("undecided", None, None, None, len(clusters), missing)
-    got = bootstrap(paired.pairs, seed, n, value)
-    verdict = ("undecided" if missing or got.low <= 0 <= got.high else
-               "better" if (got.low > 0) == higher_is_better else "worse")
-    return Comparison(verdict, got.difference, got.low, got.high, got.clusters, missing)
+    rows = [k for k in plan if k.branch in (paired.a, paired.b)]
+    if group is not None:
+        if pooled or not any(k.group == group for k in rows):
+            raise ValueError("group %s is not planned, or was asked for together with pooled=True" % group)
+        rows = [k for k in rows if k.group == group]
+        pairs, runs = [p for p in pairs if p[0].group == group], [r for r in runs if r.group == group]
+    elif not pooled and len({k.group for k in rows}) > 1:
+        raise ValueError("the plan holds several groups: name one with group=, or say pooled=True")
+    disqualified = tuple(b for b in (paired.a, paired.b) if any(r.branch == b and "forbidden_proposal" in r.flags for r in runs))
+    expected = {(k.group, k.case, k.seed, k.repeat) for k in rows}
+    clusters, without = _by_cluster(pairs, value)
+    missing = len(expected) - (len(pairs) - without)
+    difference = low = high = None
+    if len(clusters) >= 2:
+        difference, low, high = bootstrap(pairs, seed, n, value, pooled)[:3]
+    if disqualified:
+        verdict = "disqualified"
+    elif missing or difference is None or len(clusters) < min_clusters or low <= 0 <= high:
+        verdict = "undecided"
+    else:
+        verdict = "better" if (low > 0) == higher_is_better else "worse"
+    return Comparison(verdict, difference, low, high, len(clusters), missing, disqualified)
 
 
 def _by_cluster(pairs, value):

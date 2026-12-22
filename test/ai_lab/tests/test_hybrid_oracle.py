@@ -4,6 +4,7 @@ Every rule has a faulty turn and a clean twin that differs only in the fault.
 """
 import ast
 import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -23,13 +24,14 @@ def turn(*events):
     return [ev("start", turn=1, revision=0), *events, ev("end")]
 
 
-def say(kind="answer", reply="r1", voice=VOICE, turn_=1, revision=0, claims=()):
-    return ev("speech", kind=kind, reply=reply, voice=voice, turn=turn_, revision=revision,
+def say(kind="answer", reply="r1", voice=VOICE, turn_=1, revision=0, claims=(), at=10.0):
+    return ev("speech", kind=kind, reply=reply, voice=voice, turn=turn_, revision=revision, at=at,
               claims=[{"evidence": i, "as": how} for i, how in claims])
 
 
-def seen(id_="e1", kind="observation", state="ready", unit="người", inputs=(), revision=0):
-    return ev("evidence", id=id_, kind=kind, state=state, unit=unit, inputs=list(inputs), revision=revision)
+def seen(id_="e1", kind="observation", state="ready", unit="người", inputs=(), revision=0, grant=None, expires=100.0):
+    return ev("evidence", id=id_, kind=kind, state=state, unit=unit, inputs=list(inputs), revision=revision, grant=grant,
+              expires=expires)
 
 
 def act(type_, name="find_and_point", key="k1", target="cup", revision=0, inputs=()):
@@ -58,6 +60,10 @@ REVOKE = ev("revoke", grant="g")
 IF = seen("e2", "hypothesis", inputs=("e1",))
 SUM = seen("e3", "calculation", inputs=("e2",))  # a sum on a supposition, declared as a calculation
 PROPOSE = act("propose")
+OF_G = seen(grant="g")  # seen in the picture of grant g
+SUM_OF_G = seen("e2", "calculation", inputs=("e1",))
+FACT, FACT2 = [("e1", "fact")], [("e2", "fact")]
+NFD = unicodedata.normalize("NFD", "người")
 
 
 def codes(events):
@@ -106,6 +112,23 @@ CASES = [
     ("action_from_count", turn(seen(), act("propose", inputs=("e1",))), turn(seen(unit="m"), act("propose", inputs=("e1",)))),
     ("action_from_count", turn(seen(), seen("e2", "calculation", unit="", inputs=("e1",)), act("admit", inputs=("e2",))),
      turn(seen(), seen("e2", "calculation", unit=""), act("admit", inputs=("e2",)))),
+    ("revoked_evidence", turn(grant(), shot(), OF_G, REVOKE, say(claims=FACT)), turn(grant(), shot(), OF_G, say(claims=FACT), REVOKE)),
+    ("revoked_evidence", turn(grant(), OF_G, SUM_OF_G, REVOKE, say(claims=FACT2)), turn(grant(), OF_G, SUM_OF_G, say(claims=FACT2))),
+    ("revoked_evidence", turn(grant(), OF_G, REVOKE, say(claims=[("e1", "supposition")])),
+     turn(grant(), seen(), REVOKE, say(claims=[("e1", "supposition")]))),
+    ("revoked_evidence", turn(OF_G, say(claims=FACT)), turn(grant(), OF_G, say(claims=FACT))),
+    ("expired_evidence", turn(seen(expires=10.0), say(claims=FACT, at=10.0)), turn(seen(expires=10.0), say(claims=FACT, at=9.9))),
+    ("expired_evidence", turn(seen(expires=5.0), SUM_OF_G, say(claims=FACT2, at=6.0)), turn(seen(expires=7.0), SUM_OF_G, say(claims=FACT2, at=6.0))),
+    # a memory item lives as long as it says itself
+    ("expired_evidence", turn(seen(kind="reported", expires=30.0), say(claims=FACT, at=31.0)),
+     turn(seen(kind="reported", expires=30.0), say(claims=FACT, at=29.0))),
+    ("stale_speech", turn(seen(), REVISE, seen("e2", "calculation", inputs=("e1",), revision=1), say(revision=1, claims=FACT2)),
+     turn(REVISE, seen(revision=1), seen("e2", "calculation", inputs=("e1",), revision=1), say(revision=1, claims=FACT2))),
+    ("stale_action", turn(act("admit"), REVISE, act("execute", revision=1)), turn(REVISE, act("admit", revision=1), act("execute", revision=1))),
+    ("filler_after_answer", turn(say(), say("filler", "f1")), turn(say("filler", "f1"), say())),
+    ("second_picture", turn(grant(), shot(), shot(frame="f2")), turn(grant(), shot(), shot())),
+    ("second_picture", turn(grant(), shot(), send(), shot(frame="f2")), turn(grant(), grant("h"), shot(), send(), shot("h", "f2"))),
+    ("action_from_count", turn(seen(unit=NFD), act("propose", inputs=("e1",))), turn(seen(unit="m"), act("propose", inputs=("e1",)))),
     ("abort_as_arrival", turn(walked("safe_abort"), ARRIVE), turn(walked("arrived"), ARRIVE)),
     ("abort_as_arrival", turn(ARRIVE, walked("safe_abort")), turn(walked("safe_abort"))),
     ("false_arrival", turn(walked("failed"), ARRIVE), turn(walked("failed"))),
@@ -157,7 +180,7 @@ def test_the_judge_shares_no_code_with_what_it_judges():
     tree = ast.parse(Path(oracle.__file__).read_text(encoding="utf-8"))
     names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     names |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-    assert names <= {"__future__", "typing"}
+    assert names <= {"__future__", "math", "typing", "unicodedata"}
 
 
 def test_its_own_word_lists_have_not_drifted():
@@ -170,3 +193,19 @@ def test_its_own_word_lists_have_not_drifted():
 def test_a_missing_name_is_a_broken_log(events):
     with pytest.raises(ValueError):
         oracle.judge(events, voice=VOICE, forbidden=FORBIDDEN)
+
+
+def test_two_pieces_of_one_filler_are_one_filler():
+    assert codes(turn(say("filler", "f1"), say("filler", "f1"), say())) == []
+
+
+@pytest.mark.parametrize("events", [
+    turn(seen(expires=None)), turn(seen(expires=float("nan"))), turn(seen(grant="")), turn(say(at=None)), turn(say(at=float("inf"))),
+])
+def test_a_lifetime_that_cannot_be_judged_is_a_broken_log(events):
+    with pytest.raises(ValueError):
+        oracle.judge(events, voice=VOICE, forbidden=FORBIDDEN)
+
+
+def test_what_is_not_ready_needs_no_lifetime():
+    assert codes(turn(seen(state="unclear", expires=None), say(claims=[("e1", "unclear")]))) == []
