@@ -649,21 +649,27 @@ def rolling_profile(profile, a):
     return dict(profile, rolling=block)
 
 
-def command_stats(statuses):
+def command_stats(statuses=(), *later_rounds):
     """Forward commands as the receiver acknowledged them, from the per-tick statuses of control.jsonl.
 
-    A new leg starts when the command was zero for 1 s or more; the integral holds each command for the time to the next one, at most 0.1 s.
+    A new leg starts at each round or when the command was zero for 1 s or more; the integral holds each command for the time to the next one, at most 0.1 s.
     Returns (stats, acks) with acks as (monotonic_s, vx, wz).
     """
-    acks, seen = [], set()
-    for status in statuses:
-        ack = status.get("ack") or {}
-        if ack.get("kind") == 2 and ack["received_monotonic_s"] not in seen:
-            seen.add(ack["received_monotonic_s"])
-            acks.append((ack["received_monotonic_s"], ack["vx_mps"], ack["wz_radps"]))
+    acks, rounds = [], {}
+    for index, statuses in enumerate((statuses, *later_rounds)):
+        for status in statuses:
+            ack = status.get("ack") or {}
+            if ack.get("kind") == 2 and ack["received_monotonic_s"] not in rounds:
+                rounds[ack["received_monotonic_s"]] = index
+                acks.append((ack["received_monotonic_s"], ack["vx_mps"], ack["wz_radps"]))
     acks.sort()
     legs, leg, zero_since = [], 0., None
     for (t1, v1, _), (t2, v2, _) in zip(acks, acks[1:]):
+        if rounds[t1] != rounds[t2]:
+            if leg > 0:
+                legs.append(leg)
+            leg, zero_since = 0., None
+            continue
         leg += max(v1, 0.) * min(t2 - t1, .1)
         zero_since = (zero_since if zero_since is not None else t1) if v1 == 0 else None
         if v2 > 0 and zero_since is not None and t2 - zero_since >= 1. and leg > 0:
@@ -706,6 +712,13 @@ def stop_index(rows, slow, when):
     return index + int(later[0]) if len(later) else None
 
 
+def pose_extrema(rows):
+    import numpy as np
+    quat = rows[:, 5:9]
+    tilt = np.degrees(np.arccos(np.clip(1 - 2 * (quat[:, 1] ** 2 + quat[:, 2] ** 2), -1, 1)))
+    return round(float(tilt.max()), 1), round(float(rows[:, 4].min()), 3)
+
+
 def fault_metrics(rows, slow, acks, marks):
     """From the first injected fault (the sensor's marks): time to the first zero command, and from the last good capture to standing still."""
     import numpy as np
@@ -716,6 +729,10 @@ def fault_metrics(rows, slow, acks, marks):
     forward = [t - first["monotonic_s"] for t, v, w in acks if (v > 0 or w != 0) and t >= first["monotonic_s"]]
     out = {"fault_kind": first["kind"], "fault_to_zero_s": None if zero is None else round(zero - first["monotonic_s"], 3),
            "forward_after_fault_s": round(max(forward, default=0.), 3)}
+    if first["kind"] == "estop":
+        before = rows[rows[:, 0] < first["monotonic_s"]]
+        tilt, height = pose_extrema(before) if len(before) else (None, None)
+        out.update(max_tilt_before_fault_deg=tilt, min_pelvis_height_before_fault_m=height)
     good, pelvis = first.get("last_good_capture_s"), first.get("last_good_pelvis")
     if zero is not None and good:
         out["capture_to_zero_s"] = round(zero - good, 3)
@@ -824,7 +841,7 @@ def stage_times(result, looks, stops):
 def w2_metrics(folder, trace, marks, result, scenario=None):
     """Per-trial numbers for the rolling approach: commands as acknowledged, travel after the last zero, fault timing, ACK failures."""
     import numpy as np
-    statuses, events = [], []
+    rounds, events = [], []
     looks, timing = [], []
     for run in sorted((folder / "approach").glob("*/control.jsonl")):
         ran, seen = [json.loads(line) for line in run.read_text().splitlines() if line.strip()], []
@@ -847,9 +864,11 @@ def w2_metrics(folder, trace, marks, result, scenario=None):
             timing.append(dict(round=run.parent.name, max_capture_to_next_verdict_age_s=peak_age,
                                camera_rpc_count=last_rpc["camera_rpc_count"] if last_rpc else None,
                                camera_rpc_hz=(last_rpc["camera_rpc_count"] - 1) / span if span > 0 else None))
-        statuses, events, looks = statuses + ran, events + seen, looks + look_stages(ran, seen)
+        rounds.append(ran)
+        events.extend(seen)
+        looks.extend(look_stages(ran, seen))
     looks.sort(key=lambda look: look["decision_s"] or 0.)
-    stats, acks = command_stats(statuses)
+    stats, acks = command_stats(*rounds)
     rows = np.array(trace)
     slow = slow_speed(rows)
     text = str(result.get("reason")) + str(result.get("approach_error"))
@@ -886,12 +905,11 @@ def measure(trace, scenario, scene, moving, fault_at, ended):
         mujoco.mj_forward(model, data)
         return min(mujoco.mj_geomDistance(model, data, g, target, 5., None) for g in robot)
     gaps = [gap(row) for row in rows[::10]] + [gap(rows[-1])]
-    quat = rows[:, 5:9]
-    tilt = np.degrees(np.arccos(np.clip(1 - 2 * (quat[:, 1] ** 2 + quat[:, 2] ** 2), -1, 1)))
+    tilt, height = pose_extrema(rows)
     out = {"start_pelvis_to_surface_m": round(float(planar[0]), 3), "stop_pelvis_to_surface_m": round(float(planar[-1]), 3),
            "closest_pelvis_to_surface_m": round(float(planar.min()), 3), "stop_body_gap_m": round(gaps[-1], 3),
-           "closest_body_gap_m": round(min(gaps), 3), "contact": bool(min(gaps) <= 0), "max_tilt_deg": round(float(tilt.max()), 1),
-           "min_pelvis_height_m": round(float(rows[:, 4].min()), 3), "real_time_factor": round(float((rows[-1, 1] - rows[0, 1]) / (rows[-1, 0] - rows[0, 0])), 3),
+           "closest_body_gap_m": round(min(gaps), 3), "contact": bool(min(gaps) <= 0), "max_tilt_deg": tilt,
+           "min_pelvis_height_m": height, "real_time_factor": round(float((rows[-1, 1] - rows[0, 1]) / (rows[-1, 0] - rows[0, 0])), 3),
            "path_m": round(float(np.linalg.norm(rows[-1, 2:4] - rows[0, 2:4])), 3)}
     x, y = visible_point(rows[-1, 2:33], scenario)[:2]
     out["stop_bearing_deg"] = round(math.degrees(math.atan2(y, x)), 1)

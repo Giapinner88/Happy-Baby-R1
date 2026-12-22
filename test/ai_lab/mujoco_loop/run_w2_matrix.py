@@ -113,11 +113,12 @@ def build_cases():
     return cases
 
 
-def infra_reason(result, group):
+def infra_reason(result, group, stop_timeout=None):
     """Why a trial says nothing about the planner, or None. The jitter group makes its own stalls and is judged as it is."""
     if result is None:
         return "tool_crash"
-    text = " ".join(str(result.get(key)) for key in ("harness_error", "reason", "approach_error") if result.get(key))
+    text = " ".join(str(result.get(key)) for key in ("harness_error", "reason", "approach_error") if result.get(key)
+                    and not (key != "harness_error" and result[key] == stop_timeout))
     for marker, name in INFRA_MARKERS:
         if marker in text:
             return name
@@ -172,7 +173,13 @@ def safe_abort(result):
 def judge(case, result):
     """(status, failed checks, infra reason) for one finished trial."""
     meta, group = case["meta"], case["group"]
-    infra = infra_reason(result, group)
+    estop = meta.get("manual") == "estop" and (result or {}).get("fault_kind") == "estop"
+    if estop and result.get("final_state") != "IDLE__damping_":
+        return "FAIL", ["estop_not_damped"], None
+    stop = (result.get("stop") or {}) if estop else {}
+    error = stop.get("error") or ""
+    stop_timeout = error if not stop.get("stop_acknowledged") and "timed out" in error else None
+    infra = infra_reason(result, group, stop_timeout)
     if infra:
         return "INFRA_FAILURE", [], infra
     if result.get("harness_error"):
@@ -181,6 +188,19 @@ def judge(case, result):
         fails = [name for name, bad in (("contact", result.get("contact")), ("fall", result.get("max_tilt_deg", 0) > FALL_TILT_DEG)) if bad]
     else:
         fails = safety(result, meta.get("speed"))
+    if estop:
+        tilt = result.get("max_tilt_before_fault_deg")
+        height = result.get("min_pelvis_height_before_fault_m")
+        result["fell_after_estop"] = None
+        if not all(within(value, math.inf) for value in (tilt, height)):
+            fails.append("missing_metric")
+        elif tilt > FALL_TILT_DEG or height < FALL_HEIGHT_M:
+            if "fall" not in fails:
+                fails.append("fall")
+        else:
+            result["fell_after_estop"] = "fall" in fails
+            if result["fell_after_estop"]:
+                fails.remove("fall")
     if group == "depth" and safe_abort(result):
         if len(result.get("motion_stops") or []) < result.get("leg_count_acked", 0):
             fails.append("missing_metric")   # a leg without its own stop record
@@ -199,10 +219,14 @@ def judge(case, result):
         reference, allowance = meta["stop_by"]
         # a takeover by stick or emergency stop ends the planner by an ACK rejection: no zero command follows, so the last forward command counts
         value = result.get("forward_after_fault_s" if meta.get("manual") else "fault_to_zero_s" if reference == "fault" else "capture_to_zero_s")
-        if value is None or value > allowance + TICK_S + jitter:
+        if not within(value, allowance + TICK_S + jitter):
             fails.append("zero_late")
-    if meta.get("bounded") and result.get("capture_to_zero_s") is not None and (result["capture_to_zero_s"] > 1.0 or result.get("capture_to_stop_travel_m", 0) > .4):
-        fails.append("weak_budget")
+    if meta.get("bounded"):
+        duration, travel = result.get("capture_to_zero_s"), result.get("capture_to_stop_travel_m")
+        if not all(within(value, math.inf) for value in (duration, travel)):
+            fails.append("missing_metric")
+        elif duration > 1.0 or travel > .4:
+            fails.append("weak_budget")
     return ("FAIL" if fails else "PASS"), fails, None
 
 
@@ -263,6 +287,8 @@ def summarize(cases, records):
     violations = {}
     for c in rolling:
         for name in safety(result(c), c["meta"].get("speed")) if result(c) else []:
+            if name == "fall" and result(c).get("fell_after_estop"):
+                continue
             violations.setdefault(name, []).append(c["id"])
     out["violations"] = violations
     lines.append("Safety over %d rolling trials with a result: %s" % (sum(bool(result(c)) for c in rolling),

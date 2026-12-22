@@ -444,6 +444,29 @@ def test_short_stand_does_not_split_a_leg_and_reverse_or_yaw_commands_are_counte
     assert stats["leg_count_acked"] == 1 and stats["reverse_commands"] == 1 and stats["yaw_commands"] == 1
 
 
+def round_metrics(w2, folder, *rounds):
+    for i, statuses in enumerate(rounds):
+        path = folder / "approach" / str(i) / "control.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text("".join(json.dumps(status) + "\n" for status in statuses))
+    return w2.trial.w2_metrics(folder, np.zeros((50, 39)), [], {})
+
+
+@pytest.mark.parametrize("first_s, expected", [(1., [.4, 1.68]), (5.1, [2.04, 1.68])])
+def test_command_stats_end_legs_at_round_boundaries(w2, tmp_path, first_s, expected):
+    first = ticks([(first_s, .4), (.05, 0.)])
+    second = ticks([(4.2, .4), (.05, 0.)], start=first[-1]["ack"]["received_monotonic_s"] + .25)
+    stats = round_metrics(w2, tmp_path, first, second)
+    assert stats["leg_commanded_m"] == expected
+    assert stats["total_commanded_m"] == pytest.approx(sum(expected))
+    assert ("leg_m" in w2.run_w2_matrix.safety(stats)) == (expected[0] > 2.005)
+
+
+def test_command_stats_does_not_hold_a_command_into_the_next_round(w2, tmp_path):
+    stats = round_metrics(w2, tmp_path, ticks([(.1, .4)]), ticks([(.05, 0.)], start=500.2))
+    assert stats["leg_commanded_m"] == [.02]
+
+
 def test_fault_metrics_from_the_last_good_capture_to_standing_still(w2):
     t = np.arange(0., 14., .01)
     rows = np.zeros((len(t), 39))
@@ -710,6 +733,57 @@ def test_judge_bounds_continued_motion_after_a_soft_loss(w2):
     assert judge(case, dict(ok, capture_to_zero_s=1.1)) == ("FAIL", ["weak_budget"], None)
     assert judge(case, dict(ok, capture_to_stop_travel_m=.45)) == ("FAIL", ["weak_budget"], None)
     assert judge(case, dict(ok, max_forward_tracked_age_s=1.2))[1] == ["weak_age"]
+
+
+@pytest.mark.parametrize("metric", ["capture_to_zero_s", "capture_to_stop_travel_m"])
+@pytest.mark.parametrize("value", [None, math.nan, math.inf, -math.inf])
+def test_bounded_trials_require_finite_metrics(w2, metric, value):
+    case = by_id(w2, "weak-soft-0.3m-loose")
+    result = passing(capture_to_zero_s=.9, capture_to_stop_travel_m=.36)
+    result[metric] = value
+    assert w2.run_w2_matrix.judge(case, result) == ("FAIL", ["missing_metric"], None)
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+def test_stop_by_requires_finite_time(w2, value):
+    case = by_id(w2, "hard-gone-0.1m")
+    assert w2.run_w2_matrix.judge(case, passing(fault_to_zero_s=value)) == ("FAIL", ["zero_late"], None)
+
+
+def test_estop_pose_metrics_use_only_samples_before_the_fault(w2):
+    rows = np.zeros((3, 39))
+    rows[:, 0] = [1., 2., 3.]
+    rows[:, 4] = [.75, .7, .1]
+    rows[:, 6] = np.sin(np.radians([1., 3., 90.]) / 2)
+    result = w2.trial.fault_metrics(rows, None, [], [dict(kind="estop", monotonic_s=3.)])
+    assert result["max_tilt_before_fault_deg"] == 3.
+    assert result["min_pelvis_height_before_fault_m"] == .7
+
+
+@pytest.mark.parametrize("changes, status, checks", [
+    ({}, "PASS", []),
+    (dict(final_state="IDLE"), "FAIL", ["estop_not_damped"]),
+    (dict(max_tilt_before_fault_deg=31.), "FAIL", ["fall"]),
+    (dict(min_pelvis_height_before_fault_m=.49), "FAIL", ["fall"]),
+    (dict(max_tilt_before_fault_deg=None), "FAIL", ["fall", "missing_metric"]),
+    (dict(min_pelvis_height_before_fault_m=math.nan), "FAIL", ["fall", "missing_metric"]),
+    (dict(contact=True, false_arrival=True, forward_after_fault_s=.4), "FAIL", ["contact", "false_arrival", "zero_late"]),
+    (dict(fault_kind="stick"), "INFRA_FAILURE", []),
+    (dict(real_time_factor=.6), "INFRA_FAILURE", []),
+    (dict(stop={}), "INFRA_FAILURE", []),
+])
+def test_manual_estop_only_excuses_the_stop_timeout_and_post_fault_fall(w2, changes, status, checks):
+    result = passing(reason="TimeoutError('timed out')", stop=dict(stop_acknowledged=False, error="TimeoutError('timed out')"),
+                     fault_kind="estop", final_state="IDLE__damping_", max_tilt_deg=100., min_pelvis_height_m=.1,
+                     max_tilt_before_fault_deg=3., min_pelvis_height_before_fault_m=.7, forward_after_fault_s=0.)
+    result.update(changes)
+    judge = w2.run_w2_matrix.judge
+    assert judge(by_id(w2, "manual-estop-s1"), result)[:2] == (status, checks)
+    if not changes:
+        assert result["fell_after_estop"] is True
+        assert judge(by_id(w2, "manual-stick-s1"), result)[0] == "INFRA_FAILURE"
+        clean = dict(result, reason="stopped", stop={})
+        assert judge(by_id(w2, "manual-stick-s1"), clean)[1] == ["fall"]
 
 
 def records_for(w2, results):
