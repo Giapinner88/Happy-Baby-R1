@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from hybrid.arithmetic import apply, solve, to_evidence  # noqa: E402
+from hybrid.arithmetic import apply, change, solve, to_evidence  # noqa: E402
 from hybrid.claim_check import check  # noqa: E402
 from hybrid.evidence import Evidence, Ledger, Rejected, Value  # noqa: E402
 
@@ -229,3 +229,15 @@ def test_unclear_fingers_are_neither_zero_nor_a_count():
     chat.say("Mình giơ mấy ngón?", right=["Mình chưa nhìn rõ, bạn giơ lại nhé."],
              wrong=[("Bạn đang nắm tay lại mà.", "unclear_as_zero"), ("Bạn không giơ ngón nào.", "unclear_as_zero"),
                     ("Bạn giơ 3 ngón.", "unsupported_number")])
+
+
+def test_changes_in_other_words_carry_on_from_one_another():
+    chat = Chat()
+    chat.turn()
+    seen = chat.look(9)
+    seven = apply(chat.book, seen, "nếu bỏ hai chú bảo vệ ra thì còn mấy khách")
+    many = apply(chat.book, seven, "rồi đoàn mười khách tới nữa thì tổng khách là mấy")
+    assert (seven.value.amount, many.value.amount, many.inputs) == (7, 17, (seven,))
+    assert change("rồi đoàn mười khách tới nữa thì tổng khách là mấy") == "đoàn mười khách tới nữa"
+    chat.say("rồi đoàn mười khách tới nữa thì tổng là mấy", right=["Vậy là 17 người nha."],
+             wrong=[("Mình thấy 17 người.", "hypothesis_as_fact")])

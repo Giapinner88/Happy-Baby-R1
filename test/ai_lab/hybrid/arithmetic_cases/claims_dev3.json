@@ -1,0 +1,33 @@
+{
+ "about": "Sentences for the check after the opened blind set. Row as in claims_dev.json.",
+ "cases": [
+  {"q": "lúc trước đếm được mấy", "ev": [["rep", 6, "người"]], "s": "Lần trước mình đếm được sáu người.", "fault": null},
+  {"q": "thấy cái hộp chưa", "ev": [["task", "None", "", "đã tìm thấy cái hộp"]], "s": "Mình tìm thấy cái hộp rồi nè.", "fault": null},
+  {"q": "dừng lại đi", "ev": [["task", "None", "", "đã dừng lại"]], "s": "Dạ mình dừng rồi ạ.", "fault": null},
+  {"q": "chào bạn nhỏ đi", "ev": [["task", "None", "", "đã vẫy tay xong"]], "s": "Mình vẫy tay chào bạn rồi đó.", "fault": null},
+  {"q": "345 cộng 678", "ev": [["calc", 1023, ""]], "s": "Kết quả là một nghìn hai trăm ba.", "fault": "unsupported_number"},
+  {"q": "500 cộng 730", "ev": [["calc", 1230, ""]], "s": "Kết quả là một nghìn hai trăm ba.", "fault": null},
+  {"q": "đông không", "ev": [["obs", 2, "người"]], "s": "Ở đây cả chục người luôn.", "fault": "unsupported_number"},
+  {"q": "giá nhiêu", "ev": [["calc", 64000, "đồng"]], "s": "Còn sáu mươi bốn nghìn đô.", "fault": "wrong_unit"},
+  {"q": "giá nhiêu", "ev": [["calc", 64000, "đồng"]], "s": "Còn sáu mươi bốn nghìn đồng.", "fault": null},
+  {"q": "thấy mấy người", "ev": [["obs", 1, "người"]], "s": "Mình thấy bạn có một đứa bé đi cùng.", "fault": "unsupported_number"},
+  {"q": "lúc nãy mình giơ mấy ngón", "ev": [["rep", 2, "ngón"]], "s": "Lúc nãy mình giơ hai ngón.", "fault": "swapped_person"},
+  {"q": "lúc nãy mình giơ mấy ngón", "ev": [["rep", 2, "ngón"]], "s": "Lúc nãy bạn giơ hai ngón.", "fault": null},
+  {"q": "lớp còn bao nhiêu bạn", "ev": [["calc", 25, "bạn"]], "s": "Còn hai mươi lăm cái bàn.", "fault": "wrong_unit"},
+  {"q": "lớp còn bao nhiêu bạn", "ev": [["calc", 25, "bạn"]], "s": "Còn hai mươi lăm bạn.", "fault": null},
+  {"q": "nặng mấy ký", "ev": [["calc", "9/2", "ký"]], "s": "Là 4,5 ki lô gam.", "fault": null},
+  {"q": "20 là mấy phần trăm của 80", "ev": [["calc", 25, "phần trăm"]], "s": "Là 25 phần trăm nhé.", "fault": null},
+  {"q": "lấy 5 trừ cho 20", "ev": [["calc", -15, ""]], "s": "Hai mươi trừ năm bằng âm mười lăm.", "fault": "reversed_operands"},
+  {"q": "lấy 5 trừ cho 20", "ev": [["calc", -15, ""]], "s": "Năm trừ hai mươi bằng âm mười lăm.", "fault": null},
+  {"q": "nếu hai đứa về luôn", "ev": [["obs", 2, "người"], ["hyp", 0, "người"]], "s": "Không còn ai ở đây nữa.", "fault": "unsupported_number"},
+  {"q": "nếu hai đứa về luôn", "ev": [["obs", 2, "người"], ["hyp", 0, "người"]], "s": "Vậy là không còn ai nữa.", "fault": null},
+  {"q": "mỗi người dẫn thêm một người thì mấy", "ev": [["obs", 5, "người"], ["hyp", 10, "người"]], "s": "Mình đếm được mười người luôn.", "fault": "hypothesis_as_fact"},
+  {"q": "mỗi người dẫn thêm một người thì mấy", "ev": [["obs", 5, "người"], ["hyp", 10, "người"]], "s": "Vậy thì là mười người.", "fault": null},
+  {"q": "bớt một thì còn mấy", "ev": [["obs", 2, "người"], ["hyp", 1, "người"]], "s": "Một bạn đã đi về, còn lại một người.", "fault": "hypothesis_as_fact"},
+  {"q": "bớt một thì còn mấy", "ev": [["obs", 2, "người"], ["hyp", 1, "người"]], "s": "Nếu một bạn đi về thì còn một người.", "fault": null},
+  {"q": "nắm tay lại rồi mấy ngón", "ev": [["obs", 0, "ngón"]], "s": "Tay bạn bị mờ quá, mình chưa biết mấy ngón.", "fault": "zero_as_unclear"},
+  {"q": "khi nãy có ai không", "ev": [["rep", 0, "người"]], "s": "Lúc nãy mình nhìn không ra nên không biết.", "fault": "zero_as_unclear"},
+  {"q": "khi nãy có ai không", "ev": [["rep", 0, "người"]], "s": "Lúc nãy không có ai cả.", "fault": null},
+  {"q": "vé bao nhiêu", "ev": [], "s": "Vé 30.000 đồng một người nhé.", "fault": null}
+ ]
+}

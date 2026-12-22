@@ -10,7 +10,7 @@ import pytest
 LAB = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(LAB), str(LAB / "hybrid")]
 from arithmetic_bench import load, score_sums  # noqa: E402
-from hybrid.arithmetic import Result, apply, say, solve, to_evidence  # noqa: E402
+from hybrid.arithmetic import Result, apply, change, say, solve, to_evidence  # noqa: E402
 from hybrid.evidence import Ledger, Rejected  # noqa: E402
 from hybrid.numbers_vi import find, read, write  # noqa: E402
 
@@ -75,6 +75,7 @@ def test_find_reports_place_sign_and_unit():
     ("mười bốn giờ ba mươi lăm bắt đầu, mất bốn mươi tám phút, lúc mười lăm giờ mười còn mấy phút", 13, "phút"),
     ("23 giờ 30 bắt đầu, mất 1 tiếng, qua đêm, lúc 0 giờ 10 còn mấy phút", 20, "phút"),
     ("từ 8 giờ đến 9 giờ sáng hôm sau là mấy tiếng", 25, "giờ"),
+    ("từ 22 giờ đến 6 giờ là bao lâu", 480, "phút"),  # a night, said from one end to the other
     ("bây giờ là 14 giờ 35, 48 phút nữa là mấy giờ", "15 giờ 23", "")])
 def test_clock(text, value, unit):
     result = solve(text)
@@ -89,7 +90,7 @@ def test_clock(text, value, unit):
     ("bắt đầu lúc 14 giờ 35, lúc 15 giờ 10 còn mấy phút", "duration"),
     ("12 giờ 50 bắt đầu, mất 30 phút, lúc 1 giờ còn mấy phút", "period"),
     ("từ 8 giờ đến 10 giờ tối là bao lâu", "period"),
-    ("từ 22 giờ đến 6 giờ là bao lâu", "day"),
+    ("từ 6 giờ tối đến 5 giờ là bao lâu", "period"),
     ("12:30", "time_or_division"), ("12:30 là mấy", "time_or_division"), ("15 cộng", "operand")])
 def test_asks_for_the_one_missing_thing(text, missing):
     result = solve(text)
@@ -168,8 +169,82 @@ def test_the_present_comes_from_the_caller():
     assert solve("bây giờ là 3 giờ, 48 phút nữa là mấy giờ", now=(14, 35)).value == "3 giờ 48"
 
 
-def test_dev_cases():
-    assert score_sums(load("dev"))[2] == []
+@pytest.mark.parametrize("name", ["dev", "dev2", "dev3"])
+def test_dev_cases(name):
+    assert score_sums(load(name))[2] == []
+
+
+@pytest.mark.parametrize("text,value", [
+    ("hẹn 9 giờ rưỡi mà 10 giờ 5 mới tới là trễ mấy phút", 35),
+    ("mình gửi xe lúc 8 giờ 37 giờ 11 giờ 2 phút rồi đã gửi bao nhiêu phút", 145),  # "giờ" means "now" here
+    ("họp hai giờ chiều kéo dài một tiếng rưỡi giờ là ba giờ mười thì còn mấy phút", 20),  # ten past three, pm
+    ("xe chạy lúc 6 giờ 45 bây giờ 6 giờ 18 còn mấy phút nữa", 27),  # not started: until it starts
+    ("trận banh đá 90 phút nghỉ giữa hiệp 15 phút bắt đầu 19 giờ thì lúc 20 giờ còn mấy phút nữa hết", 45),
+    ("ba ca mỗi ca 40 phút giữa hai ca nghỉ 10 phút thì từ đầu đến cuối mất mấy phút", 140),
+    ("từ 23 giờ 40 tới 0 giờ 25 là mấy phút", 45)])
+def test_the_parts_of_a_time_are_read(text, value):
+    result = solve(text)
+    assert (result.value, result.unit) == (value, "phút")
+
+
+@pytest.mark.parametrize("text", [
+    "Mình học từ 7 giờ tới 11 giờ mệt quá", "Lúc 3 giờ mẹ đón mình rồi", "Chờ mình mấy phút nha",
+    "Mẹ đi từ 7 giờ đến 8 giờ mấy phút mới về", "từ 8 giờ đến 10 giờ mà không mất bao lâu",
+    "bắt đầu 9 giờ dài 30 phút còn mấy phút thì nhắc mình",
+    "từ 7 giờ đến 9 giờ, đi từ nhà tới trường mất bao lâu"])
+def test_a_time_said_in_passing_is_left_alone(text):
+    assert solve(text) is None and solve(text, now=(14, 35)) is None
+
+
+def test_the_unit_is_said_back_and_kept_under_one_name():
+    ledger = Ledger("s", lambda: 100.0)
+    ledger.begin()
+    for text, spoken_unit, kept in (("4500 gam là mấy ký", "ký", "ki-lô-gam"), ("8 bạn trừ 3 bạn", "bạn", "người"),
+                                    ("mét rưỡi là bao nhiêu phân", "phân", "xăng-ti-mét")):
+        result = solve(text)
+        assert result.unit == spoken_unit and spoken_unit in say(result)
+        assert to_evidence(ledger, result).value.unit == kept
+
+
+@pytest.mark.parametrize("text,words,value", [
+    ("nếu 3 người đi về thì còn mấy", "3 người đi về", 4),
+    ("rồi có một người vô nữa thì sao", "có một người vô nữa", 8),
+    ("giả sử mỗi người dẫn thêm một người nữa thì tổng là mấy", "mỗi người dẫn thêm một người nữa", 14),
+    ("nếu thêm hai ông bà nội nữa thì mấy người", "thêm hai ông bà nội nữa", 9),
+    ("nếu bỏ hai chú bảo vệ ra thì còn mấy khách", "bỏ hai chú bảo vệ ra", 5),
+    ("rồi đoàn mười khách tới nữa thì tổng khách là mấy", "đoàn mười khách tới nữa", 17),
+    ("nếu thêm 3", "thêm 3", 10)])
+def test_a_change_is_read_in_many_words(text, words, value):
+    ledger = Ledger("s", lambda: 100.0)
+    ledger.begin()
+    base = to_evidence(ledger, solve("7 người cộng 0 người"))
+    assert change(text) == words and apply(ledger, base, text).value.amount == value
+
+
+@pytest.mark.parametrize("text,value", [
+    ("cụp hai ngón xuống thì còn mấy", 1), ("nếu gập một ngón lại thì sao", 2), ("gấp hai ngón lại thì còn mấy", 1),
+    ("nếu tay kia cũng giơ y vậy thì tổng mấy ngón", 6), ("thêm hai ngón nữa là mấy", 5)])
+def test_fingers_fold_and_come_up(text, value):
+    ledger = Ledger("s", lambda: 100.0)
+    ledger.begin()
+    base = to_evidence(ledger, solve("3 ngón cộng 0 ngón"))
+    assert apply(ledger, base, text).value.amount == value
+
+
+@pytest.mark.parametrize("text", [
+    "nếu 3 người đó đói thì sao", "có một người bán bánh", "nếu 2 con chó chạy vào thì sao", "cụp hai ngón xuống",
+    "bỏ hai chú bảo vệ ra", "rủ thêm 2 bạn nữa đi chơi", "nếu thêm ba mẹ nó nữa thì sao", "3 bạn về nhà rồi",
+    "nếu 2 người tới muộn thì sao", "nếu thêm 3 người thì vui không", "nếu gập một ngón lại thì sao"])
+def test_what_changes_no_count_of_people(text):
+    ledger = Ledger("s", lambda: 100.0)
+    ledger.begin()
+    assert apply(ledger, to_evidence(ledger, solve("7 người cộng 0 người")), text) is None
+
+
+def test_the_other_hand_needs_a_free_hand():
+    ledger = Ledger("s", lambda: 100.0)
+    ledger.begin()
+    assert apply(ledger, to_evidence(ledger, solve("7 ngón cộng 0 ngón")), "nếu tay kia cũng giơ y vậy thì sao") is None
 
 
 def test_no_input_raises():

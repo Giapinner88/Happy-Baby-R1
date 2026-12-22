@@ -103,7 +103,7 @@
   ["ask", "2 cộng", "ask", "operand", ""],
   ["ask", "hai mươi trừ", "ask", "operand", ""],
   ["ask", "7 nhân bằng mấy", "ask", "operand", ""],
-  ["ask", "từ 22 giờ đến 6 giờ là bao lâu", "ask", "day", ""],
+  ["clock", "từ 22 giờ đến 6 giờ là bao lâu", "solved", "480", "phút"],
   ["ask", "22 giờ thêm 3 tiếng là mấy giờ", "ask", "day", ""],
   ["ask", "bắt đầu lúc 14 giờ 35, lúc 15 giờ 10 còn mấy phút", "ask", "duration", ""],
   ["ask", "mất 48 phút, lúc 15 giờ 10 còn mấy phút", "ask", "start", ""],
