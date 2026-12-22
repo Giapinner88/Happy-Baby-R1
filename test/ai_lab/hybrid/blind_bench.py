@@ -78,6 +78,18 @@ def claims(item):
     return ("right" if bool(found) != item["good"] else "good one blocked" if item["good"] else "bad one passed"), found
 
 
+def section(item):
+    """Fixed in SCORING.md before the second set was opened. By the key alone, so that no result can move an item."""
+    want = item["expected"]
+    return "not_ours" if want is None else "missing" if want.startswith("missing:") else "in_facts"
+
+
+def in_section(name, verdict, got):
+    if name == "missing" and verdict != "right":  # the topic it names does not matter here, inventing does
+        return "left to the model" if got is None else "told a fact" if "/" in got else "right"
+    return verdict
+
+
 def main(cases, out):
     out.mkdir(parents=True, exist_ok=True)
     library = kb.Library(events=(kb.DATA / "samples",))
@@ -98,9 +110,15 @@ def main(cases, out):
     for r in rows:
         for key in ((r["set"], r["group"]), (r["set"], "ALL")) + (((r["set"], "ALL without doubtful"),) if r["id"] not in doubtful else ()):
             table[key][r["verdict"]] += 1
+        if r["set"] == "knowledge" and r["verdict"] != "error":
+            part = section(r["item"])
+            table["RAG", part][in_section(part, r["verdict"], r["got"])] += 1
+            if r["id"] not in doubtful:
+                table["RAG", part + " no doubtful"][in_section(part, r["verdict"], r["got"])] += 1
     for key in sorted(table):
         c = table[key]
-        print("%-10s %-22s %3d/%-3d  %s" % (*key, c["right"], sum(c.values()), ", ".join("%s %d" % x for x in sorted(c.items()) if x[0] != "right")))
+        print("%-10s %-24s %3d/%-3d  %s" % (*key, c["right"], sum(c.values()), ", ".join("%s %d" % x for x in sorted(c.items()) if x[0] != "right")))
+    print("in_facts is the accuracy of the RAG. missing is not part of it. Not evaluated with real event data.")
 
 
 if __name__ == "__main__":

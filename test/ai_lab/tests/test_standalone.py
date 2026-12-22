@@ -31,7 +31,7 @@ EXEMPT = {"arithmetic_bench.py": "benchmark", "blind_bench.py": "benchmark", "kn
           "route_bench.py": "benchmark of a llama-server on this machine", "route_run.sh": "benchmark, starts that server",
           "vision_fetch.py": "fetch script for public pictures", "inventory.py": "records git and GPU of a measurement run"}
 DATA = ("knowledge/system.txt", "knowledge/general.json", "knowledge/events/*.json", "knowledge/samples/*.json")
-NOT_RUN = ("coverage.md", "knowledge/questions_*.json", "arithmetic_cases/*.json", "vision_manifest.json")  # documents and benchmark cases
+NOT_RUN = ("coverage.md", "SCORING.md", "knowledge/template/*", "knowledge/questions_*.json", "arithmetic_cases/*.json", "vision_manifest.json")  # documents and benchmark cases
 # What the dispatcher loads from outside hybrid/.
 OUTSIDE = (LAB / "router/router.py", REPO / "voice/hb_voice/__init__.py", REPO / "voice/hb_voice/config.py",
            REPO / "voice/hb_voice/camera_consent.py")
