@@ -87,6 +87,7 @@ class _Ask:
     dead: bool = False
     done: bool = False
     cancelled: bool = False
+    unwanted: bool = False  # the next answer waits for its end: cancel it as soon as it is known not to be a stop
     items: dict = field(default_factory=dict)  # output item id -> call id, or None for a message
     names: dict = field(default_factory=dict)  # call id -> tool name
     ran: set = field(default_factory=set)      # call ids handed to Pipecat
@@ -186,19 +187,23 @@ class TurnWire:
 
     async def _ask_anyway(self) -> None:
         if self._waiting is not None:
+            # One that has not even begun by now must not block the next answer for good.
+            await self._cancel([ask for ask in self._asks if ask.dead and not ask.done
+                                and not STOP_TOOLS.intersection(ask.names.values())])
             for ask in self._asks:
                 ask.done = ask.done or ask.dead
             await self._next()
 
     async def _cancel_dead(self) -> None:
         if self._waiting is not None:
-            await self._cancel(
-                [
-                    ask
-                    for ask in self._asks
-                    if ask.dead and not ask.done and ask.items and not STOP_TOOLS.intersection(ask.names.values())
-                ]
-            )
+            for ask in self._asks:
+                ask.unwanted = ask.unwanted or (ask.dead and not ask.done)
+            await self._cancel_unless_stop([ask for ask in self._asks if ask.unwanted])
+
+    async def _cancel_unless_stop(self, asks) -> None:
+        """Until its first item shows what an answer is going to be, it may be a stop call."""
+        await self._cancel([ask for ask in asks if not ask.done and ask.items
+                            and not STOP_TOOLS.intersection(ask.names.values())])
 
     async def _cancel(self, asks) -> None:
         for ask in asks:
@@ -273,9 +278,7 @@ class TurnWire:
                 running.append(ask)  # its items are deleted when the server says it is over
         self._waiting = None
         if len(turn.audio) / 48000 > MAYBE_STOP_S:
-            # Until its first item shows what it is going to be, even this one may be a stop call.
-            running = [ask for ask in running if ask.items and not STOP_TOOLS.intersection(ask.names.values())]
-            await self._cancel(running)
+            await self._cancel_unless_stop(running)
         await self._delete(gone)
 
     def _forget(self, ask: _Ask, *, calls_only: bool = False) -> list[str]:
@@ -458,10 +461,8 @@ class TurnWire:
                 owner.turn.stopped_early = True
             self._pass(message)
         elif owner.dead:
-            if isinstance(owner, _Ask) and owner.items and not STOP_TOOLS.intersection(owner.names.values()) and (
-                len(owner.turn.audio) / 48000 > MAYBE_STOP_S
-            ):
-                await self._cancel([owner] if not owner.done else [])
+            if isinstance(owner, _Ask) and (owner.unwanted or len(owner.turn.audio) / 48000 > MAYBE_STOP_S):
+                await self._cancel_unless_stop([owner])
         elif isinstance(owner, _Ask) and kind == CALL_READY:
             await self._call(message, owner, event.get("call_id"))
         else:

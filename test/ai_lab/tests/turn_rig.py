@@ -380,6 +380,7 @@ class Rig:
             await self.llm.send_client_event(events.InputAudioBufferClearEvent())
         self.mic.set_turn_discard_hook(drop)
         self.opened, self.unclean = 0, False
+        self.chunk_wait_s = 0.002  # CHUNK_S plays in real time, for what the product measures on a clock
 
         def open_turn():
             self.opened += 1
@@ -455,7 +456,7 @@ class Rig:
             await asyncio.wait_for(self.mic.idle.wait(), 3)
             self.server.tick(CHUNK_S)
             self.now += CHUNK_S
-            await asyncio.sleep(0.002)
+            await asyncio.sleep(self.chunk_wait_s)
 
     async def say(self, phrase, seconds=0.6, level=2000):
         self.voices += 1

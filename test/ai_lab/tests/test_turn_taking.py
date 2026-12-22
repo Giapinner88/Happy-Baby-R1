@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from turn_rig import Judge, Rig  # noqa: E402
+from turn_rig import CHUNK_S, Judge, Rig  # noqa: E402
 from hb_voice import turn_wire  # noqa: E402
 from hb_voice.turn_taking import (  # noqa: E402
     STRUCTURES, VAD_FAILURES, SpeechDetector, TurnTaker, experiment_from_env,
@@ -510,6 +510,8 @@ def test_a_noisy_room_still_gets_an_answer(name, sound, gap, tmp_path):
         rig.server.heard = lambda pcm: "ồn"
         rig.server.script["ồn"] = [{"say": "chưa rõ"}, {"call": "approach_object"}]
         while not rig.said and rig.now < 12:
+            if rig.now >= 5:  # the wait before the first sound is on a clock
+                rig.chunk_wait_s = CHUNK_S
             await rig.say("ồn", sound)
             if gap:
                 await rig.quiet(gap)
