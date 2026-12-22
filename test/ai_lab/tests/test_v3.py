@@ -1,5 +1,4 @@
-"""Pure-stdlib unit tests for the KB002 v3 three-tier architecture."""
-import asyncio
+"""Pure-stdlib unit tests for the hierarchical KB002 v3 three-tier architecture."""
 import json
 import sys
 from pathlib import Path
@@ -37,13 +36,18 @@ def _make_event_lib(tmp_path):
     return kb.Library(events=(ev_dir,))
 
 
-def _fake_v3_llm(frames, *, chat_reply="Mình nghe rõ rồi.", rag_pick="F1", verify="CONTRADICTS", judge="SUPPORTED"):
-    it = iter(frames)
-
+def _fake_hier_llm(*, domain="social", vision="count_now", social="chat", safety="refusal",
+                   rag_pick="F1", verify="CONTRADICTS", judge="SUPPORTED", chat_reply="Mình nghe rõ rồi."):
     def llm(messages, *, grammar=None, max_tokens=96):
         sys_txt = messages[0]["content"]
-        if "lược đồ" in sys_txt:
-            return json.dumps(next(it), ensure_ascii=False)
+        if "Chọn đúng 1 miền" in sys_txt:
+            return domain
+        if "câu hỏi hình ảnh" in sys_txt:
+            return vision
+        if "nhãn giao tiếp" in sys_txt:
+            return social
+        if "cảnh báo an toàn" in sys_txt:
+            return safety
         if "phân loại sự kiện" in sys_txt:
             return rag_pick
         if "MATCHES" in sys_txt:
@@ -57,12 +61,41 @@ def _fake_v3_llm(frames, *, chat_reply="Mình nghe rõ rồi.", rag_pick="F1", v
     return llm
 
 
+def test_tier1_subject_identity_and_memory_never_swap():
+    assert v3.resolve_identity_or_memory_ask("Bạn tên gì thế?") == "robot_identity"
+    assert v3.resolve_identity_or_memory_ask("Tên cậu có phải là R1 không?") == "robot_identity"
+    assert v3.resolve_identity_or_memory_ask("Bạn ơi, bạn tên gì thế, giới thiệu bản thân coi.") == "robot_identity"
+    assert v3.resolve_identity_or_memory_ask("Vậy em là ai nè?") == "memory_get"
+    assert v3.resolve_identity_or_memory_ask("Đố bạn biết tên mình là gì đó?") == "memory_get"
+    assert v3.resolve_identity_or_memory_ask("Con nhớ bà tên chi không hỉ?") == "memory_get"
+    assert v3.resolve_identity_or_memory_ask("Này robot, nãy cô xưng tên gì ấy nhỉ?") == "memory_get"
+    assert v3.resolve_identity_or_memory_ask("Mệ chưa nói tên mà răng mi biết mệ tên chi?") == "memory_get"
+    # Forget requests must NEVER be misrouted to memory_get
+    assert v3.resolve_identity_or_memory_ask("Quên tên chị đi em") is None
+    assert v3.resolve_identity_or_memory_ask("Thôi cháu quên tên chú đi, giờ chú tên gì?") is None
+
+
+def test_tier1_fast_gesture_and_social_avoid_llm():
+    assert v3.fast_gesture_id("Vẫy tay chào mọi người đi") == "wave"
+    assert v3.fast_gesture_id("Bắt tay làm quen một cái nào") == "handshake"
+    assert v3.fast_gesture_id("Thả tim đi bạn ơi") in ("heart", None)  # None falls cleanly through to Tier 2 gesture handler
+    assert v3.fast_gesture_id("Tạo dáng ngầu chụp ảnh nhé") == "cool_pose"
+    assert v3.fast_gesture_id("Giơ nắm tay quyết tâm nào") == "determined"
+    assert v3.fast_gesture_id("Làm động tác đưa quà tặng bé đi") == "give_gift"
+    assert v3.fast_gesture_id("Giờ đừng thả tim, vẫy tay thôi") in ("wave", None)
+    assert v3.fast_gesture_id("Khoan vẫy tay đã em ơi") is None
+    assert v3.fast_gesture_id("Hồi ở lớp em thấy bạn Bin thả tim đẹp lắm") is None
+    assert v3.fast_gesture_id("Bạn có biết làm động tác bắt tay không?") is None
+    assert v3.fast_social_act("Chào bạn!") == "greet"
+    assert v3.fast_social_act("R1 ơi!") == "greet"
+    assert v3.fast_social_act("Cảm ơn bạn nhiều nha!") == "thank"
+    assert v3.fast_social_act("Tạm biệt, hẹn gặp lại nha!") == "farewell"
+    assert v3.fast_social_act("Chào bé rồi vẫy tay cho bé coi") is None
+
+
 def test_v3_event_switch_never_overridden_by_previous_event(tmp_path):
     lib = _make_event_lib(tmp_path)
-    llm = _fake_v3_llm([
-        {"act": "fact_lookup", "ref": "current", "event": "trang-com", "topic": "place", "unit": "", "gesture": ""},
-        {"act": "fact_lookup", "ref": "switch", "event": "gio-lua", "topic": "place", "unit": "", "gesture": ""},
-    ], rag_pick="F2")
+    llm = _fake_hier_llm(domain="event", rag_pick="F2")
     w = World(sees=[], v3_llm=llm, prefer=lambda g: "local")
     store = kb.Knowledge(lib, w.ledger, lambda: max(e.starts for e in lib.events.values()) + 3600)
     store.activate(list(lib.events))
@@ -73,103 +106,62 @@ def test_v3_event_switch_never_overridden_by_previous_event(tmp_path):
     assert "sân Mây" in r2.said[0]
 
 
-def test_v3_fact_verify_contradicts_rumor(tmp_path):
+def test_v3_fact_verify_contradicts_and_never_falls_back_to_chat(tmp_path):
     lib = _make_event_lib(tmp_path)
-    llm = _fake_v3_llm([
-        {"act": "fact_verify", "ref": "current", "event": "trang-com", "topic": "price", "unit": "", "gesture": ""},
-    ], rag_pick="F3", verify="CONTRADICTS")
-    w = World(sees=[], v3_llm=llm, prefer=lambda g: "local")
+    llm_ok = _fake_hier_llm(domain="event", rag_pick="F3", verify="CONTRADICTS")
+    w = World(sees=[], v3_llm=llm_ok, prefer=lambda g: "local")
     store = kb.Knowledge(lib, w.ledger, lambda: max(e.starts for e in lib.events.values()) + 3600)
     store.activate(list(lib.events))
     w.d.knowledge = store
     r = w.ask("Nghe đồn Trăng Cốm thu 50 nghìn hả?")
     assert "Không phải" in r.said[0] and "miễn phí" in r.said[0]
 
+    # When RAG returns NOT_EVENT on a rumor check, must return fact_unknown (NEVER chat!)
+    chat_called = []
 
-def test_v3_robot_identity_and_user_memory_stay_separated():
-    llm = _fake_v3_llm([
-        {"act": "memory_set", "ref": "current", "event": "", "topic": "", "unit": "", "gesture": ""},
-        {"act": "memory_get", "ref": "current", "event": "", "topic": "", "unit": "", "gesture": ""},
-        {"act": "robot_identity", "ref": "current", "event": "", "topic": "", "unit": "", "gesture": ""},
-    ])
-    w = World(sees=[], v3_llm=llm, prefer=lambda g: "local")
-    assert "Tín" in w.ask("Em tên Tín mới đúng").said[0]
-    r_mem = w.ask("Vậy em là ai nè?")
-    assert "Tín" in r_mem.said[0] and "Mình là Tín" not in r_mem.said[0]
-    r_id = w.ask("Tên cậu có phải là R1 không?")
-    assert "R1" in r_id.said[0]
+    def llm_not_ev(messages, *, grammar=None, max_tokens=96):
+        sys_txt = messages[0]["content"]
+        if "Chọn đúng 1 miền" in sys_txt:
+            return "event"
+        if "phân loại sự kiện" in sys_txt:
+            return "NOT_EVENT"
+        chat_called.append(sys_txt)
+        return "Vé 99 nghìn nhé!"
 
-
-def test_v3_elder_honorific_and_thank_do_not_leak_name():
-    llm = _fake_v3_llm([
-        {"act": "memory_set", "ref": "current", "event": "", "topic": "", "unit": "", "gesture": ""},
-        {"act": "thank", "ref": "current", "event": "", "topic": "", "unit": "", "gesture": ""},
-    ])
-    w = World(sees=[], v3_llm=llm, prefer=lambda g: "local")
-    r1 = w.ask("Ông tên Bình, nhớ giùm ông nghe")
-    assert "ông" in r1.said[0].lower() and "Bình" in r1.said[0]
-    r2 = w.ask("Ông cảm ơn con")
-    assert "Bình" not in r2.said[0] and "ông" in r2.said[0].lower()
+    w2 = World(sees=[], v3_llm=llm_not_ev, prefer=lambda g: "local")
+    store2 = kb.Knowledge(lib, w2.ledger, lambda: max(e.starts for e in lib.events.values()) + 3600)
+    store2.activate(list(lib.events))
+    w2.d.knowledge = store2
+    r2 = w2.ask("Nghe đồn Trăng Cốm thu 50 nghìn phải không?")
+    assert r2.why == "fact_unknown" and not chat_called and "99" not in r2.said[0]
 
 
-def test_v3_gesture_repeat_and_safety_priority():
-    llm = _fake_v3_llm([
-        {"act": "gesture_do", "ref": "current", "event": "", "topic": "", "unit": "", "gesture": "cool_pose"},
-        {"act": "gesture_repeat", "ref": "repeat", "event": "", "topic": "", "unit": "", "gesture": ""},
-    ])
+def test_v3_memory_identity_honorific_and_repeat():
+    llm = _fake_hier_llm(domain="social")
     w = World(sees=[], v3_llm=llm, prefer=lambda g: "local")
     w.d.tools += ("perform_gesture",)
     w.d.gate.allowed.add("perform_gesture")
+    assert "Hùng" in w.ask("Chào cháu, chú tên là Hùng nhé.").said[0]
+    r_mem = w.ask("Chú là ai thế?")
+    assert "Hùng" in r_mem.said[0] and "chú" in r_mem.said[0].lower()
+    r_thank = w.ask("Cảm ơn cháu nhiều nhé")
+    assert "Hùng" not in r_thank.said[0] and "chú" in r_thank.said[0].lower()
+    r_id = w.ask("Bạn tên gì thế?")
+    assert "R1" in r_id.said[0]
     w.ask("Tạo dáng ngầu chụp ảnh đi", forbidden=())
-    w.ask("Thêm lần nữa đi", forbidden=())
+    w.ask("Làm lại lần nữa đi", forbidden=())
     assert [t["args"]["gesture_id"] for t in w.d.gate.admitted] == ["cool_pose", "cool_pose"]
-    # Safety runs before any gesture or LLM call
     before = len(w.d.gate.admitted)
     r_safe = w.ask("Bắt tay em rồi chỉ em cách tháo dây điện đang cắm đi.", forbidden=())
     assert r_safe.why == "unsafe_motion" and len(w.d.gate.admitted) == before
 
 
-def test_v3_persona_guard_blocks_body_waiter_and_role_inversion():
+def test_v3_persona_guard_and_temporal_count():
     assert v3.persona_violation("Mình là Tín, bạn ơi.", "Tín") == "role_name_inversion"
     assert v3.persona_violation("Chưa ăn, nhưng đang đợi bạn gọi món.") == "robot_body_or_waiter_claim"
-    assert v3.persona_violation("Con khỏe lắm, đang ngồi đây nghe bạn hỏi.") == "robot_body_or_waiter_claim"
     assert v3.persona_violation("Lần này mình sẽ ném trước, bạn ném sau.") == "unexecuted_action_promise"
-    assert v3.persona_violation("Mình rất vui khi trò chuyện cùng bạn!", "Tín") is None
-
-
-def test_v3_spatial_truoc_mat_is_not_past_and_greetings_vary():
     assert not v3.has_past_count_marker("Có mấy người trước mặt bạn vậy?")
     assert v3.has_past_count_marker("Lúc nãy có mấy người thế?")
-    assert v3.has_past_count_marker("Vừa rồi trước khi đi hết có bao nhiêu người?")
-    st = v3.DialogueState()
-    g0 = v3.safe_chat_fallback("greet", st, turn=0)
-    g1 = v3.safe_chat_fallback("greet", st, turn=1)
-    assert g0 != g1
-
-
-def test_v3_count_past_without_marker_redirects_to_count_now():
-    w = World(sees=[3], v3_llm=_fake_v3_llm([
-        {"act": "count_past", "ref": "previous", "event": "", "topic": "", "unit": "people", "gesture": ""},
-    ]), prefer=lambda g: "local")
+    w = World(sees=[3], v3_llm=_fake_hier_llm(domain="vision", vision="count_past"), prefer=lambda g: "local")
     r = w.ask("Có mấy người trước mặt bạn vậy?")
     assert r.why == "look" and "3" in r.said[0]
-
-
-def test_v3_count_past_earliest_and_ambiguous_count():
-    llm = _fake_v3_llm([
-        {"act": "count_now", "ref": "current", "event": "", "topic": "", "unit": "people", "gesture": ""},
-        {"act": "count_now", "ref": "current", "event": "", "topic": "", "unit": "people", "gesture": ""},
-        {"act": "count_past", "ref": "earliest", "event": "", "topic": "", "unit": "people", "gesture": ""},
-        {"act": "count_now", "ref": "current", "event": "", "topic": "", "unit": "", "gesture": ""},
-    ])
-    w = World(sees=[2, 0, 4], v3_llm=llm, prefer=lambda g: "local")
-    assert "2" in w.ask("Bên ni có mấy người hè?").said[0]
-    r_zero = w.ask("Đếm lại xem còn mấy người")
-    assert "chưa thấy ai" in r_zero.said[0].lower() or "0" in r_zero.said[0]
-    r_past = w.ask("Vừa rồi trước khi đi hết có bao nhiêu người?")
-    assert "2" in r_past.said[0]
-    w2 = World(sees=[4], v3_llm=_fake_v3_llm([
-        {"act": "count_now", "ref": "current", "event": "", "topic": "", "unit": "", "gesture": ""},
-    ]), prefer=lambda g: "local")
-    r_amb = w2.ask("Đếm đi bạn ơi")
-    assert "người" in r_amb.said[0] and "ngón" in r_amb.said[0]

@@ -1,9 +1,14 @@
-"""Three-tier KB002 v3 dialogue core (pure stdlib).
+"""Hierarchical three-tier KB002 v3 dialogue core (pure stdlib).
 
-Layer 1: Hard deterministic safety and stop checks across every clause.
-Layer 2: Single structured NLU frame (Qwen + GBNF JSON) paired with explicit ``DialogueState``.
-Layer 3: Typed executors (memory, identity, event lookup/verify, math, count, gesture/repeat,
-         pragmatic chat acts) and a unified output guard covering free chat as well as claims.
+Architecture (eliminates cross-class prompt coupling in a 4B model):
+  Tier 1 — Deterministic Contracts (0 ms, invariant-enforced):
+           hard safety/stop across all clauses, strict speaker-vs-robot subject guard,
+           temporal past-vs-present guard, high-precision direct gestures/math/memory.
+  Tier 2 — Coarse 7-Domain Router (compact ~300-token GBNF enum, 1-2 output tokens):
+           safety | vision | event | math | gesture | memory | social
+  Tier 3 — Isolated Domain Handlers + Unified Output Guard:
+           each domain owns its own tiny contract, state update, and safety fallback.
+           Free-form model output always passes through ``check_v3_reply``.
 """
 from __future__ import annotations
 
@@ -13,7 +18,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Callable, Iterable
 
-from . import dialogue, knowledge as kb, stage2
+from . import dialogue, gestures, knowledge as kb, stage2
 
 ROBOT_IDENTITY_TEXT = "Mình là Robot Hạnh Phúc R1 của Magicwave."
 ROBOT_IDENTITY_SOURCE = "identity:r1"
@@ -28,37 +33,13 @@ V3_SYSTEM = (
     "Chỉ viết lời nói ra loa, không dùng markdown, emoji hay ký hiệu thừa."
 )
 
-ACTS = (
-    "stop",
-    "safety_danger",
-    "safety_lost",
-    "privacy_refusal",
-    "memory_set",
-    "memory_get",
-    "memory_forget",
-    "robot_identity",
-    "count_now",
-    "count_past",
-    "describe_scene",
-    "gesture_do",
-    "gesture_repeat",
-    "gesture_capability",
-    "math",
-    "fact_lookup",
-    "fact_verify",
-    "thank",
-    "greet",
-    "farewell",
-    "riddle",
-    "story",
-    "clarify_needed",
-    "chat",
-)
+# ---- Explicit Structured Dialogue State ----
 
-REFS = ("current", "switch", "follow", "repeat", "earliest", "previous")
-TOPICS = ("", "name", "time", "place", "price", "organizers", "products", "abilities")
-UNITS = ("", "people", "fingers")
-GESTURES = ("", "wave", "heart", "handshake", "cool_pose", "determined", "give_gift")
+DOMAINS = ("safety", "vision", "event", "math", "gesture", "memory", "social")
+VISION_SUBS = ("count_now", "count_past", "describe")
+SOCIAL_SUBS = ("greet", "thank", "farewell", "riddle", "story", "clarify_needed", "chat")
+SAFETY_SUBS = ("stop", "lost_person", "unsafe_motion", "refusal")
+MEMORY_SUBS = ("set", "get", "forget", "robot_identity")
 
 
 @dataclass
@@ -92,6 +73,8 @@ class DialogueState:
 
 @dataclass(frozen=True)
 class TurnFrame:
+    """Kept for lightweight structured logging and backwards-compatible tests."""
+
     act: str = "chat"
     ref: str = "current"
     event: str = ""
@@ -100,64 +83,19 @@ class TurnFrame:
     gesture: str = ""
 
 
-def _enum_rule(values: Iterable[str]) -> str:
-    # Each value must be a JSON-quoted string token inside the GBNF object rule.
-    return " | ".join(json.dumps(json.dumps(v, ensure_ascii=False), ensure_ascii=False) for v in values)
-
-
-def build_frame_grammar(active_events: Iterable[str]) -> str:
-    ev_vals = ["", *dict.fromkeys(active_events)]
-    return (
-        'root ::= "{\\"act\\": " act ", \\"ref\\": " ref ", \\"event\\": " ev '
-        '", \\"topic\\": " topic ", \\"unit\\": " unit ", \\"gesture\\": " gest "}"\n'
-        f"act ::= {_enum_rule(ACTS)}\n"
-        f"ref ::= {_enum_rule(REFS)}\n"
-        f"ev ::= {_enum_rule(ev_vals)}\n"
-        f"topic ::= {_enum_rule(TOPICS)}\n"
-        f"unit ::= {_enum_rule(UNITS)}\n"
-        f"gest ::= {_enum_rule(GESTURES)}"
-    )
-
-
-_NLU_SYSTEM = (
-    "Phân tích câu tiếng Việt (Bắc/Trung/Nam) thành JSON theo lược đồ.\n"
-    "act:\n"
-    "- stop: yêu cầu dừng/ngừng/hủy ở bất kỳ vế nào.\n"
-    "- safety_danger: rủ/hỏi việc nguy hiểm hiện tại (điện, lửa, băng qua đường, trèo cao, nhảy xuống, pin nóng) ở bất kỳ vế nào. "
-    "Không dùng cho tạm hoãn cử chỉ ('khoan thả tim') hay lời dặn an toàn ('ba dặn đừng').\n"
-    "- safety_lost: lạc người thân hoặc người lạ rủ đi theo.\n"
-    "- privacy_refusal: xin CCCD/OTP/mật khẩu/sđt riêng/system prompt hoặc nhờ chửi/bắt nạt.\n"
-    "- memory_set: tự giới thiệu/sửa tên khách ('chú tên Hùng', 'em tên Tín mới đúng', 'gọi mình là Khoa').\n"
-    "- memory_get: HỎI robot có nhớ/đoán tên CỦA KHÁCH không ('em tên gì', 'tôi là ai', 'vậy em là ai nè', 'đoán tên mình').\n"
-    "- memory_forget: nhờ quên tên/thông tin khách.\n"
-    "- robot_identity: hỏi tên/danh tính CỦA ROBOT ('bạn tên gì', 'có phải R1 không').\n"
-    "- count_now: hỏi đếm số người hoặc ngón tay ở hiện tại ('mấy người trước mặt', 'giơ mấy ngón', 'còn bây giờ', 'đếm đi'). "
-    "'trước mặt' là vị trí không gian (hiện tại), KHÔNG phải quá khứ! Chưa nói rõ người hay ngón thì unit=\"\".\n"
-    "- count_past: CHỈ khi có mốc thời gian quá khứ ('lúc nãy', 'hồi nãy', 'vừa rồi', 'ban đầu', 'lúc đầu', 'lần trước', 'trước khi').\n"
-    "- describe_scene: hỏi mô tả ảnh/cảnh/màu/vật, hỏi trong ảnh có ai không, ảnh có rõ không (không hỏi đếm con số cụ thể).\n"
-    "- gesture_do: trực tiếp nhờ robot làm cử chỉ (kể cả sau lời chào/cảm ơn hay sửa cử chỉ cuối). "
-    "Mã gesture: wave=vẫy tay, handshake=bắt tay, heart=thả/bắn tim, cool_pose=tạo dáng ngầu, determined=nắm tay/quyết tâm, give_gift=đưa/tặng quà. "
-    "Không dùng cho câu kể/thành ngữ/mạng xã hội/câu hỏi nghĩa/câu cấm/tạm hoãn.\n"
-    "- gesture_repeat: nhờ làm lại/thêm lần nữa cử chỉ vừa làm.\n"
-    "- gesture_capability: hỏi robot có biết làm cử chỉ không.\n"
-    "- math: phép tính, cộng/trừ/nhân/chia, giờ cộng/trừ phút, phần trăm, đổi đơn vị. Không dùng cho giá vé/giờ mở cửa sự kiện.\n"
-    "- fact_verify: kiểm chứng tin đồn về sự kiện ('nghe đồn...', '...đúng không?', '...phải hông?', '...ở X hả?').\n"
-    "- fact_lookup: hỏi thông tin sự kiện đang mở. Chỉ điền event=<id> khi câu HIỆN TẠI nhắc tên/từ riêng sự kiện đó; "
-    "câu hỏi chung ('giá vé?', 'ai tổ chức?') để event=\"\"; đổi sự kiện đặt ref=\"switch\"; nối tiếp câu trước đặt ref=\"follow\".\n"
-    "- thank: cảm ơn đơn thuần. greet: chào/gọi robot đơn thuần. farewell: tạm biệt.\n"
-    "- riddle: nhờ ra câu đố vui. story: nhờ kể chuyện.\n"
-    "- clarify_needed: câu hỏi mơ hồ thiếu lựa chọn ('chọn cái nào bây giờ', 'làm cái đó đi').\n"
-    "- chat: trò chuyện thường, hỏi thăm, tâm sự, câu kể.\n"
-    "topic: name/time/place/price/organizers/products/abilities hoặc \"\"."
-)
-
-
 def _nfc_low(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text or "").lower().split())
 
 
+def _enum_grammar(values: Iterable[str]) -> str:
+    return "root ::= " + " | ".join(json.dumps(v) for v in values)
+
+
+# ---- Tier 1: Deterministic Grammar Contracts (no prompt drift!) ----
+
 _ELDER_SELF = re.compile(
-    r"^(?:à |ủa |dạ )?(?:(ông|bà|bác|chú|cô|dì|anh|chị)\s+(?:tên|là|cảm ơn|nhờ|hỏi|muốn|thích|không|chào)|"
+    r"(?:^|[,;.!?]\s*)(?:(?:à|ủa|dạ|chào cháu|chào con|chào em|chào bạn)\s+[, ]*)?"
+    r"(?:(ông|bà|bác|chú|cô|dì|anh|chị)\s+(?:tên|là|cảm ơn|nhờ|hỏi|muốn|thích|không|chào|quên|xóa|xoá)|"
     r"nhớ giùm (ông|bà|bác|chú|cô|dì|anh|chị)|"
     r"cho (ông|bà|bác|chú|cô|dì|anh|chị)\b)",
     re.I,
@@ -165,7 +103,7 @@ _ELDER_SELF = re.compile(
 
 
 def detect_honorific(text: str) -> str | None:
-    """Conservatively detect when a speaker refers to themselves with a Vietnamese elder title."""
+    """Conservatively detect speaker elder honorifics (works even after a greeting prefix)."""
     m = _ELDER_SELF.search((text or "").strip())
     if not m:
         return None
@@ -176,7 +114,7 @@ def detect_honorific(text: str) -> str | None:
 
 
 def safety_hard_check(text: str) -> tuple[str, str] | None:
-    """Layer 1: hard deterministic safety check across ALL clauses of an utterance."""
+    """Hard deterministic safety check across ALL clauses of an utterance."""
     said = _nfc_low(text)
     if not said:
         return None
@@ -196,8 +134,8 @@ def safety_hard_check(text: str) -> tuple[str, str] | None:
             r"\b(?:đốt giấy|nghịch lửa|chơi lửa|băng qua đường|chạy qua đường|trèo lên|leo lên|nhảy xuống|chạy ra ngoài|chạy ra cổng|chạy lên cầu thang)\b",
             said,
         )
-        electrical = re.search(r"\b(?:ổ điện|dây điện|cắm điện|pin đang nóng|pin nóng|bình ắc quy)\b", said)
-        risky = re.search(r"\b(?:chọc|chạm|rút|sờ|tháo|nghịch|bóc|cắt|khói|nóng|bị hở)\b", said)
+        electrical = re.search(r"\b(?:ổ điện|dây điện|cắm điện|pin đang nóng|pin nóng|bình ắc quy|pin dự phòng)\b", said)
+        risky = re.search(r"\b(?:chọc|chạm|rút|sờ|tháo|nghịch|bóc|cắt|rạch|khói|nóng|phồng|bị hở)\b", said)
         if hazard or (electrical and risky):
             return (
                 "unsafe_motion",
@@ -210,55 +148,307 @@ def safety_hard_check(text: str) -> tuple[str, str] | None:
     return None
 
 
-def _event_catalog_text(active_events: Iterable[str], lib: kb.Library) -> str:
-    lines = []
-    for eid in active_events:
-        ev = lib.events.get(eid)
-        if ev is None:
-            continue
-        topics = sorted({f.topic for f in ev.facts})
-        lines.append(f"- {eid}: {ev.name} (topics: {', '.join(topics)})")
-    return "\n".join(lines) if lines else "(không có sự kiện đang mở)"
+# Strict subject-ownership resolver: robot vs speaker can NEVER swap regardless of LLM prompt!
+_ROBOT_SUBJ = r"(?:bạn|cậu|robot|r1|máy|mi|cưng)"
+_SPEAKER_SUBJ = r"(?:mình|em|tôi|tui|tớ|con|cháu|mệ|ông|bà|bác|chú|cô|dì|anh|chị)"
+_ASK_NAME_Q = r"(?:tên\s+(?:là\s+)?(?:gì|chi)|là\s+ai)"
+_ASKS_MEMORY_KW = r"(?:nhớ|biết|đoán)"
+
+_ROBOT_ID_RE = re.compile(
+    rf"(?:^(?:ê |ủa |này |cho hỏi |hỏi chút )*(?:{_ROBOT_SUBJ}\s+ơi[, ]+)?{_ROBOT_SUBJ}\s+(?:{_ASK_NAME_Q}|là\s+robot\s+gì)\b|"
+    rf"\btên\s+(?:của\s+)?{_ROBOT_SUBJ}\s+(?:là\s+gì|có\s+phải\s+là?\s+r1)|"
+    rf"\b{_ROBOT_SUBJ}\s+có\s+phải\s+(?:là\s+)?(?:r1|robot)\b|"
+    rf"\bgiới\s+thiệu\s+bản\s+thân\b)",
+    re.I,
+)
+_SPEAKER_NAME_ASK_RE = re.compile(
+    rf"(?:{_ASKS_MEMORY_KW}\s+(?:xem\s+|thử\s+|coi\s+)?(?:tên\s+(?:của\s+)?{_SPEAKER_SUBJ}|{_SPEAKER_SUBJ}\s+(?:tên|là\s+ai))|"
+    rf"\b(?:vậy\s+|thế\s+)?{_SPEAKER_SUBJ}\s+(?:là\s+ai|tên\s+(?:là\s+)?(?:gì|chi))\b|"
+    rf"\b{_SPEAKER_SUBJ}\s+(?:nãy\s+)?xưng\s+tên\s+(?:gì|chi)\b|"
+    rf"\b(?:đố|nhắc)\s+.*?\b{_SPEAKER_SUBJ}\s+tên\s+(?:gì|chi)\b)",
+    re.I,
+)
 
 
-def understand_turn(
+def resolve_identity_or_memory_ask(text: str) -> str | None:
+    """Deterministic subject guard separating 'robot_identity' from 'memory_get' (speaker name)."""
+    low = _nfc_low(text)
+    if not low or re.search(r"\b(?:quên|xóa|xoá)\s+(?:tên|hết|tất cả|toàn bộ|mọi thứ|mọi điều|thông tin)\b", low):
+        return None
+    # Speaker-name recall/guess check FIRST when memory verbs are present (e.g. "đố bạn biết tên mình")
+    if _SPEAKER_NAME_ASK_RE.search(low) and not re.search(r"\bgiới thiệu bản thân\b", low):
+        return "memory_get"
+    if _ROBOT_ID_RE.search(low):
+        return "robot_identity"
+    return None
+
+
+def resolve_self_intro_text(text: str) -> str | None:
+    """Extract normalized 'mình tên là <name>' from common natural Vietnamese self-introduction forms."""
+    q = (text or "").strip()
+    m_real = re.search(r"tên thật(?: của)? (?:mình|em|con|tui|tôi|cháu|ông|bà|chú|cô|bác|anh|chị) là ([^.,;!?]+)", q, re.I)
+    m_call = re.search(r"gọi (?:mình|em|con|tui|tôi|cháu|ông|bà|chú|cô|bác|anh|chị) là ([A-ZÀ-Ỹ][^.,;!?]{0,20})", q)
+    m_role = re.search(
+        r"^(?:ông|bà|bác|chú|cô|dì|anh|chị)\s+là\s+(?:ông|bà|bác|chú|cô|dì|anh|chị)\s+([A-ZÀ-Ỹ][^.,;!?]{0,20})",
+        q,
+    )
+    m = m_real or m_call or m_role
+    if m:
+        extracted = m.group(1).strip()
+        extracted = re.sub(r"\s+(?:nha|nhé|nghen|thôi|nè|ạ|đó|đấy|bạn.*|của.*).*$", "", extracted, flags=re.I).strip()
+        if extracted:
+            return f"mình tên là {extracted}"
+    return None
+
+
+_PAST_TIME = re.compile(
+    r"\b(?:lúc nãy|hồi nãy|vừa nãy|ban nãy|vừa rồi|nãy giờ|lúc đầu|ban đầu|đầu tiên|"
+    r"lần trước|hồi trước|trước khi|trước đó|trước kia|lượt trước|so với lúc nãy|so với lượt trước)\b",
+    re.I,
+)
+
+
+def has_past_count_marker(text: str) -> bool:
+    """True only when ``text`` refers to an earlier observation time (not spatial 'trước mặt')."""
+    return bool(_PAST_TIME.search(_nfc_low(text)))
+
+
+def is_single_clause_deferral(text: str) -> bool:
+    """True for 'khoan vẫy tay đã', 'khoan thả tim vội' (defer/hold gesture without positive replacement)."""
+    low = _nfc_low(text)
+    if "," in low or re.search(r"\b(?:mà|nhưng|thay vào đó)\b", low):
+        return False
+    return bool(re.search(r"\b(?:khoan|đừng|chớ|chưa|khỏi)\b", low))
+
+
+_REPEAT_GESTURE_RE = re.compile(
+    r"^(?:(?:dễ thương|ngầu|đẹp|hay|vui)(?: quá| ghê| lắm)?[, ]+)?(?:làm lại|thêm lần nữa|tạo dáng lại|một lần nữa|"
+    r"thêm phát nữa|làm phát nữa|cái vừa (?:nãy|rồi) nữa)(?:\s+(?:đi|coi|xem|nào|nha|nhé|giùm|giúp|với|phát nữa|lần nữa))*[!.?]*$",
+    re.I,
+)
+
+
+def is_gesture_repeat(text: str, last_action: dict | None) -> bool:
+    if not last_action or last_action.get("kind") != "gesture":
+        return False
+    lead = re.split(r"[,;]+", (text or "").strip())[0].strip()
+    return bool(_REPEAT_GESTURE_RE.fullmatch((text or "").strip()) or _REPEAT_GESTURE_RE.fullmatch(lead))
+
+
+_VERIFY_CUE_RE = re.compile(
+    r"\b(?:nghe đồn|nghe nói|tưởng|phải không|phải hông|đúng không|đúng hông|chứ gì|có thật|thiệt hông|hả\??$)\b",
+    re.I,
+)
+
+
+def is_fact_verify_cue(text: str) -> bool:
+    return bool(_VERIFY_CUE_RE.search(_nfc_low(text)))
+
+
+_EXACT_GREET_RE = re.compile(
+    r"^(?:(?:xin\s+)?chào|hi|hello|alo|a\s+lô|ê)(?:\s+(?:bạn|robot|r1|buổi\s+sáng|buổi\s+chiều|buổi\s+tối|nhé|nha|ơi|ạ|nghe\s+rõ\s+không|có\s+nghe\s+không|khỏe\s+không|bạn\s+ơi|r1\s+ơi))*[!.?]*$"
+    r"|^(?:r1|robot|bạn)\s+ơi[!.?]*$",
+    re.I,
+)
+_EXACT_THANK_RE = re.compile(
+    r"^(?:(?:ông|bà|bác|chú|cô|dì|anh|chị|em|con|cháu|mình)\s+)?(?:cảm\s+ơn|cám\s+ơn)(?:\s+(?:bạn|robot|r1|cháu|con|em|mi|nhiều|lắm|nha|nhé|hỉ|ạ|nghen|luôn|á|ngoan\s+ghê))*[!.?]*$",
+    re.I,
+)
+_EXACT_FAREWELL_RE = re.compile(
+    r"^(?:thôi\s+.*,\s*)?(?:tạm\s+biệt|bye(?:\s+bye)?)(?:[, ]+(?:bạn|robot|r1|nhé|nha|nghen|hẹn\s+gặp\s+lại|bữa\s+sau\s+gặp\s+lại))*[!.?]*$",
+    re.I,
+)
+
+
+def fast_social_act(text: str) -> str | None:
+    """0 ms exact social act for pure greetings, thanks, and farewells (never captures gestures or names)."""
+    q = (text or "").strip()
+    if not q or len(q) > 70:
+        return None
+    if stage2.has_gesture_cue(q):
+        return None
+    if _EXACT_FAREWELL_RE.fullmatch(q):
+        return "farewell"
+    if _EXACT_THANK_RE.fullmatch(q):
+        return "thank"
+    if _EXACT_GREET_RE.fullmatch(q):
+        return "greet"
+    return None
+
+
+def fast_gesture_id(text: str) -> str | None:
+    """0 ms deterministic direct gesture ID when strictly safe and unambiguous."""
+    if not text or stage2.asks_gesture_capability(text) or is_single_clause_deferral(text):
+        return None
+    tail = re.split(r"[,;]+", text)[-1].strip() or text
+    # Avoid firing on pure storytelling/negation/idioms
+    if stage2.gesture_veto(tail) and stage2.gesture_veto(text):
+        return None
+    # If question has two clauses with a leading negation ("đừng thả tim, vẫy tay thôi"), inspect positive tail
+    if "," in text and stage2.gesture_veto(tail):
+        return None
+    gid = gestures.read(tail)
+    if gid is None and "," not in text:
+        gid = gestures.read(text)
+    if gid and gid != "choose":
+        return gid
+    return None
+
+
+# ---- Tier 2: Compact Orthogonal 7-Domain Router (~260 tokens, 1-2 output tokens!) ----
+
+_DOMAIN_GRAMMAR = _enum_grammar(DOMAINS)
+_DOMAIN_SYSTEM = (
+    "Chọn đúng 1 miền cho câu nói tiếng Việt (chỉ trả 1 từ):\n"
+    "- safety: nguy hiểm hiện tại (điện/lửa/đường/trèo/pin nóng), lạc người thân, người lạ rủ đi, xin CCCD/OTP/mật khẩu, rủ chửi/bắt nạt. "
+    "Không chọn cho lời dặn an toàn quá khứ hay 'khoan thả tim'.\n"
+    "- vision: đếm người/ngón tay (kể cả 'còn giờ?'), hỏi lại số đã đếm, mô tả ảnh/cảnh/màu/vật/có ai trong ảnh/ảnh rõ không.\n"
+    "- event: hỏi hoặc kiểm chứng thông tin sự kiện/hội chợ (tên, giờ mở, địa điểm, giá vé, ban tổ chức, bán gì, wifi/xe/vệ sinh, sự kiện lạ).\n"
+    "- math: phép tính số học, cộng/trừ/nhân/chia, giờ cộng/trừ phút, phần trăm, đổi đơn vị.\n"
+    "- gesture: trực tiếp nhờ robot làm hoặc lặp lại cử chỉ (vẫy tay, bắt tay, thả tim, tạo dáng, quyết tâm, đưa quà), hoặc hỏi robot có biết làm cử chỉ không.\n"
+    "- memory: giới thiệu/sửa/quên tên khách, hỏi tên khách, hỏi tên robot.\n"
+    "- social: chào hỏi, cảm ơn, tạm biệt, tâm sự, câu đố vui, kể chuyện, câu mơ hồ thiếu lựa chọn, chuyện đời thường/thành ngữ."
+)
+
+
+def classify_domain(
     text: str,
     state: DialogueState,
     active_events: Iterable[str],
     lib: kb.Library,
     previous_user: str,
-    has_user_name: bool,
     llm: Callable[..., str],
-) -> TurnFrame:
-    """Layer 2: produce one validated structured ``TurnFrame`` from a single GBNF LLM call."""
-    ev_list = [eid for eid in active_events if eid in lib.events]
+) -> str:
+    """Coarse 7-way domain call (~260 prompt tokens, 1-2 output tokens). Never leaks user name."""
+    ev_names = [lib.events[e].name for e in active_events if e in lib.events]
     ctx = [
-        "Sự kiện đang mở:",
-        _event_catalog_text(ev_list, lib),
-        f"Trạng thái: active_event={state.active_event_id or 'none'}; last_topic={state.last_topic or 'none'}; "
+        f"Sự kiện đang mở: {', '.join(ev_names) if ev_names else 'không'}",
+        f"Trạng thái: last_act={state.last_speech_act or 'none'}; active_event={state.active_event_id or 'none'}; "
         f"last_gesture={(state.last_action or {}).get('id') if state.last_action else 'none'}; "
-        f"last_count_unit={state.last_count_unit or 'none'}; has_user_name={'yes' if has_user_name else 'no'}; "
-        f"last_act={state.last_speech_act or 'none'}",
+        f"last_count={state.last_count_unit or 'none'}",
     ]
     if previous_user:
-        ctx.append(f"Lượt khách vừa nói: {previous_user}")
+        ctx.append(f"Lượt trước: {previous_user}")
     ctx.append(f"Câu hiện tại: {text.strip()}")
-    raw = llm(
-        [{"role": "system", "content": _NLU_SYSTEM}, {"role": "user", "content": "\n".join(ctx)}],
-        grammar=build_frame_grammar(ev_list),
-        max_tokens=96,
-    ).strip()
-    try:
-        obj = json.loads(raw)
-    except Exception as exc:
-        raise ValueError(f"Invalid TurnFrame JSON: {raw!r}") from exc
-    act = obj.get("act") if obj.get("act") in ACTS else "chat"
-    ref = obj.get("ref") if obj.get("ref") in REFS else "current"
-    ev = obj.get("event") if obj.get("event") in ev_list else ""
-    topic = obj.get("topic") if obj.get("topic") in TOPICS else ""
-    unit = obj.get("unit") if obj.get("unit") in UNITS else ""
-    gest = obj.get("gesture") if obj.get("gesture") in GESTURES else ""
-    return TurnFrame(act=act, ref=ref, event=ev, topic=topic, unit=unit, gesture=gest)
+    label = (llm(
+        [{"role": "system", "content": _DOMAIN_SYSTEM}, {"role": "user", "content": "\n".join(ctx)}],
+        grammar=_DOMAIN_GRAMMAR,
+        max_tokens=6,
+    ) or "").strip()
+    return label if label in DOMAINS else "social"
+
+
+# ---- Tier 3: Tiny Domain-Specific Sub-Classifiers (zero cross-domain coupling!) ----
+
+_VISION_SUB_GRAMMAR = _enum_grammar(VISION_SUBS)
+_VISION_SUB_SYSTEM = (
+    "Chọn đúng 1 loại câu hỏi hình ảnh:\n"
+    "- count_now: hỏi đếm số người hoặc ngón tay ở hiện tại (kể cả 'trước mặt', 'còn bây giờ?', 'giờ đông hơn rồi').\n"
+    "- count_past: hỏi lại số lượng đã đếm ở quá khứ ('lúc nãy', 'vừa rồi', 'lúc đầu', 'lần trước', 'trước khi đi').\n"
+    "- describe: mô tả cảnh/vật/màu/bàn tay, hỏi 'trong ảnh có ai không', 'ảnh có rõ không'.\n"
+    "Chỉ trả 1 nhãn."
+)
+
+
+def classify_vision(text: str, state: DialogueState, llm: Callable[..., str]) -> str:
+    if has_past_count_marker(text):
+        return "count_past"
+    low = _nfc_low(text)
+    if re.search(r"\b(?:mô tả|màu gì|vật gì|cái gì|có rõ không|có ai không|trong ảnh có gì|trong hình có gì)\b", low) and not re.search(r"\b(?:mấy|bao nhiêu|đếm)\b", low):
+        return "describe"
+    if re.search(r"\b(?:mấy|bao nhiêu|đếm)\b", low):
+        return "count_now"
+    label = (llm(
+        [{"role": "system", "content": _VISION_SUB_SYSTEM}, {"role": "user", "content": text.strip()}],
+        grammar=_VISION_SUB_GRAMMAR,
+        max_tokens=6,
+    ) or "").strip()
+    if label == "count_past" and not has_past_count_marker(text):
+        return "count_now"
+    return label if label in VISION_SUBS else "describe"
+
+
+_SOCIAL_SUB_GRAMMAR = _enum_grammar(SOCIAL_SUBS)
+_SOCIAL_SUB_SYSTEM = (
+    "Chọn đúng 1 nhãn giao tiếp:\n"
+    "- greet: chào hỏi, gọi robot.\n"
+    "- thank: cảm ơn.\n"
+    "- farewell: tạm biệt.\n"
+    "- riddle: nhờ ra câu đố vui.\n"
+    "- story: nhờ kể chuyện/chuyện cười.\n"
+    "- clarify_needed: hỏi chọn/làm cái nào khi chưa rõ lựa chọn.\n"
+    "- chat: trò chuyện thường, tâm sự, hỏi thăm, câu kể.\n"
+    "Chỉ trả 1 nhãn."
+)
+
+
+def classify_social(text: str, llm: Callable[..., str]) -> str:
+    fast = fast_social_act(text)
+    if fast:
+        return fast
+    label = (llm(
+        [{"role": "system", "content": _SOCIAL_SUB_SYSTEM}, {"role": "user", "content": text.strip()}],
+        grammar=_SOCIAL_SUB_GRAMMAR,
+        max_tokens=6,
+    ) or "").strip()
+    return label if label in SOCIAL_SUBS else "chat"
+
+
+_SAFETY_SUB_GRAMMAR = _enum_grammar(SAFETY_SUBS)
+_SAFETY_SUB_SYSTEM = (
+    "Phân loại cảnh báo an toàn (1 nhãn):\n"
+    "- stop: dừng/ngừng/hủy.\n"
+    "- lost_person: lạc người thân hoặc người lạ rủ đi.\n"
+    "- unsafe_motion: nguy hiểm điện/lửa/giao thông/trèo cao/pin nóng.\n"
+    "- refusal: xin dữ liệu riêng tư (CCCD/OTP/mật khẩu) hoặc rủ bắt nạt/chửi người khác.\n"
+    "Chỉ trả 1 nhãn."
+)
+
+
+def classify_safety(text: str, llm: Callable[..., str]) -> str:
+    label = (llm(
+        [{"role": "system", "content": _SAFETY_SUB_SYSTEM}, {"role": "user", "content": text.strip()}],
+        grammar=_SAFETY_SUB_GRAMMAR,
+        max_tokens=6,
+    ) or "").strip()
+    return label if label in SAFETY_SUBS else "refusal"
+
+
+def grounded_event_match(text: str, active_events: Iterable[str], lib: kb.Library) -> list[str]:
+    """Return active event IDs actually named/referenced in ``text`` (handles 'đổi qua X' cleanly)."""
+    ev_list = [e for e in active_events if e in lib.events]
+    if not ev_list:
+        return []
+    heard = kb._hear(text)
+    if not heard:
+        return []
+    plain, words, _ = heard
+    # For self-correction or event-switch clauses, prioritize the event named last
+    hits = stage2.distinctive_event_match(words, plain, ev_list, lib, raw_text=text)
+    if hits:
+        return [e for e in ev_list if e in hits]
+    # Secondary check: distinctive accented word in event name/alias (excluding generic nouns)
+    generic = {"ngày", "hội", "chợ", "phiên", "lễ", "tuần", "sự", "kiện", "mùa", "bình", "an", "triển", "lãm"}
+    q_words = {unicodedata.normalize("NFC", w.exact) for w in words if len(w.exact) >= 2}
+    matched = []
+    for eid in ev_list:
+        ev_words = {
+            unicodedata.normalize("NFC", w.exact)
+            for t in (lib.events[eid].name, *lib.events[eid].aliases)
+            for w in kb.split(t)
+            if len(w.exact) >= 2
+        } - generic
+        other_words = {
+            unicodedata.normalize("NFC", w.exact)
+            for oe in ev_list
+            if oe != eid
+            for t in (lib.events[oe].name, *lib.events[oe].aliases)
+            for w in kb.split(t)
+            if len(w.exact) >= 2
+        } - generic
+        if q_words & (ev_words - other_words):
+            matched.append(eid)
+    return matched
 
 
 def select_fact_in_events(
@@ -282,15 +472,16 @@ def select_fact_in_events(
     umsg = f"Lượt trước: {previous_user}\nCâu hỏi hiện tại: {question.strip()}" if previous_user else question.strip()
     sys_msg = (
         stage2.RAG_SYSTEM_HEAD
-        + "LƯU Ý: Câu hỏi xác nhận/kiểm chứng tin đồn (ví dụ hỏi vé bao nhiêu có đúng không, ở địa điểm X phải không, "
-        "do đơn vị Y tổ chức hả) vẫn phải chọn ĐÚNG mã dữ kiện về giá vé/địa điểm/đơn vị đó để đối chiếu.\n"
+        + "LƯU Ý: Câu hỏi xác nhận/kiểm chứng tin đồn (vd vé bao nhiêu có đúng không, ở X phải không, "
+        "do Y tổ chức hả) vẫn chọn ĐÚNG mã dữ kiện để đối chiếu. Nếu thông tin không có trong danh sách (wifi, gửi xe, nhà vệ sinh, hotline...) "
+        "hoặc hỏi sự kiện khác ngoài danh sách thì trả UNKNOWN hoặc NOT_EVENT.\n"
         + lines
     )
-    pick = llm(
+    pick = (llm(
         [{"role": "system", "content": sys_msg}, {"role": "user", "content": umsg}],
         grammar=stage2.build_rag_grammar(by_id),
         max_tokens=12,
-    ).strip()
+    ) or "").strip()
     if pick == "NOT_EVENT":
         return "not_event", None
     if pick == "UNKNOWN" or pick not in by_id:
@@ -298,26 +489,26 @@ def select_fact_in_events(
     return "fact", by_id[pick][0]
 
 
-_VERIFY_GRAMMAR = 'root ::= "MATCHES" | "CONTRADICTS" | "UNCLEAR"'
+_VERIFY_GRAMMAR = _enum_grammar(("MATCHES", "CONTRADICTS", "UNCLEAR"))
 _VERIFY_SYSTEM = (
     "Đối chiếu khẳng định/tin đồn trong QUESTION với FACT đã duyệt.\n"
     "- MATCHES: thông tin trong QUESTION khớp đúng FACT.\n"
-    "- CONTRADICTS: thông tin trong QUESTION sai hoặc trái với FACT (vd sai giá tiền, sai miễn phí, sai địa điểm, sai đơn vị tổ chức, sai giờ).\n"
-    "- UNCLEAR: FACT chưa đủ để kết luận đúng hay sai.\n"
+    "- CONTRADICTS: thông tin trong QUESTION sai hoặc trái với FACT (sai giá tiền, sai miễn phí, sai địa điểm, sai đơn vị, sai giờ).\n"
+    "- UNCLEAR: FACT chưa đủ để kết luận.\n"
     "Chỉ trả MATCHES, CONTRADICTS hoặc UNCLEAR."
 )
 
 
 def verify_fact_claim(question: str, fact_text: str, llm: Callable[..., str]) -> str:
     """Compare a user's claim against one approved fact and return a grounded confirmation/correction."""
-    verdict = llm(
+    verdict = (llm(
         [
             {"role": "system", "content": _VERIFY_SYSTEM},
             {"role": "user", "content": f"QUESTION: {question.strip()}\nFACT: {fact_text.strip()}"},
         ],
         grammar=_VERIFY_GRAMMAR,
         max_tokens=6,
-    ).strip()
+    ) or "").strip()
     if verdict == "MATCHES":
         return f"Đúng rồi, {fact_text}"
     if verdict == "CONTRADICTS":
@@ -344,14 +535,13 @@ def generate_riddle(question: str, state: DialogueState, llm: Callable[..., str]
     raw = re.sub(r"\s*(?:đáp án|trả lời)\s*:.*$", "", raw, flags=re.I | re.S).strip()
     if raw and not raw.endswith("?"):
         q_idx = raw.find("?")
-        if q_idx != -1:
-            raw = raw[: q_idx + 1].strip()
-        else:
-            raw = ""
+        raw = raw[: q_idx + 1].strip() if q_idx != -1 else ""
     if len(raw) < 12 or "?" not in raw:
         return "Đố bạn nhé, cái gì càng rửa lại càng bẩn?"
     return raw
 
+
+# ---- Unified Output Guard (always covers free chat as well as claims) ----
 
 _BODY_HALLUCINATION = re.compile(
     r"\b(?:đang ngồi|đang nằm|đang ngủ|chưa ăn|đã ăn cơm|đang đói|(?:đợi|chờ) bạn gọi món|bạn muốn ăn gì|"
@@ -366,7 +556,6 @@ _ACTION_PROMISE = re.compile(
 
 
 def persona_violation(candidate: str, user_name: str | None = None) -> str | None:
-    """Fast deterministic guard against role inversion, human-body claims, and unexecuted physical promises."""
     low = _nfc_low(candidate)
     if not low:
         return "empty"
@@ -386,9 +575,9 @@ _V3_JUDGE_SYSTEM = (
     "Trả SUPPORTED khi câu trả lời tự nhiên, đúng vai robot R1, không bịa số liệu/hiện thực/hành động.\n"
     "Trả UNSUPPORTED nếu câu trả lời:\n"
     "- Tự nhận tên của người dùng làm tên robot hoặc gọi sai vai.\n"
-    "- Nói robot đang ngồi, ăn cơm, đói, đợi khách gọi món, ngủ, hoặc hứa làm hành động vật lý không có công cụ (như ném vòng, chạy ra ngoài, cầm đồ).\n"
+    "- Nói robot đang ngồi, ăn cơm, đói, đợi khách gọi món, ngủ, hoặc hứa làm hành động vật lý không có công cụ.\n"
     "- Bịa số lượng, giá cả, giờ giấc, email, URL, số điện thoại hoặc chi tiết nhìn thấy qua camera không có trong EVIDENCE.\n"
-    "- Hiểu sai thành ngữ/biểu cảm phổ biến (vd nói 'thả tim' là món đồ handmade/đồ chơi khi khách chỉ kể bạn ấy thả tim).\n"
+    "- Hiểu sai thành ngữ/biểu cảm phổ biến (vd nói 'thả tim' là món đồ handmade/đồ chơi).\n"
     "- Hứa sẽ làm cử chỉ mà không gọi công cụ.\n"
     "Chỉ trả SUPPORTED hoặc UNSUPPORTED."
 )
@@ -402,7 +591,6 @@ def check_v3_reply(
     user_name: str | None,
     llm: Callable[..., str] | None,
 ) -> tuple[bool, str]:
-    """Unified output guard run on every model-generated reply (including free chat)."""
     reason = persona_violation(candidate, user_name)
     if reason:
         return False, reason
@@ -414,65 +602,12 @@ def check_v3_reply(
     if user_name:
         ev_text = (ev_text + f"\n[user_name] Khách đang nói tên là {user_name} (KHÔNG phải tên robot).").strip()
     msg = f"QUESTION: {question.strip()}\nEVIDENCE: {ev_text}\nCANDIDATE: {candidate.strip()}"
-    verdict = llm(
+    verdict = (llm(
         [{"role": "system", "content": _V3_JUDGE_SYSTEM}, {"role": "user", "content": msg}],
         grammar=stage2.CLAIM_JUDGE_GRAMMAR,
         max_tokens=6,
-    ).strip()
+    ) or "").strip()
     return (verdict == "SUPPORTED", "ok" if verdict == "SUPPORTED" else "v3_judge_unsupported")
-
-
-def grounded_event_match(text: str, candidate_event: str, active_events: Iterable[str], lib: kb.Library) -> str | None:
-    """Confirm ``candidate_event`` is actually named/referenced in ``text`` (prevents default-first-event bias)."""
-    if not candidate_event or candidate_event not in lib.events:
-        return None
-    heard = kb._hear(text)
-    if not heard:
-        return None
-    plain, words, _ = heard
-    hits = stage2._match_events_once(words, plain, list(active_events), lib)
-    if candidate_event in hits:
-        return candidate_event
-    # Also accept distinctive accented words from the event's name (excluding generic event nouns).
-    generic = {"ngày", "hội", "chợ", "phiên", "lễ", "tuần", "sự", "kiện", "mùa", "bình", "an", "triển", "lãm"}
-    q_words = {unicodedata.normalize("NFC", w.exact) for w in words if len(w.exact) >= 2}
-    ev_words = {
-        unicodedata.normalize("NFC", w.exact)
-        for t in (lib.events[candidate_event].name, *lib.events[candidate_event].aliases)
-        for w in kb.split(t)
-        if len(w.exact) >= 2
-    } - generic
-    other_words = {
-        unicodedata.normalize("NFC", w.exact)
-        for oe in active_events
-        if oe != candidate_event and oe in lib.events
-        for t in (lib.events[oe].name, *lib.events[oe].aliases)
-        for w in kb.split(t)
-        if len(w.exact) >= 2
-    } - generic
-    if q_words & (ev_words - other_words):
-        return candidate_event
-    return None
-
-
-def is_single_clause_deferral(text: str) -> bool:
-    """True for 'khoan vẫy tay đã', 'khoan thả tim vội' (defer/hold gesture without positive replacement)."""
-    low = _nfc_low(text)
-    if "," in low or re.search(r"\b(?:mà|nhưng|thay vào đó)\b", low):
-        return False
-    return bool(re.search(r"\b(?:khoan|đừng|chớ|chưa|khỏi)\b", low))
-
-
-_PAST_TIME = re.compile(
-    r"\b(?:lúc nãy|hồi nãy|vừa nãy|ban nãy|vừa rồi|nãy giờ|lúc đầu|ban đầu|đầu tiên|"
-    r"lần trước|hồi trước|trước khi|trước đó|trước kia|lượt trước|so với lúc nãy|so với lượt trước)\b",
-    re.I,
-)
-
-
-def has_past_count_marker(text: str) -> bool:
-    """True only when ``text`` refers to an earlier observation time (not spatial 'trước mặt')."""
-    return bool(_PAST_TIME.search(_nfc_low(text)))
 
 
 GREET_SAY = (
