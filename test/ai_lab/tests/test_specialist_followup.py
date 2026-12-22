@@ -197,6 +197,16 @@ def test_an_impossible_count_is_answered_and_not_remembered():
         assert chat.book.recall(kind="calculation") is None
 
 
+def test_a_count_that_cannot_be_is_posted_as_failed():
+    chat = Chat()
+    chat.turn()
+    seen = chat.look(3)
+    for text, reason in (("nếu bớt 5 người thì sao", "count_below_zero"), ("còn một nửa thì sao", "broken_count")):
+        no = apply(chat.book, seen, text)
+        assert (no.kind, no.state, no.reason, no.value, no.inputs) == ("hypothesis", "failed", reason, None, (seen,))
+        assert apply(chat.book, no, IF_THREE) is None
+
+
 def test_a_sum_on_memory_is_not_news_about_now():
     chat = Chat()
     chat.turn()

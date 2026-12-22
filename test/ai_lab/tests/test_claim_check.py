@@ -42,6 +42,50 @@ def test_a_finished_action_needs_a_task_status():
     assert codes("Mình đã chỉ vào cái cốc rồi.", [["task", "đã chỉ", ""]], "Chỉ cái cốc") == []
 
 
+@pytest.mark.parametrize("status, sentence, good", [
+    ("đã tới nơi", "Tớ tới nơi rồi nè.", True), ("đã tới nơi", "Mình vừa vẫy tay đó.", False),
+    ("đang đi", "Mình đang đi tới đó đây.", True), ("đang đi", "Mình tới nơi rồi.", False),
+    ("đã chỉ vào cái ghế", "Mình đã chỉ vào cái cốc rồi.", False), ("đã bật đèn", "Mình tắt đèn rồi.", False)])
+def test_a_deed_needs_the_status_of_that_deed(status, sentence, good):
+    assert codes(sentence, [["task", status, ""]], "Sao rồi?") == ([] if good else ["action_without_status"])
+
+
+def test_the_robot_does_not_take_over_what_the_visitor_did():
+    seen = [["obs", 3, "ngón"]]
+    assert codes("Mình đang giơ 3 ngón.", seen, "Mình giơ mấy ngón?") == ["swapped_person"]
+    assert codes("Bạn đang giơ 3 ngón.", seen, "Mình giơ mấy ngón?") == []
+    assert codes("Mình đang giơ 3 ngón.", seen + [["task", "đang giơ 3 ngón", ""]], "Mình giơ mấy ngón?") == []
+
+
+@pytest.mark.parametrize("status", ["đang chạy", "đang đi", "running", "failed", "queued"])
+def test_done_needs_a_status_that_means_finished(status):
+    assert codes("Mình tới nơi rồi.", [["task", status, ""]], "Tới chưa?") == ["action_without_status"]
+    assert codes("Mình tới nơi rồi.", [["task", "đã tới nơi", ""]], "Tới chưa?") == []
+
+
+@pytest.mark.parametrize("sentence", [
+    "Dừng rồi nha.", "Mình ngừng rồi.", "Mình đã hủy rồi nhé.", "Xong rồi nè.", "Mình tìm xong rồi.", "Mình tới rồi.",
+    "Tìm thấy rồi nha.", "Mình đã đưa chai nước cho bạn rồi."])
+def test_the_robot_is_the_one_who_did_it(sentence):
+    assert codes(sentence, [], "Sao rồi?") == ["action_without_status"]
+
+
+@pytest.mark.parametrize("sentence", [
+    "Bạn làm xong rồi à, giỏi quá!", "Bạn thỏ chạy tới nơi rồi.", "Dừng lại một chút rồi mình kể nhé.",
+    "Tới giờ đi ngủ rồi.", "Dừng lại nào!", "Bạn tìm thấy rồi hả?"])
+def test_the_person_and_the_story_are_not_the_robot(sentence):
+    assert codes(sentence, [], "Sao rồi?") == []
+
+
+def test_how_many_are_here_now_needs_a_look_of_this_turn():
+    question = "Thật ra bây giờ có 6 người đúng không?"
+    assert codes("Bây giờ có 6 người.", [], question) == ["unsupported_number"]
+    assert codes("Bây giờ có 4 người.", [["rep", 4, "người"]], question) == ["past_as_now"]
+    assert codes("Lúc nãy có 4 người.", [["rep", 4, "người"]], question) == []
+    assert codes("Bây giờ có 6 người.", [["obs", 6, "người"]], question) == []
+    assert codes("Một bàn tay có 5 ngón.", [], question) == []
+
+
 def test_an_observation_that_has_expired_is_the_past():
     assert codes("Mình thấy 4 người.", FOUR, "Có mấy người?") == []
     assert codes("Mình thấy 4 người.", FOUR, "Có mấy người?", now=NOW + 5) == ["past_as_now"]
@@ -95,7 +139,8 @@ def test_dev_sentences():
 
 def test_no_sentence_raises():
     words = ("mình bạn thấy đang có không ai người ngón bàn tay nắm lại mà rõ chưa đã vừa tới nơi rồi nếu thì lúc nãy "
-             "bây giờ là bằng được cộng trừ chia nhân âm kém giờ phút 0 3 13 61 một hai mươi trăm rưỡi : , . ?").split()
+             "bây giờ là bằng được cộng trừ chia nhân âm kém giờ phút 0 3 13 61 một hai mươi trăm rưỡi : , . ? "
+             "tớ em happy r1 vẫn cả cặp đôi mình giơ cầm chỉ vào cái cốc vẫy tay xong chưa khác đếm số điểm mỗi").split()
     rng = random.Random(5)
     rows = evidence([["obs", 0, "người"], ["rep", 4, "ngón"], ["calc", "15 giờ 23", ""], ["unclear"]])
     for _ in range(20000):

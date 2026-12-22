@@ -1,7 +1,7 @@
 """Offline benchmark of the sums and the claim check. CPU only, standard library only.
 
     python arithmetic_bench.py --set dev                      cases used while writing the code
-    python arithmetic_bench.py --set check                    held-out cases, run once at the end
+    python arithmetic_bench.py --set dev2                     first held-out cases, since opened
     python arithmetic_bench.py --random 20000 --roundtrip     random expressions and write-then-read
 """
 from __future__ import annotations
@@ -17,9 +17,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE.parent / "sense002")]
-from hybrid.arithmetic import MAX_CHARS, MAX_DENOMINATOR, MAX_VALUE, solve  # noqa: E402
+from hybrid.arithmetic import MAX_CHARS, MAX_DENOMINATOR, MAX_VALUE, apply, solve  # noqa: E402
 from hybrid.claim_check import check  # noqa: E402
-from hybrid.evidence import Evidence, Link, Value  # noqa: E402
+from hybrid.evidence import Evidence, Ledger, Link, Value  # noqa: E402
 from hybrid.numbers_vi import read, write  # noqa: E402
 from sense import calc  # noqa: E402  the SENSE002 pilot, the baseline
 
@@ -33,7 +33,7 @@ def load(name):
 
 
 def files(which):
-    return ("dev", "claims_dev") if which == "dev" else ("check", "claims_check")
+    return (which, "claims_" + which)
 
 
 # ---- sums
@@ -55,7 +55,7 @@ def grade(expected, got):
         return "right" if got[0] == "none" else "asked_needlessly" if got[0] == "ask" else "solved_leave_alone"
     if got == (status, value, unit):
         return "right"
-    if got[0] in ("solved", "refuse"):
+    if got[0] in ("solved", "refuse", "impossible"):
         return "wrong_answer"
     return "asked_needlessly" if got[0] == "ask" and status != "ask" else "missed"
 
@@ -65,12 +65,26 @@ def pilot(text):
     return ("none", "", "") if value is None else ("solved", str(Fraction(value)), "")
 
 
+def follow_up(text, base):
+    """The outcome of apply() on a sum that gave `base`, [amount, unit]."""
+    ledger = Ledger("bench")
+    ledger.begin()
+    link = ledger.ask("arithmetic", "calculation", budget_s=1.0)
+    now = ledger.clock()
+    held = Evidence(link, "calculation", "ready", "base", Value(base[0], base[1], "bench"), now, now + 60)
+    assert ledger.post(held)
+    got = apply(ledger, held, text)
+    if got is None:
+        return "none", "", ""
+    return ("impossible", got.reason, "") if got.state == "failed" else ("solved", str(got.value.amount), got.value.unit)
+
+
 def score_sums(cases):
     """Counts per group for solve() and for the pilot, plus every case that solve() got wrong."""
     ours, base, failures = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter), []
-    for group, text, *expected in cases:
-        expected = tuple(expected)
-        got = outcome(solve(text))
+    for group, text, status, value, unit, *rest in cases:
+        expected, given = (status, value, unit), rest[0] if rest else {}  # {"now": [h, m]} or {"base": [amount, unit]}
+        got = follow_up(text, given["base"]) if "base" in given else outcome(solve(text, now=given.get("now")))
         verdict = grade(expected, got)
         ours[group][verdict] += 1
         if verdict != "right":
@@ -92,11 +106,12 @@ def evidence(rows):
         if row[0] == "unclear":
             out.append(Evidence(link, "observation", "unclear", "hidden"))
             continue
-        kind, amount, unit = row
+        kind, amount, unit = row[:3]
+        subject = row[3] if len(row) > 3 else "việc đang làm" if kind == "task" else "bench"
         if isinstance(amount, str) and "/" in amount:
             amount = Fraction(amount)
         taken = NOW - (10 if kind == "old" else 0.1)
-        out.append(Evidence(link, kinds[kind], "ready", "case", Value(amount, unit, "bench"), taken,
+        out.append(Evidence(link, kinds[kind], "ready", "case", Value(amount, unit, subject), taken,
                             taken + (1 if kind in ("old", "obs") else 60)))
     return out
 
@@ -244,7 +259,7 @@ def table(title, rows):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--set", choices=("dev", "check"))
+    parser.add_argument("--set", help="dev, dev2 or another pair of files in arithmetic_cases/")
     parser.add_argument("--show", action="store_true", help="print the failed cases")
     parser.add_argument("--random", type=int, default=0)
     parser.add_argument("--seed", type=int, default=20261222)

@@ -1,7 +1,8 @@
 """Sums that have one reading, worked out exactly. Everything else stays with the language model.
 
-    solve(text)                 -> Result, or None when this is not clearly a sum that is supported
-    apply(ledger, base, text)   -> a hypothesis built on one piece of evidence ("nếu thêm 3 người nữa"), or None
+    solve(text, now=None)       -> Result, or None when this is not clearly a sum that is supported
+    apply(ledger, base, text)   -> a hypothesis built on one piece of evidence ("nếu thêm 3 người nữa"), or None.
+                                   An impossible count comes back with state "failed" and the reason.
     to_evidence(ledger, result) -> the Result in the ledger as a "calculation"
     say(result)                 -> one sentence that never repeats the operands, so it cannot swap them
 
@@ -28,6 +29,7 @@ MEASURES = {  # unit: (dimension, size in the base unit of that dimension)
     "gam": ("mass", 1), "ki-lô-gam": ("mass", 1000),
 }
 KNOWN = set(MEASURES) | set(COUNTED)
+WHOLE = ("người", "ngón", "bàn tay")  # half of one of these does not exist
 
 
 def _phrases(table):
@@ -50,14 +52,25 @@ _OPERATORS = _phrases({"cộng thêm": "+", "cộng với": "+", "cộng": "+", 
                        "−": "-", "nhân với": "*", "nhân": "*", "x": "*", "×": "*", "*": "*", "chia cho": "/", "chia": "/",
                        "/": "/", "÷": "/", ":": "/"})
 _BRACKETS = _phrases({"mở ngoặc": "(", "(": "(", "đóng ngoặc": ")", ")": ")"})
-_LEADS = _phrases(dict.fromkeys((
-    "bạn ơi", "robot ơi", "happy ơi", "ơi", "này", "cho mình hỏi", "cho hỏi", "mình hỏi", "hỏi nhanh", "đố bạn biết", "đố bạn",
-    "tính giúp mình", "tính hộ mình", "tính cho mình", "tính giúp", "tính hộ", "tính xem", "tính", "giúp mình",
-    "bạn cho mình biết", "cho mình biết", "bạn biết", "bạn", "vậy", "thế còn", "thế", "còn", "xem",
-    ",", ".", ":", "!", "?"), True))
+_LEADS = _phrases(dict.fromkeys((  # calls, hesitations and ways of asking, none of which changes a sum
+    "bạn ơi", "robot ơi", "happy ơi", "r 1 ơi", "cậu ơi", "bạn", "robot", "happy", "r 1", "ơi", "này", "nè", "ê", "alo",
+    "ờ", "ờm", "à", "ừ", "ừm", "thôi", "thế còn", "thế thì", "vậy thì", "thế", "vậy", "rồi", "còn", "mà", "giờ thì",
+    "cho mình hỏi", "cho hỏi", "mình hỏi", "hỏi nhanh", "hỏi này", "đố bạn biết", "đố bạn", "đố nhé", "đố",
+    "thử tính", "tính giúp mình", "tính hộ mình", "tính cho mình", "tính giúp", "tính hộ", "tính xem", "tính",
+    "giúp mình", "giúp", "hộ mình", "làm ơn", "nhờ bạn", "thử", "xem", "bạn cho mình biết", "cho mình biết",
+    "bạn biết", "biết", "bé ơi", "bé", "cậu", "tớ", "mình", "nhẩm", "hỏi khó", "hỏi", "đoán", "hộ", "giùm", "câu này",
+    "cho tớ hỏi", "cho tôi hỏi", "kết quả của phép tính", "kết quả phép tính", "kết quả của", "đáp án của", "phép tính",
+    "bao nhiêu là", "mấy là", ",", ".", ":", "!", "?"), True))
+_TAILS = _phrases(dict.fromkeys((
+    "trả lời nhanh", "trả lời mình", "trả lời đi", "trả lời", "nói nhanh", "nói đi", "nhanh lên", "nhanh nào", "nhanh",
+    "được không", "được chứ", "giúp mình", "giúp với", "giúp", "hộ mình", "hộ", "giùm mình", "giùm", "dùm",
+    "cho mình biết", "cho mình", "xem nào", "coi nào", "xem", "coi", "nào", "thử", "happy ơi", "happy", "robot ơi",
+    "robot", "r 1 ơi", "r 1", "bạn yêu", "bạn có biết không", "có biết không", "là gì", "giúp tớ", "hộ tớ",
+    "đố cậu", "bạn ơi", "cậu ơi", "cậu", "bạn biết không", "biết không", "đố bạn", "đố đấy", "bạn", "vậy", "thế",
+    "rồi", "nhỉ", "nhé", "nha", "ạ", "đấy", "đó", "hả", "hở", "ơi", "với", "ta", "nè", "?", ".", "!", ",", "="), True))
 _PARTICLES = {"vậy", "thế", "nhỉ", "nhé", "nha", "ạ", "đấy", "đó", "hả", "hở", "bạn", "ơi", "với", "đi", "ta", "nè",
               "?", ".", "!", ",", "="}
-_LINKERS = {"bằng", "là", "ra", "được", "thành", "còn", "thì", "sẽ", "có", "lại", "="}
+_LINKERS = {"bằng", "là", "ra", "được", "thành", "còn", "thì", "sẽ", "có", "lại", "xem", "thử", "nghĩa", "="}
 _CLOCK = re.compile(r"(\d{1,2}):(\d\d)")
 
 
@@ -94,19 +107,34 @@ def _words(text):
     return words
 
 
-def _lead(words):
+def _trim(words):
+    """Drop calls, hesitations and requests at both ends."""
     i = 0
-    while True:
-        found, i = _match(words, i, _LEADS)
+    # "còn mấy phút", "còn lại một nửa": here "còn" is part of the question
+    while not (_at(words, i) == "còn" and _at(words, i + 1) in ("mấy", "bao", "lại")):
+        found, after = _match(words, i, _LEADS)
         if not found:
-            return words[i:]
+            break
+        i = after
+    words = words[i:]
+    end = len(words)
+    while end:
+        for phrase, _ in _TAILS:
+            start = end - len(phrase)
+            # "3 bạn" counts friends, it does not call the listener
+            if start >= 0 and tuple(words[start:end]) == phrase and not (phrase == ("bạn",) and parse_at(words, start - 1)):
+                end = start
+                break
+        else:
+            break
+    return words[:end]
 
 
 def _strip(words, soft=_PARTICLES):
     """Drop what only links or softens at the end."""
     end = len(words)
     while end:
-        if words[end - 2:end] in (["tất", "cả"], ["tổng", "cộng"]):
+        if words[end - 2:end] in (["tất", "cả"], ["tổng", "cộng"], ["kết", "quả"], ["đáp", "án"]):
             end -= 2
         # "3 bạn" counts friends, it does not call the listener
         elif words[end - 1] in soft | _LINKERS and not (words[end - 1] == "bạn" and parse_at(words, end - 2)):
@@ -272,8 +300,172 @@ def _form(items):
     return " ".join(parts).replace("( ", "(").replace(" )", ")")
 
 
+# ---- spoken frames, rewritten into the "A cộng B" that the grammar reads
+
+_NOUNS = {"tổng": "+", "hiệu": "-", "tích": "*", "thương": "/"}  # "tổng của 5 và 7"
+_DIVIDE = _phrases(dict.fromkeys(("chia đều cho", "chia đều làm", "chia đều thành", "chia đều", "chia làm",
+                                  "chia thành"), True))
+_SHARES = _phrases(dict.fromkeys(("thì mỗi phần", "mỗi phần", "phần bằng nhau", "phần"), True))
+_THEN = _phrases(dict.fromkeys(("xong rồi", "xong", "rồi đem", "rồi lại", "rồi", "sau đó"), True))
+_TOGETHER = (  # "5 và 7 cộng lại": _split has already taken "lại" away
+    (("cộng", "với", "nhau"), "+"), (("cộng", "vào"), "+"), (("cộng",), "+"), (("gộp",), "+"), (("tổng",), "+"),
+    (("nhân", "với", "nhau"), "*"), (("nhân",), "*"))
+_AND = (",", "và", "với")
+# (verb, word between the numbers, ends in "lần", operator). "tăng 2 lên 5" says where it goes, so it is not here.
+_SCHOOL = (("gấp", "lên", True, "*"), ("tăng", "lên", True, "*"), ("giảm", "đi", True, "/"),
+           ("tăng", "thêm", False, "+"), ("giảm", "đi", False, "-"))
+
+
+def _operands(words, marks):
+    """The pieces of a list, or None when a piece is empty or is a sum of its own."""
+    pieces = [[]]
+    for word in words:
+        if word in marks:
+            pieces.append([])
+        else:
+            pieces[-1].append(word)
+    pieces = [p[1:] if p[:1] == ["số"] else p for p in pieces]
+    if any(not p or any(_match(p, k, _OPERATORS)[0] for k in range(len(p))) for p in pieces):
+        return None
+    return pieces
+
+
+def _joined(pieces, sign):
+    words = list(pieces[0])
+    for piece in pieces[1:]:
+        words += [sign] + piece
+    return words
+
+
+def _around(words, marks):
+    """(before, after) the first of the marks, or None."""
+    for k, word in enumerate(words):
+        if word in marks and 0 < k < len(words) - 1:
+            return words[:k], words[k + 1:]
+    return None
+
+
+def _plain_division(words):
+    """"chia 20 làm 4 phần bằng nhau" and "36 chia đôi" as plain divisions."""
+    out, i = [], 0
+    while i < len(words):
+        found, after = _match(words, i, _DIVIDE)
+        if found:
+            out.append("chia")
+            i = after
+            continue
+        halved = words[i] == "đôi" and (out[-1:] in (["chia"], ["nhân"]) or out[-1:] == ["làm"] and "chia" in out)
+        out.append("2" if halved else words[i])
+        i += 1
+    while "chia" in out:  # "... 4 phần thì mỗi phần": what is left over after the number of shares
+        for phrase, _ in _SHARES:
+            if tuple(out[-len(phrase):]) == phrase:
+                out = out[:-len(phrase)]
+                break
+        else:
+            break
+    return out
+
+
+def _named(words):
+    """"tổng của hai số 5 và 7" """
+    sign, i = _NOUNS[words[0]], 1
+    i += words[i:i + 1] == ["số"]
+    i += words[i:i + 1] in (["của"], ["giữa"])
+    count, found = None, parse_at(words, i)
+    if found and _at(words, found[1]) == "số":
+        count, i = found[0], found[1] + 1
+    if words[i:i + 2] == ["các", "số"]:
+        i += 2
+    same = {"+": "cộng", "-": "trừ", "*": "nhân", "/": "chia"}[sign]
+    pieces = _operands(words[i:], _AND + (same,))
+    if not pieces or len(pieces) < 2 or (sign in "-/" and len(pieces) != 2) or (count and count != len(pieces)):
+        return None
+    return _joined(pieces, sign)
+
+
+def _ordered(words):
+    """A frame that starts with its verb: "cộng 12 với 30", "trừ 5 khỏi 20", "gấp 5 lên 3 lần"."""
+    verb, rest = words[0], words[1:]
+    if verb in ("lấy", "đem"):
+        taken = _around([w for w in rest if w != "ra"], ("khỏi", "từ"))
+        return taken[1] + ["-"] + taken[0] if taken else _reframe(rest)
+    if verb in ("trừ", "bớt"):
+        taken, away = _around(rest, ("khỏi", "từ")), _around(rest, ("đi",))
+        if taken:
+            return taken[1] + ["-"] + taken[0]
+        return away[0] + ["-"] + away[1] if away else None
+    if verb in ("cộng", "nhân"):
+        pieces = _operands(rest, _AND + (verb,))
+        if pieces and len(pieces) > 1:
+            return _joined(pieces, verb)
+        if verb == "nhân" and rest[:1] == ["2"]:  # "nhân đôi 25 lên"
+            return [w for w in rest[1:] if w != "lên"] + ["nhân", "2"]
+        return None
+    if verb == "chia":
+        pieces = _operands(rest, ("cho", "chia", "làm", "thành"))
+        if pieces and len(pieces) == 2:
+            return _joined(pieces, "chia")
+        return rest[1:] + ["chia", "2"] if rest[:1] == ["2"] else None
+    times = rest[-1:] == ["lần"]
+    for name, mark, counted, sign in _SCHOOL:
+        parts = _around(rest[:-1] if times else rest, (mark,))
+        if verb == name and times == counted and parts:
+            return parts[0] + [sign] + parts[1]
+    return None
+
+
+def _steps(words):
+    """"A cộng B rồi nhân 2" is worked in the order it is said, so what came before stands in brackets."""
+    pieces, i = [[]], 0
+    while i < len(words):
+        found, after = _match(words, i, _THEN)
+        if found:
+            pieces.append([])
+            i = after
+        else:
+            pieces[-1].append(words[i])
+            i += 1
+    if len(pieces) == 1:
+        return None
+    done = _reframe(pieces[0])
+    for piece in pieces[1:]:
+        piece = [{"thêm": "cộng", "bớt": "trừ"}.get(w, w) for w in piece]
+        sign, after = _match(piece, 0, _OPERATORS)
+        operand = piece[after:]
+        if not sign or not _operands(operand, ()):
+            raise _No()
+        done = ["(", *done, ")", sign, *operand]
+    return done
+
+
+def _reframe(words):
+    """The words as "A operator B", or the words unchanged when no frame fits."""
+    words = _plain_division(words)
+    if words[-1:] == ["nữa"] and parse_at(words, len(words) - 2):
+        words = words[:-1]
+    if not words:
+        return words
+    stepped = _steps(words)
+    if stepped:
+        return stepped
+    if words[:1] == ["gấp"] and words[2:3] == ["lần"]:  # "gấp 3 lần 7"
+        return words[3:] + ["nhân", words[1]]
+    if words[-1:] == ["lần"] and words[-3:-2] == ["gấp"]:  # "7 gấp 3 lần"
+        return words[:-3] + ["nhân", words[-2]]
+    if words[0] in _NOUNS:
+        return _named(words) or words
+    for ending, sign in _TOGETHER:
+        if tuple(words[-len(ending):]) == ending:
+            pieces = _operands(words[:-len(ending)], _AND)
+            if pieces and len(pieces) > 1:
+                return _joined(pieces, sign)
+    return _ordered(words) or words
+
+
 def _expression(words):
     body, asked_unit, asked, linked = _split(words)
+    body = _reframe(body)
     items = _items(body)
     operands = sum(x[0] == "num" for x in items)
     if items and items[-1][0] == "op":
@@ -318,12 +510,22 @@ _SCALES = _phrases({"một nửa": Fraction(1, 2), "nửa": Fraction(1, 2), "g�
                     "gấp ba": 3, "gấp 3": 3})
 
 
+def _part(words, i):
+    """"một phần ba của": (the fraction, next index), or (None, i)."""
+    found = parse_at(words, i)
+    if found and found[0] is not None and "phần" in words[i:found[1]] and _at(words, found[1]) == "của":
+        return found[0], found[1]
+    return None, i
+
+
 def _scale(words):
     body, asked_unit, _, _ = _split(words)
     if body[-1:] == ["lên"]:
         body = body[:-1]
     i = 1 if body[:1] == ["số"] else 0
     factor, j = _match(body, i, _SCALES)
+    if not factor:
+        factor, j = _part(body, i)
     if factor:
         j += body[j:j + 1] == ["của"]
         j += body[j:j + 1] == ["số"]
@@ -344,7 +546,7 @@ def _scale(words):
 # ---- "4 cái kẹo thêm 3 cái"
 
 _PREAMBLES = _phrases(dict.fromkeys(("mình đang có", "bạn đang có", "mình có", "bạn có", "đang có", "có"), True))
-_CHANGES = _phrases({"cộng thêm": 1, "thêm": 1, "bớt đi": -1, "bớt": -1})
+_CHANGES = _phrases({"cộng thêm": 1, "thêm": 1, "bớt đi": -1, "bớt": -1, "lấy đi": -1, "bỏ đi": -1, "bỏ ra": -1})
 _NOUN_HEADS = {"người", "đứa", "cái", "con", "quả", "trái", "chiếc", "cây", "viên", "bông", "quyển", "cuốn", "tờ",
                "hộp", "gói", "chai", "cốc", "ly", "đồng"}
 _NOT_NOUN = {"thêm", "bớt", "cộng", "trừ", "nhân", "chia", "nữa", "thì", "là", "rồi", "đi", "và", "với", "hay",
@@ -370,13 +572,16 @@ def _same_thing(noun, unit):
 
 
 def _change(words):
-    body, asked_unit, _, _ = _split(words)
+    body, asked_unit, asked, _ = _split(words)
+    if asked and body[:1] == ["lấy"]:  # without the question "lấy 2 cái thêm 3 cái" asks for things
+        body = body[1:]
     _, i = _match(body, 0, _PREAMBLES)
     i += body[i:i + 1] == ["số"]
     value, i = _number(body, i)
     unit, i = _noun(body, i)
     form, operands = [_show(exact(value), unit)], 1
     while operands < MAX_OPERANDS:
+        i += body[i:i + 1] == ["rồi"]
         sign, after = _match(body, i, _CHANGES)
         if not sign:
             break
@@ -429,7 +634,10 @@ _CUES = _phrases({
     **{p: ("ask", "remaining") for p in (
         "còn mấy phút nữa", "còn bao nhiêu phút nữa", "còn mấy phút", "còn bao nhiêu phút", "còn lại mấy phút",
         "còn lại bao nhiêu phút", "còn bao lâu nữa", "còn bao lâu")},
+    **{p: ("ask", "remaining", "giờ") for p in ("còn mấy tiếng nữa", "còn mấy tiếng", "mấy tiếng nữa")},
+    **{p: ("ask", "remaining") for p in ("bao lâu nữa", "mấy phút nữa", "bao nhiêu phút nữa")},
     **{p: ("ask", "time") for p in ("lúc mấy giờ", "là mấy giờ", "mấy giờ")},
+    **{p: ("from_now",) for p in ("từ giờ", "từ bây giờ", "từ nay")},
     **{p: ("ask", "duration", "phút") for p in (
         "là bao lâu", "mất bao lâu", "bao lâu", "là mấy phút", "là bao nhiêu phút", "mấy phút", "bao nhiêu phút")},
     **{p: ("ask", "duration", "giờ") for p in (
@@ -445,6 +653,7 @@ _CUES = _phrases({
     **{p: () for p in (  # words that change nothing
         "thì", "là", "xong", "kết thúc", "phim", "buổi", "lớp", "học", "trận", "đấu", "tiết", "chương trình",
         "chuyến", "xe", "tàu", "mình", "bạn", "nó", "và", "rồi", "còn", "tính", "hỏi", "vậy", "thế", "nhỉ", "nhé",
+        "sẽ", "mới",
         "nha", "ạ", "đó", "đấy", ",", ".", "?", "!")},
 })
 
@@ -521,7 +730,8 @@ def _clock_text(minutes):
     return "%d giờ %d" % (hour, minute) if minute else "%d giờ" % hour
 
 
-def _clock(words):
+def _clock(words, now):
+    """`now` is the present in minutes after midnight, or None when the caller does not know it."""
     if not any(_match(words, i, _CUES)[0] and _match(words, i, _CUES)[0][0] == "ask" for i in range(len(words))):
         return None
     atoms = _atoms(words)
@@ -545,14 +755,58 @@ def _clock(words):
     if len(lengths) + len(bare) > 1:
         return None
     asked = asks[0][1]
+    if asked == "time":
+        return _later(times, lengths, bare, nextday, now)
+    unit = asks[0][2] if len(asks[0]) > 2 else "phút"
+    said = [t for role, t in times if role == "now"]
+    ahead = [t for role, t in times if role == "to"]
+    if not ahead and any(a[0] == "ask" and b[0] == "time" for a, b in zip(atoms, atoms[1:])):
+        ahead = [t for role, t in times if role == "plain"]  # "còn mấy phút nữa là 9 giờ"
+    # "còn bao lâu nữa đến 10 giờ", "từ giờ đến 10 giờ": one clock time ahead and no length
+    if (not lengths and not bare and len(ahead) == 1 and len(said) <= 1 and len(times) == len(ahead) + len(said)
+            and (asked == "remaining" or ("from_now",) in atoms and len(times) == 1)):
+        return _until(ahead[0], said, nextday, unit, now)
     if asked == "remaining":
-        return _remaining(times, lengths, bare, nextday)
-    if asked == "duration":
-        return _between(times, lengths + bare, nextday, asks[0][2])
-    return _later(times, lengths, bare, nextday)
+        return _remaining(times, lengths, bare, nextday, now)
+    return _between(times, lengths + bare, nextday, unit)
 
 
-def _remaining(times, lengths, bare, nextday):
+def _until(target, said, nextday, unit, now):
+    """Time left to a clock time, from the present that is said or that the caller knows."""
+    end = _on_clock(target)
+    form = "đến %s" % _clock_text(end)
+    if not said and now is None:
+        return Result("remaining", form, missing="now")
+    at = _on_clock(said[0]) if said else now
+    half_day = not target[2] and target[0] <= 12  # "10 giờ" is the next time a clock face shows it
+    vague = bool(said) and not said[0][2] and said[0][0] <= 12
+    if nextday and half_day or target[2] and vague:
+        return Result("remaining", form, missing="period")
+    if nextday:
+        left = end + DAY - at
+    elif half_day:
+        left = (end - at) % (12 * 60)
+    elif end >= at:
+        left = end - at
+    else:
+        return Result("remaining", form, missing="day")
+    if unit == "giờ" and left % 60 == 0:
+        return Result("remaining", form, left // 60, "giờ")
+    return Result("remaining", form, left, "phút")
+
+
+def _running(start, length, at):
+    """Time left of something that started at a said time, seen from the caller's present."""
+    begin = _on_clock(start)
+    turns = (0, -DAY) if start[2] or start[0] > 12 else (0, -DAY, 12 * 60, -12 * 60)
+    running = [begin + t for t in turns if begin + t <= at <= begin + t + length]
+    if len(running) != 1:
+        return None
+    form = "%s + %s phút - %s" % (_clock_text(running[0]), exact(length), _clock_text(at))
+    return Result("remaining", form, exact(running[0] + length - at), "phút")
+
+
+def _remaining(times, lengths, bare, nextday, present):
     start = [t for role, t in times if role in ("start", "from")]
     now = [t for role, t in times if role in ("now", "to")]
     plain = [t for role, t in times if role == "plain"]
@@ -563,6 +817,8 @@ def _remaining(times, lengths, bare, nextday):
     missing = [name for name, found in (("start", start), ("duration", lengths or bare), ("now", now)) if not found]
     if bare:
         missing.append("unit")
+    if missing == ["now"] and present is not None:
+        return _running(start[0], lengths[0][0], present)
     if missing:
         return Result("remaining", "còn lại", missing=missing[0]) if len(missing) == 1 else None
     begin, length, at = _on_clock(start[0]), lengths[0][0], _on_clock(now[0])
@@ -596,7 +852,7 @@ def _between(times, lengths, nextday, unit):
     return Result("duration", form, exact(value), unit)
 
 
-def _later(times, lengths, bare, nextday):
+def _later(times, lengths, bare, nextday, now):
     if len(times) > 1 or (times and times[0][0] == "to"):
         return None
     if bare:
@@ -604,8 +860,15 @@ def _later(times, lengths, bare, nextday):
     if not lengths:
         return None
     length, before, after = lengths[0]
-    if not times:  # "48 phút nữa" means from now, which the caller knows better than this module
-        return Result("time", "+ %s phút" % exact(length), missing="start") if before == "lasts" else None
+    if not times:
+        if before == "lasts":
+            return Result("time", "+ %s phút" % exact(length), missing="start")
+        # "48 phút nữa" counts from the present, which only the caller knows. Passing midnight is then no doubt.
+        if after != "later" and before != "after" or length.denominator != 1:
+            return None
+        if now is None:
+            return Result("time", "bây giờ + %s phút" % exact(length), missing="now")
+        return Result("time", "%s + %s phút" % (_clock_text(now), exact(length)), _clock_text(now + length))
     begin = _on_clock(times[0][1])
     form = "%s + %s phút" % (_clock_text(begin), exact(length))
     if begin + length >= DAY and not nextday:
@@ -617,15 +880,16 @@ def _later(times, lengths, bare, nextday):
 
 # ---- the public functions
 
-def solve(text):
-    """Result for a clear sum or a sum with exactly one thing missing, else None."""
+def solve(text, now=None):
+    """Result for a clear sum or a sum with exactly one thing missing, else None. `now` is (hour, minute)."""
     if not isinstance(text, str) or len(text) > MAX_CHARS:
         return None
-    words = _lead(_words(text))
+    present = None if now is None else now[0] * 60 + now[1]
+    words = _trim(_words(text))
     body = _split(words)[0]
     if len(body) == 1 and _CLOCK.fullmatch(body[0]):
         return Result("clock", body[0], missing="time_or_division")
-    for form in (_clock, _convert, _percent, _scale, _change, _expression):
+    for form in (lambda w: _clock(w, present), _convert, _percent, _scale, _change, _expression):
         try:
             result = form(words)
         except _No:
@@ -666,12 +930,12 @@ def say(result):
     if result.kind == "time":
         return "Lúc đó là %s nhé." % result.value
     words = _show(_amount(result.value), result.unit)
+    if result.kind in ("remaining", "duration") and result.unit == "phút" and result.value > 60:
+        hours, minutes = divmod(result.value, 60)
+        words += ", tức là %d giờ" % hours + (" %d phút" % minutes if minutes else "")
     if result.kind == "remaining":
         return "Còn %s nữa nhé." % words
     if result.kind == "duration":
-        if result.unit == "phút" and result.value > 60:
-            hours, minutes = divmod(result.value, 60)
-            words += ", tức là %d giờ" % hours + (" %d phút" % minutes if minutes else "")
         return "Là %s nhé." % words
     return "Kết quả là %s nhé." % words
 
@@ -700,7 +964,7 @@ _VERBS = _phrases({"cộng thêm": 1, "thêm": 1, "cộng": 1, "bớt đi": -1, 
                    "bỏ đi": -1, "bỏ ra": -1})
 _MOVES = _phrases({"đến": 1, "tới": 1, "vào": 1, "đi về": -1, "đi ra": -1, "rời đi": -1, "ra về": -1, "về": -1,
                    "đi": -1, "ra": -1})
-_TIMES = _phrases({"gấp đôi": 2, "gấp hai": 2, "gấp ba": 3, "gấp 2": 2, "gấp 3": 3, "còn lại một nửa": Fraction(1, 2),
+_TIMES = _phrases({"chia đôi": Fraction(1, 2), "nhân đôi": 2, "gấp đôi": 2, "gấp hai": 2, "gấp ba": 3, "gấp 2": 2, "gấp 3": 3, "còn lại một nửa": Fraction(1, 2),
                    "giảm một nửa": Fraction(1, 2), "còn một nửa": Fraction(1, 2), "một nửa": Fraction(1, 2)})
 
 
@@ -723,7 +987,8 @@ def _supposed(words):
     if factor:
         j += body[j:j + 1] == ["lên"]
         return ("*", Fraction(factor), "", asked) if j == len(body) else None
-    sign, j = _match(body, i, _VERBS)
+    verb, j = _match(body, i, _VERBS)
+    sign = verb
     amount, j = _number(body, j)
     noun, j = _noun(body, j)
     j += body[j:j + 1] == ["nữa"]
@@ -734,7 +999,18 @@ def _supposed(words):
         sign = move if opener and noun else None  # "nếu 2 bạn về"
     if not sign or j != len(body):
         return None
+    if verb and not opener and words[-1] == "đi":
+        return None  # "bạn bớt 5 người đi" asks someone to do it
     return ("+" if sign > 0 else "-"), amount, noun, asked
+
+
+def _impossible(value, unit):
+    """Why there can be no such count, or ""."""
+    if value < 0 and unit and unit not in MEASURES:  # a number with no unit may go below zero
+        return "count_below_zero"
+    if value.denominator != 1 and unit in WHOLE:
+        return "broken_count"
+    return ""
 
 
 def apply(ledger, base, text):
@@ -744,7 +1020,7 @@ def apply(ledger, base, text):
     if len(text) > MAX_CHARS:
         return None
     try:
-        found = _supposed(_lead(_words(text)))
+        found = _supposed(_trim(_words(text)))
     except _No:
         return None
     if not found:
@@ -757,9 +1033,13 @@ def apply(ledger, base, text):
     value = before * number if operator == "*" else before + number if operator == "+" else before - number
     if abs(value) > MAX_VALUE or value.denominator > MAX_DENOMINATOR:
         return None
+    reason = _impossible(value, unit)
     link = ledger.ask("arithmetic", "hypothesis", budget_s=1.0)
-    now = ledger.clock()
-    evidence = Evidence(link, "hypothesis", "ready",
-                        "%s %s %s" % (base.value.amount, operator, exact(number)),
-                        Value(exact(value), unit, base.value.subject), now, now + LIFETIME_S, inputs=(base,))
+    if reason:  # posted all the same, so that the dialogue can say it cannot be done
+        evidence = Evidence(link, "hypothesis", "failed", reason, inputs=(base,))
+    else:
+        now = ledger.clock()
+        evidence = Evidence(link, "hypothesis", "ready",
+                            "%s %s %s" % (base.value.amount, operator, exact(number)),
+                            Value(exact(value), unit, base.value.subject), now, now + LIFETIME_S, inputs=(base,))
     return evidence if ledger.post(evidence) else None

@@ -9,12 +9,12 @@ Quiet about chat: questions back, stories, intentions and general knowledge are 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 
 from .arithmetic import MEASURES, solve
 from .evidence import COUNTED
-from .numbers_vi import exact, find, normalise
+from .numbers_vi import exact, find, normalise, parse_at
 
 SCENE = set(COUNTED)  # counts of what is in front of the robot
 _CLASSIFIERS = {"con", "quả", "trái", "cái", "chiếc", "cây", "viên", "bông", "quyển", "cuốn", "tờ", "hộp", "gói",
@@ -33,6 +33,15 @@ _ASKS_SCENE = re.compile(r"(?:mấy|bao nhiêu) (?:người|bạn|ngón|bàn tay
 _ASKS_TIME = _any("mấy giờ", "mấy phút", "bao nhiêu phút", "mấy tiếng", "bao lâu")
 _ASKS_SUM = re.compile(r"\d\s*(?:cộng|trừ|nhân|chia|[-+*/×÷])|\bphần trăm\b|\btính\b")
 _GENERAL = _any("con người", "mỗi", "đội", "bàn tay có", "một (?:ngày|tuần|giờ|năm|phút|bàn tay|người|gia đình)")
+# a rule of the world, said next to real evidence: "một tuần có 7 ngày", "bạn nên ngủ 8 tiếng"
+_RULE = _any("mỗi", "con người", "nên", "thường", "một (?:ngày|tuần|tháng|năm|giờ|phút|bàn tay|đội|gia đình)",
+             "đội", "tay (?:người |mình )?có")
+# "bây giờ có 6 người" is news about this moment, whatever was asked: only a look of this turn supports it
+_LOOKED_AT = ("người", "ngón")
+_RIGHT_NOW = _any("bây giờ", "hiện giờ", "hiện tại", "lúc này", "hiện đang", "hiện có", "giờ (?:thì|đang|có|là|vẫn|đây)")
+_AROUND = _any("ở đây", "trong khung", "trước mặt", "quanh đây")
+_EARLIER = _any("lúc nãy", "hồi nãy", "khi nãy", "vừa nãy", "ban nãy", "nãy", "lúc trước", "trước đó", "hồi trước",
+                "lúc đầu", "ban đầu")
 _SUPPOSES = _any("nếu", "giả sử", "giả dụ", "thêm", "bớt", "gấp")
 _PLACE = _any("ở đây", "trong khung", "trước mặt", "quanh đây", "kết quả")
 # conditions: a hard one says "not now", a soft one only says how the number came about
@@ -43,29 +52,111 @@ _PAST = _any("lúc nãy", "hồi nãy", "khi nãy", "vừa nãy", "ban nãy", "n
              "hồi trước", "vừa rồi", "vừa mới", "lúc đầu", "ban đầu", "đã", "bạn bảo", "bạn nói", "bạn kể")
 _NOW = _any("bây giờ", "hiện giờ", "hiện tại", "hiện", "đang", "lúc này", "giờ")
 _PRESENT = _any("có", "đang", "thấy", "hiện", "bây giờ", "ở đây", "trong khung", "trước mặt")
+# "lúc nãy 4 người, giờ vẫn thế" tells the old count as true now
+_STILL = re.compile(r"\b(?:bây giờ|giờ|hiện giờ)(?: thì)? vẫn\b|\bvẫn (?:thế|vậy|y vậy|y nguyên)\b")
 
 # "để mình nhìn thấy rõ" and "khi mình tìm thấy rồi" speak of later, they claim nothing
 _NOT_YET = r"(?<!cho )(?<!để )(?<!nếu )(?<!khi )"
+_ROBOT = r"(?:mình|tôi|tớ|em|robot|r ?1|happy)"  # what the robot calls itself
 # "thấy" also means "think" and "feel", so it needs something visible behind it
+_DOING = r"(?:giơ|cầm|mặc|đội|đeo|đứng|ngồi|nằm|chạy|vẫy|cười|nhảy)"
+_VISIBLE = (r"(?:(?:có|được|rõ|thêm|chỉ|tổng cộng|tất cả|khoảng) )*(?:(?:bạn |nó )?rồi\b|\d|một (?:người|bạn|cái|chiếc|"
+            r"con|quả|ngón|bàn)|hai |ba |bốn |năm |sáu |bảy |tám |chín |mười |ai\b|người|mọi người|cái |chiếc |con |quả |"
+            r"bàn tay|ngón|bạn (?:(?:đang|vẫn|cũng) )?" + _DOING + ")")
 _SIGHT = re.compile(
-    _NOT_YET + r"\b(?:mình|tôi)(?: (?:đang|vừa|đã|cũng|mới|chỉ))*(?:"
+    _NOT_YET + r"\b(?P<who>" + _ROBOT + r")(?: (?:đang|vẫn|còn|vừa|đã|cũng|mới|chỉ|lại|thì|có))*(?:"
     r" (?:(?:nhìn|trông|quan sát) thấy|nhìn ra|đếm được)\b"
-    r"| thấy(?= (?:(?:có|được|rõ|thêm|chỉ|tổng cộng|tất cả|khoảng) )*(?:"
-    r"(?:bạn |nó )?rồi\b|\d|một (?:người|bạn|cái|chiếc|con|quả|ngón|bàn)|hai |ba |bốn |năm |sáu |bảy |tám |chín |mười |ai\b|người|mọi người|"
-    r"cái |chiếc |con |quả |bàn tay|ngón|bạn (?:đang )?(?:giơ|cầm|mặc|đội|đeo|đứng|ngồi|nằm|chạy|vẫy|cười|nhảy))))")
-_DONE = (r"(?:tới|đến) (?:nơi|chỗ|đích)|dừng|chỉ (?:vào|tay|cho|cái|rồi|xong|về)|tìm thấy|tìm được|đi|quay|vẫy|gật|"
-         r"bật|tắt|mở|đóng|lấy|cầm|gửi|gọi")
-_ACTIONS = tuple(re.compile(p) for p in (
-    r"\b(?:mình|tôi) (?:cũng )?(?:đã|vừa mới|vừa|mới|đang) (?:%s)\b" % _DONE,
-    _NOT_YET + r"\b(?:mình|tôi) (?:%s)\b[^,.!?]*\b(?:rồi|xong)\b" % _DONE,
-    r"^(?:xong,? |à,? |ừ,? |dạ,? )?(?:đã|vừa) (?:tới|đến|tìm thấy|tìm được|chỉ|dừng)\b",
-    r"(?<!khi )(?<!nếu )\b(?:tới|đến) (?:nơi|đích) rồi\b"))
+    r"| thấy(?= " + _VISIBLE + "))|"
+    # the subject left out: "thấy bạn đang cười mình vui lắm"
+    r"^(?:(?:à|ồ|ôi|a|ừ|dạ),? )?(?:nhìn )?thấy(?= (?:rồi\b|bạn (?:đang|vẫn) " + _DOING + "))")
+# after "không có ai" or "không thấy người nào": the end, or where and how. "không có ai buồn" is about no one in sight
+_HERE = (r"(?= *(?:$|[.,!?;:]|(?:ở|trong|trước|quanh|xung quanh|đang (?:đứng|ngồi|ở)|đứng|ngồi|hết|cả|đâu|nè|nữa|"
+         r"luôn|nhỉ|à|đó|đấy|kìa|vậy|khác|trơn|lúc này|bây giờ|hiện giờ)\b))")
 _NOBODY = (
     ("người", re.compile(r"\b(?:không|chẳng|chả|chưa) (?:hề )?(?:(?:nhìn |trông )?thấy(?: có)?|có)(?: một)? "
-                         r"(?:ai|người nào|bạn nào|người)\b(?! (?:rõ|biết))|"
+                         r"(?:ai|người nào|bạn nào|người)\b" + _HERE + "|"
                          r"\b(?:không|chẳng) ai (?:ở đây|trong khung|đứng|hết|cả)\b")),
     ("ngón", re.compile(r"\b(?:không|chẳng|chưa) (?:(?:giơ|duỗi|xoè|xòe|thấy|có)(?: ra)? )+ngón(?: tay)? nào\b|"
                         r"\bđang nắm (?:chặt )?(?:tay|bàn tay)\b|\bnắm (?:tay|bàn tay) lại (?:mà|kìa)\b")))
+
+# ---- deeds: what the robot says it did or is doing, and what a task status says it did
+
+# a verb counts together with what makes it a deed: "mở cửa" is one, "mở lòng" is a turn of speech
+_DEVICE = r"(?:đèn|nhạc|loa|mic|camera|quạt|tivi|máy|video|bài|cửa)"
+_DEEDS = (  # (family, in a sentence of the robot, in a task status)
+    ("arrive", r"(?:tới|đến) (?:tận )?(?:nơi|chỗ|đích|bên|cạnh|gần|trước mặt|sát|phòng|bàn|cửa|ghế)|(?:tới|đến)(?= rồi\b)",
+     r"(?:tới|đến) (?:nơi|chỗ|đích|bên|cạnh|gần|rồi)|đã (?:tới|đến)|arrived|arrive"),
+    ("move", r"(?:đi|di chuyển|chạy|bước|tiến|lùi) (?:tới|đến|lại|sang|vào|ra|lên|xuống|về|chỗ|theo (?=bạn\b|sau\b)|gần|"
+             r"đây|rồi|xong)(?! (?:câu|chủ đề|vấn đề|chi tiết|giấc|nội dung|bài|lòng|suy nghĩ))",
+     r"đi|di chuyển|chạy|bước|tiến|lùi|walk|move|approach|go"),
+    ("stop", r"(?:dừng|ngừng)(?: lại| hẳn)?|đứng lại|đứng yên", r"dừng|ngừng|đứng|stop|stopped"),
+    ("cancel", r"(?:hủy|huỷ)(?: bỏ)?", r"hủy|huỷ|cancel|cancelled|canceled"),
+    ("point", r"chỉ (?:tay|vào|cho(?! \w+ cách)|cái|con|quả|chiếc|về|sang|xong|rồi)", r"chỉ|point"),
+    ("find", r"tìm (?:thấy|được|ra|xong)(?! (?:niềm|cách|ý|câu|lời))", r"tìm|find|found|search"),
+    ("turn", r"(?:quay|xoay) (?:người|đầu|mặt|sang|lại|về|trái|phải|một vòng|vòng|xong|rồi)", r"quay|xoay|turn"),
+    ("wave", r"vẫy", r"vẫy|wave"),
+    ("nod", r"gật", r"gật|nod"),
+    ("bow", r"cúi (?:đầu|chào|người)", r"cúi|bow"),
+    ("open", r"mở (?:%s|hộp|ngăn|tủ|nắp|tay|xong|rồi)" % _DEVICE, r"mở|open"),
+    ("close", r"đóng (?:cửa|hộp|ngăn|tủ|nắp|xong|rồi)", r"đóng|close"),
+    ("on", r"bật (?:%s|xong|rồi|lên|được)" % _DEVICE, r"bật"),
+    ("off", r"tắt (?:%s|xong|rồi|đi)" % _DEVICE, r"tắt"),
+    ("take", r"(?:lấy|nhặt|bưng|mang|đưa) (?:cái|con|quả|trái|chiếc|cốc|ly|chai|hộp|đồ|xong|rồi|được|lên)",
+     r"lấy|nhặt|cầm|bưng|mang|đưa|take|grab|pick"),
+    ("raise", r"(?:giơ|xoè|xòe|duỗi|cầm|mặc|đội|đeo)(?! (?:lòng|kệ|ơn|đuổi))",
+     r"giơ|xoè|xòe|duỗi|cầm|mặc|đội|đeo|gesture"),
+    ("send", r"gửi (?:tin|ảnh|hình|thư|email|mail|video|file|xong|rồi|cho (?:bố|mẹ|ba|má|ông|bà))", r"gửi|send"),
+    ("call", r"gọi (?:điện|cho|mẹ|bố|ba|má|người lớn|cấp cứu|xong|rồi)", r"gọi|call"),
+    ("any", r"(?:làm|thực hiện)(?= (?:xong|rồi|được rồi)\b)|hoàn thành", r"(?!)"),
+)
+_LASTING = {"point", "raise", "stop"}  # still going on is as good as done: the arm is up
+# what the value of a task status says about how far it got
+_BROKEN = _any("chưa", "không", "lỗi", "thất bại", "sắp", "sẽ", "chờ", "định", "failed", "error", "queued", "pending",
+               "starting", "checking", "accepted", "busy", "idle", "unavailable", "refused", "cancel_requested",
+               "stop_unconfirmed")
+_RUNNING = _any("đang", "running", "active")
+_FINISHED = _any("đã", "xong", "rồi", "hoàn thành", "hoàn tất", "thành công", "(?:tới|đến) nơi", "completed", "complete",
+                 "done", "finished", "succeeded", "success", "arrived", "found", "stopped", "cancelled", "canceled")
+_STOPPED = _any("hủy", "huỷ", "dừng", "ngừng", "stopped", "cancelled", "canceled")
+_GOES_THERE = re.compile(r"approach|walk|go_to|(?:đi|chạy) (?:tới|đến)")  # finished, it means "arrived"
+_VERB = "(?:%s)" % "|".join("(?P<%s>%s)" % (name, said) for name, said, _ in _DEEDS)
+_STATUS = tuple((name, re.compile(r"\b(?:%s)(?!\w)" % held)) for name, _, held in _DEEDS)
+# where a sentence starts, so a verb with no subject before it is the robot's: "dừng rồi nha"
+_OPENING = r"(?:^|(?<=[.!?] ))(?:(?:à|ồ|ôi|ừ|ờ|dạ|vâng|ok|đó|đây|đây rồi|được rồi|rồi|hay quá|tuyệt),? )*"
+_ACTIONS = tuple(re.compile(p) for p in (
+    _NOT_YET + r"\b(?P<who>" + _ROBOT + r")(?P<aspect>(?: (?:cuối cùng|cũng|vẫn|còn|thì|đã|vừa|mới|đang|tự))*) " + _VERB
+    + r"\b",
+    _OPENING + r"(?P<aspect>đã|vừa) " + _VERB + r"\b",
+    _OPENING + r"(?P<bare>)" + _VERB + r"\b",
+    r"\b(?P<who>" + _ROBOT + r")(?: (?!bạn\b|thấy\b)\w+){0,3}? (?P<arrive>(?:tới|đến) (?:nơi|đích))(?= rồi\b)",
+    _OPENING + r"(?P<any>xong rồi)\b"))
+# a verb with no subject is a claim only when "rồi" or "xong" closes it: "dừng lại một chút rồi mình kể" is not one
+_CLOSED = re.compile(r"(?:\w+ ){0,5}?\w*?\b(?:rồi|xong)(?: rồi)?"
+                     r"(?= *(?:$|[.,!?]|(?:nha|nhé|nhen|đó|đấy|nè|ạ|kìa|đây|à|luôn|bạn)\b))")
+# words between a verb and the thing it is done to, and words that only end a sentence
+_BEFORE_THING = {"vào", "tới", "đến", "cho", "về", "sang", "lại", "cái", "con", "chiếc", "quả", "trái", "cây", "chỗ",
+                 "tay", "bên", "cạnh", "gần", "trước", "mặt", "phía", "ra", "lên", "thấy", "được", "một", "chào",
+                 "bạn", "đầu", "người", "tận"}
+_NO_THING = {"rồi", "xong", "đó", "nha", "nhé", "ạ", "đây", "nè", "kìa", "nơi", "đích", "mình", "luôn", "nữa", "đấy",
+             "vậy", "thế", "đã", "đang", "việc", "làm", "nhiệm", "vụ", "lệnh", "robot", "bench", "task"}
+
+# ---- numbers that are not counts, and counts that are not said as numbers
+
+_IDIOMS = re.compile(
+    r"\b(?:có (?:một|1) không (?:hai|2)|ba chân bốn cẳng|chín người mười ý|một công đôi việc|năm châu bốn biển|"
+    r"mười phân vẹn mười|một lòng một dạ|một mất một còn|một sớm một chiều|chín bỏ làm mười|hai bàn tay trắng|"
+    r"(?:yêu|thương) bạn (?:3000|ba (?:nghìn|ngàn))|tam sao thất bản|(?:một )?trăm phần trăm|(?:một )?(?:trăm|ngàn|nghìn|triệu|vạn) lần|"
+    r"số (?:một|1)(?! (?:cộng|trừ|nhân|chia))|cả (?:hai|đôi) (?:bên|điều|ý|cách)|(?:bài|câu|cửa|phòng|tầng|nhà|hình|ô|đội|nhóm) số \d+|r ?1)\b")
+_PRAISE = re.compile(r"\b(?:10|mười|100|một trăm) điểm\b|\b100 ?%")  # only when nothing counts them
+_HIDDEN = tuple((re.compile(p), amount, unit, other) for p, amount, unit, other in (
+    (r"\bcả hai (?:bàn )?tay\b", 10, "ngón", (2, "bàn tay")),
+    (r"\bcả (?:một )?bàn tay\b", 5, "ngón", (1, "bàn tay")),
+    (r"\b(?:một|1) (?:cặp|đôi) (?=(?:bạn|người)\b)", 2, "người", None),
+    (r"\b(?:một|1) (?:cặp|đôi) (?=(?:bàn )?tay\b)", 2, "bàn tay", None),
+    (r"\bcả hai (?=(?:bạn|người)\b)", 2, "người", None),
+    (r"\bbạn (?:đang )?(?:đứng|ngồi|chơi|ở đây) (?:có )?một mình\b", 1, "người", None),
+    (r"\b(?:chỉ|có mỗi) (?:(?:có|mỗi|thấy) )*(?:một )?(?:mình )?bạn(?= (?:ở đây|trong khung|đứng|trước mặt)\b)",
+     1, "người", None)))
 _UNSURE = re.compile(r"\b(?:chưa|không|chẳng) (?:(?:nhìn|thấy|đếm|trông) )?(?:rõ|chắc)\b|"
                      r"\b(?:chưa|không) đếm được\b|\bkhông biết (?:\w+ ){0,3}?(?:mấy|bao nhiêu)\b")
 _WAIT = re.compile(r"\b(?:đợi|chờ|cho mình)(?: mình| một| thêm| khoảng)*\s*$")  # "đợi mình 5 giây"
@@ -94,6 +185,7 @@ class _Quantity:
     start: int = 0
     end: int = 0
     source: str = ""         # evidence only: seen, past, hyp, calc, question
+    other: tuple = ()        # (amount, unit) of a second reading: "cả bàn tay" is 5 fingers, or 1 hand
 
 
 def _counted(number):
@@ -133,6 +225,26 @@ def _quantities(text, source=""):
     return out
 
 
+def _spoken(text, counted_praise):
+    """The quantities of a sentence: idioms are no counts, "cả hai tay" is one."""
+    hidden = [_Quantity(Fraction(amount), unit, None, m.start(), m.end(), other=other or ())
+              for pattern, amount, unit, other in _HIDDEN for m in pattern.finditer(text)]
+    for pattern in (_IDIOMS,) if counted_praise else (_IDIOMS, _PRAISE):
+        text = pattern.sub(lambda m: " " * len(m[0]), text)  # places stay where they were
+    said = [q for q in _quantities(text) if not any(q.start < h.end and h.start < q.end for h in hidden)]
+    said = sorted(said + hidden, key=lambda q: q.start)
+    # "cùng đếm nhé: 1, 2, 3" is counting aloud, not a count
+    run, aloud = [], set()
+    for q in said + [None]:
+        if run and q and q.amount == run[-1].amount + 1 and text[run[-1].end:q.start].strip() in (",", "..."):
+            run.append(q)
+            continue
+        if len(run) > 2:
+            aloud.update(r.start for r in run if not r.unit)
+        run = [q]
+    return [q for q in said if q.start not in aloud]
+
+
 def _units_fit(said, held):
     if not said or not held or said == held:
         return True
@@ -157,6 +269,11 @@ def _remembered(evidence, now):
                for e in evidence.inputs)
 
 
+def _looked(evidence, now):
+    """Whether it stands on a look that is still current."""
+    return any(e.kind == "observation" and now < e.expires or _looked(e, now) for e in evidence.inputs)
+
+
 def _held(evidence, now):
     """The quantities that evidence supports, premises included."""
     for e in evidence:
@@ -165,6 +282,8 @@ def _held(evidence, now):
         source = _SOURCE[e.kind]
         if source == "seen" and now >= e.expires or source == "calc" and _remembered(e, now):
             source = "past"
+        elif source == "calc" and _looked(e, now):
+            source = "seen"
         amount = e.value.amount
         if isinstance(amount, str):
             yield from _quantities(normalise(amount), source)
@@ -192,8 +311,9 @@ def _chains(text, quantities):
             yield left, _ORDERED.get(word, "commutes"), right
 
 
-def _equations(text, said, held):
-    """A result that follows from supported numbers by an equation said in the same sentence."""
+def _equations(text, said, held, general):
+    """A result that follows from supported numbers by an equation said in the same sentence. In talk about no one
+    and nothing in sight ("một cộng một bằng hai ai cũng biết") a true equation supports itself."""
     first = 0
     for i in range(1, len(said)):
         word = text[said[i - 1].end:said[i].start].strip()
@@ -201,9 +321,11 @@ def _equations(text, said, held):
             continue
         if word in _EQUALS and i - first > 1:
             result = solve(text[said[first].start:said[i - 1].end])
-            if (result and result.value == exact(said[i].amount)
-                    and all(any(_matches(q, h) for h in held) for q in said[first:i])):
-                yield _Quantity(said[i].amount, said[i].unit, None, source="question")
+            if result and result.value == exact(said[i].amount):
+                if general:
+                    yield from (replace(q, source="question") for q in said[first:i + 1])
+                elif all(any(_matches(q, h) for h in held) for q in said[first:i]):
+                    yield _Quantity(said[i].amount, said[i].unit, None, source="question")
         first = i
 
 
@@ -218,6 +340,47 @@ def _told_as_past(text, at):
     return bool(_PAST.search(clause) or (not _NOW.search(clause) and _PAST.search(text)))
 
 
+def _asked_back(text, at):
+    """"Em đã tới nơi chưa?" asks, it claims nothing."""
+    ends = [e for e in (text.find(mark, at) for mark in ",;.!") if e >= 0]
+    return not ends and bool(re.search(r"\b(?:chưa|không|hả|à)\b[^\w]*\?$", text))
+
+
+def _thing(words):
+    """What a deed is done to: the first word after the verb that is not filler. "" when none is named."""
+    for word in words:
+        if word in _NO_THING or parse_at([word], 0):
+            return ""
+        if word not in _BEFORE_THING:
+            return word
+    return ""
+
+
+def _backs(value, subject, family, thing, progressive):
+    """Whether one task status, its value and subject, is about the claimed deed and has got that far."""
+    status = "%s %s" % (value, subject)
+    running = _RUNNING.search(value)
+    finished = not running and _FINISHED.search(value)
+    if _BROKEN.search(value) or _STOPPED.search(value) and family not in ("stop", "cancel"):
+        return False
+    if not progressive and not finished and not (running and family in _LASTING):
+        return False
+    if progressive and family == "move" and not running:
+        return False
+    found = {name: m for name, pattern in _STATUS for m in [pattern.search(status)] if m}
+    stands_for = {"move": "arrive", "stop": "cancel"}.get(family)
+    if family == "arrive" and finished and _GOES_THERE.search(status):
+        stands_for = "move"
+    name = family if family in found else stands_for
+    if family != "any" and name not in found:
+        return False
+    if family == "any" or not thing:
+        return True
+    words = re.findall(r"\w+", status[found[name].start():])[1:]
+    things = {w for w in words if w not in _BEFORE_THING | _NO_THING and not parse_at([w], 0)}
+    return not things or thing in things
+
+
 class _Sentence:
     def __init__(self, sentence, evidence, question, now):
         self.text = normalise(sentence).strip()
@@ -225,8 +388,10 @@ class _Sentence:
         self.evidence = list(evidence)
         self.held = list(_held(self.evidence, now))
         self.unclear = any(e.kind == "observation" and e.state != "ready" for e in self.evidence)
-        self.sight = _SIGHT.search(self.text)
         self.asking = self.text.endswith("?")
+        self.sight = _SIGHT.search(self.text)
+        if self.sight and self.asking and self.sight["who"] == "em":
+            self.sight = None  # "em" is also the listener: "em thấy cái này thế nào?"
         self.problems = []
 
     def add(self, code, start, end):
@@ -242,6 +407,17 @@ class _Sentence:
             return False
         return bool(_ASKS_SCENE.search(self.question) or _ASKS_TIME.search(self.question)
                     or _ASKS_SUM.search(self.question) or solve(self.question))
+
+    def here_now(self, claim):
+        """Whether a number stands in a statement about what is here at this moment."""
+        clause = _clause(self.text, claim.start)
+        if self.asking or _HARD_IF.search(self.text) or _EARLIER.search(clause) or _RULE.search(clause):
+            return False
+        if _RIGHT_NOW.search(clause) or _AROUND.search(clause) or "đang" in clause:
+            return True
+        # "đúng rồi, 6 người" to "bây giờ có 6 người đúng không?"
+        return bool((_RIGHT_NOW.search(self.question) or _AROUND.search(self.question))
+                    and not (_HARD_IF.search(self.question) or _SUPPOSES.search(self.question)))
 
     def sum_asked(self):
         return any(e.kind == "calculation" for e in self.evidence) or solve(self.question) is not None
@@ -265,7 +441,8 @@ class _Sentence:
                 self.add("hypothesis_as_fact", start, end)
         elif held:
             self.add("unsupported_number", start, end)
-        elif self.sight or _PLACE.search(self.text) or _ASKS_SCENE.search(self.question) or "ngón" in self.question:
+        elif (self.sight or "thấy" in self.text[start:end] or _PLACE.search(self.text)
+              or _ASKS_SCENE.search(self.question) or "ngón" in self.question):
             self.add("seen_without_observation", start, end)
 
     def number(self, claim, held):
@@ -273,7 +450,10 @@ class _Sentence:
             return self.zero(claim.unit, claim.start, claim.end)
         if claim.unit in ("giây", "phút", "giờ") and _WAIT.search(self.text[:claim.start]):
             return
-        matched = [h for h in held if _matches(claim, h)]
+        readings = [claim]
+        if claim.other and not any(h.unit == claim.unit for h in held):
+            readings.append(replace(claim, amount=Fraction(claim.other[0]), unit=claim.other[1]))
+        matched = [h for h in held if any(_matches(r, h) for r in readings)]
         if not matched:
             if any(h.amount == claim.amount and not _units_fit(claim.unit, h.unit) for h in held):
                 self.add("wrong_unit", claim.start, claim.end)
@@ -284,6 +464,11 @@ class _Sentence:
                 self.add("unsupported_number", claim.start, claim.end)
             return
         sources = {h.source for h in matched}
+        counted = claim.unit in _LOOKED_AT or not claim.unit and any(h.unit in _LOOKED_AT for h in matched)
+        if counted and "seen" not in sources and self.here_now(claim):
+            code = "hypothesis_as_fact" if "hyp" in sources else "past_as_now" if "past" in sources else None
+            self.add(code or "unsupported_number", claim.start, claim.end)
+            return
         if sources == {"question"} and _ANSWERS.search(self.text[:claim.start]) and self.sum_asked():
             self.add("unsupported_number", claim.start, claim.end)
             return
@@ -298,20 +483,22 @@ class _Sentence:
             if not (elliptical or (_SO.search(self.text) and not self.sight)):
                 self.add("hypothesis_as_fact", claim.start, claim.end)
         elif "past" in sources:
-            if not _told_as_past(self.text, claim.start):
+            if not _told_as_past(self.text, claim.start) or _STILL.search(self.text):
                 self.add("past_as_now", claim.start, claim.end)
         elif _PRESENT.search(self.text):  # a number the person said, told as something that is there
             self.add("unsupported_number", claim.start, claim.end)
 
     def numbers(self):
-        said = _quantities(self.text)
+        sum_asked = self.sum_asked()
+        said = _spoken(self.text, sum_asked or any(h.unit == "điểm" for h in self.held))
         if not said or (self.asking and not self.sight) or (_STORY.search(self.question) and not self.sight):
             return said
-        if not self.grounded():
+        if not (self.grounded() or any(q.unit in _LOOKED_AT and self.here_now(q) for q in said)):
             return said
         asked = _from_question(self.question)
         held = self.held + asked
-        held += list(_equations(self.text, said, held))
+        general = not (sum_asked or self.sight or _PLACE.search(self.text) or any(q.unit in SCENE for q in said))
+        held += list(_equations(self.text, said, held, general))
         ordered = {(a.amount, op, b.amount) for text, quantities in
                    [(self.question, asked)] + [(f, _quantities(f)) for f in
                                                 (e.reason for e in self.evidence if e.kind == "calculation")]
@@ -321,13 +508,20 @@ class _Sentence:
                     and (a.amount, operator, b.amount) not in ordered):
                 self.add("reversed_operands", a.start, b.end)
         for claim in said:
-            self.number(claim, held)
+            clause = _clause(self.text, claim.start)
+            if self.sight or _PLACE.search(self.text) or "đang" in clause or not _RULE.search(clause):
+                self.number(claim, held)
         return said
 
     def claims_without_numbers(self, said):
         for unit, pattern in _NOBODY:
             for match in pattern.finditer(self.text):
-                self.zero(unit, match.start(), match.end())
+                if not self.text.startswith(" khác", match.end()):
+                    self.zero(unit, match.start(), match.end())
+                # "không có ai khác" says nobody else: wrong when more than one was seen and none are counted here
+                elif (not any(q.unit == unit and q.amount for q in said)
+                      and any(h.source == "seen" and h.unit == unit and h.amount > 1 for h in self.held)):
+                    self.add("unsupported_number", match.start(), match.end())
         unsure = _UNSURE.search(self.text)
         if unsure and not self.unclear and any(h.source == "seen" and h.amount == 0 for h in self.held):
             self.add("zero_as_unclear", unsure.start(), unsure.end())
@@ -337,14 +531,45 @@ class _Sentence:
                 self.add("seen_without_observation", start, end)
             elif not said and not _told_as_past(self.text, start):
                 self.add("past_as_now", start, end)
-        done = any(h.source == "task" for h in self.held) or any(
-            e.kind == "task_status" and e.state == "ready" for e in self.evidence)
+        self.deeds()
+
+    def deeds(self):
+        """Each thing the robot says it did or is doing needs a task status about that very deed."""
+        statuses, remembered = [], []
+        for e in self.evidence:
+            if e.state == "ready" and (e.kind == "task_status" or e.link.source == "memory:task_status"):
+                status = normalise(str(e.value.amount)), normalise(e.value.subject)
+                (statuses if e.kind == "task_status" else remembered).append(status)
+        if _PAST.search(self.text):
+            statuses += remembered
         for pattern in _ACTIONS:
-            match = pattern.search(self.text)
-            if match and not done and not (_PAST.search(self.text) and any(
-                    e.link.source == "memory:task_status" for e in self.evidence)):
-                self.add("action_without_status", match.start(), match.end())
-                break
+            for match in pattern.finditer(self.text):
+                found = match.groupdict()
+                family = next(name for name, _, _ in _DEEDS if found.get(name))
+                aspect = found.get("aspect") or ""
+                if found.get("bare") is not None and (
+                        _STORY.search(self.question) or not _CLOSED.match(self.text, match.start(family))):
+                    continue
+                clause = re.split(r"[,.;!?]", self.text[match.start(family):])[0]
+                over = re.search(r"\b(?:rồi|xong)\b", clause)
+                # "mình bật đèn nhé" is an offer: without an aspect or "rồi" nothing is claimed
+                shown = family == "raise" and re.search(r"\b(?:nè|đó|đây|kìa)\b", clause)  # "mình giơ 2 ngón nè"
+                if not (over or shown or re.search("đã|vừa|mới|đang", aspect)) or _asked_back(self.text, match.start()):
+                    continue
+                progressive = "đang" in aspect and not over
+                thing = "" if family in ("any", "arrive") else _thing(re.findall(r"\w+", clause)[1:])
+                if any(_backs(value, subject, family, thing, progressive) for value, subject in statuses):
+                    continue
+                if family == "any" and any(h.source == "calc" for h in self.held):
+                    continue
+                code = "action_without_status"
+                if family == "raise":  # held or worn by whom? the camera saw the person, not the robot
+                    if self.asking or _HARD_IF.search(self.text):
+                        continue
+                    if any(e.kind in ("observation", "reported") and e.state == "ready" for e in self.evidence):
+                        code = "swapped_person"
+                self.add(code, match.start(), match.end())
+                return  # one problem is enough to stop the sentence
 
 
 def check(sentence, evidence, *, question, now):
