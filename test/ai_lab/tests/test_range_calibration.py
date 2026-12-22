@@ -81,7 +81,7 @@ def test_dac_calibration_saturation_consistent_and_nonfinite_safe():
     assert r_neg['status'] == 'unavailable' and r_neg['raw_range_m'] == -1.0 and r_neg['applied'] is False
     u, pt, meta = apply_range_calibration(
         {'status': 'estimated', 'range_m': 1e-320}, [0., 0., 1e-320], None, None, None, None,
-        validate_config({'dac_calib_points': [[1.2, 200.0], [1.4, 210.0]], 'allow_extrapolation': True}))
+        validate_config({'dac_calib_points': [[1.2, 200.0], [1.4, 205.0]], 'allow_extrapolation': True}))
     assert meta['applied'] is False and all(math.isfinite(v) for v in pt)
     with pytest.raises(ValueError):
         calibrate_dac_range(1.5, pts, min_slope=float('nan'))
@@ -191,3 +191,34 @@ def test_runtime_validate_config_accepts_and_rejects_range_calibration():
     cfg['range_calibration']['dac_calib_points'] = [[1.5, 2.0], [1.2, 1.2]]
     with pytest.raises(ValueError):
         runtime.validate_config(cfg)
+
+
+def test_apply_range_calibration_blocks_saturated_dac_unless_ground_plane_ok():
+    pytest.importorskip('cv2')
+    K, D = _r1_calib()
+    T = _nominal_T(cam_height_m=1.10, pitch_down_deg=0.0)
+    px = _project_floor_point(3.0, 0.0, T, K, D)
+    track = {'bbox_xyxy_pixels': [px[0] - 20.0, px[1] - 100.0, px[0] + 20.0, px[1]]}
+    est = {'status': 'estimated', 'range_m': 1.402}
+    pt = [0.0, 0.0, 1.402]
+    cfg_no_gp = validate_config({
+        'dac_calib_points': [[1.2, 1.2], [1.4, 2.0], [1.405, 3.0]],
+        'min_slope': 0.02,
+        'ground_plane_enabled': False,
+    })
+    u_sat, p_sat, m_sat = apply_range_calibration(est, pt, None, track, K, D, cfg_no_gp)
+    assert m_sat['applied'] is False and m_sat['rejected'] is True and m_sat['selected_source'] == 'dac_saturated'
+    assert u_sat['status'] == 'unavailable' and u_sat['range_m'] is None and u_sat['raw_range_m'] == 1.402
+    assert p_sat is None
+
+    cfg_gp = validate_config({
+        'dac_calib_points': [[1.2, 1.2], [1.4, 2.0], [1.405, 3.0]],
+        'min_slope': 0.02,
+        'ground_plane_enabled': True,
+        'object_on_floor': True,
+        'require_mount_verified': True,
+    })
+    bp_ver = {'status': 'diagnostic_proposal', 'T_body_camera': T.tolist(), 'mount_verified': True}
+    u_gp, p_gp, m_gp = apply_range_calibration(est, pt, bp_ver, track, K, D, cfg_gp, object_on_floor=True, image_size_hw=(720, 1280))
+    assert m_gp['selected_source'] == 'ground_plane' and u_gp['status'] == 'estimated'
+    assert p_gp is not None and 'cross_check_diff_m' not in m_gp
