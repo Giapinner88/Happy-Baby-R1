@@ -348,7 +348,8 @@ class Dispatcher:
             if name == "cloud" and (rule := self._route(question, cloud_up=False)).path == "rule":
                 self._tool(reply, "rules", rule.tool, {})  # nobody can judge the sentence now, so stopping is the safe reading
                 return []
-        return await self._rule(reply, router.SAY["no_action" if group == "action" else "no_answer"])
+        talks = group == "action" and "local" in self.models  # chat is only offered when something is left to chat with
+        return await self._rule(reply, router.SAY["no_action" if talks else "no_answer"])
 
     def _prompt(self, reply, name, question):
         """What this model may read, and the evidence in it. All of it is in the log: a sentence may rest on any of it."""
@@ -365,7 +366,11 @@ class Dispatcher:
         messages, given = self._prompt(reply, name, question)
         offered = tuple(t for t in self.tools if name != "local" and router.permits(t, question))
         text, tried, before = "", False, len(reply.said)
-        stream = self.models[name](messages, offered)
+        try:
+            stream = self.models[name](messages, offered)
+        except Exception as error:  # no memory to load it
+            reply.problems.append((name, type(error).__name__))
+            return "nothing"
         try:
             while True:
                 limit = self.piece_s if tried else self.first_piece_s
@@ -392,7 +397,10 @@ class Dispatcher:
             if text.strip():
                 await self._checked(reply, text.strip(), question, given, before)
         finally:
-            await stream.aclose()
+            try:
+                await stream.aclose()
+            except Exception as error:  # what was said or admitted stays said and admitted
+                reply.problems.append((name, type(error).__name__))
         return "answered" if len(reply.said) > before else "nothing"
 
     async def _checked(self, reply, sentence, question, given, before):

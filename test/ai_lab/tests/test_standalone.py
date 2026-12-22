@@ -22,15 +22,16 @@ from hybrid import dialogue, knowledge as kb  # noqa: E402
 from test_evidence_dispatch import World  # noqa: E402  the same fake camera, models and speaker
 
 # Every file of hybrid/ is in one of these lists, so that a new one cannot slip in unchecked.
-RUNTIME = ("__init__.py", "arithmetic.py", "budget.py", "claim_check.py", "dialogue.py", "dispatch.py", "evidence.py",
-           "filler.py", "knowledge.py", "memory.py", "numbers_vi.py", "trace.py")
+RUNTIME = ("__init__.py", "arithmetic.py", "budget.py", "claim_check.py", "dialogue.py", "dispatch.py", "evidence.py", "eyes.py",
+           "filler.py", "knowledge.py", "memory.py", "numbers_vi.py", "perception.py", "trace.py")
 # Offline tools and judges. They have no need of a particular machine either, so they are held to the same rule.
-TOOLS_CHECKED = ("knowledge_import.py", "metrics.py", "oracle.py", "splits.py")
+TOOLS_CHECKED = ("knowledge_import.py", "metrics.py", "oracle.py", "splits.py", "vision_split.py")
 EXEMPT = {"arithmetic_bench.py": "benchmark", "blind_bench.py": "benchmark", "knowledge_bench.py": "benchmark",
+          "vision_bench.py": "benchmark", "look_bench.py": "benchmark",
           "route_bench.py": "benchmark of a llama-server on this machine", "route_run.sh": "benchmark, starts that server",
           "vision_fetch.py": "fetch script for public pictures", "inventory.py": "records git and GPU of a measurement run"}
 DATA = ("knowledge/system.txt", "knowledge/general.json", "knowledge/events/*.json", "knowledge/samples/*.json")
-NOT_RUN = ("coverage.md", "knowledge/questions_*.json", "arithmetic_cases/*.json")  # documents and benchmark cases
+NOT_RUN = ("coverage.md", "knowledge/questions_*.json", "arithmetic_cases/*.json", "vision_manifest.json")  # documents and benchmark cases
 # What the dispatcher loads from outside hybrid/.
 OUTSIDE = (LAB / "router/router.py", REPO / "voice/hb_voice/__init__.py", REPO / "voice/hb_voice/config.py",
            REPO / "voice/hb_voice/camera_consent.py")
@@ -86,7 +87,7 @@ def test_data_names_no_development_machine(path):
 @pytest.mark.parametrize("name", RUNTIME)
 def test_runtime_modules_need_the_standard_library_and_the_router_only(name):
     names = imported(HYBRID / name)
-    assert names - sys.stdlib_module_names <= {"router"}
+    assert names - sys.stdlib_module_names <= {"router"} | ({"cv2", "mediapipe", "numpy", "onnxruntime"} if name == "perception.py" else set())
     assert not names & NEEDS_A_PEER
 
 
@@ -220,8 +221,6 @@ def test_without_camera_and_models_nothing_is_made_up(sees):
     assert w.ask("Lúc nãy có mấy người?").said == [dialogue.past(None)]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="dispatch.py leaves cloud_up True for router.route, so "
-                   "its rule for a lost cloud (stop, because nobody can judge the sentence) never applies")
 @pytest.mark.parametrize("words", ["Đừng đi nữa", "Dừng lại đi bạn", "Hủy đi"])
 def test_stop_wording_stops_the_task_without_the_cloud(words):
     w = without(("cloud",), "absent")
@@ -230,8 +229,6 @@ def test_stop_wording_stops_the_task_without_the_cloud(words):
     assert [a["name"] for a in w.d.gate.admitted] == ["cancel_task"]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="dispatch.py says router.SAY['no_action'], which offers chat, when no model is left")
 def test_no_chat_is_offered_when_no_model_is_left():
     said = without(("cloud", "local"), "absent").ask("Tìm cái cốc đỏ giúp mình").said[0]
     assert "trò chuyện" not in said

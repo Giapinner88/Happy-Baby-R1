@@ -122,8 +122,6 @@ def test_a_stop_word_inside_a_question_or_a_negation_stops_nothing(text):
     assert admitted(w) == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="hybrid/knowledge.py takes a status question that names a thing for a question about a place of the event")
 @pytest.mark.parametrize("text", [Q29["text"], "Cái cốc tìm tới đâu rồi?"])
 def test_a_status_question_is_not_answered_from_the_event_facts(text):
     _, reply = turn(text, busy=True)

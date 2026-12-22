@@ -76,6 +76,12 @@ def recovers(w, admitted=0):
     assert w.voices <= {"approved"}
 
 
+def failed(w, question):
+    reply = asyncio.run(w.d.answer(question))
+    assert reply.end == "failed" and ("turn", "ConnectionError") in reply.problems
+    return reply
+
+
 # the local model hangs
 def local_first(**over):
     return Faulty(prefer=lambda group: "local", **over)
@@ -249,8 +255,7 @@ def broken(after=0):
 def test_the_next_turn_works_after_the_speaker_failed():
     w = Faulty()
     w.d.speak = broken()
-    with pytest.raises(ConnectionError):  # the owner of the speaker learns of it
-        asyncio.run(w.d.answer("Có mấy người?"))
+    failed(w, "Có mấy người?")  # the owner of the speaker learns of it
     assert w.d.history == [] and w.ledger.recall() is None  # what was not heard is not remembered
     recovers(w)
 
@@ -259,8 +264,7 @@ def test_the_speaker_fails_in_the_middle_of_a_model_answer():
     w = Faulty()
     w.backend("cloud", "Câu một. ", "Câu hai. ", "Câu ba.")
     w.d.speak = broken(after=1)
-    with pytest.raises(ConnectionError):
-        asyncio.run(w.d.answer("Kể chuyện đi"))
+    assert failed(w, "Kể chuyện đi").said == ["Câu một."]
     assert w.closed == ["cloud"] and len(w.asked) == 1
     recovers(w)
 
@@ -278,13 +282,12 @@ def test_one_voice_and_one_action_through_every_fault():
         w.sees = [sees]
         w.ask("Có mấy người?")
     w.d.speak = broken()
-    with pytest.raises(ConnectionError):
-        asyncio.run(w.d.answer("2 cộng 3 bằng mấy?"))
+    failed(w, "2 cộng 3 bằng mấy?")
     recovers(w, admitted=1)
     assert w.voices == {"approved"}
 
 
-# defects of dispatch.py: only a cancel or a timeout ends a turn cleanly
+# found by these tests first and fixed since: every failure ends a turn cleanly
 def dying(error):
     async def look(ledger, unit, grant):
         ledger.ask("people", "observation", budget_s=2, grant=grant, frame="f" + grant)
@@ -293,12 +296,10 @@ def dying(error):
     return look
 
 
-DEATHS = [pytest.param(e, marks=pytest.mark.xfail(strict=True, raises=type(e), reason="dispatch.py _count catches only "
-                       "TimeoutError: a dead or out-of-memory look escapes answer() and nothing is said"), id=type(e).__name__)
-          for e in (RuntimeError("worker died"), BrokenPipeError(), MemoryError())]
+DEATHS = (RuntimeError("worker died"), BrokenPipeError(), MemoryError())
 
 
-@pytest.mark.parametrize("error", DEATHS)
+@pytest.mark.parametrize("error", DEATHS, ids=lambda e: type(e).__name__)
 def test_a_look_that_dies_says_so(error):
     w = Faulty()
     w.d.look = dying(error)
@@ -306,21 +307,16 @@ def test_a_look_that_dies_says_so(error):
 
 
 @pytest.mark.parametrize("fault", ["look dies", "speaker fails"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="dispatch.py answer() neither closes nor cancels the ledger "
-                   "on another exception: the turn stays open and its look grant still allows a capture")
 def test_a_failed_turn_leaves_no_open_grant(fault):
     w = Faulty()
     if fault == "look dies":
         w.d.look = dying(RuntimeError("worker died"))
     else:
         w.d.speak = broken()
-    with pytest.raises((RuntimeError, ConnectionError)):
-        asyncio.run(w.d.answer("Có mấy người?"))
+    asyncio.run(w.d.answer("Có mấy người?"))
     assert not w.ledger.allows(w.grants[0], "capture") and not w.ledger.active
 
 
-@pytest.mark.xfail(strict=True, raises=MemoryError, reason="dispatch.py _stream creates the model stream outside its "
-                   "try: a backend that fails while loading is not handed over")
 def test_a_model_that_fails_as_it_is_called_hands_over():
     w = local_first()
 
@@ -331,8 +327,6 @@ def test_a_model_that_fails_as_it_is_called_hands_over():
     assert w.ask("Kể chuyện đi").owner == "cloud"
 
 
-@pytest.mark.xfail(strict=True, raises=ConnectionError, reason="dispatch.py _stream lets an error of stream.aclose() "
-                   "escape: the caller never learns that the tool was admitted and may ask again")
 def test_a_stream_that_fails_on_close_after_a_tool_still_ends_the_turn():
     w = Faulty()
 
