@@ -46,7 +46,7 @@ class Scene:
         self.depth, self.track, self.evidence = True, {}, False   # a body point; tracker overrides; local evidence on lost frames
         self.silent = self.frozen = self.blind = False        # no frames; no frames and no heartbeat; camera stops
         self.timeouts, self.dies, self.error, self.send_hook = 0, None, None, None
-        self.camera = self.passed = None
+        self.camera = self.passed = self.frame_override = None
 
     def position(self, at=None):
         with self.lock:
@@ -142,13 +142,17 @@ def install(world, scene):
                     verdict["evidence"] = {"ok": True, "capture_s": stamp, "target_id": "t"}
                 good = tracked and scene.depth
                 scene.frames.append(stamp)
-                observations.publish(json.dumps({
+                frame = {
                     "task_id": task_id, "sequence": sequence, "local_requested_monotonic_s": stamp,
+                    "local_finished_monotonic_s": stamp,
                     "capture": {"ok": True, "event": "image"}, "tracker": verdict,
                     "temporal": {"status": "single_frame_estimate", "measurement_mode": "single_frame", "samples": 1, "range_m": range_m}
                     if good else {"status": "invalid_depth", "range_m": None},
                     "body_frame_proposal": {"status": "diagnostic_proposal", "frame": "pelvis_link", "estimated_point_body_m": point}
-                    if good else None}).encode())
+                    if good else None}
+                if scene.frame_override:
+                    scene.frame_override(frame)
+                observations.publish(json.dumps(frame).encode())
             cancel.wait(scene.period)
     world.patch.setattr(world.runtime, "APV", APV)
     world.patch.setattr(world.runtime, "Sensor", Camera)
@@ -280,7 +284,8 @@ def test_a_complete_stationary_look_comes_before_the_owner_socket_and_the_walk(w
     assert first["owner_handoff_zero"] is True and first["hardware_command"]["vx_mps"] == 0. and scene.sent[0][2] == 0.
     assert first["phase"] == "ADVANCE" and first["segment_index"] == 1 and first["plan_m"] == pytest.approx(.55, abs=.01)
     assert first["visual_range_m"] == pytest.approx(1.55, abs=.01) and first["ack"]["vx_mps"] == 0.
-    assert scene.camera.capture_now.is_set(), "no fresh capture was asked for when the robot stood still again"
+    assert any(row["capture_epoch"] > 0 for row in run.rows)
+    assert not scene.camera.capture_now.is_set(), "rolling Manager queued a worker capture"
     assert min(forward_gaps(scene)) >= ra.SEND_MIN_S - .003, "walking commands closer than 50 ms"
 
 
@@ -735,3 +740,34 @@ def test_priority_capture_coalesces_and_preserves_background_and_cancel(world, m
     cancel.set()
     assert runtime.wait_capture(cancel, pending, 2., 1.2) is False
     assert pending.is_set()
+
+
+def test_legacy_manager_requests_capture_on_epoch_change(world):
+    run = go(world, Scene(distance=1.55), rolling=False, until_phase="BRAKE")
+    assert any(row["capture_epoch"] > 0 for row in run.rows)
+    assert run.scene.camera.capture_now.is_set()
+
+
+def test_verdict_age_spans_timeout_and_stale_input(world):
+    scene = Scene(distance=1.55, period=.24)
+    failures = {2: "stale_input_skipped", 3: "capture_timeout"}
+
+    def override(frame):
+        reason = failures.get(frame["sequence"])
+        if reason:
+            frame.update(tracker=None, body_frame_proposal=None, temporal={"status": reason})
+            if reason == "capture_timeout":
+                frame["capture"].update(ok=False, code=3104)
+
+    scene.frame_override = override
+    run = go(world, scene, execute=False)
+    path = run.manager.root / run.state["task_id"] / "observations.jsonl"
+    observations = {row["sequence"]: row for row in map(json.loads, path.read_text().splitlines())}
+    ages = "capture_to_next_verdict_age_s"
+    for sequence, reason in failures.items():
+        assert observations[sequence]["temporal"]["status"] == reason
+        assert ages not in observations[sequence]
+    assert ages not in observations[1]
+    age = observations[4]["local_finished_monotonic_s"] - observations[1]["local_requested_monotonic_s"]
+    assert age > ra.MEASUREMENT_MAX_AGE_S
+    assert observations[4][ages] == pytest.approx(age)

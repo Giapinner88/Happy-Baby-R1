@@ -635,7 +635,8 @@ class Manager:
                         previous,data=value;incoming=json.loads(data)
                         if rolling:
                             incoming['planner_consumed_monotonic_s']=now
-                            if 'local_finished_monotonic_s' in incoming:
+                            if ('local_finished_monotonic_s' in incoming
+                                    and (incoming.get('tracker') or {}).get('status')=='tracked'):
                                 if last_verdict_capture is not None:
                                     incoming['capture_to_next_verdict_age_s']=incoming['local_finished_monotonic_s']-last_verdict_capture
                                 last_verdict_capture=incoming['local_requested_monotonic_s']
@@ -656,7 +657,8 @@ class Manager:
                         reseed.set() if status['phase']=='LOOK' else reseed.clear()   # a latched tracker may reseed only while the robot stands still
                     else:status=hybrid.update(incoming,now,self.cancel.is_set()) if hybrid is not None else recovery.limit(engine.update(event,now,self.cancel.is_set()))
                     if hybrid is not None and status['capture_epoch']!=capture_epoch:
-                        capture_epoch=status['capture_epoch'];capture_now.set()
+                        capture_epoch=status['capture_epoch']
+                        if not rolling:capture_now.set()
                     status.update(task_id=task_id,mode='execute' if self.config['execute'] else 'shadow',ack=None,
                                   control_compute_s=time.perf_counter()-computed,
                                   measurement_stamp_monotonic_s=status.get('measurement_stamp_monotonic_s',(event or {}).get('local_requested_monotonic_s')),

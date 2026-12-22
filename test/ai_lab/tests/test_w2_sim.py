@@ -873,3 +873,116 @@ def test_pulled_worker_rejects_in_flight_capture_and_keeps_fresh_snapshot(w2, mo
     assert event["camera_rpc_s"] == pytest.approx(.04)
     assert event["inference_total_s"] == pytest.approx(.25)
     assert event["temporal"]["range_m"] == pytest.approx(2.94)
+
+
+@pytest.fixture
+def real_runtime(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "assistant/app/experiments/r1_object_grounding/p6_robot_local"))
+    return importlib.import_module("runtime")
+
+
+def test_sensor_rolling_priority_and_background(real_runtime, monkeypatch):
+    from io import StringIO
+
+    runtime = real_runtime
+    clock = types.SimpleNamespace(now=0.)
+    wake, cancel = threading.Event(), threading.Event()
+    requests = iter((.04, .06, .26))
+    request_at = next(requests)
+
+    def wait(delay):
+        nonlocal request_at
+        deadline = min(clock.now + delay, .49)
+        if request_at <= deadline:
+            clock.now = request_at
+            wake.set()
+            request_at = next(requests, math.inf)
+        else:
+            clock.now = deadline
+        if clock.now >= .49:
+            cancel.set()
+
+    monkeypatch.setattr(runtime, "time", types.SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(wake, "wait", wait)
+    monkeypatch.setattr(cancel, "wait", wait)
+    writes = []
+    child = types.SimpleNamespace(stdin=types.SimpleNamespace(write=writes.append, flush=lambda: None),
+                                  stdout=types.SimpleNamespace(fileno=lambda: 0))
+
+    def packets():
+        for sequence in range(1, 20):
+            yield {"event": "image", "ok": True, "sequence": sequence}, b"jpeg"
+            yield {"event": "pose", "sequence": sequence}, b""
+
+    stream = packets()
+    monkeypatch.setattr(runtime, "read_packet", lambda *_: next(stream))
+    sensor = runtime.Sensor.__new__(runtime.Sensor)
+    sensor.child, sensor.cancel, sensor.capture_now = child, cancel, wake
+    sensor.config = {"rolling": {"enabled": True}, "camera_hz": 10}
+    sensor.history, sensor.log, sensor.target_ready, sensor.error = [], StringIO(), None, None
+    sensor.slot, sensor.poses = Recorder(runtime.unpack), Recorder()
+
+    sensor.loop()
+
+    assert sensor.error is None
+    frames = [header for header, _ in sensor.slot.items]
+    assert writes == [b"capture\n"] * len(frames)
+    priority = [row["local_requested_monotonic_s"] for row in frames if row["transition_priority_capture"]]
+    background = [row["local_requested_monotonic_s"] for row in frames if not row["transition_priority_capture"]]
+    assert priority == pytest.approx([.04, .04 + 1/6, .04 + 2/6])
+    assert all(b - a >= 1/6 - 1e-12 for a, b in zip(priority, priority[1:]))
+    assert background == pytest.approx([0., .14, .04 + 1/6 + .1, .04 + 2/6 + .1])
+
+
+def test_perception_skips_pre_fence_rpc_and_admits_next(real_runtime, monkeypatch, tmp_path):
+    from ai_modules.vision import rolling_tracker
+
+    runtime = real_runtime
+    config = json.loads((ROOT / "assistant/config/approach.json").read_text())
+    config.update(model_dir=str(tmp_path), gpu_warmup_runs=0, parallel_tracking=False)
+    np.save(tmp_path / "reference_input.npy", np.zeros(1))
+    clock = types.SimpleNamespace(now=10.)
+    monkeypatch.setattr(runtime, "time", types.SimpleNamespace(monotonic=lambda: clock.now, perf_counter=lambda: clock.now))
+    for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+        monkeypatch.setenv(key, "1")
+    monkeypatch.setattr(runtime, "check_calibration", lambda *_: None)
+    image = np.zeros((4, 4, 3), dtype=np.uint8)
+    monkeypatch.setitem(sys.modules, "cv2", types.SimpleNamespace(
+        setNumThreads=lambda _: None, imread=lambda _: image, imdecode=lambda *_: image, IMREAD_COLOR=1))
+    shape = image.shape[:2]
+    mask = np.ones(shape, dtype=bool)
+    model = types.SimpleNamespace(infer=lambda _: np.full(shape, 2.), close=lambda: None)
+    geometry = types.SimpleNamespace(prepare=lambda image: (image, None), restore=lambda prediction: (prediction, mask),
+                                     rays=np.ones((*shape, 3)))
+    monkeypatch.setitem(sys.modules, "dac_runtime", types.SimpleNamespace(
+        Geometry=lambda *_: geometry, TensorRT=lambda *_: model))
+    tracked = []
+
+    def observe(image, stamp, now):
+        tracked.append(stamp)
+        return {"status": "tracked", "target_id": "target"}, mask
+
+    monkeypatch.setattr(rolling_tracker, "RollingTracker", lambda *_: types.SimpleNamespace(observe=observe))
+    wake, cancel, ready = threading.Event(), threading.Event(), threading.Event()
+    seeds = types.SimpleNamespace(read=lambda timeout: (1, b"[1,1,5,5]"))
+
+    def read(previous, timeout):
+        assert wake.is_set()
+        stamp = (9.99, 10.01)[previous]
+        clock.now = stamp + .04
+        return previous + 1, runtime.pack({"event": "image", "ok": True, "local_requested_monotonic_s": stamp}, b"jpeg")
+
+    recorded = Recorder()
+
+    def publish(value):
+        recorded.publish(value)
+        cancel.set()
+
+    runtime.perception(config, types.SimpleNamespace(read=read), types.SimpleNamespace(read=lambda: None),
+                       types.SimpleNamespace(publish=publish), cancel, "seed.jpg", seeds, ready, "task",
+                       heartbeat=types.SimpleNamespace(value=0.), capture_now=wake)
+    event, = recorded.items
+    assert "error" not in event, event
+    assert tracked == [10.01]
+    assert event["sequence"] == 2 and event["dropped_input_frames"] == 1
+    assert event["worker_requested_monotonic_s"] == 10.
