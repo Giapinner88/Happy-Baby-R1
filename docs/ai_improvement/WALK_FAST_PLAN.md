@@ -145,3 +145,53 @@ Run existing T5/T7 regressions unchanged.
 5. **Proof.** For consecutive accepted receiver stamps `r0,r1`, causality guarantees `r0 <= ack_recv <= now <= r1`. Therefore `dt <= r1-r0`. With 50 ms ACK latency, nominal transmission spacing becomes 75 ms, increment 0.0069 m/s, reaching 0.40 in 58 increments (~4.35 s).
 
 6. **Regression gate.** Test 0/25/50/100 ms ACK latency with variable forward delay and send jitter. Require zero receiver slew violations, continued ramping while inputs remain fresh, and unchanged fail-safe behavior. Recheck braking and convergence under the slower cadence before hardware use.
+## Amendment D36 (after the first 118-trial matrix failed)
+
+
+1. **Decisions.** Approve proposals (1), (2) and (3), subject to the formulas below. Reject (4). Supersede A4 and the `wz=0` restriction in §14. Preserve D35, existing safety budgets, four legs maximum and hardware lockout. Always command `vy=0`, `vx≥0`.
+
+2. **Normal braking.** Use acceleration `a=min(config.max_accel_mps2,0.30)` and deceleration `a`. Continuous braking distance is `v²/(2a)`, giving 0.2667 m at cruise. Remove the fixed 0.05 m margin from normal planning. Retain A8's original `brake_reserve()` for emergency and WEAK supervision. Keep HeadingHold active through ordinary deceleration. Leave zero-speed correction disabled. `keep_ref_s` only preserves the reference.
+
+3. **ACK scheduling.** Apply C6 to ADVANCE and ALIGN, including deceleration. One outstanding command. At dispatch compute, in seconds,
+
+   ```python
+   due = max(last_send+.050, ack_recv+.025)
+   q = min(.050, max(0, now-ack_recv-.002))
+   latency = ack_recv-last_send
+   h = max(.050, latency+.025)
+   ```
+
+   Before `due`, hold both acknowledged components without sending. Integrate previous and new ACK values separately across the receipt timestamp, including braking. Validate finite signed yaw ACKs within ±0.50. Update runtime, shadow, wake scheduling and reporting accordingly. Safety zeros bypass scheduling immediately.
+
+4. **Distance profile.** Set `L=min(2,max(.10,d-1),remaining_budget)`. Abort if `L<.10`. At every dispatch calculate
+
+   ```python
+   R = L-leg_m-ack_v*latency
+   S(x,b) = h*sum(max(x-k*b,0) for k=0,1,...)
+   ```
+
+   Stop summation at the first zero. Choose the largest `x` satisfying `S(x,a*h)≤max(0,R)` by 32 bisections over `[0,min(max_v,ack_v+a*q)]`. Send zero below `1e-6`. Forward decreases are receiver-exempt. This produces triangular short legs and trapezoidal long legs with exact commanded area at constant cadence, subject to rounding. Recompute under jitter. Moving median observations may shorten `L` to `max(.10,leg_m+median(near)-1)`. Preserve immediate too-close and safety stops.
+
+5. **Steering.** Use stationary median bearing `e`, radians. Ignore `|e|≤.05`. Otherwise start steering and walking together. Accumulate signed acknowledged yaw `θ`. Apply §4's solver with
+
+   ```python
+   R = abs(e)-sign(e)*(theta+ack_w*latency)
+   b = q
+   cap = min(.20, abs(ack_w)+q)
+   floor = max(0, abs(ack_w)-q)
+   wz = sign(e)*max(floor, solved_rate)
+   ```
+
+   Limit forward speed to 0.20 m/s throughout steering. After pulse completion command zero yaw for the remaining leg. Set W4-only `steer_yaw=0` so HeadingHold passes small pulse tails and relatches afterward.
+
+6. **Fallback.** Simulate both profiles before departure using `q=clamp(h-latency-.002,0,.050)`. Use ALIGN if `|e|>.30` (retain existing moving-bearing guard) or predicted forward time above 0.05 m/s after steering is below 0.10 s. ALIGN uses zero forward speed, identical yaw solver, cap 0.45 rad/s, timeout 5 s. Then SETTLE→LOOK. Abort consecutive ALIGN requirements. Stop immediately on tracking loss during steering.
+
+7. **Arrival and depth.** Require 1.50 s continuously acknowledged zero on both axes, then five fresh frames. Retain D27 and D35. Inclusive `[.88,1.08]` means DONE regardless of bearing. Never turn after arrival. A 12° arrival fails the independent 8° quality gate. Preserve `depth_no_progress` after two consecutive forward legs of ≥0.15 m each gaining <0.03 m each. Exclude ALIGN from progress accounting. Compressed-depth safe aborts are acceptable. Never infer arrival from command integration.
+
+8. **Expected 3 m approach.** For unbiased 2 m travel, estimated motion is 6.35 s at 2 ms ACK and 7.80 s at 50 ms ACK. Including two dwells and two 6 Hz acquisition windows gives approximately 11.0 and 12.5 s respectively. Retain the 12 s nominal gate.
+
+9. **Minimum regression groups.** Test 0.10/0.15/2.00 m profiles (≤0.002 m integration error), signed steering, ALIGN fallback, relatching, dual-axis dwell, moving braking, immediate safety zero, depth stagnation, D27 boundaries and 0/25/50/100 ms ACK jitter. Require zero slew rejections. Lease expiry must fail safely.
+
+10. **Pilot before 118.** Run four unbiased 3 m seeds, six distance×bias combinations (`2/2.5/3 × .90/1.10`) and two compressed-depth cases. GO requires 10/10 nominal arrivals, ≥3/4 unbiased single-leg, unbiased median ≤12 s, every nominal bearing ≤8°, mean significant reversals ≤3.2, zero false arrivals and zero safety violations. Require post-zero travel ≤0.20 m and settling ≤1.50 s. Otherwise stop and diagnose. Retain all original 118-trial gates.
+
+**Scope:** Offline implementation ruling. Timing is calculated, pending MuJoCo validation.
