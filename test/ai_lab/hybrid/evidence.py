@@ -265,6 +265,25 @@ class Ledger:
         matches = [p for p in self._past if p.kind == kind and subject in (None, p.value.subject)]
         return matches[-2] if len(matches) >= 2 else (matches[0] if matches else None)
 
+    def recall_all(self, subject=None, kind="observation"):
+        """All matching remembered values in chronological order."""
+        return [p for p in self._past if p.kind == kind and subject in (None, p.value.subject)]
+
+    def recall_distinct_pair(self, subject=None, kind="observation"):
+        """Return (previous, newest) from two distinct matching observations, or None if fewer than 2."""
+        matches = self.recall_all(subject, kind)
+        return (matches[-2], matches[-1]) if len(matches) >= 2 else None
+
+    def recall_before_zero(self, subject=None, kind="observation"):
+        """Return the most recent non-zero observation right before a transition to 0, or None."""
+        matches = self.recall_all(subject, kind)
+        for i in range(len(matches) - 1, 0, -1):
+            curr, prev = matches[i], matches[i - 1]
+            if (type(curr.value.amount) is int and curr.value.amount == 0
+                    and type(prev.value.amount) is int and prev.value.amount > 0):
+                return prev
+        return None
+
     def from_memory(self, past, *, lifetime_s):
         """A remembered value as `reported` evidence of this turn, so that a new sum can build on it."""
         if past not in self._past:

@@ -256,7 +256,7 @@ def resolve_self_intro_text(text: str) -> str | None:
 
 
 _PAST_TIME = re.compile(
-    r"\b(?:lúc nãy|hồi nãy|vừa nãy|ban nãy|vừa rồi|nãy giờ|lúc đầu|ban đầu|đầu tiên|"
+    r"\b(?:lúc nãy|hồi nãy|vừa nãy|ban nãy|vừa rồi|nãy giờ|nãy|lúc đầu|ban đầu|đầu tiên|lúc mới đầu|"
     r"lần trước|hồi trước|trước khi|trước đó|trước kia|lượt trước|so với lúc nãy|so với lượt trước)\b",
     re.I,
 )
@@ -265,6 +265,62 @@ _PAST_TIME = re.compile(
 def has_past_count_marker(text: str) -> bool:
     """True only when ``text`` refers to an earlier observation time (not spatial 'trước mặt')."""
     return bool(_PAST_TIME.search(_nfc_low(text)))
+
+
+_OBS_PEOPLE_RE = re.compile(
+    r"\b(?:người|khách|bạn nhỏ|mống)\b|\b(?:mấy|bao nhiêu|nhiêu)\s+(?:bạn|đứa|bé|em nhỏ|anh chị|người lớn)\b",
+    re.I,
+)
+_OBS_FINGERS_RE = re.compile(r"\b(?:ngón|bàn tay)\b", re.I)
+_OBS_DIFF_RE = re.compile(
+    r"\b(?:chênh lệch|hơn kém|tăng bao nhiêu|giảm bao nhiêu|nhiều hơn bao nhiêu|ít hơn bao nhiêu|"
+    r"tăng mấy|giảm mấy|nhiều hơn mấy|ít hơn mấy|khác nhau bao nhiêu|hơn bao nhiêu|kém bao nhiêu)\b",
+    re.I,
+)
+_OBS_NOW_RE = re.compile(
+    r"^(?:(?:thế|vậy|còn|rồi)\s+)?(?:bây giờ|giờ)(?:\s+(?:thì sao|sao|có ai|còn ai|đứng đây|thế|nhỉ|rồi|không|ạ))*[?!.]*$",
+    re.I,
+)
+_OBS_COUNT_VERB_RE = re.compile(r"\b(?:đếm|thấy|giơ|xòe|có mấy|có bao nhiêu|bao nhiêu|mấy)\b", re.I)
+_OBS_EXCLUDE_RE = re.compile(
+    r"\b(?:tên|xưng|tuổi|giá|vé|hội|chợ|lễ hội|phiên chợ|vẫy|thả tim|bắt tay|tạo dáng|động tác|"
+    r"mấy giờ|chuyến|xe|bánh|kẹo|tiền|đồng|nghìn|ngàn|nói gì|bảo gì|kể gì|hỏi gì)\b",
+    re.I,
+)
+
+
+def resolve_observation_query(text: str, last_unit: str | None = None, last_act: str | None = None) -> dict | None:
+    """Resolve unambiguous observation history, comparison, and 'còn bây giờ?' follow-ups (0 ms, no camera on past)."""
+    low = _nfc_low(text)
+    if not low or _OBS_EXCLUDE_RE.search(low):
+        return None
+    if _OBS_FINGERS_RE.search(low):
+        unit = "ngón"
+    elif _OBS_PEOPLE_RE.search(low):
+        unit = "người"
+    else:
+        unit = last_unit
+
+    if _OBS_DIFF_RE.search(low) and (has_past_count_marker(low) or last_act in ("count_now", "count_past")):
+        if unit:
+            return {"op": "diff", "unit": unit}
+    if re.search(r"\b(?:trước khi đi hết|trước lúc đi hết|trước khi không còn ai|trước khi về không)\b", low) and unit:
+        return {"op": "before_zero", "unit": unit}
+    if _OBS_NOW_RE.fullmatch(low) and last_act in ("count_now", "count_past") and last_unit:
+        return {"op": "now", "unit": last_unit}
+    if not has_past_count_marker(low):
+        return None
+    # Require either an explicit count unit or a count verb + remembered unit (avoid stealing generic chat).
+    explicit_unit = bool(_OBS_FINGERS_RE.search(low) or _OBS_PEOPLE_RE.search(low))
+    if not explicit_unit and not (_OBS_COUNT_VERB_RE.search(low) and unit):
+        return None
+    if not unit:
+        return None
+    if re.search(r"\b(?:lúc đầu|ban đầu|đầu tiên|lúc mới đầu)\b", low):
+        return {"op": "first", "unit": unit}
+    if re.search(r"\b(?:lần trước|lượt trước|trước đó)\b", low):
+        return {"op": "previous", "unit": unit}
+    return {"op": "latest_past", "unit": unit}
 
 
 def is_single_clause_deferral(text: str) -> bool:

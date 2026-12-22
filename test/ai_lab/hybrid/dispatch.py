@@ -107,6 +107,7 @@ class Dispatcher:
         self._offer, self._unseen = None, set()  # the count that the last answer offered to repeat; counts that were not clear
         self._unit = None  # what was counted last: "đếm lại đi" means that
         self._task = self._confirmed = self._token = None
+        self._tool_status = {}  # request_id -> admitted | running | completed | failed | cancelled
 
     @property
     def history(self):
@@ -545,12 +546,14 @@ class Dispatcher:
         reply.why = "look"
         await self._wait(reply)
         self._unit = unit
+        self.v3_state.last_count_unit = unit
         grant = "look-%d-%s" % (self.ledger.turn, "ngon" if unit == "ngón" else "nguoi")
         if any(e["type"] == "grant" and e["grant"] == grant for e in reply.events):  # asked twice in one sentence
             return []
         self.ledger.grant(grant, self.look_uses)
         reply.events += [{"type": "grant", "grant": grant, "destinations": [u for u in self.look_uses if u in BOTH]},
                          {"type": "capture", "frame": "f" + grant, "grant": grant}]
+        reply.trace["camera_calls"] = reply.trace.get("camera_calls", 0) + 1
         try:
             seen = await asyncio.wait_for(self.look(self.ledger, unit, grant), self.look_s)
         except Exception as error:  # hangs, dies or is out of memory: the same to the person
@@ -609,6 +612,7 @@ class Dispatcher:
         grant = "describe-%d" % self.ledger.turn
         self.ledger.grant(grant, self.look_uses)
         reply.events.append({"type": "grant", "grant": grant, "destinations": list(self.look_uses)})
+        reply.trace["camera_calls"] = reply.trace.get("camera_calls", 0) + 1
         try:
             seen, raw_text = await asyncio.wait_for(self.describe(self.ledger, question, grant), max(self.look_s, self.first_piece_s))
         except Exception as error:
@@ -794,6 +798,19 @@ class Dispatcher:
         reply.said.append(text)
         return list(told)
 
+    def report_tool_status(self, request_id, status):
+        """Track gate/runtime execution lifecycle for a tool request_id."""
+        allowed = ("admitted", "running", "completed", "failed", "cancelled")
+        if status not in allowed:
+            raise ValueError(f"invalid tool status: {status}")
+        self._tool_status[request_id] = status
+
+    def tool_status(self, request_id):
+        return self._tool_status.get(request_id)
+
+    def tool_completed(self, request_id):
+        return self._tool_status.get(request_id) == "completed"
+
     def _tool(self, reply, source, name, args, words=None, given=()):
         """One proposal at the gate. No action rests on a count: "đi tới 4 người" is not a target."""
         self._alive(reply)
@@ -806,6 +823,9 @@ class Dispatcher:
         if rests or not self.gate.offer("rule" if source == "rules" else source, key, name, args, words):
             return False
         reply.events.append({"type": "admit", **event})
+        self._tool_status[key] = "admitted"
+        reply.trace["tool_request_id"] = key
+        reply.trace["tool_status"] = "admitted"
         reply.end = "tool"
         return True
 
@@ -968,6 +988,63 @@ class Dispatcher:
             reply.trace["handler"] = "memory_get"
             return await self._rule(reply, v3.safe_chat_fallback("memory_get", self.v3_state, self.memory.facts().get("name")))
 
+        # Tier 1C: Grounded observation history / comparison / 'còn bây giờ?' (0 ms, NO camera on past/diff!)
+        obs_q = v3.resolve_observation_query(question, self.v3_state.last_count_unit, self.v3_state.last_speech_act)
+        if obs_q is not None and group.group != "refusal":
+            op, u = obs_q["op"], obs_q["unit"]
+            subj = PEOPLE if u == "người" else FINGERS
+            if op == "now":
+                self.v3_state.last_count_unit = u
+                self.v3_state.last_speech_act = "count_now"
+                reply.trace["handler"] = "obs_now"
+                return await self._count(reply, u, said)
+            self.v3_state.last_speech_act = "count_past"
+            reply.why = "past"
+            reply.trace["handler"] = f"obs_{op}"
+            if op == "diff":
+                pair = self.ledger.recall_distinct_pair(subj)
+                if pair is None:
+                    return await self._rule(reply, "Mình chưa đếm đủ hai lần để so chênh lệch đâu.")
+                prev, curr = pair
+                diff = curr.value.amount - prev.value.amount
+                t_prev = self.ledger.from_memory(prev, lifetime_s=30)
+                t_curr = self.ledger.from_memory(curr, lifetime_s=30)
+                if diff == 0:
+                    msg = f"Không chênh lệch đâu, cả hai lần đều là {curr.value.amount} {u}."
+                elif diff > 0:
+                    msg = f"Tăng thêm {diff} {u} so với lần trước (từ {prev.value.amount} lên {curr.value.amount} {u})."
+                else:
+                    msg = f"Giảm {abs(diff)} {u} so với lần trước (từ {prev.value.amount} xuống {curr.value.amount} {u})."
+                return await self._rule(reply, msg, [t_prev, t_curr])
+            if op == "before_zero":
+                bz = self.ledger.recall_before_zero(subj)
+                if bz is None:
+                    latest = self.ledger.recall(subj)
+                    if latest is None:
+                        return await self._rule(reply, "Lúc nãy mình chưa đếm nên chưa có số để nhắc lại cho bạn đâu.")
+                    t_ev = self.ledger.from_memory(latest, lifetime_s=30)
+                    return await self._rule(
+                        reply,
+                        f"Mình chưa thấy lúc về 0 nên chưa chắc số trước khi đi hết. Lần gần nhất mình đếm được {latest.value.amount} {u}.",
+                        [t_ev],
+                    )
+                t_ev = self.ledger.from_memory(bz, lifetime_s=30)
+                return await self._rule(reply, f"Trước khi đi hết, mình đếm được {bz.value.amount} {u} đó.", [t_ev])
+            if op == "previous":
+                pair = self.ledger.recall_distinct_pair(subj)
+                if pair is None:
+                    only = self.ledger.recall(subj)
+                    if only is None:
+                        return await self._rule(reply, "Mình chưa đếm lần trước nên chưa có số để nhắc lại đâu.")
+                    t_ev = self.ledger.from_memory(only, lifetime_s=30)
+                    return await self._rule(reply, f"Mình mới đếm một lần thôi là {only.value.amount} {u}, chưa có lần trước hơn nữa đâu.", [t_ev])
+                before = pair[0]
+                t_ev = self.ledger.from_memory(before, lifetime_s=30)
+                return await self._rule(reply, dialogue.past(before.value, self.ledger.turn, False), [t_ev])
+            before = self.ledger.recall(subj, first=(op == "first"))
+            told = [self.ledger.from_memory(before, lifetime_s=30)] if before else []
+            return await self._rule(reply, dialogue.past(before and before.value, self.ledger.turn, bool(u in self._unseen)), told)
+
         # Direct pure arithmetic fast path (when NOT an event question or refusal).
         if group.group != "refusal" and not self.knowledge.asks_event(question) and not v3.grounded_event_match(question, active_ids, self.knowledge.library):
             q_math = re.sub(r"\b(\d{1,2}):(\d{2})\b", r"\1 giờ \2", question)
@@ -1103,8 +1180,13 @@ class Dispatcher:
                 reply.why = "past"
                 eff_unit = unit or self.v3_state.last_count_unit
                 subj = PEOPLE if eff_unit == "người" else FINGERS if eff_unit == "ngón" else None
-                if re.search(r"\b(?:lúc đầu|ban đầu|đầu tiên|trước khi đi hết)\b", said):
+                if re.search(r"\b(?:trước khi đi hết|trước lúc đi hết)\b", said):
+                    before = self.ledger.recall_before_zero(subj)
+                elif re.search(r"\b(?:lúc đầu|ban đầu|đầu tiên)\b", said):
                     before = self.ledger.recall(subj, first=True)
+                elif re.search(r"\b(?:lần trước|lượt trước)\b", said):
+                    pair = self.ledger.recall_distinct_pair(subj)
+                    before = pair[0] if pair else None
                 else:
                     before = self.ledger.recall(subj)
                 told = [self.ledger.from_memory(before, lifetime_s=30)] if before else []
