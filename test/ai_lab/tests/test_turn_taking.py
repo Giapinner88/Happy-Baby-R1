@@ -1022,3 +1022,17 @@ def test_duplex_still_answers_after_repeated_pauses(tmp_path):
         await rig.robot_done()
         assert rig.said == ["trả lời: hôm nay ở đây có mưa không"]
     run(rig_for("s3", tmp_path, judge=judge), story)
+
+
+def test_duplex_keeps_a_quiet_first_word_but_does_not_open_on_it(tmp_path):
+    judge = Judge(0.92)
+    judge.is_duplex = True
+
+    async def story(rig):
+        await rig.say("cho mình", seconds=0.65, level=240)
+        assert not rig.server.asked and not rig.opened
+        await rig.say("hỏi giờ")
+        await rig.quiet(0.9)
+        await rig.robot_done()
+        assert rig.said == ["trả lời: cho mình hỏi giờ"]
+    run(rig_for("s3", tmp_path, judge=judge, detector=Quiet()), story)
