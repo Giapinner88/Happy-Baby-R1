@@ -24,6 +24,9 @@ from pipecat.processors.aggregators.llm_response_universal import (
     UserTurnStoppedMessage,
 )
 from pipecat.frames.frames import (
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
     LLMUpdateSettingsFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
@@ -65,7 +68,8 @@ from .resilience import (
     realtime_service_state,
 )
 from .tts import ResilientElevenLabsTTSService
-from .turn_taking import FirstSoundGuard, TurnTaker, experiment_from_env
+from .talk_over import SpokenWords, TalkOver, wanted as talk_over_wanted
+from .turn_taking import TurnTaker, experiment_from_env
 from .vision_reply import VisionReplyCoordinator
 from .vision_tools import VISION_TOOL_INSTRUCTIONS, VisionToolController
 
@@ -197,6 +201,16 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         self._current_assistant_response = None
         self._current_audio_response = None
         await self.broadcast_frame(UserStartedSpeakingFrame)
+        await self.broadcast_interruption()
+
+    async def say(self, text: str) -> None:
+        """Speak text of the model again, like an answer."""
+        for frame in (LLMFullResponseStartFrame(), LLMTextFrame(text), LLMFullResponseEndFrame()):
+            await self.push_frame(frame)
+
+    async def interrupted(self) -> None:
+        """The person spoke over the robot and the server decides about turns: no more of this answer."""
+        await super().send_client_event(ResponseCancelEvent())
         await self.broadcast_interruption()
 
     async def user_stopped(self) -> None:
@@ -497,6 +511,13 @@ async def run_bot(
         _paired_user_aggregator=user_aggregator,
     )
 
+    cut_text: str | None = None  # an interrupted answer: only this much of it was heard
+
+    def on_cut(heard: str) -> None:
+        nonlocal cut_text
+        cut_text = heard
+        consent.cut_off(heard)
+
     turns: TurnTaker | None = None
     if turn_rules is not None:
         turns = TurnTaker(
@@ -506,6 +527,7 @@ async def run_bot(
             model_path=turn_model,
             on_merge=user_aggregator.reset,  # the first half; the whole utterance is transcribed again
             on_end=latency_tracker.start_turn,
+            on_cut=on_cut,
         )
         llm.set_turn_taker(turns, context)
         logger.info("Hands-free turns are decided on the robot: {} model={}", turn_rules, turn_model or "bundled")
@@ -775,6 +797,8 @@ async def run_bot(
             config.vad_eagerness_for(source),
             config.noise_reduction_for(source),
         )
+        if talk_over is not None:
+            await talk_over.use(source)
         if vad_ready:
             await sync_conversation_mode(force=True)
         if config.mic_source_cue:
@@ -785,6 +809,12 @@ async def run_bot(
         mic_processor.set_source_change_callback(on_mic_source_changed)
     if turns is not None:
         mic_processor.set_turn_taker(turns)
+    spoken_words = SpokenWords(gate, turns.quiet if turns is not None else None)
+    talk_over: TalkOver | None = None
+    if talk_over_wanted():
+        talk_over = TalkOver(speaker_processor, spoken_words)
+        mic_processor.set_talk_over(talk_over, llm.interrupted)
+        logger.info("The robot can be interrupted while it talks")
 
     def select_turn_gesture_guard(gesture_hint: bool) -> None:
         guard_this_turn = (
@@ -808,8 +838,8 @@ async def run_bot(
     ]
     if external_tts:
         pipeline_steps.append(external_tts)
-    if turns is not None:
-        pipeline_steps.append(FirstSoundGuard(turns, gate))
+    if turns is not None or talk_over is not None:
+        pipeline_steps.append(spoken_words)
     pipeline_steps.extend(
         [
             speaker_processor,
@@ -984,7 +1014,9 @@ async def run_bot(
     ):
         llm.set_turn_gesture_guard(False)
         gesture_guard_processor.reset_turn()
-        consent.note_assistant(message.content or "")
+        nonlocal cut_text
+        consent.note_assistant((message.content or "") if cut_text is None else cut_text)
+        cut_text = None
         timestamp = f"[{message.timestamp}] " if message.timestamp else ""
         logger.info(f"Transcript: {timestamp}assistant: {message.content}")
 
@@ -1051,6 +1083,8 @@ async def run_bot(
     try:
         if turns is not None:
             turn_load_task = asyncio.create_task(turns.load(), name="hb-turn-models")
+        if talk_over is not None:
+            await talk_over.use(active_mic_source)
         # Warm in the background; the Realtime connection does not wait for it.
         camera_warm_task = asyncio.create_task(vision_controller.start_camera_worker(), name="hb-camera-warm")
         await runner.add_workers(worker)
@@ -1070,6 +1104,8 @@ async def run_bot(
             turn_load_task.cancel()
             await asyncio.gather(turn_load_task, return_exceptions=True)
             turns.close()
+        if talk_over is not None:
+            talk_over.close()
         await vision_controller.close_camera_worker()
         await gate.stop()
         runtime_status.update(

@@ -367,11 +367,10 @@ class Rig:
         self.turns = turns_factory(self) if turns_factory else None
         self.first_sound = []
         if self.turns:
-            from hb_voice import turn_taking
+            from hb_voice.talk_over import SpokenWords
             self.llm.set_turn_taker(self.turns, self.context)
             self.mic.set_turn_taker(self.turns)
-            if hasattr(turn_taking, "FirstSoundGuard"):  # not in the first version, which the tests are proved on
-                self.first_sound = [turn_taking.FirstSoundGuard(self.turns, self.gate)]
+            self.first_sound = [SpokenWords(self.gate, self.turns.quiet)]
         self.llm.set_input_turn_listener(self.mic)
         if tracker:
             from hb_voice.app import connect_transcripts

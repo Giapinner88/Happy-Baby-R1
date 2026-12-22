@@ -28,9 +28,8 @@ from dataclasses import dataclass
 import numpy as np
 from loguru import logger
 from pipecat.audio.utils import create_stream_resampler
-from pipecat.frames.frames import OutputAudioRawFrame
-from pipecat.processors.frame_processor import FrameProcessor
 
+from .talk_over import Heard, nothing_said
 from .turn_wire import Turn, TurnWire
 
 RATE = 16000
@@ -43,6 +42,8 @@ PREROLL_S = 0.5
 JUDGED_S = 8
 MODEL_TIMEOUT_S = 0.3
 FIRST_SOUND_WAIT_S = 0.3
+SAME_SENTENCE_S = 1.5  # an answer cut off this early was given too soon: the person goes on with the question
+TRANSCRIPT_WAIT_S = 1.5  # after an interruption, to know whether anything was said
 VAD_FAILURES = 3  # in a row, then loudness decides for the rest of the session
 
 
@@ -143,14 +144,15 @@ class SpeechDetector:
 
 class TurnTaker:
     def __init__(self, rules: Rules, service, *, min_speech_peak: int = 0, model_path: str | None = None,
-                 judge=None, detector: SpeechDetector | None = None, on_merge=None, on_end=None) -> None:
+                 judge=None, detector: SpeechDetector | None = None, on_merge=None, on_end=None,
+                 on_cut=None) -> None:
         self.rules = rules
         self._service = service  # ServerTurnRealtimeLLMService
         self.wire = TurnWire(service)
         self._model_path = model_path
         self._judge = judge
         self._detector = detector or SpeechDetector(min_speech_peak)
-        self._on_merge, self._on_end = on_merge, on_end
+        self._on_merge, self._on_end, self._on_cut = on_merge, on_end, on_cut
         self._pool = ThreadPoolExecutor(1, thread_name_prefix="hb-turn-judge")
         self._judging: asyncio.Future | None = None
         self._loading: asyncio.Task | None = None
@@ -158,6 +160,7 @@ class TurnTaker:
         self._turn: Turn | None = None  # HEARING or ASKED; None is IDLE
         self._asked = False
         self._beside: Turn | None = None  # the turn whose answer goes on although sound went on past its limit
+        self._cut: tuple | None = None  # (answer that this turn cut off, the part of it that was heard)
         self._speaking = False  # Pipecat was told that the person started and not yet that they stopped
         self._forget_audio()
 
@@ -200,7 +203,7 @@ class TurnTaker:
             self.wire.silent()
 
     def disconnected(self) -> None:
-        self._turn, self._beside, self._asked, self._speaking = None, None, False, False
+        self._turn, self._beside, self._asked, self._speaking, self._cut = None, None, False, False, None
         self._forget_audio()
         self.wire.reset()
 
@@ -281,7 +284,8 @@ class TurnTaker:
         if not turn.confirmed:
             self._judge_pause()
             if not self._run and self._ended():
-                await self._end(turn)
+                if self._cut is None or await self._was_a_person(turn):
+                    await self._end(turn)
             elif len(turn.audio) / 2 / SERVER_RATE >= self.rules.max_turn_s:
                 logger.warning("Turn cut after {:.0f}s without a pause", self.rules.max_turn_s)
                 turn.refused = True
@@ -312,14 +316,19 @@ class TurnTaker:
         busy = len(self._prepared_at) == self._prepared_at.maxlen and now - self._prepared_at[0] < 60.0
         return not busy and now >= self.wire.quiet_until
 
-    def _ended(self) -> bool:
+    def _ended_at_s(self) -> float:
         if self._verdict is None:
-            return self._silence_s >= self.rules.unknown_s
-        return self._silence_s >= (self.rules.complete_s if self._verdict >= self._judge.threshold else self.rules.incomplete_s)
+            return self.rules.unknown_s
+        return self.rules.complete_s if self._verdict >= self._judge.threshold else self.rules.incomplete_s
+
+    def _ended(self) -> bool:
+        return self._silence_s >= self._ended_at_s()
 
     def _judge_pause(self) -> None:
         """Once per pause, in the model's own thread; its answer counts only while the pause lasts."""
-        if self._judge is None or self._judged or self._silence_s < self._judge.after_s or (self._judging is not None and not self._judging.done()):
+        if self._judge is None or self._judged or self._silence_s < self._judge.after_s:
+            return
+        if self._judging is not None and not self._judging.done():
             return
         self._judged = True
         turn, pause = self._turn, object()
@@ -407,12 +416,84 @@ class TurnTaker:
         elif not self.wire.has_answer(turn):  # the prepared one failed on the server
             await self.wire.ask(turn, commit=False)
 
+    # ------------------------------------------------------------------ the robot talks
+    def robot_talks(self) -> None:
+        """The microphone goes to the detector of interruptions, not to hear()."""
+        current = self.wire.current
+        if current is not None and current.confirmed and self.wire.has_answer(current):
+            current.spoken = True
+
+    async def interrupted(self, audio: bytes, heard: Heard) -> None:
+        """A person speaks over the robot, which is silent now. audio: 24 kHz, from before their first word."""
+        answer, turn = self.wire.saying(heard.start), self.wire.current
+        if self._turn is not None and not self._asked:
+            await self.wire.clear()  # half a sentence from before the robot talked
+        self._beside, self._cut = None, None
+        same = (answer is not None and answer.turn is turn and self.rules.merge and heard.seconds < SAME_SENTENCE_S
+                and turn.confirmed and not (turn.acted or turn.refused or turn.stopped_early or answer.from_word)
+                and not self.wire.has_run(turn))
+        text = "" if same or answer is None else " ".join(answer.text.split()[:answer.from_word + heard.count])
+        logger.info("Interrupted after {:.1f}s, same sentence={}, heard {!r}", heard.seconds, same, text)
+        if self._on_cut:
+            self._on_cut(text)
+        self._forget_audio()
+        self._run = START_WINDOWS
+        if same:
+            turn.spoken = False
+            turn.audio += audio
+            self._turn, self._asked = turn, True
+            await self._goes_on(turn)
+        else:
+            if answer is not None:
+                await self.wire.cut(answer, heard.count)
+            self._recent = bytearray(audio)
+            await self._open()
+            if answer is not None:
+                self._cut = answer, text
+        self._heard = bytearray(await create_stream_resampler(quality="QQ").resample(audio, SERVER_RATE, RATE))
+
+    async def murmur(self, audio: bytes) -> None:
+        """A sound over the robot's voice that was too short to stop it, but not for being a stop order."""
+        if self.wire.on and self._may_ask_early() and (self._turn is None or self._asked):
+            self._prepared_at.append(time.monotonic())
+            turn = Turn(audio=bytearray(audio))
+            await self._service.send_turn_audio(audio)
+            if not await self.wire.listen_in(turn):
+                await self.wire.clear()
+
+    async def _was_a_person(self, turn: Turn) -> bool:
+        """The interruption is over. Wait for its text; if nothing was said, the robot goes on where it was."""
+        if not self._asked:
+            self._asked, self.wire.hearing = True, False
+            await self.wire.ask(turn)
+        if turn.text is None and self._silence_s < self._ended_at_s() + TRANSCRIPT_WAIT_S:
+            return False
+        (answer, heard), self._cut = self._cut, None
+        if turn.text is None or not nothing_said(turn.text, answer.text, heard):
+            return True
+        logger.info("Nothing was said ({!r}), the robot goes on", turn.text)
+        self._turn, self._asked = None, False
+        turn.confirmed = turn.refused = True
+        await self.wire.withdraw(turn, question=True)
+        self.wire.current = answer.turn
+        await self.wire.restore(answer)
+        await self._person(False)
+        spoken, first = answer.text.split(), len(heard.split())
+        while 0 < first < len(spoken) and spoken[first - 1][-1] not in ".,!?:;…":
+            first -= 1  # from the beginning of the clause
+        if first < len(spoken):
+            answer.from_word, answer.voiced = first, True
+            await self._service.say(" ".join(spoken[first:]))
+        return False
+
     async def mic_closed(self, *, by_voice: bool) -> None:
         """Nothing is heard from here on. by_voice: because the robot talks, so the microphone comes back."""
         turn = self._turn
         if by_voice:
             if self.wire.current is not None and self.wire.current.confirmed:
                 self.wire.current.spoken = True
+        else:
+            self._cut = None
         if turn is None:
             if self._recent:
                 self._forget_audio()
@@ -457,7 +538,7 @@ class TurnTaker:
         """The operator cut this turn: no answer and no action from it."""
         turn = self._turn or self.wire.current
         over = self._turn is None and not (turn is not None and self.wire.has_answer(turn, running=True))
-        self._turn, self._beside, self._asked, self.wire.hearing = None, None, False, False
+        self._turn, self._beside, self._asked, self.wire.hearing, self._cut = None, None, False, False, None
         self._forget_audio()
         if turn is not None:
             turn.confirmed = True
@@ -465,17 +546,3 @@ class TurnTaker:
             await self.wire.withdraw(turn, question=not turn.acted and not turn.spoken)
         self.wire.missed = False
         await self._person(False)
-
-
-class FirstSoundGuard(FrameProcessor):
-    """In front of the speaker: the robot does not start to talk over the first sounds of a word."""
-
-    def __init__(self, turns: TurnTaker, gate) -> None:
-        super().__init__()
-        self._turns, self._gate = turns, gate
-
-    async def process_frame(self, frame, direction):
-        await super().process_frame(frame, direction)
-        if isinstance(frame, OutputAudioRawFrame) and not self._gate.snapshot.voice_speaking:
-            await self._turns.quiet()
-        await self.push_frame(frame, direction)

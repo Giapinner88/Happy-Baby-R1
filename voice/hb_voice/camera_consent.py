@@ -263,6 +263,11 @@ class CameraConsent:
         else:
             self._next_reply = self._next_reply or "yes"
 
+    def cut_off(self, heard: str) -> None:
+        """The robot was interrupted: a question that nobody heard cannot be answered with "ừ"."""
+        if "?" not in heard:
+            self._next_reply = None
+
     def _wake(self) -> None:
         self._changed.set()
         self._changed = asyncio.Event()

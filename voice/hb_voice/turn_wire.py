@@ -20,9 +20,12 @@ from dataclasses import dataclass, field
 
 from loguru import logger
 from pipecat.services.openai.realtime.events import (
+    ConversationItem,
+    ConversationItemCreateEvent,
     ConversationItemDeleteEvent,
     InputAudioBufferClearEvent,
     InputAudioBufferCommitEvent,
+    ItemContent,
     ResponseCancelEvent,
     ResponseCreateEvent,
     ResponseProperties,
@@ -60,6 +63,8 @@ class Turn:
     spoken: bool = False     # the robot has started to talk
     merged: bool = False     # speech went on after confirm()
     stopped_early: bool = False  # a stop tool of a withdrawn answer ran: the new answer covers its result
+    listen_in: bool = False  # asked beside the robot's sentence, only for a stop order; dropped at its end
+    text: str | None = None  # what the server wrote down
     prepared: int = 0
     failures: int = 0
     held: list = field(default_factory=list)   # (message, owner) in wire order
@@ -86,6 +91,12 @@ class _Ask:
     names: dict = field(default_factory=dict)  # call id -> tool name
     ran: set = field(default_factory=set)      # call ids handed to Pipecat
     gone: set = field(default_factory=set)     # item ids deleted already
+    text: str = ""            # all of it, also what was dropped
+    voiced: bool = False      # handed on, so the robot may be saying it
+    after: str | None = None  # the item before this answer
+    keep: str | None = None   # cut off: the part that was heard replaces the answer
+    kept_id: str | None = None
+    from_word: int = 0        # said again from this word on
 
 
 class TurnWire:
@@ -109,6 +120,8 @@ class TurnWire:
         self.hearing = self.missed = False
         self._commits: list[_Commit] = []
         self._asks: list[_Ask] = []
+        self._made: set[str] = set()  # items this class wrote; Pipecat must not see them
+        self._last_item: str | None = None
         self._waiting: ResponseCreateEvent | None = None
         self._own: ResponseCreateEvent | None = None  # asked by the turn taker, not by Pipecat after a tool result
         while not self._ready.empty():
@@ -139,6 +152,9 @@ class TurnWire:
     def has_answer(self, turn: Turn, *, running: bool = False) -> bool:
         return self._waiting is not None or any(
             a.turn is turn and not a.dead and not (running and a.done) for a in self._asks)
+
+    def has_run(self, turn: Turn) -> bool:
+        return any(ask.turn is turn and ask.ran for ask in self._asks)
 
     def admit(self, event) -> bool:
         """Every response.create passes here, also the ones Pipecat sends after a tool result."""
@@ -210,7 +226,7 @@ class TurnWire:
         turn.confirmed = True
         held, turn.held = turn.held, []
         for message, owner in held:
-            self._ready.put_nowait((message, owner))
+            self._hand_on(message, owner)
 
     async def allow_actions(self, turn: Turn) -> None:
         turn.final = not turn.refused
@@ -229,6 +245,7 @@ class TurnWire:
         turn.calls.clear()
         gone = []
         if question:
+            turn.text = None
             for record in self._commits:
                 if record.turn is turn and not record.dead:
                     record.dead = True
@@ -236,7 +253,7 @@ class TurnWire:
                         gone.append(record.item_id)
         running = []
         for ask in self._asks:
-            if ask.dead:
+            if ask.dead or (ask.turn.listen_in and ask.turn is not turn):
                 continue
             if ask.done and (turn.spoken or ask.turn is not turn):
                 gone += self._forget(ask, calls_only=True)  # heard, so it stays, but not a call that never ran
@@ -271,6 +288,61 @@ class TurnWire:
     async def _delete(self, item_ids) -> None:
         for item_id in item_ids:
             await self._send(ConversationItemDeleteEvent(event_id=self._id("delete"), item_id=item_id))
+
+    # ------------------------------------------------------------------ an answer that is cut off
+    def saying(self, start: str) -> _Ask | None:
+        """The answer whose sound begins with these words, or else the latest one that was handed on."""
+        voiced = [ask for ask in self._asks if ask.voiced and ask.text]
+        begin = start.split()
+        for ask in reversed(voiced):
+            spoken = ask.text.split()[ask.from_word:]
+            if begin and spoken[:len(begin)] == begin:
+                return ask
+        return voiced[-1] if voiced else None
+
+    async def cut(self, ask: _Ask, count: int) -> None:
+        """Only the first `count` words of this sound were heard. What was to follow it was not heard at all."""
+        for later in self._asks[self._asks.index(ask) + 1:]:
+            if later.voiced and not later.dead:
+                later.dead, later.keep = True, ""
+                if later.done:
+                    await self._replace(later)
+        ask.keep = " ".join(ask.text.split()[:ask.from_word + count])
+        ask.dead = True
+        if ask.done:
+            await self._replace(ask)
+
+    async def _replace(self, ask: _Ask) -> None:
+        gone = self._forget(ask)
+        if ask.kept_id:
+            gone.append(ask.kept_id)
+            ask.kept_id = None
+        await self._delete(gone)
+        if ask.keep:
+            ask.kept_id = self._id("item")
+            await self._write(ask, ask.after)
+
+    async def _write(self, ask: _Ask, after: str | None) -> None:
+        self._made.add(ask.kept_id)
+        await self._send(ConversationItemCreateEvent(
+            event_id=ask.kept_id, previous_item_id=after, item=ConversationItem(
+                id=ask.kept_id, type="message", role="assistant", status="completed",
+                content=[ItemContent(type="output_text", text=ask.keep)])))
+
+    async def restore(self, ask: _Ask) -> None:
+        """It was not a person after all: the robot says the rest."""
+        ask.keep = ask.text
+        if ask.done:
+            await self._replace(ask)
+
+    async def listen_in(self, turn: Turn) -> bool:
+        """Is this short sound a stop order? Nothing else can come of it. Not while an answer is being made."""
+        if any(not ask.done for ask in self._asks):
+            return False
+        before, turn.listen_in = self.current, True
+        await self.ask(turn)
+        self.current = before
+        return True
 
     # ------------------------------------------------------------------ from the server
     async def messages(self, websocket, observe):
@@ -311,7 +383,7 @@ class TurnWire:
             # In the order asked. One that was given up on (_ask_anyway) can still come late.
             ask = next((a for a in self._asks if a.response_id is None), None)
             if ask is not None:
-                ask.response_id = response
+                ask.response_id, ask.after = response, self._last_item
             return ask
         for ask in self._asks:
             if (response and ask.response_id == response) or (item_id and item_id in ask.items):
@@ -339,6 +411,9 @@ class TurnWire:
         except (ValueError, TypeError, KeyError):
             self._pass(message)  # Pipecat reports it as before
             return
+        item_id = event.get("item_id") or (event.get("item") or {}).get("id")
+        if item_id in self._made:
+            return
         if kind == "error":
             await self._error(message, event.get("error") or {})
             return
@@ -352,6 +427,14 @@ class TurnWire:
             self._pass(message)
             return
         owner = self._owner(kind, event)
+        if kind == "conversation.item.added" and not (owner and owner.dead):
+            self._last_item = item_id
+        if kind == "response.output_text.delta" and isinstance(owner, _Ask):
+            owner.text += event.get("delta") or ""
+        elif kind == "response.output_audio_transcript.delta" and isinstance(owner, _Ask):
+            owner.text += event.get("delta") or ""
+        elif kind == "conversation.item.input_audio_transcription.completed" and owner is not None and not owner.dead:
+            owner.turn.text = event.get("transcript") or ""
         if owner is None:
             self._pass(message)
         elif isinstance(owner, _Ask) and kind == "response.done":
@@ -375,6 +458,8 @@ class TurnWire:
 
     def _hand_on(self, message, owner) -> None:
         if owner.turn.confirmed:
+            if isinstance(owner, _Ask):
+                owner.voiced = True
             self._pass(message, owner)
         else:
             owner.turn.held.append((message, owner))
@@ -403,8 +488,12 @@ class TurnWire:
         ask.done = True
         if response.get("status") == "failed" and not ask.dead:
             await self._failed(message, ask)
+        elif ask.turn.listen_in:
+            await self.withdraw(ask.turn, question=True)
         elif not ask.dead:
             self._hand_on(message, ask)
+        elif ask.keep is not None:
+            await self._replace(ask)
         else:
             await self._delete(self._forget(ask))
         await self._next()
@@ -456,6 +545,12 @@ class TurnWire:
                 self._commits.remove(record)
                 if not record.dead:
                     await self.withdraw(record.turn, question=False)
+        elif event_id.startswith("hbt_item"):
+            ask = next((a for a in self._asks if a.kept_id == event_id), None)
+            logger.warning("Could not write down what was heard: {}", error.get("message"))
+            if ask is not None and ask.after is not None:
+                ask.after = None
+                await self._write(ask, None)
         elif event_id.startswith(("hbt_delete", "hbt_cancel", "hbt_clear")):
             logger.debug("Ignored: {}", error.get("message"))  # the item or the response was gone already
         else:
