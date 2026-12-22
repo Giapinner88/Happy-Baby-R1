@@ -89,17 +89,36 @@ class DetectorTest(unittest.TestCase):
 
     def test_short_sound(self):
         """A click, a listener sound, a word like "dừng", and no classifier to tell them apart."""
-        for seconds, score, person in ((0.05, -9, False), (0.3, 9, False), (0.3, -9, True), (0.3, None, True)):
+        def broken_listener(_):
+            raise RuntimeError("invalid classifier")
+
+        cases = (
+            (0.05, -9, False),
+            (0.3, 9, False),
+            (0.3, -9, True),
+            (0.3, None, True),
+            (0.3, float("inf"), True),
+            (0.3, broken_listener, True),
+        )
+        for seconds, score, person in cases:
             with self.subTest(seconds=seconds, score=score):
-                barge = BargeIn("external", LoudnessVad(), lambda x: score)
-                if score is None:
-                    barge._listener = None
+                listener = score if score is None or callable(score) else lambda x: score
+                barge = BargeIn("external", LoudnessVad(), listener)
                 mic = self.quiet[: 5 * RATE].copy()
                 n = int(seconds * RATE)
-                mic[3 * RATE : 3 * RATE + n] += (np.random.default_rng(2).standard_normal(n) * 2000).astype(np.int16)
+                sound = (np.random.default_rng(2).standard_normal(n) * 2000).astype(np.int16)
+                onset = 3 * RATE
+                if seconds == 0.05:
+                    mic[onset : onset + n] += sound
+                    self.assertNotIn("person", listen(barge, np.zeros_like(self.robot), mic))
+                    barge.reset()
+                    mic = self.quiet[: 5 * RATE].copy()
+                    onset += 256  # Also exercise a click that crosses three VAD windows.
+                mic[onset : onset + n] += sound
                 states = listen(barge, np.zeros_like(self.robot), mic)
                 self.assertIn("maybe", states)
                 self.assertEqual("person" in states, person)
+                self.assertTrue(barge.available)
                 if person:
                     self.assertLess(states.index("person") * BLOCK / RATE - 3, seconds + 0.25)
 

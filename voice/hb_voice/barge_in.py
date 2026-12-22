@@ -4,9 +4,8 @@ The echo of the robot's own voice is estimated as a level per frequency band: th
 the room times a learned coupling. That needs no exact delay, so small jumps of the speaker buffer do not matter. The
 estimate is taken out of the microphone signal, and loudness plus Silero VAD judge what is left.
 
-A sound that goes on is a person. A short one is judged when it ends, while the speaker is held: "vâng" and "ừ" let the
-robot go on, everything else stops it. "dừng" is as short as "vâng", so a small classifier (listener.npz) decides, and
-it has to be sure. Without that file every short sound stops the robot.
+The speaker is held as soon as speech is suspected. A click can release the hold. Sustained speech and short
+speech both stop playback. An explicitly supplied listener classifier can be evaluated offline.
 
 This works while the person is louder than the echo, as on a microphone worn near the mouth. On the robot body the echo
 is louder than the person, so `available` is False there and the microphone stays muted as before.
@@ -56,7 +55,7 @@ class ListenerSound:
 
     FRAMES, BANDS = 100, 40
 
-    def __init__(self, path: Path = Path(__file__).with_name("listener.npz")) -> None:
+    def __init__(self, path: Path) -> None:
         with np.load(path) as data:
             self._w = {name: data[name].astype(np.float32) for name in data.files}
         mel = 700 * (10 ** (np.linspace(*2595 * np.log10(1 + np.array([60, 7600]) / 700), self.BANDS + 2) / 2595) - 1)
@@ -104,11 +103,6 @@ class BargeIn:
         self._decay = 10 ** (self._decay / 10)
         self._played = np.zeros(4 * RATE, np.float32)  # ring, indexed by sample number on the monotonic clock
         self._played_to = 0
-        if self.available:
-            try:
-                self._listener = listener or ListenerSound()
-            except Exception as error:
-                logger.warning("No classifier for listener sounds, so every short sound stops the robot: {!r}", error)
         if self.available and vad is None:
             try:
                 from importlib import resources
@@ -265,8 +259,13 @@ class BargeIn:
         if self._listener is None:
             return False
         hops = min(self._hops - self._began + 2, len(self._clean))
-        self.score = self._listener(np.concatenate(list(self._clean)[-hops:]))
-        return self.score > LISTENER
+        try:
+            self.score = self._listener(np.concatenate(list(self._clean)[-hops:]))
+            return np.isfinite(self.score) and self.score > LISTENER
+        except Exception as error:
+            self._listener = None
+            logger.warning("Listener classifier failed; using the stop rule: {!r}", error)
+            return False
 
     def take_audio(self) -> bytes:
         """What the person said without the echo (PCM s16le, 16 kHz), from PREROLL_S before its start to the last hear().
