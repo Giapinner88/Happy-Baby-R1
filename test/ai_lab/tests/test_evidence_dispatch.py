@@ -506,3 +506,17 @@ def test_the_model_reads_the_facts_when_the_lookup_is_not_sure():
     assert "Vào cửa Ngày hội Sữa Sen Xanh được miễn phí" in str(w.asked[-1][1])
     w.ask("Kể chuyện khủng long đi")
     assert "Vào cửa Ngày hội Sữa Sen Xanh được miễn phí" not in str(w.asked[-1][1][-1])
+
+
+def test_only_words_reach_the_speaker():
+    w = World(local=["**Chào** bạn哦! 😊 ", "Theo dữ kiện này thì mình chưa rõ. ", "Còn gì cứ"], cloud=["**Chào** bạn哦! 😊 ", "Theo dữ kiện này thì mình chưa rõ. ", "Còn gì cứ"])
+    assert w.ask("Bạn khỏe không?").said == ["Chào bạn!", "Theo thông tin mình có thì mình chưa rõ."]
+
+
+def test_an_answer_from_facts_is_short_and_a_story_is_not():
+    story = ["Ngày xưa có một chú gấu. ", "Gấu thích mật ong. ", "Gấu gặp bạn thỏ. ", "Hai bạn cùng chơi."]
+    w = World(local=story, cloud=story)
+    w.d.knowledge = kb.Knowledge(kb.Library(events=(kb.DATA / "samples",)), w.ledger, lambda: 1_907_722_800.0)
+    w.d.knowledge.activate(["sen-xanh"])
+    assert len(w.ask("Vé VIP của sự kiện bao nhiêu?").said) == 2
+    assert len(w.ask("Kể chuyện chú gấu đi").said) == 4

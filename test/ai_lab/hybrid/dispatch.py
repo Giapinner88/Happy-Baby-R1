@@ -15,6 +15,7 @@
 """
 import asyncio
 import re
+import unicodedata
 import sys
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -363,6 +364,7 @@ class Dispatcher:
         messages, given = self._prompt(reply, name, question)
         offered = tuple(t for t in self.tools if name != "local" and router.permits(t, question))
         text, tried, before = "", False, len(reply.said)
+        brief = any(e.link.source.startswith("kb") for e in given)  # an answer from facts is short, a story is not
         try:
             stream = self.models[name](messages, offered)
         except Exception as error:  # no memory to load it
@@ -389,9 +391,13 @@ class Dispatcher:
                 text += piece[1]
                 *whole, text = _SENTENCE.split(text)
                 for sentence in whole:
+                    if brief and len(reply.said) - before >= 2:
+                        return "answered"
                     if not await self._checked(reply, sentence, question, given, before):
                         return "answered"
-            if text.strip():
+            # the model may have run out of room in the middle of a sentence
+            said = len(reply.said) - before
+            if text.strip() and (not said or text.rstrip().endswith((".", "!", "?", "…")) and not (brief and said >= 2)):
                 await self._checked(reply, text.strip(), question, given, before)
         finally:
             try:
@@ -403,6 +409,9 @@ class Dispatcher:
     async def _checked(self, reply, sentence, question, given, before):
         """Speak it, or stop the answer here: what follows a wrong statement rests on it."""
         await self._wait()
+        sentence = _speakable(sentence)
+        if not sentence:
+            return True
         usable = self.ledger.usable()
         problems = check(sentence, usable, question=question, now=self.ledger.clock())
         if problems:
@@ -454,6 +463,17 @@ class Dispatcher:
         reply.events.append({"type": "evidence", "id": e.link.request, "kind": e.kind, "state": e.state,
                              "unit": e.value.unit if e.value else "", "inputs": [i.link.request for i in e.inputs],
                              "revision": e.link.revision, "grant": e.link.grant, "expires": e.expires})
+
+
+def _speakable(text):
+    """Without what a voice cannot read: layout marks, pictures, other scripts, and the word for the notes in the prompt."""
+    text = re.sub(r"(?m)^\s*(?:[-•]|#+)\s+|[*_`~]+", "", text)
+    text = "".join(c for c in text if ord(c) < 0x2E80 and unicodedata.category(c) not in ("So", "Cn", "Co", "Cs"))
+    text = re.sub(r"\s+([,.!?…])", r"\1", " ".join(_NOTES.sub("thông tin mình có", text).replace("\u200d", "").replace("\ufe0f", "").split()))
+    return text if any(c.isalnum() for c in text) else ""
+
+
+_NOTES = re.compile(r"(?i)\b(?:dữ kiện|dữ liệu)(?: (?:này|hiện tại|hiện có|bạn gửi|được cung cấp|trong lượt này))*")
 
 
 def _tree(e):
