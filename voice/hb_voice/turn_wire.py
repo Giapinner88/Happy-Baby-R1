@@ -183,6 +183,9 @@ class TurnWire:
                 ask.cancelled = True
                 await self._send(ResponseCancelEvent(event_id=self._id("cancel")))
 
+    async def answer_results(self) -> None:
+        await self._send(ResponseCreateEvent())
+
     async def answer_missed(self) -> None:
         """The person's turn came to nothing: give the answer that it had put off."""
         if self.missed and not self.hearing:

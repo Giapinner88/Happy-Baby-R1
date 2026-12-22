@@ -254,7 +254,7 @@ class Speech(FrameProcessor):
         super().__init__()
         self.free = asyncio.Event()
         self.free.set()
-        self.text, self.got, self.sound_s = "", [], 0.06
+        self.text, self.got, self.ends, self.sound_s = "", [], [], 0.06
 
     async def process_frame(self, frame, direction):
         await super().process_frame(frame, direction)
@@ -273,6 +273,11 @@ class Speech(FrameProcessor):
             await self.push_frame(sound)
             await self.push_frame(TTSTextFrame(text, aggregated_by="sentence"))
             await self.push_frame(TTSStoppedFrame())
+            while self.ends:
+                await self.push_frame(self.ends.pop(0))
+        elif isinstance(frame, LLMFullResponseEndFrame):
+            self.ends.append(frame)  # like ElevenLabs: the end of an answer without words waits for the next sound
+            return
         await self.push_frame(frame, direction)
 
 
@@ -363,7 +368,7 @@ class Rig:
         self.first_sound = []
         if self.turns:
             from hb_voice import turn_taking
-            self.llm.set_turn_taker(self.turns)
+            self.llm.set_turn_taker(self.turns, self.context)
             self.mic.set_turn_taker(self.turns)
             if hasattr(turn_taking, "FirstSoundGuard"):  # not in the first version, which the tests are proved on
                 self.first_sound = [turn_taking.FirstSoundGuard(self.turns, self.gate)]

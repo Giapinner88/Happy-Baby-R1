@@ -398,7 +398,10 @@ class TurnTaker:
         if self._on_end:
             self._on_end()
         await self._person(False)
+        results = await self._service.send_results()
         self.wire.confirm(turn)
+        if results and asked:  # otherwise the answer to this turn covers them
+            await self.wire.answer_results()
         if not asked:
             await self.wire.ask(turn)
         elif not self.wire.has_answer(turn):  # the prepared one failed on the server
@@ -430,6 +433,8 @@ class TurnTaker:
             self._forget_audio()
             await self.wire.clear()
             await self._person(False)
+            if await self._service.send_results():
+                self.wire.missed = True
             await self.wire.answer_missed()
             return
         if by_voice and turn.confirmed:

@@ -179,10 +179,12 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         self._input_turn_listener = None
         self._tool_responses = None  # call_id -> (function calls in its response, status); None: not tracked
         self._tool_response_waiters = {}
+        self._results_only = self._results_sent = False
         self._turns: TurnTaker | None = None  # None: OpenAI's Semantic VAD decides hands-free turns
 
-    def set_turn_taker(self, turns: TurnTaker) -> None:
-        self._turns = turns
+    def set_turn_taker(self, turns: TurnTaker, context) -> None:
+        """context: the one the aggregators write to; Pipecat itself gets it with the first context frame."""
+        self._turns, self._shared_context = turns, context
 
     # What TurnTaker needs from the service in hands-free mode.
     async def send_turn_audio(self, audio: bytes) -> None:
@@ -201,6 +203,26 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         await self.start_ttfb_metrics()
         await self.start_processing_metrics()
         await self.broadcast_frame(UserStoppedSpeakingFrame)
+
+    async def send_results(self) -> bool:
+        """Send the tool results that came in while the person was speaking; True if there were any.
+
+        Pipecat drops the request for them, and they would stay unsaid until something else happened.
+        """
+        if self._context is None:
+            self._context, self._llm_needs_conversation_setup = self._shared_context, False  # as _handle_context
+        self._results_only, self._results_sent = True, False
+        try:
+            await self._process_completed_function_calls(send_new_results=True)
+        finally:
+            self._results_only = False
+        return self._results_sent
+
+    async def _create_response(self):
+        if self._results_only:
+            self._results_sent = True
+        else:
+            await super()._create_response()
 
     async def send_client_event(self, event):
         if self._turns is None or self._turns.wire.admit(event):
@@ -485,7 +507,7 @@ async def run_bot(
             on_merge=user_aggregator.reset,  # the first half; the whole utterance is transcribed again
             on_end=latency_tracker.start_turn,
         )
-        llm.set_turn_taker(turns)
+        llm.set_turn_taker(turns, context)
         logger.info("Hands-free turns are decided on the robot: {} model={}", turn_rules, turn_model or "bundled")
     connect_transcripts(llm, user_aggregator, consent, latency_tracker, local_turns=turns is not None)
 
