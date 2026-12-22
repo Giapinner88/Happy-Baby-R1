@@ -3,6 +3,7 @@
 No LowCmd publisher. Existing run_r1 remains the only motor owner.
 """
 import argparse
+from collections import deque
 import fcntl
 import json
 import math
@@ -25,6 +26,9 @@ from control import (JOINTS,HEAD_JOINTS,ARM_JOINTS,IDL,packet,limits,validate_ta
                      runtime_info,ramp_duration,interpolate)
 from feedback import unwrap,yaw_rate
 
+ARRIVE_S=.4        # from the end of the ramp until the arm counts as on the target
+HOLD_LIMIT_S=12.   # an arm on its target comes back after this long, whatever the caller asked or if it died
+
 
 def quaternion_yaw(q):
     if len(q)!=4 or not all(math.isfinite(v) for v in q):raise ValueError('invalid quaternion')
@@ -32,6 +36,31 @@ def quaternion_yaw(q):
     if norm<.5 or norm>1.5:raise ValueError('invalid quaternion norm')
     w,x,y,z=[v/norm for v in q]
     return math.degrees(math.atan2(2*(w*z+x*y),1-2*(y*y+z*z)))
+
+
+def stick_moved(remote):
+    """Walking sticks of the 40-byte R3 packet, with the deadzone of run_r1 (GamepadR3.hpp): lx, rx, ly."""
+    lx,rx,_,_,ly=struct.unpack_from('<5f',bytes(remote),4)
+    return not all(abs(v)<=.05 for v in (lx,rx,ly))
+
+
+class Motion:
+    """Whether the operator or the body moved since a past moment: the last stick use, and 15 s of heading every 0.05 s."""
+    def __init__(self):
+        self.stick_s=-math.inf;self.headings=deque(maxlen=300)
+    def add(self,now,heading,stick):
+        if stick:self.stick_s=now
+        if not self.headings or now-self.headings[-1][0]>=.05:self.headings.append((now,heading))
+    def since(self,stamp):
+        def mean(end):
+            rows=[h for t,h in list(self.headings) if end-.5<=t<=end]
+            return statistics.mean(rows) if rows else None
+        then,now=mean(stamp),mean(time.monotonic())
+        return {'stick':self.stick_s>=stamp,'turned_deg':None if then is None or now is None else now-then}
+
+
+class Superseded(InterruptedError):
+    """Another command owns the arm now: the old one ends without touching it."""
 
 
 def check_runtime_processes(runtime_root,proc_root=Path('/proc')):
@@ -81,7 +110,7 @@ class RobotState:
     def __init__(self,interface):
         from unitree_sdk2py.core.channel import ChannelFactoryInitialize,ChannelSubscriber
         from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
-        self.lock=threading.Lock();self.item=None
+        self.lock=threading.Lock();self.item=None;self.motion=Motion()
         def update(msg):
             try:
                 now=time.monotonic();q=[float(msg.motor_state[i].q) for i in IDL]
@@ -94,6 +123,7 @@ class RobotState:
                     heading=unwrap(old['body_heading_deg'] if old else None,wrapped)
                     dt=now-old['time_s'] if old else 0
                     speed=(heading-old['body_heading_deg'])/dt if dt>1e-4 else 0
+                    self.motion.add(now,heading,stick_moved(msg.wireless_remote))
                     self.item={'time_s':now,'tick':int(msg.tick),'q':q,'dq':dq,
                         'head_yaw_deg':math.degrees(q[10]),'head_speed_deg_s':math.degrees(dq[10]),
                         'body_heading_deg':heading,'body_speed_deg_s':speed,
@@ -101,7 +131,7 @@ class RobotState:
                         'waist_yaw_rad':float(msg.motor_state[13].q),
                         'waist_yaw_deg':math.degrees(float(msg.motor_state[13].q)),
                         'waist_speed_deg_s':math.degrees(float(msg.motor_state[13].dq))}
-            except (ValueError,IndexError,AttributeError):return
+            except (ValueError,IndexError,AttributeError,struct.error):return
         ChannelFactoryInitialize(0,interface)
         self.sub=ChannelSubscriber('rt/lowstate',LowState_);self.sub.Init(update,10)
     def latest(self):
@@ -131,36 +161,38 @@ class Agent:
         self.reader=RobotState(a.interface);self.lock=threading.RLock();self.cancel=threading.Event()
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);self.seq=0
         self.goal=None;self.body_goal=None;self.last_rpc=time.monotonic();self.last_error=None
-        self.enabled_at=None;self.abort=threading.Event();self.thread=threading.Thread(target=self.loop,daemon=True);self.thread.start()
-    def set_joints(self,joints,head_scan=False,follow=False):
-        """follow: go on from the pose this sender commands now (no step back to the sagged arm); a release or fault since then ends it."""
+        self.enabled_at=None;self.pointing=None;self.thread=threading.Thread(target=self.loop,daemon=True);self.thread.start()
+    def set_joints(self,joints,head_scan=False,follow=None):
+        """Returns the new goal. follow: go on from the end of that goal (no step back to the sagged arm), only while it is still the current one."""
         require_walk_search_mode()
         validate_target(joints,self.bounds);s=self.reader.require_safe_waist(self.reader.latest())
-        if not follow:self.abort.clear()
         with self.lock:
-            if follow and self.goal is None:raise InterruptedError(self.last_error or 'target cancelled')
-            start=self.goal[1] if follow else s['q'];validate_target(dict(zip(JOINTS,start)),self.bounds)
+            if follow:self.require(follow)
+            start=follow[1] if follow else s['q'];validate_target(dict(zip(JOINTS,start)),self.bounds)
             end=[joints.get(n,q) for n,q in zip(JOINTS,start)]
             validate_target(dict(zip(JOINTS,end)),self.bounds)
             now=time.monotonic()
             if self.enabled_at is None:self.enabled_at=now+.4
             # A head search turn starts at once, but never before this sender has upper-body authority.
             begin=max(now,self.enabled_at) if head_scan else now+.4
-            self.goal=(start,end,begin,ramp_duration(start,end,head_scan_limits(self.cfg) if head_scan else self.cfg))
+            self.goal=goal=(start,end,begin,ramp_duration(start,end,head_scan_limits(self.cfg) if head_scan else self.cfg))
             self.last_error=None
-        return end
+        return goal
+    def require(self,goal):
+        with self.lock:
+            if self.goal is goal:return
+            if self.goal is not None:raise Superseded('another command took the arm')
+            raise RuntimeError(self.last_error) if self.last_error else InterruptedError('target cancelled')
     def yaw(self,rate):
         p=struct.pack('<IIfI',0x31593450,self.seq&0xffffffff,math.radians(rate),1)
         self.sock.sendto(p,('127.0.0.1',self.a.yaw_port));self.seq+=1
     def stop(self):
         with self.lock:self.body_goal=None;self.yaw(0)
     def release(self):
-        self.abort.set()
-        with self.lock:
+        with self.lock:  # held for the 50 ms, so that no new goal can start in between and be lost
             self.body_goal=None;self.goal=None;self.enabled_at=None;self.yaw(0)
-        for _ in range(5):
-            self.sock.sendto(packet(self.seq,[0.]*12,False),('127.0.0.1',self.cfg['udp_port']));self.seq+=1;time.sleep(.01)
-        with self.lock:self.goal=None;self.enabled_at=None
+            for _ in range(5):
+                self.sock.sendto(packet(self.seq,[0.]*12,False),('127.0.0.1',self.cfg['udp_port']));self.seq+=1;time.sleep(.01)
     def loop(self):
         while not self.cancel.wait(1/self.cfg['stream_hz']):
             try:
@@ -168,6 +200,8 @@ class Agent:
                     now=time.monotonic();state=self.reader.latest()
                     if self.body_goal is not None or self.goal is not None:
                         require_walk_search_mode(now_s=now)
+                    if self.pointing and self.reader.motion.stick_s>=self.pointing['since_s']:
+                        raise RuntimeError('the operator moved the stick')
                     if self.body_goal is not None:
                         target,began=self.body_goal
                         if now-self.last_rpc>.75 or now-began>45:raise TimeoutError('body turn lease/timeout')
@@ -185,19 +219,57 @@ class Agent:
                         self.sock.sendto(packet(self.seq,[0.]*12,False),('127.0.0.1',self.cfg['udp_port']));self.seq+=1
                     except OSError:pass
                     self.goal=None;self.enabled_at=None
-    def wait_motion_window(self,duration_s):
-        """Watch the motion for duration_s; returns the measured joints of the window."""
+    def wait_motion_window(self,goal,duration_s):
+        """Watch this goal for duration_s; returns the measured joints of the window."""
         began=time.monotonic();rows=[]
         while time.monotonic()-began<duration_s:
-            if self.abort.is_set():raise InterruptedError('target cancelled')
+            self.require(goal)
             self.last_rpc=time.monotonic()
             rows.append(dict(zip(JOINTS,self.reader.require_safe_waist(self.reader.latest())['q'])))
-            if self.last_error:raise RuntimeError(self.last_error)
             time.sleep(.03)
-        self.reader.require_safe_waist(self.reader.latest())
-        if self.last_error:raise RuntimeError(self.last_error)
+        self.reader.require_safe_waist(self.reader.latest());self.require(goal)
         return rows
+    def point(self,t,since_s):
+        """Ramp to the target, hold, correct the sag once from the encoders, back to neutral. Every way out releases the arm.
+
+        While the arm is on the target (phase 'holding') a 'hold' request keeps it there longer or lowers it, up to HOLD_LIMIT_S."""
+        from vision_geometry import compensate_point
+        vision=json.loads((POINTING/'vision_config.json').read_text());side=t['selected_arm']
+        if t['policy_sha256']!=self.info['policy_sha256']:raise ValueError('policy mismatch')
+        def off_target(rows):
+            return max(abs(statistics.median(r[n] for r in rows)-t['joints_rad'][n]) for n in ARM_JOINTS if n.startswith(side))
+        state={'phase':'moving','since_s':since_s,'until_s':0.,'max_joint_error_deg':None};goal=None
+        try:
+            self.pointing=state
+            goal=self.set_joints(t['joints_rad'])
+            rows=self.wait_motion_window(goal,.4+goal[3]+ARRIVE_S);arrived=time.monotonic()
+            state.update(phase='holding',max_joint_error_deg=math.degrees(off_target(rows[-5:])))
+            # The arm hangs a few degrees below its command: correct once from the encoders, as soon as it hangs still.
+            while True:
+                rows=self.wait_motion_window(goal,.5);fix=compensate_point(t['joints_rad'],rows,side,self.bounds,vision)
+                if fix['reason']!='unstable_feedback' or time.monotonic()-arrived>self.cfg['hold_s']:break
+            if fix['applied']:
+                goal=self.set_joints(fix['joints_rad'],follow=goal)
+                self.wait_motion_window(goal,goal[3]+.9);rows=self.wait_motion_window(goal,.5)
+            error=off_target(rows)
+            while time.monotonic()<max(arrived+self.cfg['hold_s']-ARRIVE_S,min(state['until_s'],arrived+HOLD_LIMIT_S)):self.wait_motion_window(goal,.05)
+            state['phase']='returning';held=time.monotonic()-arrived
+            goal=self.set_joints(dict(zip(ARM_JOINTS,self.cfg['default_arm_rad'])),follow=goal)
+            self.wait_motion_window(goal,goal[3]+.4)
+        finally:
+            with self.lock:
+                if self.pointing is state:self.pointing=None
+                if self.goal is goal or self.goal is None:self.release()
+        return {'status':'command_completed','encoder_tracking_verified':False,'held_s':round(held,2),
+                'compensation':{k:v for k,v in fix.items() if k!='joints_rad'},'max_joint_error_deg':math.degrees(error),
+                'owner_policy_ack_available':False}
     def request(self,method,params):
+        # These two only watch and time a pointing: they do not renew the lease of the process that commands the motion.
+        if method=='pointing':return dict(self.pointing or {'phase':None})
+        if method=='hold':
+            state=self.pointing
+            if state:state['until_s']=time.monotonic()+float(params['seconds'])
+            return {'status':state['phase'] if state else None}
         self.last_rpc=time.monotonic()
         if method=='clock':return {'time_s':time.monotonic()}
         if method=='stop':self.release();return {'status':'released'}
@@ -209,7 +281,8 @@ class Agent:
             # A previous motion/lease/state fault must not hide fresh telemetry.
             # latest() still enforces freshness and the waist envelope. Motion
             # faults remain latched until rest_arms/set_joints establishes a goal.
-            return self.reader.latest()
+            state=self.reader.latest()
+            return dict(state,moved_since=self.reader.motion.since(params['since_s'])) if 'since_s' in params else state
         if method=='rest_arms':
             check_runtime_processes(self.a.runtime_root)
             require_walk_search_mode()
@@ -218,12 +291,11 @@ class Agent:
             # succeeded. Give the owner a short command window, then continue
             # regardless of residual arm error. Pointing still uses the strict
             # encoder tracking check in execute_target below.
-            self.set_joints(j)
+            goal=self.set_joints(j)
             began=time.monotonic()
             while time.monotonic()-began<self.cfg.get('rest_command_s',1.0):
-                if self.abort.is_set():raise InterruptedError('target cancelled')
+                self.require(goal)
                 self.last_rpc=time.monotonic()
-                if self.last_error:raise RuntimeError(self.last_error)
                 time.sleep(.03)
             return {'status':'rest_commanded_without_tracking_gate'}
         if method=='move_head':
@@ -261,23 +333,7 @@ class Agent:
                 'pose':{'time_s':s['received_monotonic_s'],'head_yaw_deg':math.degrees(s['q_rad']['head_yaw_joint']),
                         'body_heading_deg':heading}}
         if method=='execute_target':
-            from vision_geometry import compensate_point
-            vision=json.loads((POINTING/'vision_config.json').read_text())
-            self.stop();t=params['target'];side=t['selected_arm']
-            if t['policy_sha256']!=self.info['policy_sha256']:raise ValueError('policy mismatch')
-            self.set_joints(t['joints_rad'])
-            self.wait_motion_window(self.goal[3]+self.cfg['hold_s']-.1);rows=self.wait_motion_window(.5)
-            # The arm hangs a few degrees below its command: correct once from the encoders of the steady hold.
-            fix=compensate_point(t['joints_rad'],rows,side,self.bounds,vision)
-            if fix['applied']:
-                self.set_joints(fix['joints_rad'],follow=True)
-                self.wait_motion_window(self.goal[3]+.9);rows=self.wait_motion_window(.5)
-            error=max(abs(statistics.median(r[n] for r in rows)-t['joints_rad'][n]) for n in ARM_JOINTS if n.startswith(side))
-            self.set_joints(dict(zip(ARM_JOINTS,self.cfg['default_arm_rad'])),follow=True)
-            self.wait_motion_window(self.goal[3]+.4)
-            return {'status':'command_completed','encoder_tracking_verified':False,
-                    'compensation':{k:v for k,v in fix.items() if k!='joints_rad'},'max_joint_error_deg':math.degrees(error),
-                    'owner_policy_ack_available':False}
+            self.stop();return self.point(params['target'],float(params.get('since_s',time.monotonic())))
         raise ValueError('unknown method')
 
 
@@ -300,6 +356,7 @@ def main():
             try:
                 request=json.loads(self.rfile.readline(2000000));result=agent.request(request['method'],request.get('params',{}))
                 response={'result':result}
+            except Superseded as exc:response={'error':str(exc)}
             except Exception as exc:
                 agent.release();response={'error':str(exc)}
             self.wfile.write((json.dumps(response)+'\n').encode())

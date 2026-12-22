@@ -1,11 +1,10 @@
 """T5: when the target is lost the robot stops, is confirmed stopped and released, searches again, and walks only on a fresh look.
 
-The first tests drive the real VisualSegments with a scripted camera. The next one runs the real Manager.run with a
+The first tests drive the real RollingApproach with a scripted camera. The next one runs the real Manager.run with a
 camera that goes blind while the robot walks. The rest run the real RobotBackends._approach loop; only the rounds
 (or their camera) and the head scan are scripted.
 """
 import json
-import math
 from pathlib import Path
 import sys
 import threading
@@ -16,151 +15,55 @@ import pytest
 LAB = Path(__file__).resolve().parents[1]
 ROOT = LAB.parents[1]
 sys.path[:0] = [str(ROOT / "assistant/app"), str(ROOT / "assistant/runtime"), str(Path(__file__).resolve().parent)]
-from ai_modules.navigation.visual_segments import VisualSegments  # noqa: E402
 from r1_assistant import backends  # noqa: E402
 from test_t4_admission import world  # noqa: E402,F401  (the fake sensor, owner and camera world of T4)
+from test_w2_planner import Rig  # noqa: E402
 
 CONFIG = json.loads((ROOT / "assistant/config/approach.json").read_text())
 STILL = {"vx_mps": 0., "wz_radps": 0.}
 
 
-# ----- VisualSegments with a scripted camera -----
-class Drive:
-    """VisualSegments at 20 Hz. The pelvis walks exactly as commanded, the object stays; a frame arrives every third tick."""
-
-    def __init__(self, distance=2.5, bearing=0.):
-        self.vs = VisualSegments(CONFIG["visual_segments"], CONFIG["planner"]["controller"], CONFIG["gait_approach"])
-        self.distance, self.bearing, self.walked, self.now, self.ticks, self.log = distance, bearing, 0., 100., 0, []
-
-    def frame(self, status="tracked", target="t", depth=True):
-        range_m = self.distance - self.walked
-        event = {"sequence": self.ticks, "local_requested_monotonic_s": self.now, "capture": {"ok": True, "event": "image"},
-                 "tracker": {"status": status, "target_id": target},
-                 "temporal": {"status": "single_frame_estimate", "measurement_mode": "single_frame", "samples": 1, "range_m": range_m}}
-        point = [range_m * math.cos(self.bearing), range_m * math.sin(self.bearing), .2]
-        event["body_frame_proposal"] = {"status": "diagnostic_proposal", "frame": "pelvis_link", "estimated_point_body_m": point} if depth else None
-        return event
-
-    def step(self, event="frame", **kw):
-        self.now += .05
-        self.ticks += 1
-        if event == "frame":
-            event = self.frame(**kw) if self.ticks % 3 == 0 else None
-        status = self.vs.update(event, self.now)
-        self.walked += status["proposal"]["vx_mps"] * .05
-        self.log.append(status)
-        return status
-
-    def until(self, wanted, limit=2000, **kw):
-        for _ in range(limit):
-            status = self.step(**kw)
-            if wanted(status) or status["state"] in ("ABORTED", "DONE"):
-                return status
-        raise AssertionError("never happened, last phase " + self.log[-1]["phase"])
-
-
-def walking(status):
-    return status["phase"] == "ADVANCE" and status["proposal"]["vx_mps"] > .1
-
-
+# ----- RollingApproach with a scripted camera -----
 LOSSES = ["tracker latched lost", "another target", "worker error", "no tracked frame"]
 
 
-def lose(drive, how):
-    """Feeds the loss. Returns the status of the tick that handled it, and how many ticks that took."""
+def lose(rig, how):
+    """Feeds the loss once and then nothing. Returns the status of the tick that handled it."""
     if how == "no tracked frame":
-        for ticks in range(1, int((drive.vs.expiry_s + drive.vs.config["recheck_timeout_s"]) / .05) + 4):
-            status = drive.step(event=None)
-            if status["state"] == "ABORTED":
-                break
-        return status, ticks
+        return rig.step()
     if how == "worker error":
-        event = {"error": "RuntimeError('inference worker stopped')"}
-    else:
-        event = drive.frame(**({"status": "lost_latched"} if how == "tracker latched lost" else {"target": "another"}))
-    return drive.step(event=event), 1
+        return rig.step({"error": "RuntimeError('inference worker stopped')"})
+    return rig.step(rig.frame(**({"status": "lost_latched", "reason": "forward_flow_failed"} if how == "tracker latched lost" else {"target": "another"})))
 
 
 @pytest.mark.parametrize("how", LOSSES)
-@pytest.mark.parametrize("where", ["ALIGN", "ADVANCE", "BRAKE"])
-def test_loss_during_blind_advance(where, how):
-    """The segment was planned from one look and takes no new measurement, yet an explicit loss stops it on that tick."""
-    drive = Drive(bearing=.35 if where == "ALIGN" else 0.)
-    drive.until(lambda status: status["phase"] == where and (where != "ADVANCE" or walking(status)) and status["blind_advance"])
-    assert drive.log[-1]["blind_advance"] and (where == "ALIGN" or drive.log[-1]["plan_m"] is not None)
-    began = len(drive.log)
-    status, ticks = lose(drive, how)
-    # Silence ends a walking segment when the expiry runs out; a braking robot is already still, so the silence is caught
-    # at the latest by the stationary look that follows (which times out and ends the round the same way).
-    silent_brake = where == "BRAKE" and how == "no tracked frame"
-    assert status["state"] == "ABORTED"
-    assert status["reason"].startswith("target_lost") or (silent_brake and status["reason"] == "visual recheck timeout")
-    assert status["proposal"] == STILL and status["plan_m"] is None and status["blind_advance"] is False and status["vision_lost"]
-    if how != "no tracked frame":
-        assert ticks == 1
-    elif not silent_brake:
-        assert ticks <= int(drive.vs.expiry_s / .05) + 3
-    handled = len(drive.log) - 1
-    for _ in range(10):
-        drive.step()
-    assert all(row["proposal"] == STILL for row in drive.log[handled:]), "a command went out on or after the tick that handled the loss"
-    assert all(row["proposal"] == STILL for row in drive.log[began:handled]) or how == "no tracked frame"
-
-
-def test_loss_is_not_confused_with_a_frame_that_has_not_come_yet():
-    drive = Drive()
-    drive.until(walking)
-    timeout = {"sequence": 1, "capture": {"ok": False, "code": 3104}, "tracker": None, "temporal": {"status": "capture_timeout"},
-               "body_frame_proposal": None}
-    for _ in range(20):  # a second without any frame
-        assert drive.step(event=None)["state"] == "APPROACH"
-    assert drive.step(event=drive.frame(depth=False))["state"] == "APPROACH"
-    for _ in range(6):  # camera timeouts: a frame, but no verdict on the target
-        assert drive.step(event=dict(timeout, local_requested_monotonic_s=drive.now))["state"] == "APPROACH"
-    assert drive.step(event=drive.frame(depth=False))["state"] == "APPROACH"
-    for _ in range(9):  # the tracker is unsure for a while, then sees the target again
-        assert drive.step(event=drive.frame(status="recovering", depth=False))["state"] == "APPROACH"
-    assert drive.step(event=drive.frame(depth=False))["state"] == "APPROACH"
-    drive.until(lambda row: row["phase"] == "RECHECK")
-    assert drive.log[-1]["state"] != "ABORTED" and drive.log[-1]["vision_lost"] is None
-
-
-def test_a_target_not_tracked_for_too_long_is_lost_even_while_frames_arrive():
-    drive = Drive()
-    drive.until(walking)
-    began = len(drive.log)
-    status = drive.until(lambda row: False, status="searching", depth=False)
-    assert status["state"] == "ABORTED" and status["reason"].startswith("target_lost: not tracked")
-    assert len(drive.log) - began <= int(drive.vs.expiry_s / .05) + 3
-
-
-@pytest.mark.parametrize("distance", [1.5, 2.5])
-@pytest.mark.parametrize("how", ["latched", "no frames"])
-def test_loss_at_rest_ends_the_round_and_never_arrives_by_dead_reckoning(distance, how):
-    """Before T5 such a loss was followed by more walking, and at the end by `estimated_goal_dead_reckoned`."""
-    drive = Drive(distance=distance)
-    drive.until(lambda status: status["phase"] == "RECHECK")
-    began = len(drive.log)
-    if how == "latched":
-        status = drive.step(event=drive.frame(status="lost_latched"))
-        assert status["reason"] == "target_lost_latched"
+@pytest.mark.parametrize("where", ["LOOK", "ALIGN", "ADVANCE", "SETTLE"])
+def test_a_loss_in_any_phase_stops_the_robot_and_never_becomes_an_arrival(where, how):
+    rig = Rig(2.5 if where != "LOOK" else 1.05, auto=False)
+    rig.wait_dwell()
+    for _ in range(4 if where == "LOOK" else 5):       # LOOK: one frame short of an arrival
+        rig.idle(.1)
+        rig.step(rig.frame(rig.d0, bearing=.5 if where == "ALIGN" else 0.))
+    if where in ("ADVANCE", "SETTLE"):
+        rig.idle(.8)
+    if where == "ALIGN":
+        rig.idle(.3)
+    if where == "SETTLE":
+        rig.run(lambda s: s["phase"] == "SETTLE")
+    assert rig.status["phase"] == where
+    began = len(rig.log)
+    status = lose(rig, how)
+    if how in ("another target", "worker error"):
+        assert status["state"] == "ABORTED"
+    end = rig.run(lambda s: False)         # no tracked frame ever again
+    assert end["state"] == "ABORTED" and end["proposal"] == STILL
+    after = rig.log[began:]
+    assert all(row["state"] != "DONE" for row in after)
+    if how == "no tracked frame" and where in ("ALIGN", "ADVANCE"):    # silence: the gap limit
+        moving = [row for row in after if row["proposal"] != STILL]
+        assert len(moving) <= 1. / .05 + 1 and after[len(moving)]["stop_reason"] == "strict_loss: verdict_gap"
     else:
-        status = drive.until(lambda row: False, event=None)
-        assert status["reason"] == "visual recheck timeout"
-    assert status["state"] == "ABORTED" and status["proposal"] == STILL
-    assert all(row["proposal"] == STILL and row["state"] != "DONE" for row in drive.log[began:])
-    assert not any("dead_reckon" in str(row["reason"]) for row in drive.log)
-
-
-def test_a_fresh_look_still_ends_the_approach_at_the_stop_distance():
-    status = Drive(distance=1.5).until(lambda row: False)
-    assert (status["state"], status["reason"], status["vision_lost"]) == ("DONE", "estimated_visual_goal", None)
-
-
-def test_loss_before_any_look_ends_the_round_too():
-    drive = Drive()
-    status = drive.step(event=drive.frame(status="lost_latched"))
-    assert (status["state"], status["reason"]) == ("ABORTED", "target_lost_latched")
+        assert all(row["proposal"] == STILL for row in after), "a command went out on or after the tick that handled the loss"
 
 
 # ----- the real Manager.run: STOP and RELEASE after the loss -----
@@ -197,13 +100,15 @@ def install(world, pelvis, depth=True):
             return result
     world.patch.setattr(world.runtime, "APV", APV)
 
-    def perception(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None):
+    def perception(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None,
+                   heartbeat=None, reseed=None, capture_now=None):
         ready.set()
         while not cancel.is_set() and seed_box.read(timeout=.02) is None:
             pass
         sequence = 0
         while not cancel.is_set():
             sequence += 1
+            heartbeat.value = time.monotonic()
             lost = pelvis.lose_after is not None and pelvis.walked >= pelvis.lose_after
             if lost and pelvis.lost_at is None:
                 pelvis.lost_at = time.monotonic()
@@ -214,7 +119,7 @@ def install(world, pelvis, depth=True):
             range_m = pelvis.distance - pelvis.walked
             observations.publish(json.dumps({
                 "task_id": task_id, "sequence": sequence, "local_requested_monotonic_s": time.monotonic(),
-                "capture": {"ok": True, "event": "image"}, "tracker": {"status": "lost_latched" if lost else "tracked", "target_id": "t"},
+                "capture": {"ok": True, "event": "image"}, "tracker": {"status": "lost_latched", "first_loss_reason": "forward_flow_failed", "target_id": "t"} if lost else {"status": "tracked", "target_id": "t"},
                 "temporal": {"status": "single_frame_estimate", "measurement_mode": "single_frame", "samples": 1, "range_m": range_m},
                 "body_frame_proposal": None if lost or not depth else {"status": "diagnostic_proposal", "frame": "pelvis_link",
                                                                        "estimated_point_body_m": [range_m, 0., .2]}}).encode())
@@ -222,9 +127,9 @@ def install(world, pelvis, depth=True):
     world.patch.setattr(world.runtime, "perception", perception)
 
 
-@pytest.mark.parametrize("how,reason", [("tracker latched lost", "target_lost_latched"),
-                                        ("worker", "target_lost: inference worker stopped"),
-                                        ("sensor", "target_lost: sensor: camera thread died")])
+@pytest.mark.parametrize("how,reason", [("tracker latched lost", "target_lost: forward_flow_failed"),
+                                        ("worker", "rolling_fault: inference worker stopped"),
+                                        ("sensor", "rolling_fault: sensor: camera thread died")])
 def test_manager_stops_and_releases_when_the_target_is_lost_while_walking(world, how, reason):
     pelvis = Pelvis(lose_after=.12, dies=how if how != "tracker latched lost" else None)
     manager = world.manager()  # the config switches and the T4 fakes; the owner socket and the camera are replaced next
@@ -240,8 +145,8 @@ def test_manager_stops_and_releases_when_the_target_is_lost_while_walking(world,
     late = [t - pelvis.lost_at for t, kind, vx in pelvis.sent if kind == 2 and vx > 0 and t > pelvis.lost_at + .2]
     assert not late, "forward commands %s s after the camera lost the target" % late
     rows = [json.loads(line) for line in (manager.root / state["task_id"] / "control.jsonl").read_text().splitlines()]
-    assert str(rows[-1]["reason"]).startswith("target_lost") and rows[-1]["ack"] is None and rows[-1]["proposal"] == STILL
-    assert not any(str(row["reason"]).startswith("target_lost") for row in rows[:-1])
+    assert rows[-1]["reason"] == reason and rows[-1]["ack"] is None and rows[-1]["proposal"] == STILL
+    assert not any(row["reason"] == reason for row in rows[:-1])
 
 
 # ----- RobotBackends._approach: search again only when it is safe, and walk only on a fresh look -----
@@ -376,10 +281,10 @@ def test_a_cancel_during_the_search_ends_it(loop):
 def test_rounds_distance_and_time_stay_shared(loop):
     some = dict(LOST, total_commanded_m=1.2)
     loop([some, ARRIVED])
-    first, second = (made.config["visual_segments"] for made in Scripted.made)
-    assert first["max_total_commanded_m"] == pytest.approx(CONFIG["visual_segments"]["max_total_commanded_m"])
-    assert second["max_total_commanded_m"] == pytest.approx(CONFIG["visual_segments"]["max_total_commanded_m"] - 1.2)
-    assert 0 < second["max_duration_s"] <= first["max_duration_s"] == CONFIG["visual_segments"]["max_duration_s"]
+    first, second = (made.config["rolling"] for made in Scripted.made)
+    assert first["max_total_commanded_m"] == pytest.approx(CONFIG["rolling"]["max_total_commanded_m"])
+    assert second["max_total_commanded_m"] == pytest.approx(CONFIG["rolling"]["max_total_commanded_m"] - 1.2)
+    assert 0 < second["max_duration_s"] <= first["max_duration_s"] == CONFIG["rolling"]["max_duration_s"]
     little = dict(LOST, total_commanded_m=.3)
     result, searches = loop([little] * 4 + [ARRIVED])  # relocate_rounds=2: three rounds, then "not found"
     assert result["status"] == "not_found" and searches == [0, 1, 2] and len(Scripted.made) == 3
@@ -388,8 +293,8 @@ def test_rounds_distance_and_time_stay_shared(loop):
     result, searches = loop([LOST, ARRIVED], relocate_time_s=14.)  # less than a round's worth of the time budget
     assert result["status"] == "not_found" and searches == [0]
     loop([LOST, ARRIVED], relocate_time_s=30.)
-    assert Scripted.made[0].config["visual_segments"]["max_duration_s"] <= 30.
-    assert Scripted.made[1].config["visual_segments"]["max_duration_s"] <= 30.
+    assert Scripted.made[0].config["rolling"]["max_duration_s"] <= 30.
+    assert Scripted.made[1].config["rolling"]["max_duration_s"] <= 30.
 
 
 @pytest.mark.parametrize("depth", [False, True])

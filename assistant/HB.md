@@ -10,7 +10,7 @@ thư mục này, `EXPORT.json` ghi hash và commit nguồn.
 |---|---|
 | `hb_assistant.service` (`integration/systemd/hb_assistant.service.in`) | Điều phối tác vụ, cổng `127.0.0.1:5595` |
 | `hb_voice` (`integration/scripts/run_voice.sh`) | Nạp `assistant/overlay` khi có `/etc/hb/assistant_enabled` |
-| `r1-p5-agent` | Chụp ảnh, đọc trạng thái, quay đầu/thân cho bước tìm |
+| `r1-p5-agent` | Chạy `assistant/app/agent/robot_agent.py`: chụp ảnh, đọc trạng thái, quay đầu/thân cho bước tìm, chỉ tay |
 | `hb_high_level` | Owner duy nhất; nhận lệnh đi tới qua APV cổng 5573 |
 
 ## Bật / tắt (robot được đỡ, DISARMED, có người giữ E-stop)

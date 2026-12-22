@@ -179,8 +179,9 @@ async def invoke(params, action):
                     waiting, state = False, None
             if state is None:
                 state = await asyncio.to_thread(call, "/status", {"task_id": task_id})
-            if not state.get("active") or state.get("status") == "fault":
-                await params.result_callback(spoken(dict(state.get("result", state), task_id=task_id)))
+            ended = not state.get("active") or state.get("status") == "fault"
+            if ended or "say" in state:  # "say": the arm is on the object now; the task goes on and lowers it without this call
+                await params.result_callback(spoken(dict(state.get("result", state) if ended else state["say"], task_id=task_id)))
                 return
             if not waiting:
                 await asyncio.sleep(.2)

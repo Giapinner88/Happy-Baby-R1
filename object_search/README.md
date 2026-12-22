@@ -22,8 +22,9 @@ require_external_mic false); kiểm tra secret chỉ thông qua môi trường d
 chỉnh ở VLA, xuất lại, chạy preflight rồi đồng bộ về HB.
 
 Kiến trúc: `hb_high_level.service` là **owner duy nhất** gửi `rt/lowcmd`.
-`r1-p5-agent.service` chụp ảnh/đọc trạng thái và gửi mục tiêu qua giao thức
-controller; `r1-p6-search.service` gọi OpenAI và điều phối quét hai góc đầu
+`r1-p5-agent.service` chạy `assistant/app/agent/robot_agent.py` (gói này không
+còn bản riêng, nên cần đồng bộ cả `./hb deploy assistant`), chụp ảnh/đọc trạng
+thái và gửi mục tiêu qua giao thức controller; `r1-p6-search.service` gọi OpenAI và điều phối quét hai góc đầu
 `+25°/-25°`. Chụp ảnh đầu xong gửi worker xử lý ngay, đồng thời quay đầu
 chụp ảnh thứ hai và gửi worker thứ hai. Sau khi cả hai hoàn tất, luồng chính
 chọn theo thứ tự quét và chỉ phát một hành động; `ask` ưu tiên hỏi lại nếu

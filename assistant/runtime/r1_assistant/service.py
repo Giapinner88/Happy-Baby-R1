@@ -131,11 +131,11 @@ class Coordinator:
             return result
 
     def wait_status(self, task_id, wait_ms):
-        """snapshot(task_id) once the task ended, faulted or is unknown, or after wait_ms. The lock is free while waiting."""
+        """snapshot(task_id) once the task ended, faulted, has something to say or is unknown, or after wait_ms. The lock is free while waiting."""
         def settled():
             task = self.results.get(task_id)
             running = self.active is not None and self.active["task"]["task_id"] == task_id
-            return task is None or not running or task.get("status") == "fault"
+            return task is None or not running or task.get("status") == "fault" or "say" in task
         with self.changed:
             self.changed.wait_for(settled, wait_ms / 1000)
             return self.snapshot(task_id)
@@ -277,6 +277,9 @@ class Coordinator:
         def progress(value):
             with self.lock:
                 task["progress"] = copy.deepcopy(value)
+                if value.get("say") and "say" not in task and not cancel.is_set():
+                    task["say"] = dict(value["say"])  # an answer to speak while the task goes on
+                    self.changed.notify_all()
 
         try:
             if record["checking"]:
@@ -330,6 +333,7 @@ class Coordinator:
                 return 409, {"status": "task_id_mismatch"}
             record["cancel"].set()
             task = record["task"]
+            task.pop("say", None)  # nobody has asked for it yet, and it must not be said after a cancel
             # Keep admission locked until the bounded cancel RPC returns. A new
             # task must not replace the backend that this cancellation targets.
             try:

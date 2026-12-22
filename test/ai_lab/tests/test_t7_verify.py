@@ -442,7 +442,8 @@ def drive(world, query, colour, calls, verifier_reply=None, until=None, hook=Non
             raise verifier_reply
         return verifier_reply
 
-    def perception(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None):
+    def perception(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None,
+                   *_):
         ready.set()
         while not cancel.is_set():
             if seed_box.read(timeout=.02) is not None and not seeds:  # the slot keeps the last box: count the first sight

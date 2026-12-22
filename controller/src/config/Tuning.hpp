@@ -107,11 +107,6 @@ struct Tuning {
     float heading_hold_max_yaw      = 0.4f;
     float heading_hold_move_min     = 0.15f;
     float heading_hold_relatch_gyro = 0.3f;
-    // true -> khi APV1 nắm lệnh đi bộ dùng hold riêng (kp lớn, giữ từ 0.05 m/s, chốt lại khi
-    // đổi chủ lệnh). false -> APV1 dùng hold của tay lái, y hệt trước đây.
-    bool  approach_heading_hold_enabled = false;
-    // true -> receiver APV1 nhận vx đến 0.40 m/s, tăng tốc tối đa 0.30 m/s². false -> 0.20 và 0.20 như trước.
-    bool  approach_high_speed_enabled = false;
 
     // Chuyển trạng thái & blend tư thế
     float stand_up_time_s   = 2.5f;

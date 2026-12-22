@@ -64,7 +64,7 @@ def goal_after(monkeypatch, enabled_at, head_scan):
     class Stub(agent.Agent):
         def __init__(self):
             self.cfg, self.bounds, self.reader, self.enabled_at = CONFIG, None, Reader(), enabled_at
-            self.abort, self.lock = agent.threading.Event(), agent.threading.RLock()
+            self.lock = agent.threading.RLock()
     robot = Stub()
     robot.set_joints({"head_yaw_joint": .4}, head_scan=head_scan)
     return robot.goal[2], robot.enabled_at

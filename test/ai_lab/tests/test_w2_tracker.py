@@ -1,5 +1,5 @@
-"""W2b tracker: the evidence the rolling planner relies on. Five groups: reason mapping, evidence thresholds, ambiguity,
-reseed identity, and the capture-based limits through the planner.
+"""W2b tracker: reasons and reseeding for the rolling planner. Four groups: reason mapping, match thresholds, ambiguity and
+reseed identity.
 
 RollingTracker is driven here around a scripted FeatureTarget, so the groups run without OpenCV. The matcher itself
 (match_template) needs cv2: those tests are skipped in the lab environment and run with the system python3.
@@ -14,11 +14,9 @@ import pytest
 LAB = Path(__file__).resolve().parents[1]
 ROOT = LAB.parents[1]
 sys.path[:0] = [str(ROOT / "assistant/app"), str(Path(__file__).resolve().parent)]
-from ai_modules.navigation import rolling_approach as ra  # noqa: E402
 from ai_modules.navigation.rolling_approach import GONE_REASONS, WEAK_REASONS, classify_track  # noqa: E402
 from ai_modules.vision import rolling_tracker as rt  # noqa: E402
 from ai_modules.vision.rolling_tracker import RollingTracker, judge, iou  # noqa: E402
-from test_w2_planner import Rig, start  # noqa: E402,F401
 
 CONFIG = {"target_id": "t"}
 BOX = (20, 20, 40, 40)
@@ -122,65 +120,43 @@ def test_a_latch_without_any_first_reason_is_a_fault():
     assert classify_track(LATCHED, "object_outside_image")[0] == "gone"
 
 
-# ---------------------------------------------------------------- 2. evidence thresholds
+# ---------------------------------------------------------------- 2. match thresholds of a reseed
 @pytest.mark.parametrize("field,value,ok", [
-    ("score", .65, True), ("score", .6499, False), ("seed_score", .30, True), ("seed_score", .2999, False),
+    ("score", .75, True), ("score", .7499, False), ("seed_score", .30, True), ("seed_score", .2999, False),
     ("seed_score", None, False), ("std", 2., True), ("std", 1.99, False), ("second", .80, True), ("second", .8001, False),
     ("second", None, True)])
-def test_evidence_needs_all_four_thresholds(field, value, ok):
-    match = dict(good(.90), **{field: value})
-    assert judge(match)[0] is ok
+def test_a_reseed_needs_all_four_thresholds(field, value, ok):
+    assert judge(dict(good(.90), **{field: value})) is ok
 
 
-@pytest.mark.parametrize("score,ok", [(.75, True), (.7499, False), (.9, True)])
-def test_reseed_needs_075(score, ok):
-    match = good(score, second=.1)
-    assert judge(match, reseed=True)[0] is ok
-    assert judge(match)[0] is True
-
-
-def test_no_match_is_no_evidence():
-    assert judge(None) == (False, False)
+def test_no_match_is_no_reseed():
+    assert judge(None) is False
 
 
 def test_margin_is_exactly_one_tenth():
-    assert judge(good(.80, second=.70))[0] is True
-    assert judge(good(.80, second=.7001))[0] is False
+    assert judge(good(.80, second=.70)) is True and judge(good(.80, second=.7001)) is False
 
 
-def test_probe_evidence_is_attached_to_a_loss_and_is_never_tracking(monkeypatch):
-    tracker = wrapper(monkeypatch, Factory([tracked(), lost("forward_flow_failed")]), found=good(.8))
-    tracker.observe(IMAGE, 1., 1.1)
-    track, mask = tracker.observe(IMAGE, 1.2, 1.3)
-    assert track["status"] == "lost" and mask is None
-    assert track["evidence"] == {"ok": True, "capture_s": 1.2, "target_id": "t", "ambiguous": False, "score": .8, "seed_score": .6, "second": .2}
-    track, _ = tracker.observe(IMAGE, 1.4, 1.5)
-    assert track["status"] == "lost_latched" and track["evidence"]["ok"] is True  # still no tracking from a probe
+def test_a_loss_runs_no_match_while_a_reseed_is_not_allowed(monkeypatch):
+    tracker = wrapper(monkeypatch, Factory([tracked(), lost("forward_flow_failed")]), allow=lambda: False)
+    monkeypatch.setattr(rt, "match_template", lambda *_: pytest.fail("a match while the robot walks"))
+    for i in range(4):
+        track, mask = tracker.observe(IMAGE, 1. + .2 * i, 1.1 + .2 * i)
+    assert track["status"] == "lost_latched" and mask is None and "evidence" not in track
 
 
-def test_no_evidence_before_anything_was_verified(monkeypatch):
-    tracker = wrapper(monkeypatch, Factory([lost("forward_flow_failed")]), found=good(.9))
+def test_no_reseed_before_anything_was_verified(monkeypatch):
+    tracker = wrapper(monkeypatch, Factory([lost("forward_flow_failed")]), allow=lambda: True, found=good(.9))
     track, _ = tracker.observe(IMAGE, 1., 1.1)
-    assert "evidence" not in track and track["first_loss_reason"] == "forward_flow_failed"
+    assert tracker.candidate is None and track["first_loss_reason"] == "forward_flow_failed"
 
 
 # ---------------------------------------------------------------- 3. ambiguity
-def test_a_close_runner_up_is_ambiguous_and_not_evidence():
-    ok, ambiguous = judge(good(.9, second=.85))
-    assert (ok, ambiguous) == (False, True)
-    assert judge(good(.9, second=.5)) == (True, False)
-
-
-def test_ambiguous_evidence_blocks_continuation_and_reseed(monkeypatch):
+def test_an_ambiguous_match_never_reseeds(monkeypatch):
     tracker = wrapper(monkeypatch, Factory([tracked(), lost("forward_flow_failed")]), allow=lambda: True, found=good(.9, second=.88))
     tracker.observe(IMAGE, 1., 1.1)
-    track, _ = tracker.observe(IMAGE, 1.2, 1.3)
-    assert track["evidence"]["ok"] is False and track["evidence"]["ambiguous"] is True
+    tracker.observe(IMAGE, 1.2, 1.3)
     assert tracker.candidate is None and len(tracker.make.made) == 1
-    rig = start(3., strict=False)
-    rig.idle(.5)
-    status = rig.step(rig.frame(2.5, status="recovering", reason="forward_flow_failed"), evidence=track["evidence"])
-    assert status["phase"] == "SETTLE" and status["proposal"]["vx_mps"] == 0.
 
 
 def test_iou_of_the_distinct_peak_rule():
@@ -245,36 +221,6 @@ def test_reseed_waits_for_the_robot_to_stand_still(monkeypatch):
     assert len(factory.made) == 2
 
 
-# ---------------------------------------------------------------- 5. limits counted from the capture, through the planner
-def test_a_late_loss_verdict_does_not_extend_the_weak_budget(monkeypatch):
-    """The loss is in a frame captured 0.17 s after the last tracked one but is delivered 0.5 s later; the 1.00 s limit
-    still counts from the tracked capture."""
-    rig = start(3., strict=False)
-    rig.idle(.3)
-    tracked_at = rig.t - .05
-    rig.step(rig.frame(2.9))
-    tracker = wrapper(monkeypatch, Factory([tracked(), recovering("geometry_gate")]), found=good(.8))
-    tracker.observe(IMAGE, tracked_at, tracked_at + .1)
-    loss = tracker.observe(IMAGE, tracked_at + .17, tracked_at + .27)[0]
-    rig.idle(.5, track=False, evidence=None)   # the verdict is on its way
-    status = rig.step(dict(rig.frame(2.8, status="recovering", reason="geometry_gate"), tracker=loss), evidence=loss["evidence"])
-    assert status["weak"] and status["first_loss_reason"] == "geometry_gate"
-    while rig.status["phase"] == "ADVANCE":
-        rig.step(evidence=dict(loss["evidence"], capture_s=rig.t - .1))
-    assert rig.status["stop_reason"] == "weak_budget" and rig.t - tracked_at <= .9 + .06
-
-
-def test_evidence_without_a_fresh_capture_does_not_continue_the_leg(monkeypatch):
-    rig = start(3., strict=False)
-    rig.idle(.6)
-    tracker = wrapper(monkeypatch, Factory([tracked(), recovering("geometry_gate")]), found=good(.8))
-    tracker.observe(IMAGE, rig.t, rig.t + .1)
-    loss = tracker.observe(IMAGE, rig.t + .05, rig.t + .15)[0]
-    status = rig.step(dict(rig.frame(2.8, status="recovering", reason="geometry_gate"), tracker=loss),
-                      evidence=dict(loss["evidence"], capture_s=rig.t - 1.))
-    assert status["phase"] == "SETTLE" and status["stop_reason"] == "weak_budget"
-
-
 # ---------------------------------------------------------------- the matcher itself (OpenCV)
 @pytest.fixture
 def cv():
@@ -300,7 +246,7 @@ def test_matcher_finds_a_shifted_and_grown_object_and_agrees_with_the_seed(cv):
         found = rt.match_template(moved, first[box[1]:box[3], box[0]:box[2]], box, first[box[1]:box[3], box[0]:box[2]])
         assert found["score"] > .9 and found["seed_score"] > .9 and found["std"] > 20
         assert iou(found["box"], truth) > .8
-        assert judge(found, reseed=True)[0]
+        assert judge(found)
 
 
 def test_matcher_rejects_another_object_and_an_empty_place(cv):
@@ -311,11 +257,11 @@ def test_matcher_rejects_another_object_and_an_empty_place(cv):
     template = first[box[1]:box[3], box[0]:box[2]]
     swapped, _ = paste(cv2, scene, other, 100, 90)
     found = rt.match_template(swapped, template, box, template)
-    assert not judge(found)[0] and found["score"] < .65
+    assert not judge(found) and found["score"] < .65
     gone = rt.match_template(scene, template, box, template)
-    assert not judge(gone)[0]
+    assert not judge(gone)
     far, _ = paste(cv2, scene, patch, 250, 20)   # the object moved out of the search region
-    assert not judge(rt.match_template(far, template, box, template))[0]
+    assert not judge(rt.match_template(far, template, box, template))
 
 
 def test_matcher_sees_two_equal_objects_as_ambiguous(cv):
@@ -329,7 +275,7 @@ def test_matcher_sees_two_equal_objects_as_ambiguous(cv):
     template = twin[90:140, 100:160].copy()
     found = rt.match_template(twin, template, box, template)
     assert found["score"] > .99 and found["second"] > .95
-    assert judge(found) == (False, True)
+    assert not judge(found)
 
 
 def test_matcher_ignores_a_flat_template(cv):
@@ -351,7 +297,7 @@ def test_the_real_wrapper_runs_around_feature_target(cv):
     blank = color(scene)
     lost_track, _ = tracker.observe(blank, 1.2, 1.25)
     assert lost_track["status"] != "tracked" and lost_track["first_loss_reason"] and lost_track["order_valid"] is True
-    assert lost_track["evidence"]["ok"] is False
+    assert tracker.candidate is None
     assert isinstance(tracker.tracker, FeatureTarget)
 
 

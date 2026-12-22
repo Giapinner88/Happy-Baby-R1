@@ -28,6 +28,18 @@ disarmed() {
     grep -qx 'high_armed=0' /run/hb/status.env 2>/dev/null || die "owner must be DISARMED and the robot supported per SOP"
 }
 
+as_run_user() {  # the services run as this user; its ~/.local holds unitree_sdk2py, which root does not see
+    if [[ "$EUID" -eq 0 ]]; then
+        runuser -u "$RUN_USER" -- env "HOME=$(getent passwd "$RUN_USER" | cut -d: -f6)" "$@"
+    else
+        "$@"
+    fi
+}
+
+render_agent_unit() {
+    sed "s|@HB_ROOT@|$HB_ROOT|g" "$HB_ROOT/integration/systemd/r1-p5-agent.service.in"
+}
+
 verify_model() {  # signature.json pins dac.onnx; engine.json pins the Jetson-built dac.engine
     python3 - "$MODEL" <<'PY'
 import hashlib, json, sys
@@ -122,10 +134,14 @@ for line in (hb / "controller/config/gestures.yaml").read_text().splitlines():
     if sep: cfg[key.strip()] = value.strip()
 assert cfg.get("assist_enabled") == "true", "assist_enabled is not true in controller/config/gestures.yaml"
 port = int(cfg.get("assist_udp_port", "5561"))
-for name in ("object_search/agent/target_control/config.json", "assistant/app/agent/target_control/config.json"):
+for name in ("assistant/app/agent/target_control/config.json", "assistant/app/experiments/r1_target_control/config.json"):
     got = json.loads((hb / name).read_text())["udp_port"]
     assert got == port, "%s udp_port=%s, controller assist_udp_port=%s" % (name, got, port)
 PY
+    # r1-p5-agent runs with the system Python: the DDS SDK for encoders and camera, numpy for the arm correction.
+    (cd "$APP/app/agent" && as_run_user env PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -c \
+        'import robot_agent, vision_geometry, unitree_sdk2py.core.channel, unitree_sdk2py.go2.video.video_client') \
+        || die "/usr/bin/python3 cannot import what r1-p5-agent needs (numpy, unitree_sdk2py)"
     [[ -x "$HB_ROOT/object_search/.venv/bin/python" ]] || die "object_search venv missing (search uses it); run install_object_search.sh"
     [[ -x "$HB_ROOT/voice/.venv/bin/python" ]] || die "voice venv missing"
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$APP/runtime:$APP/app" "$APPROACH_PYTHON" -c \
@@ -154,6 +170,8 @@ enable() {
     systemctl is-active --quiet r1-p5-agent || die "r1-p5-agent is not running: select search mode first (sudo bash $HB_ROOT/object_search/runtime/runtime_mode.sh search)"
     pin_policy
     check
+    render_agent_unit > /etc/systemd/system/r1-p5-agent.service
+    chmod 0644 /etc/systemd/system/r1-p5-agent.service
     install -d -m 0755 "$ETC" /home/unitree/hb_assistant/runs
     chown "$RUN_USER:$RUN_USER" /home/unitree/hb_assistant /home/unitree/hb_assistant/runs
     python3 - "$APP/config" "$ETC" <<'PY'
@@ -191,6 +209,7 @@ PY
     sync
     systemctl daemon-reload
     systemctl restart hb_high_level
+    systemctl restart r1-p5-agent       # the maintained agent; r1-p6-search requires it and restarts with it
     systemctl enable --now hb_assistant
     systemctl restart hb_voice
     sync

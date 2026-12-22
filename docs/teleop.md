@@ -35,7 +35,7 @@ teleop chạy nền không còn chặn tìm vật (khi START tắt `run_r1` bỏ
 vẫn chặn `run_r1_policy_rollout.py`/`run_r1_upstream_ik_stream.py`. Test `integration/tests/test_teleop_start_gate.py`,
 `integration_notifier_test`. Logic: `src/app/UpperBodyArbitration.hpp`, test
 `upper_body_streams_test`. Robot từng ở chế độ tìm vật kiểu cũ có drop-in chặn Quest; bước cài teleop tự gỡ nó khi
-agent trên robot đã dùng cổng 5561 (`./hb deploy object-search` trước). Chưa thử trên phần cứng.
+agent trên robot đã dùng cổng 5561 (`./hb deploy assistant` trước). Chưa thử trên phần cứng.
 
 Cấu hình duy nhất: [`teleop/config/teleop.yaml`](../teleop/config/teleop.yaml) (`robot_runtime.*`). Mặc định: chờ Quest và `rt/lowstate` vô hạn sau khi service khởi động (`first_input_timeout_s: 0`, `initial_state_timeout_s: 0`; sidecar chỉ phát STOP cho tới khi có target hợp lệ), `control_hz: 30`, `cpu_affinity: auto` (tách bridge / IK / mapper+sidecar khi có ≥ 4 lõi). Sidecar đọc giới hạn đầu thật của `run_r1` từ `controller/config/tuning.yaml` để không gửi gói bị receiver từ chối.
 `elbow_mode: vendor` (mặc định) là IK gốc của vendor: chỉ bám tư thế tay, khuỷu do solver tự đặt. `elbow_mode: swivel` thêm mục tiêu khuỷu ước lượng từ hướng tay cầm (Quest không đo khuỷu), giữ nguyên trọng số vendor và chỉ thêm term khuỷu; chưa thử trên phần cứng. Kiểm tra mode đang chạy: `journalctl -u hb_teleop_runtime | grep elbow_mode`.

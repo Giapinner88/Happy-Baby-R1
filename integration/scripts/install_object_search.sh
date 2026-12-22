@@ -5,6 +5,7 @@ HB_ROOT="${HB_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 APP="$HB_ROOT/object_search"
 [[ -f "$APP/manifest.json" ]] || { echo "object_search bundle missing" >&2; exit 1; }
 [[ -f "$APP/experiments/r1_object_grounding/p6_onboard/requirements-py38.txt" ]] || exit 1
+[[ -f "$HB_ROOT/assistant/app/agent/robot_agent.py" ]] || { echo "assistant/ missing (r1-p5-agent runs from it); run ./hb deploy assistant" >&2; exit 1; }
 if [[ "$EUID" -ne 0 ]]; then
     if [[ ! -x "$APP/.venv/bin/python" ]]; then
         python3 -m venv "$APP/.venv"

@@ -143,10 +143,10 @@ def test_a_stamp_taken_before_recvfrom_would_break_the_proof():
 class Sim:
     """The real planner and the runtime's send loop in virtual time. See the module docstring."""
 
-    def __init__(self, distance=3., bias=1., latency=.05, forward=0., jitter=0., seed=0, strict=True, fixed_step=None, t_limit=90., bearing=0.):
+    def __init__(self, distance=3., bias=1., latency=.05, forward=0., jitter=0., seed=0, fixed_step=None, t_limit=90., bearing=0.):
         self.bearing, self.yaw = bearing, 0.
         self.rng = random.Random(seed)
-        self.p = make(strict_loss_stop=strict)
+        self.p = make()
         self.D, self.bias, self.latency, self.forward, self.jitter = distance, bias, latency, forward, jitter
         self.fixed_step, self.t_limit = fixed_step, t_limit
         self.rx = Receiver()
@@ -220,7 +220,7 @@ class Sim:
             self._run_to(max(self.t, self.blocked_until, self.wake))
             now = self.t
             status = planner.update(self._frame(now), now, False, camera_capture_s=now - .016, camera_timeouts=0,
-                                    worker_progress_s=now - .005, ack=self.last_ack, evidence=None)
+                                    worker_progress_s=now - .005, ack=self.last_ack)
             self.status = status
             self.log.append((now, status["phase"], status["proposal"]["vx_mps"], status["send"]))
             if status["state"] in ("DONE", "ABORTED"):
@@ -309,7 +309,7 @@ def test_no_slew_violation_and_the_ramp_goes_on_while_inputs_are_fresh(latency, 
     stored = [(0, 0.)] + rx.stored
     assert all(b[1] <= a[1] + .3 * (b[0] - a[0]) * 1e-6 + 1e-6 or b[1] == 0 for a, b in zip(stored, stored[1:]))
     assert sim.end[1] == "DONE" and sim.end[2] == "estimated_visual_goal", sim.end
-    assert .88 / 1.1 <= sim.true_distance <= 1.08 / .9 and not sim.unsafe
+    assert .9 <= sim.true_distance <= 1.08 and not sim.unsafe
 
 
 @pytest.mark.parametrize("seed", [0, 1])
@@ -406,16 +406,16 @@ def test_ideal_plant_walk_table(distance, bias):
     print(row)
     assert sim.rx.stats["Slew"] == 0 and sim.status["total_commanded_m"] <= 3.
     assert .8 - 1e-6 <= sim.true_distance <= 1.2 + 1e-6, "a false arrival: " + row
-    assert .88 <= sim.true_distance * bias <= 1.08 + 1e-9
+    assert ra.MIN_RANGE_M < sim.true_distance * bias <= ra.ARRIVAL_MAX_M + 1e-9
     expected = EXPECTED[(distance, bias)]
     assert legs == expected[0] and sim.true_distance == pytest.approx(expected[1], abs=.015) and sim.seconds == pytest.approx(expected[2], abs=.35), row
 
 
 # filled from the table run (ideal plant, 50 ms ACK latency, no jitter): legs, true end distance, seconds
 EXPECTED = {
-    (2., .9): (1, 1.171, 9.70), (2., 1.): (1, .991, 10.20), (2., 1.1): (1, .890, 10.20),
-    (2.5, .9): (2, 1.101, 15.00), (2.5, 1.): (1, .990, 11.30), (2.5, 1.1): (1, .891, 11.50),
-    (3., .9): (2, 1.114, 16.50), (3., 1.): (1, .993, 12.50), (3., 1.1): (1, .963, 12.70)}
+    (2., .9): (1, 1.118, 9.80), (2., 1.): (1, .991, 10.20), (2., 1.1): (1, .890, 10.20),
+    (2.5, .9): (1, 1.119, 11.20), (2.5, 1.): (1, .990, 11.30), (2.5, 1.1): (1, .891, 11.50),
+    (3., .9): (1, 1.117, 12.30), (3., 1.): (1, .993, 12.50), (3., 1.1): (1, .878, 12.70)}
 
 
 def test_the_unbiased_three_metre_walk_is_one_leg_near_the_standoff_at_50_ms_latency():

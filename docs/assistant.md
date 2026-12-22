@@ -22,7 +22,7 @@ Giữ `SELECT` trên tay cầm, nói một câu, rồi nhả.
 
 | Bạn nói (ví dụ)                     | Robot làm                                                                                             | Robot trả lời (ví dụ)                           |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
-| "Đi tới bình cứu hỏa"              | Quét đầu ±25°, chưa thấy thì quay thân 180°; quay về phía vật; đi tới khi cách vật khoảng 1 m | "Tới nơi rồi nè." / "Mình tới gần rồi."     |
+| "Đi tới bình cứu hỏa"              | Quét đầu ±25°, chưa thấy thì quay thân 180°; quay về phía vật; đi tới khi cách vật khoảng 1 m; chỉ vào vật, nói xong mới hạ tay | "Tới nơi rồi nè, nó đây nè." / "Mình tới gần rồi."     |
 | "Đi tới bình nước" (có hai bình) | Hỏi lại, bạn trả lời "bên trái"/"bên phải"                                                    | "Bạn muốn bình bên trái hay bên phải?"       |
 | (vật bị dời khi robot đang đi)     | Nhìn lại, tìm lại, đổi hướng, đi tới chỗ mới (tối đa 2 lần)                             | "Mình tìm lại được rồi, tới nơi rồi nè." |
 | "Tìm và chỉ vào số 9"              | Quét tìm rồi chỉ tay                                                                               | "Nó ở đằng kia nè."                            |
@@ -94,7 +94,11 @@ bash ~/HB/integration/scripts/install_assistant.sh check
 sudo bash ~/HB/integration/scripts/install_assistant.sh enable --operator-ready
 ```
 
-`enable` làm các việc sau: ghim cấu hình nhìn/chỉ theo `walk_policy` robot đang chọn; ghi cấu hình chạy vào
+Đồng bộ `./hb deploy object-search` cùng lúc với `./hb deploy assistant`: agent tay chỉ còn ở `assistant/app/agent/`, bản cũ trong
+`object_search/agent` bị xóa trên robot. Làm khi DISARMED và chạy hết các bước trên, vì agent cũ đang chạy sẽ không chụp ảnh được nữa.
+
+`check` thử import agent bằng `/usr/bin/python3` (gồm `numpy` và `unitree_sdk2py`). `enable` từ chối khi chưa DISARMED và làm các
+việc sau: ghi lại unit `r1-p5-agent` trỏ tới agent trong `assistant/` rồi restart nó; ghim cấu hình nhìn/chỉ theo `walk_policy` robot đang chọn; ghi cấu hình chạy vào
 `/etc/hb/assistant/`; thêm `R1_APPROACH_PORT=5573`, `R1_APPROACH_ALLOW_NONZERO=1` vào `/etc/hb/stack.env` (bản sao
 `stack.env.assistant.bak`); tắt `hb_local_approach`; restart `hb_high_level`, `hb_voice`; bật `hb_assistant`.
 
@@ -118,7 +122,9 @@ sudo bash ~/HB/integration/scripts/install_assistant.sh enable --operator-ready
 - Camera độ sâu đọc gần như phẳng 1.3–1.4 m khi vật cách 1.5–2.0 m, nên robot đi từng đoạn rồi đo lại.
 - Policy đi bộ dùng ngày 21/11 làm robot trôi khi quay tại chỗ; sau mỗi lần quay robot đo lại.
 - Chưa chọn được "vật gần nhất" khi có nhiều vật giống nhau (chọn vật thấy trước, hoặc hỏi lại).
-- Độ chính xác chỉ tay chưa được xác nhận bằng đo.
+- Độ chính xác chỉ tay chưa được xác nhận bằng đo. "Tìm và chỉ" còn giả định vật cách 1,5 m vì `object_search/.venv` không có
+  TensorRT; lý do nằm ở `range_fallback_reason` trong kết quả và log `hb_assistant`.
+- Chạm cần điều khiển, bấm START, E-stop hoặc nói "dừng" trong lúc chỉ thì robot nhả tay.
 - Ngày 21/11 có một lần owner thu hồi quyền đi giữa chừng (`status=12`) chưa rõ nguyên nhân.
 
 ## 6. Giọng ElevenLabs

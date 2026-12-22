@@ -18,7 +18,7 @@ from r1_assistant import service  # noqa: E402
 
 def load_agent(relative):
     path = ROOT / relative
-    # Each copy imports its own sibling `control`/`feedback`; never reuse the other copy's.
+    # The agent imports its own sibling `control`/`feedback`; never reuse another copy's.
     for name in ("control", "feedback"):
         sys.modules.pop(name, None)
     for extra in (path.parent, path.parent / "target_control"):
@@ -29,7 +29,7 @@ def load_agent(relative):
     return module
 
 
-AGENTS = ("assistant/app/agent/robot_agent.py", "object_search/agent/robot_agent.py")
+AGENT = "assistant/app/agent/robot_agent.py"
 
 
 def status(tmp_path, teleop="0", age_s=0.0, **overrides):
@@ -93,18 +93,16 @@ def test_gestures_do_not_depend_on_start(tmp_path):
     assert reply["status"] == "accepted"
 
 
-@pytest.mark.parametrize("relative", AGENTS)
-def test_agent_search_mode_requires_start_off(tmp_path, relative):
-    agent = load_agent(relative)
+def test_agent_search_mode_requires_start_off(tmp_path):
+    agent = load_agent(AGENT)
     agent.require_walk_search_mode(status(tmp_path, "0"))
     for teleop in ("1", "unknown", None):
         with pytest.raises(RuntimeError, match="START"):
             agent.require_walk_search_mode(status(tmp_path, teleop))
 
 
-@pytest.mark.parametrize("relative", AGENTS)
-def test_agent_ignores_quest_processes_but_blocks_unguarded_senders(tmp_path, relative):
-    agent = load_agent(relative)
+def test_agent_ignores_quest_processes_but_blocks_unguarded_senders(tmp_path):
+    agent = load_agent(AGENT)
     runtime = tmp_path / "HB"
     owner = runtime / "controller/build/run_r1"
     owner.parent.mkdir(parents=True)

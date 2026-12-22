@@ -864,7 +864,7 @@
    "sources": [
     {
      "path": "assistant/app/agent/robot_agent.py",
-     "line": 257,
+     "line": 329,
      "contains": "capture waist yaw outside +/-10deg search assumption"
     },
     {
@@ -1343,7 +1343,7 @@
    "sources": [
     {
      "path": "assistant/runtime/r1_assistant/backends.py",
-     "line": 77,
+     "line": 136,
      "contains": "result[\"pointing_accuracy_verified\"] = False"
     },
     {
@@ -1353,7 +1353,7 @@
     },
     {
      "path": "assistant/app/agent/robot_agent.py",
-     "line": 278,
+     "line": 263,
      "contains": "'encoder_tracking_verified':False"
     }
    ],

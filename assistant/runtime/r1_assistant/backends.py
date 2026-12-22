@@ -2,6 +2,7 @@
 import importlib
 import fcntl
 import json
+import os
 from pathlib import Path
 import socket
 import sys
@@ -9,6 +10,59 @@ import threading
 import time
 import uuid
 
+
+class Narration:
+    """Says one sentence while the arm is on the object, and keeps the arm there until the sentence is over.
+
+    step() is called every poll while the arm agent executes a target. hb_voice touches `marker` every 0.25 s while the speaker
+    plays and removes it 0.6 s after the last sound, so its end is the end of the sentence. The arm agent lowers the arm by
+    itself at the end of the hold, so a dead voice process or a dead assistant cannot leave it up.
+    """
+    HOLD_S = 10.   # the longest hold asked from the agent, counted from the moment the sentence is handed over
+    # Without a sound by then nothing will be said. Text reached the speech service 0.8 to 1.5 s after a turn (FIX_PLAN.md, P50 and
+    # P95, push to talk); the speech service and the speaker were never timed, so this leaves them more than twice that.
+    START_S = 5.
+    MAX_JOINT_ERROR_DEG = 20.  # arm sag is below 8 deg per joint; beyond this the owner did not let the arm follow
+
+    def __init__(self, agent, say, marker):
+        self.agent, self.say, self.marker = agent, say, Path(marker)
+        self.since = None      # when the sentence was handed over
+        self.refused = None    # joint error of an arm that did not follow
+        self.done = self.heard = False
+
+    def speaking(self):
+        try:
+            return time.time() - os.stat(self.marker).st_mtime < 1.
+        except OSError:
+            return False
+
+    def step(self):
+        if self.done:
+            return
+        try:
+            if self.since is None:
+                arm = self.agent("pointing")
+                if arm.get("phase") != "holding":
+                    return
+                if not arm["max_joint_error_deg"] <= self.MAX_JOINT_ERROR_DEG:
+                    self.refused, self.done = arm["max_joint_error_deg"], True
+                    self.agent("release")
+                    return
+                self.agent("hold", seconds=self.HOLD_S)
+                self.earlier = self.speaking()  # another sentence is still playing: ours comes after it
+                self.since = time.monotonic()
+                self.say()
+                return
+            speaking = self.speaking()
+            if self.earlier:
+                self.earlier = speaking
+            elif speaking:
+                self.heard = True
+            elif self.heard or time.monotonic() - self.since > self.START_S:
+                self.agent("hold", seconds=0)
+                self.done = True
+        except (OSError, RuntimeError, ValueError):
+            pass  # the agent is gone or restarting: the motion itself reports it
 
 
 class RobotBackends:
@@ -23,6 +77,11 @@ class RobotBackends:
         app = Path(config["app_root"])
         for path in (app, app / "experiments/r1_object_grounding/p6_robot_local"):
             sys.path.insert(0, str(path))
+        if config["mode"] == "execute":
+            try:
+                self._agent("release")  # an arm that a previous, dead assistant left pointing
+            except Exception:
+                pass  # no agent, or it restarts: then nothing commands the arm
 
     def owner(self, command, request_id=None, gesture_id=None):
         request_id = request_id or uuid.uuid4().hex
@@ -71,19 +130,22 @@ class RobotBackends:
                             "owner": state, "answer": "Cử chỉ đã kết thúc."}
                 cancel.wait(self.config["poll_s"]) if not cancel.is_set() else time.sleep(self.config["poll_s"])
         if action == "find_and_point":
-            result = self._search(task, cancel, face_only=False)
+            result = self._find_and_point(task, cancel, progress)
             if result.get("status") == "found":
                 result["answer"] = "Nó ở đằng kia nè."
                 result["pointing_accuracy_verified"] = False
+                reason = (result.get("action") or {}).get("range_fallback_reason")
+                if reason:
+                    result["range_fallback_reason"] = reason
+                    print("r1_assistant: pointed with the assumed range, not a measured one: %s" % reason, file=sys.stderr, flush=True)
             return result
         if action == "approach":
             return self._approach(task, cancel, progress, admit)
         raise ValueError("unknown action")
 
-    # Reasons a look-once round can end with; see VisualSegments / runtime. Any reason starting with "target_lost" is a loss too.
+    # Reasons a round can end with; see RollingApproach. Any reason starting with "target_lost" is a loss too.
     CAMERA_GOAL = ("estimated_visual_goal", "goal_reached_kinematic")
-    LOST_TARGET = ("look_once alignment not converged", "initial visual measurement timeout", "target_lost_latched",
-                   "visual recheck timeout")
+    LOST_TARGET = ("alignment not converged", "initial visual measurement timeout", "visual recheck timeout")
     MIN_ROUND_S = 15.  # a new round needs this much of the shared time budget to be worth starting
     # Ends of a rolling round that are neither arrival nor loss. Anything else, a fault included, gets the generic failure.
     ROLLING_ENDS = {
@@ -142,7 +204,7 @@ class RobotBackends:
                 if not (state.get("reason") in self.CAMERA_GOAL or state.get("state") in ("NOT_FOUND", "NEEDS_CLARIFICATION")
                         or (cancel.is_set() and state.get("accepted"))):
                     module.DEPTH_OK.clear()
-                return (dict(state, legs_used=legs) if legs and config.get("rolling", {}).get("enabled") else state), used
+                return dict(state, legs_used=legs), used
             time.sleep(self.config["poll_s"])
 
     def _approach(self, task, cancel, progress, admit=None):
@@ -166,17 +228,15 @@ class RobotBackends:
             if cancel.is_set():
                 return {"status": "cancelled", "answer": "Mình dừng rồi."}
         relocations = settings.get("relocate_rounds", 0) if search else 0
-        budget = config.get("visual_segments", {}).get("max_total_commanded_m", 3.)
+        budget = config["rolling"]["max_total_commanded_m"]
         began = time.monotonic();used_total = 0.;moved = False;rounds = [];legs_total = 0
         time_budget = settings.get("relocate_time_s", 150.)
         while True:
             round_config = json.loads(json.dumps(config))
-            if "visual_segments" in round_config:  # one distance and one time budget shared by all rounds
-                segments = round_config["visual_segments"]
-                segments["max_total_commanded_m"] = budget - used_total
-                segments["max_duration_s"] = min(segments["max_duration_s"], max(time_budget - (time.monotonic() - began), 1.))
-            if config.get("rolling", {}).get("enabled"):  # one leg limit for all rounds, like the distance and time budgets
-                round_config["rolling_legs_used"] = legs_total
+            rolling = round_config["rolling"]  # one distance, one time and one leg budget shared by all rounds
+            rolling["max_total_commanded_m"] = budget - used_total
+            rolling["max_duration_s"] = min(rolling["max_duration_s"], max(time_budget - (time.monotonic() - began), 1.))
+            round_config["rolling_legs_used"] = legs_total
             state, used = self._approach_round(task, cancel, progress, round_config, admit)
             used_total += used
             legs_total = max(legs_total, state.get("legs_used", 0))
@@ -190,8 +250,9 @@ class RobotBackends:
             if kind == "NEEDS_CLARIFICATION":
                 return dict(state, status="needs_clarification")
             if reason in self.CAMERA_GOAL:
-                pointing = self._point(state, cancel, progress)
-                answer = ("Mình tìm lại được rồi, tới nơi rồi nè, " if moved else "Tới nơi rồi nè, ") + self.POINT_ANSWERS.get(pointing["status"], "")
+                intro = "Mình tìm lại được rồi, tới nơi rồi nè, " if moved else "Tới nơi rồi nè, "
+                pointing = self._point(state, cancel, progress, {"status": "estimated_goal", "answer": intro + self.POINT_ANSWERS["pointed"]})
+                answer = intro + self.POINT_ANSWERS.get(pointing["status"], "")
                 cancelled = pointing["status"] == "cancelled"
                 return dict(state, status="cancelled" if cancelled else "estimated_goal", camera_confirmed=True, object_moved=moved,
                             physical_arrival_verified=False, pointing=pointing, pointing_accuracy_verified=False,
@@ -226,7 +287,9 @@ class RobotBackends:
     pointing = False  # True while the arm may be owned by the pointing after an arrival
     # Closing the camera and the depth worker takes up to about 4.5 s after the last look. The robot stands still, the object may not.
     POINT_MAX_AGE_S = 6.
-    POINT_MAX_JOINT_ERROR_DEG = 20.  # arm sag is below 8 deg per joint; beyond this the owner did not let the arm follow
+    POINT_MAX_TURN_DEG = 4.  # body heading since the look; more moves the object sideways by more than its own width
+    RELEASE_RETRY_S = 5.     # the arm agent restarts in about 3 s
+    VOICE_MARKER = "/run/hb/voice_speaking"
     POINT_ANSWERS = {
         "pointed": "nó đây nè.",
         "no_position": "mà mình chưa nhìn rõ vị trí nên không chỉ tay được.",
@@ -239,11 +302,43 @@ class RobotBackends:
         from experiments.r1_object_grounding.p6_onboard.local_bridge import call_agent
         return call_agent({"method": method, "params": params}, timeout_s=timeout_s)
 
-    def _release_arm(self):
+    def _release_arm(self, retry_s=0.):
         """The arm counts as free only once the agent confirms that it stopped sending; raises otherwise."""
-        if self._agent("release").get("status") != "released":
-            raise RuntimeError("arm release not confirmed")
-        self.pointing = False
+        end = time.monotonic() + retry_s
+        while True:
+            try:
+                if self._agent("release").get("status") == "released":
+                    self.pointing = False
+                    return
+                error = RuntimeError("arm release not confirmed")
+            except Exception as exc:
+                error = exc
+            if time.monotonic() >= end:
+                raise error
+            time.sleep(.25)
+
+    def _narration(self, progress, sentence):
+        return Narration(self._agent, lambda: progress({"phase": "pointing", "say": sentence}), self.VOICE_MARKER)
+
+    def _find_and_point(self, task, cancel, progress):
+        """The search runs in its own process and points at the end; the sentence is said while the arm is on the object."""
+        try:
+            self._agent("pointing")  # an agent that does not know this must not be asked during the motion: it releases on any error
+        except Exception:
+            return self._search(task, cancel, face_only=False)
+        over, narration = threading.Event(), self._narration(progress, {"status": "found", "answer": "Nó ở đằng kia nè."})
+
+        def watch():
+            while not over.wait(self.config["poll_s"]):
+                if not cancel.is_set():
+                    narration.step()
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        try:
+            return self._search(task, cancel, face_only=False)
+        finally:
+            over.set()
+            watcher.join()
 
     def _point_plan(self, body_point, arm):
         """Joint target for a pelvis_link point. The object was just seen, so the head may stop at its limit; the arm may not."""
@@ -263,8 +358,9 @@ class RobotBackends:
                 "approximate_target_waist_xyz_m": plan["details"]["approximate_target_waist_xyz_m"],
                 "range_is_measured": True, "collision_checked": False, "balance_validated": False}
 
-    def _point(self, state, cancel, progress):
+    def _point(self, state, cancel, progress, sentence):
         """Point at the object where the final standing look of the walk measured it: no new image, no new search.
+        `sentence` is what to say while the arm is on it.
 
         Returns {"status": a POINT_ANSWERS key or "cancelled", "reason": ...}. Raises only while the arm may still be owned.
         """
@@ -276,9 +372,14 @@ class RobotBackends:
             return {"status": "arm_refused", "reason": blocked}
         try:
             self._agent("release")  # start from an arm nobody commands, without a fault left over from the walk
-            arm = self._agent("state")
+            arm = self._agent("state", since_s=look["stamp"])
+            moved = arm["moved_since"]
         except Exception as exc:
-            return {"status": "arm_refused", "reason": "arm agent: %s" % exc}
+            return {"status": "arm_refused", "reason": "arm agent: %r" % exc}
+        if moved["stick"]:
+            return {"status": "arm_refused", "reason": "the operator moved the stick after the last look"}
+        if moved["turned_deg"] is None or abs(moved["turned_deg"]) > self.POINT_MAX_TURN_DEG:
+            return {"status": "no_position", "reason": "the body turned %s deg after the last look" % moved["turned_deg"]}
         try:
             target = self._point_plan(look["point"], arm)
         except Exception as exc:
@@ -287,11 +388,11 @@ class RobotBackends:
         if not 0 <= age <= self.POINT_MAX_AGE_S:
             return {"status": "no_position", "reason": "the measured position is %.1f s old" % age}
         progress({"phase": "pointing", "target": target})
-        reply = {}
+        reply, narration = {}, self._narration(progress, sentence)
 
         def execute():
             try:
-                reply.update(self._agent("execute_target", 55, target=target))
+                reply.update(self._agent("execute_target", 55, target=target, since_s=look["stamp"]))
             except Exception as exc:
                 reply["error"] = str(exc)
         self.pointing = True  # before the last look at cancel: from here cancel() releases the arm
@@ -306,16 +407,19 @@ class RobotBackends:
                     self._agent("release")
                 except Exception:
                     pass
+            else:
+                narration.step()
             worker.join(self.config["poll_s"])
-        self._release_arm()
-        error = reply.get("max_joint_error_deg")
+        self._release_arm(self.RELEASE_RETRY_S)
+        error = reply.get("max_joint_error_deg") if narration.refused is None else narration.refused
         if cancel.is_set():
             return {"status": "cancelled", "reason": reply.get("error", "cancelled")}
+        if narration.refused is not None or reply.get("status") == "command_completed" and (error is None or not error <= narration.MAX_JOINT_ERROR_DEG):
+            return {"status": "failed", "reason": "the arm did not follow the command", "max_joint_error_deg": error}
         if reply.get("status") != "command_completed":
             return {"status": "failed", "reason": reply.get("error", "arm agent: %s" % reply.get("status"))}
-        if error is None or not error <= self.POINT_MAX_JOINT_ERROR_DEG:
-            return {"status": "failed", "reason": "the arm did not follow the command", "max_joint_error_deg": error}
-        return {"status": "pointed", "side": target["selected_arm"], "position_age_s": round(age, 2),
+        return {"status": "pointed", "side": target["selected_arm"], "position_age_s": round(age, 2), "held_s": reply.get("held_s"),
+                "speech_heard": narration.heard,
                 "compensation": reply.get("compensation"), "max_joint_error_deg": error}
 
     def _search(self, task, cancel, face_only):

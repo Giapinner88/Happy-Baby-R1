@@ -2,6 +2,8 @@
 
 Astra 6.3 (high), 2026-12-22. This file overrides the detailed draft (`benchmarks/FIX/W2/PLAN_DETAIL.md` in the asset folder on the train host); section numbers below refer to that draft. Aliases: `A`=`assistant/app/ai_modules`, `P6`=`assistant/app/experiments/r1_object_grounding/p6_robot_local`, `R`=`assistant/runtime/r1_assistant`, `K`=`assistant/config`, `C`=`controller/src`, `M`=`test/ai_lab/mujoco_loop`, `L`=`test/ai_lab/tests`.
 
+**Superseded in part by D37 (2026-12-22).** `RollingApproach` now corrects range and heading while it walks and is the only walk. The switches of A7 and C2, `strict_loss_stop`, the weak budget, the 2 m leg cap and the 118-trial matrix below are historical. The current matrix is `M/run_w2_matrix.py`.
+
 **Approve a reduced implementation.** One stationary measurement plans the entire leg. The camera supervises motion, T3 corrects heading, and a fresh stationary measurement decides arrival. Keep the existing hardware path unchanged until validation.
 
 ## 1. Rulings

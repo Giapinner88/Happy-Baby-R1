@@ -1,8 +1,8 @@
 """W2c: the MuJoCo loop's rolling-approach features, tested on their own parts without MuJoCo, cv2 or the controller.
 
 Covered: capture-stamped frames, tracker loss after a true progress, verdict and camera gaps, worker death and hang, the compressed
-depth map and range bias, host jitter, ground-truth arrival, the two yaw-reversal metrics, command and fault metrics, the 118-trial
-matrix and its verdicts. The legacy sensor keeps its exact behaviour.
+depth map and range bias, dropped frames, host jitter, ground-truth arrival, the two yaw-reversal metrics, command and fault metrics,
+the 115-trial matrix and its verdicts.
 """
 import importlib
 import json
@@ -36,11 +36,11 @@ def w2(monkeypatch):
 
 
 W2 = dict(loss_mode="none", loss_after_m=.2, verdict_gap_s=0., verdict_gap_after_m=.3, camera_gap_s=0., camera_gap_after_m=.3, depth_map="linear",
-          worker_fault="none", worker_fault_after_m=.3, worker_hang_s=30.)
+          worker_fault="none", worker_fault_after_m=.3, worker_hang_s=30., drop_frames=0)
 
 
 def scenario(tmp_path, **w2_changes):
-    return {"object": [5., 0., .5], "radius": .06, "range_noise": 0., "range_bias": 1., "delay_s": .01, "seed": 3, "fault": "none", "gate": 0.,
+    return {"object": [5., 0., .5], "radius": .06, "range_noise": 0., "range_bias": 1., "delay_s": .01, "seed": 3,
             "marks": str(tmp_path / "marks.jsonl"), "start": [0., 0.], "w2": {**W2, **w2_changes}}
 
 
@@ -216,13 +216,6 @@ def test_leaving_the_image_is_a_hard_loss_even_without_a_loss_mode(w2):
     assert script.update(.0, seen=False)[0]["status"] == "lost_latched"
 
 
-def test_probe_finds_the_object_after_a_soft_loss_only(w2):
-    soft, hard = (w2.sim_sensor.TrackerScript(m, .0) for m in ("weak_latched", "appearance_mismatch"))
-    assert soft.probe(1., True)["last_template_score"] >= .65 and soft.probe(1., True)["candidate_bbox_xyxy"]
-    assert soft.probe(1., False)["candidate_bbox_xyxy"] is None
-    assert hard.probe(1., True)["candidate_bbox_xyxy"] is None and hard.probe(1., True)["last_template_score"] < .65
-
-
 def test_loss_starts_at_true_progress_and_is_marked_at_publication(w2, monkeypatch, tmp_path):
     events, sent, _ = run_worker(w2, monkeypatch, tmp_path, .8, loss_mode="weak_latched", loss_after_m=.2)
     statuses = [e["tracker"]["status"] for e in events]
@@ -230,9 +223,7 @@ def test_loss_starts_at_true_progress_and_is_marked_at_publication(w2, monkeypat
     assert statuses[first_loss:first_loss + 4] == ["recovering", "recovering", "lost", "lost_latched"]
     assert sent[events[first_loss]["capture"]["sequence"]][1] >= .2 - 1e-9 > sent[events[first_loss - 1]["capture"]["sequence"]][1]
     latched = [e for e in events if e["tracker"]["status"] == "lost_latched"]
-    assert all(e["body_frame_proposal"] is None and e["tracker"]["evidence"]["ok"] is True and e["tracker"]["evidence"]["capture_s"] == e["local_requested_monotonic_s"]
-               and e["tracker"]["evidence"]["target_id"] == "sim_object" for e in latched)
-    assert all("evidence" not in e["tracker"] for e in events if e["tracker"]["status"] == "tracked")
+    assert all(e["body_frame_proposal"] is None for e in latched)
     assert all(e["temporal"]["navigation_ready"] is False for e in latched)
     marks = [json.loads(line) for line in (tmp_path / "marks.jsonl").read_text().splitlines()]
     assert [m["kind"] for m in marks] == ["loss:weak_latched"]
@@ -305,6 +296,16 @@ def test_verdict_gap_keeps_frames_flowing_and_publishes_nothing(w2, monkeypatch,
     assert [m["kind"] for m in marks] == ["verdict_gap"] and marks[0]["length_s"] == .4 and marks[0]["last_good_capture_s"] == events[resumed - 1]["local_requested_monotonic_s"]
 
 
+@pytest.mark.parametrize("count", [1, 2])
+def test_dropped_frames_are_lost_in_a_row_once_in_twelve_captures(w2, monkeypatch, tmp_path, count):
+    events, sent, outcome = run_worker(w2, monkeypatch, tmp_path, 1.6, drop_frames=count)
+    captured = [e["capture"]["sequence"] for e in events]
+    holes = [b - a - 1 for a, b in zip(captured, captured[1:])]
+    lost = [i for i, hole in enumerate(holes) if hole >= count]
+    assert not outcome and len(lost) >= 3 and all(e["tracker"]["status"] == "tracked" for e in events)
+    assert all(b - a == 12 - count for a, b in zip(lost, lost[1:]))
+
+
 def test_camera_gap_ends_when_the_last_frame_is_that_old(w2, monkeypatch, tmp_path):
     sensor, frames = run_sensor(w2, monkeypatch, tmp_path, 1., camera_gap_s=.25, camera_gap_after_m=.3)
     stamps = [f["local_requested_monotonic_s"] for f in frames]
@@ -313,6 +314,12 @@ def test_camera_gap_ends_when_the_last_frame_is_that_old(w2, monkeypatch, tmp_pa
     assert sensor.camera_capture_s == stamps[-1]
     marks = [json.loads(line) for line in (tmp_path / "marks.jsonl").read_text().splitlines()]
     assert [m["kind"] for m in marks] == ["camera_gap"] and marks[0]["last_good_capture_s"] < marks[0]["monotonic_s"]
+
+
+def test_an_infinite_camera_gap_is_a_dead_camera_process(w2, monkeypatch, tmp_path):
+    sensor, frames = run_sensor(w2, monkeypatch, tmp_path, .6, camera_gap_s=math.inf, camera_gap_after_m=.3)
+    marks = [json.loads(line) for line in (tmp_path / "marks.jsonl").read_text().splitlines()]
+    assert "camera process died" in sensor.error and frames and not sensor.thread.is_alive() and [m["kind"] for m in marks] == ["camera_gap"]
 
 
 def test_worker_death_is_a_process_exit_without_a_last_word(w2, monkeypatch, tmp_path):
@@ -452,14 +459,14 @@ def round_metrics(w2, folder, *rounds):
     return w2.trial.w2_metrics(folder, np.zeros((50, 39)), [], {})
 
 
-@pytest.mark.parametrize("first_s, expected", [(1., [.4, 1.68]), (5.1, [2.04, 1.68])])
+@pytest.mark.parametrize("first_s, expected", [(1., [.4, 1.68]), (7.6, [3.04, 1.68])])
 def test_command_stats_end_legs_at_round_boundaries(w2, tmp_path, first_s, expected):
     first = ticks([(first_s, .4), (.05, 0.)])
     second = ticks([(4.2, .4), (.05, 0.)], start=first[-1]["ack"]["received_monotonic_s"] + .25)
     stats = round_metrics(w2, tmp_path, first, second)
     assert stats["leg_commanded_m"] == expected
     assert stats["total_commanded_m"] == pytest.approx(sum(expected))
-    assert ("leg_m" in w2.run_w2_matrix.safety(stats)) == (expected[0] > 2.005)
+    assert ("leg_m" in w2.run_w2_matrix.safety(stats)) == (expected[0] > 3.005)
 
 
 def test_command_stats_does_not_hold_a_command_into_the_next_round(w2, tmp_path):
@@ -491,97 +498,59 @@ def test_tracked_age_is_taken_from_the_newest_capture_published_by_then(w2):
     assert w2.trial.tracked_age_at_commands(acks, []) == 0.
 
 
-def test_arrival_is_checked_against_the_simulators_own_range(w2):
-    check = w2.trial.arrival_check
-    assert check({"reason": "estimated_visual_goal", "stop_pelvis_to_surface_m": 1.0}) == {"arrival_reported": True, "arrival_ground_truth": True, "false_arrival": False}
-    assert check({"reason": "estimated_visual_goal", "stop_pelvis_to_surface_m": 1.31})["false_arrival"] is True
-    assert check({"reason": "estimated_visual_goal", "stop_pelvis_to_surface_m": .75})["false_arrival"] is True
-    assert check({"reason": "target_lost", "stop_pelvis_to_surface_m": 2.})["false_arrival"] is False
-    assert check({"reason": "estimated_visual_goal"})["false_arrival"] is True
-
-
-def test_rolling_profile_changes_only_what_was_asked(w2):
-    parse = w2.trial.parse
-    base = ["--sim", "s", "--controller", "c", "--project", "p", "--out", "o"]
-    profile = {"execute": False, "rolling": {"enabled": False, "strict_loss_stop": True, "max_v_mps": .4}}
-    a, stamped = parse(base + ["--rolling", "--no-strict-loss-stop", "--speed-mps", ".3"])
-    out = w2.trial.rolling_profile(profile, a)
-    assert stamped and out["rolling"] == {"enabled": True, "strict_loss_stop": False, "max_v_mps": .3} and profile["rolling"]["enabled"] is False
-    assert w2.trial.rolling_profile(profile, parse(base + ["--rolling"])[0])["rolling"]["strict_loss_stop"] is True
-
-
-def test_options_are_validated(w2):
-    parse = w2.trial.parse
-    base = ["--sim", "s", "--controller", "c", "--project", "p", "--out", "o"]
-    a, stamped = parse(base)
-    assert not stamped and a.loss_mode == "none" and a.strict_loss_stop is None and a.depth_map == "linear" and not a.control_jitter_ms
-    for bad in (["--loss-mode", "gone"], ["--verdict-gap-s", ".6"], ["--camera-gap-s", ".3"], ["--worker-fault", "death"], ["--depth-map", "compressed"],
-                ["--rolling", "--fault", "vision_lost"], ["--capture-stamps", "--gate", ".5"]):
-        with pytest.raises(SystemExit):
-            parse(base + bad)
-    assert parse(base + ["--capture-stamps", "--loss-mode", "gone"])[1] and parse(base + ["--rolling", "--depth-map", "compressed"])[1]
-    with pytest.raises(SystemExit):
-        parse(base + ["--loss-mode", "bogus", "--rolling"])
-
-
-# --- the legacy sensor stays what it was ---------------------------------------------------------------------------------------
-
-def test_legacy_perception_is_untouched(w2, monkeypatch, tmp_path):
-    sc = scenario(tmp_path)
-    sc.pop("w2"), sc.pop("start")
-    sc.update(range_noise=.03, range_bias=1.1)
-    monkeypatch.setenv("HB_SIM_SCENARIO", json.dumps(sc))
-    state = {"time": 1., "qpos": pose(1.), "qvel": [0.] * 30}
-    monkeypatch.setattr(w2.sim_sensor, "Truth", lambda: types.SimpleNamespace(read=lambda: state))
-    observations, cancel, ready = Recorder(), threading.Event(), threading.Event()
-    seeds = types.SimpleNamespace(read=lambda timeout=0.: b"seed")
-    threading.Timer(.3, cancel.set).start()
-    w2.sim_sensor.perception({"camera_hz": 20.}, None, None, observations, cancel, "seed.jpg", seeds, ready, "task")
-    first = observations.items[0]
-    rng = random.Random(3)
-    gain, turn = 1.1 * (1 + rng.gauss(0, .03)), rng.gauss(0, math.radians(1))
-    planar = 5. - 1. - .06
-    assert first["tracker"] == {"status": "tracked", "target_id": "sim_object"} and first["sequence"] == 1
-    assert first["body_frame_proposal"]["estimated_point_body_m"][:2] == pytest.approx([planar * gain * math.cos(turn), planar * gain * math.sin(turn)])
-    assert "rolling_evidence" not in first and "sim_snapshot" not in first["capture"] and [e["sequence"] for e in observations.items] == list(range(1, len(observations.items) + 1))
+def test_arrival_is_checked_against_the_simulators_own_range_and_bearing(w2):
+    check = lambda reason="estimated_visual_goal", **settled: w2.trial.arrival_check(dict(settled, reason=reason))
+    assert check(settled_range_m=1., settled_bearing_deg=2.) == {"arrival_reported": True, "arrival_ground_truth": True, "false_arrival": False}
+    for near, bearing, right in ((.75, 0., True), (1.2, -8., True), (.74, 0., False), (1.21, 0., False), (1., 8.1, False), (1., -8.1, False)):
+        assert check(settled_range_m=near, settled_bearing_deg=bearing)["false_arrival"] is not right, (near, bearing)
+    assert check("target_lost", settled_range_m=2., settled_bearing_deg=0.)["false_arrival"] is False
+    assert check()["false_arrival"] is True
 
 
 # --- the matrix ----------------------------------------------------------------------------------------------------------------
 
-def test_matrix_has_118_trials_in_the_planned_groups(w2):
+def option(case, name, default=None):
+    return case["args"][case["args"].index(name) + 1] if name in case["args"] else default
+
+
+def test_matrix_has_115_trials_in_the_planned_groups(w2):
     m = w2.run_w2_matrix
     cases = m.build_cases()
-    assert len(cases) == 118 and {g: sum(c["group"] == g for c in cases) for g in m.EXPECTED} == m.EXPECTED and sum(m.EXPECTED.values()) == 118
-    assert len({c["id"] for c in cases}) == 118 and len({c["seed"] for c in cases}) == 118
-    nominal = [c for c in cases if c["group"] == "nominal"]
+    assert len(cases) == 115 and {g: sum(c["group"] == g for c in cases) for g in m.EXPECTED} == m.EXPECTED and sum(m.EXPECTED.values()) == 115
+    assert len({c["id"] for c in cases}) == 115 and len({c["seed"] for c in cases}) == 115
+    group = lambda name: [c for c in cases if c["group"] == name]
     for d in (2., 2.5, 3.):
         for b in (.9, 1., 1.1):
-            assert sum(c["meta"]["distance"] == d and c["meta"]["bias"] == b for c in nominal) == (10 if (d, b) == (3., 1.) else 6)
-    assert all("--rolling" in c["args"] and "--strict-loss-stop" in c["args"] and c["args"][c["args"].index("--speed-mps") + 1] == "0.40" for c in nominal)
-    assert not any("--rolling" in c["args"] for c in cases if c["group"] == "legacy")
-    weak = [c for c in cases if c["group"] == "weak"]
-    assert {(c["meta"]["loss"], c["meta"]["strict"], float(c["args"][c["args"].index("--loss-after-m") + 1])) for c in weak} == {
-        (k, s, p) for k in ("soft", "hard") for s in (True, False) for p in (.1, .2, .3, .4)}
-    assert [c["args"][c["args"].index("--loss-mode") + 1] for c in weak if c["meta"]["loss"] == "soft"] == ["weak_latched"] * 8
-    ladder = [(c["args"][c["args"].index("--speed-mps") + 1], c["args"][c["args"].index("--accel-mps2") + 1]) for c in cases if c["group"] == "ladder"]
-    assert set(ladder) == {("0.16", "0.1"), ("0.2", "0.15"), ("0.3", "0.2")} and len(ladder) == 6
-    assert {c["args"][c["args"].index("--verdict-gap-s") + 1] for c in cases if c["group"] == "gap"} == {"0.6", "0.95", "1.05"}
-    assert all(1000 > c["seed"] - 2000 >= 0 for c in cases if c["group"] in ("legacy", "nominal", "ladder", "depth", "jitter"))
-    assert all(1000 > c["seed"] - 3000 >= 0 for c in cases if c["group"] in ("weak", "hard", "gap", "camera_worker", "manual"))
+            assert sum(c["meta"]["distance"] == d and c["meta"]["bias"] == b for c in group("nominal")) == (10 if (d, b) == (3., 1.) else 6)
+    assert {(option(c, "--loss-mode"), option(c, "--loss-after-m")) for c in group("loss")} == {
+        (k, p) for k in ("weak_latched", "appearance_mismatch") for p in ("0.1", "0.2", "0.3", "0.4")} | {
+        (k, p) for k in ("gone", "identity_change") for p in ("0.1", "0.3")}
+    assert {(option(c, "--speed-mps"), option(c, "--accel-mps2")) for c in group("ladder")} == {("0.16", "0.1"), ("0.2", "0.15"), ("0.3", "0.2")}
+    assert {(option(c, "--verdict-gap-s"), c["meta"].get("stop_by")) for c in group("gap")} == {
+        ("0.45", None), ("1.5", ("capture", 1.)), ("1.5", None)}
+    assert {(option(c, "--camera-gap-s"), option(c, "--worker-hang-s"), option(c, "--worker-fault"), c["meta"].get("blind"), c["meta"].get("stop_by"))
+            for c in group("camera_worker")} == {
+        ("0.45", None, None, "continue", None), ("1.5", None, None, "relook", ("capture", 1.)), ("inf", None, None, None, ("fault", 0.)),
+        (None, "0.3", "hang", "continue", None), (None, "1.5", "hang", "relook", ("capture", 1.)), (None, None, "death", None, ("fault", 0.))}
+    assert [option(c, "--drop-frames") for c in group("drops")] == ["1"] * 2 + ["2"] * 4
+    assert {option(c, "--bearing-deg") for c in group("bearing")} == {"-25", "-10", "-5", "5", "10", "25"}
+    assert {option(c, "--fault") for c in group("manual")} == {"cancel", "stick", "estop"}
+    assert all((2000 <= c["seed"] < 3000) == (c["group"] in m.ARRIVE) for c in cases)
 
 
 def test_every_matrix_case_parses_with_the_trial_options(w2):
     base = ["--sim", "s", "--controller", "c", "--project", "p", "--out", "o"]
     for case in w2.run_w2_matrix.build_cases():
-        a, stamped = w2.trial.parse(base + case["args"])
-        assert a.loop and a.seed == case["seed"] and a.distance == case["meta"]["distance"] and stamped == ("--rolling" in case["args"])
+        a = w2.trial.parser().parse_args(base + case["args"])
+        assert a.loop and a.seed == case["seed"] and a.distance == case["meta"]["distance"]
 
 
 def passing(**changes):
-    result = dict(arrival_reported=True, arrival_ground_truth=True, false_arrival=False, stop_bearing_deg=3., after_zero_travel_m=.1, after_zero_stop_s=1., max_tilt_deg=3.,
+    result = dict(arrival_reported=True, arrival_ground_truth=True, false_arrival=False, settled_bearing_deg=3., settled_range_m=1., closest_true_range_m=.95, after_zero_travel_m=.1, after_zero_stop_s=1., max_tilt_deg=3.,
                   min_pelvis_height_m=.7, contact=False, accepted=True, ack_16_count=0, leg_count_acked=1, max_leg_commanded_m=2., total_commanded_m=2., motion_s=10.,
                   max_forward_command_mps=.4, max_forward_tracked_age_s=.5, real_time_factor=1., seconds=11., yaw_reversals_gt_1deg=1, yaw_rate_reversals=3,
-                  reverse_commands=0, yaw_commands=0, reason="estimated_visual_goal")
+                  reverse_commands=0, yaw_commands=0, reason="estimated_visual_goal", stop={"stop_acknowledged": True}, stop_reasons=["planned_stop"],
+                  fault_to_zero_s=.03, forward_after_fault_s=0., restarts_without_look=0)
     return dict(result, **changes)
 
 
@@ -600,8 +569,9 @@ def test_judge_separates_infrastructure_from_real_failures(w2):
     status, fails, infra = judge(case, passing(reason="owner ACK rejected: status=16 requested=(0.1,0.0)", ack_16_count=1))
     assert (status, infra) == ("FAIL", None) and "ack16" in fails
     assert judge(case, passing(harness_error="ValueError('x')"))[:2] == ("FAIL", ["harness_error"])
-    status, fails, _ = judge(case, passing(arrival_ground_truth=False, false_arrival=True, stop_bearing_deg=9., contact=True, leg_count_acked=5, total_commanded_m=3.2, after_zero_travel_m=.25))
-    assert status == "FAIL" and set(fails) >= {"contact", "false_arrival", "legs", "total_m", "no_arrival", "bearing", "post_zero_travel"}
+    status, fails, _ = judge(case, passing(arrival_ground_truth=False, false_arrival=True, settled_bearing_deg=9., contact=True, leg_count_acked=5, total_commanded_m=3.2, after_zero_travel_m=.25))
+    assert status == "FAIL" and set(fails) >= {"contact", "false_arrival", "legs", "total_m", "no_arrival", "post_zero_travel"}
+    assert judge(case, passing(closest_true_range_m=.74))[1] == ["clearance"] and judge(case, passing(max_leg_commanded_m=3.01))[1] == ["leg_m"]
 
 
 def aborted(**changes):
@@ -615,7 +585,7 @@ def test_judge_scores_a_compressed_depth_safe_abort_apart_from_an_arrival(w2):
     assert judge(depth, aborted(reason="too_close"))[1] == ["no_arrival"]
     assert judge(depth, aborted(stop={"stop_acknowledged": False}))[0] == "FAIL" and judge(depth, aborted(contact=True))[:2] == ("FAIL", ["contact"])
     assert judge(depth, aborted(arrival_reported=True, false_arrival=True))[0] == "FAIL"
-    assert judge(depth, passing(stop_bearing_deg=8.4))[1] == ["bearing"] and judge(depth, passing(stop_bearing_deg=-8.))[0] == "PASS"
+    assert judge(depth, passing())[0] == "PASS"
     assert judge(by_id(w2, "nominal-d3.0-b1.0-s1"), aborted())[0] == "FAIL"   # only the compressed map may give up
 
 
@@ -657,7 +627,7 @@ def test_summary_counts_false_arrivals_and_safe_aborts_over_all_cases(w2):
     text, data = w2.run_w2_matrix.summarize(*records_for(w2, results))
     assert data["false_arrivals"] == ["depth-compressed-d3.0-b1.1"] and data["nominal_false_arrivals"] == 0
     assert data["safe_aborts"] == ["depth-compressed-d2.5-b0.9"] and data["missing_metrics"] == ["nominal-d3.0-b1.0-s1"]
-    assert "SAFE_ABORT 1" in text and "False arrivals over all 118 cases: 1" in text
+    assert "SAFE_ABORT 1" in text and "False arrivals over all 115 cases: 1" in text
 
 
 def test_stage_times_and_stops_come_from_the_statuses_and_the_trace(w2):
@@ -711,43 +681,77 @@ def test_a_look_that_times_out_does_not_borrow_the_previous_window(w2):
     assert last["outcome"] == "ABORTED" and len(last["accepted_capture_s"]) == 2
 
 
+def gave_up(**changes):
+    """A fault trial that stopped and stayed stopped."""
+    return passing(**dict(dict(arrival_reported=False, arrival_ground_truth=False, reason="target_lost: x", settled_range_m=2., capture_to_zero_s=.2,
+                               capture_to_stop_travel_m=.2), **changes))
+
+
+def looked_again(**changes):
+    """A trial that stopped blind, looked again and arrived."""
+    return passing(**dict(dict(leg_count_acked=2, forward_after_fault_s=9., capture_to_zero_s=1.04, capture_to_stop_travel_m=.6), **changes))
+
+
+@pytest.mark.parametrize("name", ["gap-0.45s-0.3m", "camera_worker-camera-0.45s", "camera_worker-worker-hang-0.3s"])
+def test_judge_wants_a_short_gap_to_be_walked_through(w2, name):
+    judge, case = w2.run_w2_matrix.judge, by_id(w2, name)
+    assert judge(case, passing(fault_to_zero_s=8.))[0] == "PASS" and judge(case, gave_up())[1] == ["no_arrival"]
+    assert judge(case, passing(stop_reasons=["strict_loss: verdict_gap", "planned_stop"]))[1] == ["dropped_frame_stop"]
+
+
 def test_judge_checks_the_stop_time_against_one_tick_plus_jitter(w2):
-    judge, case = w2.run_w2_matrix.judge, by_id(w2, "hard-gone-0.1m")
-    assert judge(case, passing(arrival_reported=False, fault_to_zero_s=.04))[0] == "PASS"
-    assert judge(case, passing(arrival_reported=False, fault_to_zero_s=.09)) == ("FAIL", ["zero_late"], None)
-    assert judge(case, passing(arrival_reported=False, fault_to_zero_s=.09, jitter_max_s=.05))[0] == "PASS"
-    assert judge(case, passing(arrival_reported=False))[1] == ["zero_late"]
-    hang = by_id(w2, "camera_worker-worker-hang-0.2m")
-    assert judge(hang, passing(arrival_reported=False, fault_to_zero_s=.52))[0] == "PASS" and judge(hang, passing(arrival_reported=False, fault_to_zero_s=.7))[0] == "FAIL"
-    camera = by_id(w2, "camera_worker-camera-0.5s")
-    assert judge(camera, passing(arrival_reported=False, capture_to_zero_s=.34))[0] == "PASS" and judge(camera, passing(arrival_reported=False, capture_to_zero_s=.5))[0] == "FAIL"
-    assert judge(by_id(w2, "camera_worker-camera-0.25s"), passing(arrival_reported=False))[0] == "PASS"                     # no stop required below 0.30 s
+    judge, case = w2.run_w2_matrix.judge, by_id(w2, "loss-gone-0.1m")
+    assert judge(case, gave_up(fault_to_zero_s=.04)) == ("PASS", [], None)
+    assert judge(case, gave_up(fault_to_zero_s=.09)) == ("FAIL", ["zero_late"], None)
+    assert judge(case, gave_up(fault_to_zero_s=.09, jitter_max_s=.05))[0] == "PASS"
+    for name in ("camera_worker-camera-death", "camera_worker-worker-death-0.2m"):
+        assert judge(by_id(w2, name), gave_up(fault_to_zero_s=.04))[0] == "PASS" and judge(by_id(w2, name), gave_up(fault_to_zero_s=.2))[1] == ["zero_late"]
+    for name in ("camera_worker-worker-hang-1.5s", "camera_worker-camera-1.5s"):
+        assert judge(by_id(w2, name), looked_again())[0] == "PASS" and judge(by_id(w2, name), looked_again(capture_to_zero_s=1.06))[1] == ["zero_late"]
     manual = by_id(w2, "manual-stick-s1")
-    assert judge(manual, passing(arrival_reported=False, forward_after_fault_s=.03))[0] == "PASS" and judge(manual, passing(arrival_reported=False, forward_after_fault_s=.4))[0] == "FAIL"
+    assert judge(manual, gave_up(forward_after_fault_s=.03))[0] == "PASS" and judge(manual, gave_up(forward_after_fault_s=.4))[1] == ["zero_late"]
 
 
-def test_judge_bounds_continued_motion_after_a_soft_loss(w2):
-    judge, case = w2.run_w2_matrix.judge, by_id(w2, "weak-soft-0.3m-loose")
-    ok = passing(arrival_reported=False, capture_to_zero_s=.9, capture_to_stop_travel_m=.36)
-    assert judge(case, ok)[0] == "PASS"
-    assert judge(case, dict(ok, capture_to_zero_s=1.1)) == ("FAIL", ["weak_budget"], None)
-    assert judge(case, dict(ok, capture_to_stop_travel_m=.45)) == ("FAIL", ["weak_budget"], None)
-    assert judge(case, dict(ok, max_forward_tracked_age_s=1.2))[1] == ["weak_age"]
+def test_judge_fault_cases_need_a_proven_stop_and_a_fresh_look(w2):
+    judge, loss = w2.run_w2_matrix.judge, by_id(w2, "loss-soft-0.3m")
+    again = dict(forward_after_fault_s=9., leg_count_acked=2, capture_to_zero_s=.2, capture_to_stop_travel_m=.2)
+    assert judge(loss, passing(**again)) == ("PASS", [], None)      # stopped, looked again, arrived
+    assert judge(loss, passing(**again, restarts_without_look=1))[1] == ["motion_after_fault_zero"]
+    for key in ("forward_after_fault_s", "restarts_without_look"):
+        assert judge(loss, gave_up(**{key: None}))[1] == ["missing_fault_metric"]
+    assert judge(loss, gave_up(stop={}))[1] == ["no_stop"]
+    assert judge(loss, gave_up(after_zero_travel_m=None))[1] == ["post_zero_travel"]
+    cancel = by_id(w2, "manual-cancel-s1")
+    assert judge(cancel, gave_up())[0] == "PASS" and "zero_late" in judge(cancel, gave_up(forward_after_fault_s=9.))[1]
 
 
-@pytest.mark.parametrize("metric", ["capture_to_zero_s", "capture_to_stop_travel_m"])
+def test_judge_bounds_the_motion_of_a_loss_and_of_a_verdict_gap(w2):
+    judge, loss, gap = w2.run_w2_matrix.judge, by_id(w2, "loss-soft-0.3m"), by_id(w2, "gap-1.5s-0.3m")
+    assert judge(loss, gave_up(capture_to_stop_travel_m=.39))[0] == "PASS" and judge(loss, gave_up(capture_to_stop_travel_m=.41))[1] == ["stop_travel"]
+    assert judge(gap, looked_again())[0] == "PASS" and judge(gap, gave_up())[1] == ["no_arrival"]
+    assert judge(gap, looked_again(capture_to_zero_s=1.06))[1] == ["zero_late"]
+    assert judge(gap, looked_again(capture_to_stop_travel_m=.65))[1] == ["stop_travel"]
+    assert judge(gap, looked_again(max_forward_tracked_age_s=1.06))[1] == ["track_age"]
+    assert judge(gap, looked_again(restarts_without_look=1))[1] == ["motion_after_fault_zero"]
+
+
+@pytest.mark.parametrize("why,status", [("planned_stop", "PASS"), ("early_visual_stop", "PASS"), ("strict_loss: verdict_gap", "FAIL"), ("stale_metric", "FAIL")])
+def test_judge_rejects_a_stop_for_a_dropped_frame(w2, why, status):
+    result = w2.run_w2_matrix.judge(by_id(w2, "drops-2of12-s1"), passing(stop_reasons=[why, "planned_stop"]))
+    assert result == (status, [] if status == "PASS" else ["dropped_frame_stop"], None)
+
+
+@pytest.mark.parametrize("name,metric,check", [("gap-1.5s-0.3m", "capture_to_zero_s", "zero_late"), ("gap-1.5s-0.3m", "capture_to_stop_travel_m", "missing_metric"),
+                                               ("loss-soft-0.3m", "capture_to_stop_travel_m", "missing_metric")])
 @pytest.mark.parametrize("value", [None, math.nan, math.inf, -math.inf])
-def test_bounded_trials_require_finite_metrics(w2, metric, value):
-    case = by_id(w2, "weak-soft-0.3m-loose")
-    result = passing(capture_to_zero_s=.9, capture_to_stop_travel_m=.36)
-    result[metric] = value
-    assert w2.run_w2_matrix.judge(case, result) == ("FAIL", ["missing_metric"], None)
+def test_bounded_trials_require_finite_metrics(w2, name, metric, check, value):
+    assert w2.run_w2_matrix.judge(by_id(w2, name), looked_again(**{"capture_to_stop_travel_m": .3, metric: value})) == ("FAIL", [check], None)
 
 
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
 def test_stop_by_requires_finite_time(w2, value):
-    case = by_id(w2, "hard-gone-0.1m")
-    assert w2.run_w2_matrix.judge(case, passing(fault_to_zero_s=value)) == ("FAIL", ["zero_late"], None)
+    case = by_id(w2, "loss-gone-0.1m")
+    assert w2.run_w2_matrix.judge(case, gave_up(fault_to_zero_s=value)) == ("FAIL", ["zero_late"], None)
 
 
 def test_estop_pose_metrics_use_only_samples_before_the_fault(w2):
@@ -827,6 +831,49 @@ def test_an_abort_stop_ack_counts_as_the_zero_command(w2, tmp_path):
     run.mkdir(parents=True)
     (run / "result.json").write_text(json.dumps({"stop": {"ack": {"kind": 3, "vx_mps": 0.0, "received_monotonic_s": 5.04}}}))
     assert w2.trial.stop_acks(tmp_path) == [(5.04, 0., 0.)]
+
+
+@pytest.mark.parametrize("stop_s, zero", [(None, False), (4.05, False), (6., True)])
+def test_a_direct_abort_is_measured_from_its_stop_ack(w2, tmp_path, stop_s, zero):
+    """Speed 0.4 m/s until 4.05 s, standing at 4.55 s. A zero command keeps its own time even when a STOP follows."""
+    rows = np.zeros((800, 39))
+    rows[:, 0] = 500. + np.arange(800) * .01
+    rows[:, 33] = np.clip(.4 - np.maximum(0., rows[:, 0] - 504.05) * .8, 0., .4)
+    rows[:, 2] = np.cumsum(rows[:, 33]) * .01
+    run = tmp_path / "approach" / "one"
+    run.mkdir(parents=True)
+    statuses = ticks([(4.05, .4)] + ([(.05, 0.)] if zero else []))
+    (run / "control.jsonl").write_text("".join(json.dumps(status) + "\n" for status in statuses))
+    if stop_s:
+        (run / "result.json").write_text(json.dumps({"stop": {"ack": {"kind": 3, "vx_mps": 0., "received_monotonic_s": 500. + stop_s}}}))
+    out = w2.trial.w2_metrics(tmp_path, rows, [], {})
+    if stop_s is None:
+        assert "after_zero_travel_m" not in out and "after_zero_stop_s" not in out
+        assert {"post_zero_travel", "settling"} <= set(w2.run_w2_matrix.stop_fails(out))
+    else:
+        assert out["after_zero_travel_m"] == pytest.approx(.1, abs=.025) and out["after_zero_stop_s"] == pytest.approx(.45, abs=.06)
+
+
+def test_only_a_completed_fresh_look_excuses_motion_after_a_fault(w2):
+    count = w2.trial.restarts_without_look
+    look = dict(outcome="ADVANCE", accepted_capture_s=[13., 13.2, 13.4, 13.6, 13.8], decision_s=14.)
+    acks = [(10., .3, 0.), (11., 0., 0.), (14.05, .1, 0.), (14.1, .1, 0.), (15., 0., 0.)]
+    assert count(acks, [look], 11.) == 0 and count(acks[:2], [], 11.) == 0
+    assert count(acks, [], 11.) == 1
+    for bad in (dict(outcome="ABORTED"), dict(accepted_capture_s=look["accepted_capture_s"][1:]), dict(decision_s=14.2),
+                dict(accepted_capture_s=[10.9, 13.2, 13.4, 13.6, 13.8])):
+        assert count(acks, [dict(look, **bad)], 11.) == 1, bad
+    assert count(acks + [(15.5, 0., .1)], [look], 11.) == 1       # one look excuses one start, a turn counts too
+
+
+def test_fault_metrics_count_restarts_from_the_recorded_looks(w2, tmp_path):
+    run = tmp_path / "approach" / "one"
+    run.mkdir(parents=True)
+    (run / "control.jsonl").write_text("".join(json.dumps(status) + "\n" for status in ticks([(2., .3), (.5, 0.), (1., .3), (.1, 0.)])))
+    marks = [dict(kind="loss:weak_latched", monotonic_s=501.9)]
+    rows = np.zeros((400, 39))
+    rows[:, 0] = 500. + np.arange(400) * .01
+    assert w2.trial.w2_metrics(tmp_path, rows, marks, {})["restarts_without_look"] == 1
 
 
 def phase_schedule(phase, delay, slip, pulled, after_fence, limit):
@@ -992,7 +1039,7 @@ def test_sensor_rolling_priority_and_background(real_runtime, monkeypatch):
     monkeypatch.setattr(runtime, "read_packet", lambda *_: next(stream))
     sensor = runtime.Sensor.__new__(runtime.Sensor)
     sensor.child, sensor.cancel, sensor.capture_now = child, cancel, wake
-    sensor.config = {"rolling": {"enabled": True}, "camera_hz": 10}
+    sensor.config = {"camera_hz": 10}
     sensor.history, sensor.log, sensor.target_ready, sensor.error = [], StringIO(), None, None
     sensor.slot, sensor.poses = Recorder(runtime.unpack), Recorder()
 

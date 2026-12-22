@@ -246,7 +246,7 @@ class PipelineBackend:
         result=self.transport.rpc('execute_target',target=target)
         if not isinstance(result,dict) or result.get('status') in ['failed','cancelled']:
             raise RuntimeError('target execution failed')
-        return result
+        return with_range(result,target)
 
     def act_after_turn(self,observation,actual_heading_deg):
         """Replan from the old image ray after a measured body turn, without another API call."""
@@ -291,7 +291,7 @@ class PipelineBackend:
         result=self.transport.rpc('execute_target',target=target)
         if not isinstance(result,dict) or result.get('status') in ('failed','cancelled'):
             raise RuntimeError('target execution failed after body turn')
-        return result
+        return with_range(result,geometry['details'])
 
     def _number(self,captured):
         """With a pool, number views in capture order, not in the order their threads start."""
@@ -318,6 +318,11 @@ class PipelineBackend:
         if reply['error_code']=='capture_changed':raise ValueError('staged capture changed before perception')
         if not reply['ok']:raise RuntimeError('vision pipeline failed; inspect view log')
         return True
+
+
+def with_range(result,detail):
+    """The answer of the arm plus the range it was planned with, so that a fallback to the assumed one shows in result.json."""
+    return {**result,**{key:detail.get(key) for key in ('range_source','range_used_m','range_fallback_reason')}}
 
 
 def withdrawn(bbox):

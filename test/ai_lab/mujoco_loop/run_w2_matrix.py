@@ -1,4 +1,4 @@
-"""Run the W2 acceptance matrix (118 MuJoCo trials) through run.sh, classify every trial and print the pass criteria.
+"""Run the approach acceptance matrix (115 MuJoCo trials) through run.sh, classify every trial and print the pass criteria.
 
 Every attempt is appended to manifest.jsonl in --out, so a second call runs only what has no PASS or FAIL yet. A trial that stalled
 because of the host (simulator or controller did not come up, ACK reply timed out, real-time factor too low) is INFRA_FAILURE and is
@@ -7,7 +7,7 @@ never infrastructure: they are FAIL in the first attempt.
 
   PYTHON=<python with mujoco, cv2> python run_w2_matrix.py --sim <tree> --controller <run_r1> --project <dir> --out <new dir> [--workers 7]
   python run_w2_matrix.py --out <dir> --summary        # tables only
-  python run_w2_matrix.py --list                       # the 118 cases
+  python run_w2_matrix.py --list                       # the cases
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -18,27 +18,28 @@ from pathlib import Path
 import signal
 import statistics
 import subprocess
+import sys
 import threading
 import time
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[2] / "assistant/app"))
+from ai_modules.navigation.rolling_approach import WALK_TRACK_AGE_S  # noqa: E402  (the walk may go on this long after the last tracked capture)
 STATUSES = ("PASS", "SAFE_ABORT", "FAIL", "INFRA_FAILURE", "TIMEOUT", "NOT_RUN")
 TICK_S = .05
 RTF_MIN = .9              # below this the wall-clock driven parts (camera cadence, delays) no longer match the simulation
 FALL_TILT_DEG, FALL_HEIGHT_M = 30., .5
 DISTANCES, BIASES = (2., 2.5, 3.), (.9, 1., 1.1)
 LOSS_AFTER_M = (.1, .2, .3, .4)
-CRUISE = ("--speed-mps", "0.40", "--accel-mps2", "0.30")
+SPEED = .4                # of the shipped profile
 LADDER = ((.16, .10), (.20, .15), (.30, .20))
-EXPECTED = {"legacy": 6, "nominal": 58, "ladder": 6, "weak": 16, "hard": 4, "gap": 6, "camera_worker": 8, "depth": 4, "manual": 6, "jitter": 4}
+BLIND_STOP = dict(stop_by=("capture", WALK_TRACK_AGE_S), travel_m=.64, blind="relook")   # 0.40 m/s x (1.0 s + one tick) + 0.196 m to stand still = 0.616 m
+EXPECTED = {"nominal": 58, "short": 3, "bearing": 6, "drops": 6, "ladder": 6, "loss": 12, "gap": 3, "camera_worker": 7, "depth": 4, "manual": 6, "jitter": 4}
+ARRIVE = ("nominal", "short", "bearing", "drops", "ladder", "depth", "jitter")   # a fault whose frames come back must arrive too; the others may give up, but only standing
 SAFE_ABORTS = ("leg_limit", "depth_no_progress")   # compressed depth only: stopping short is allowed, never claiming arrival
-GATE_METRICS = ("seconds", "stop_bearing_deg", "yaw_reversals_gt_1deg", "after_zero_travel_m", "after_zero_stop_s")
+GATE_METRICS = ("seconds", "settled_bearing_deg", "yaw_reversals_gt_1deg", "after_zero_travel_m", "after_zero_stop_s")
 INFRA_MARKERS = (("controller state", "boot"), ("simulator state unavailable", "sim_state"), ("no valid camera seed", "camera_seed"),
                  ("timed out", "ack_timing"))
-
-
-def strict(on):
-    return "--strict-loss-stop" if on else "--no-strict-loss-stop"
 
 
 def fmt(value):
@@ -46,70 +47,48 @@ def fmt(value):
 
 
 def build_cases():
-    """The 118 trials. Acceptance seeds 2000-2999 for the control, nominal, speed and depth/jitter stress groups, fault seeds 3000-3999 for the faults."""
+    """The trials. Seeds 2000-2999 for the runs that must arrive, 3000-3999 for the faults."""
     cases = []
 
-    def add(group, name, distance, seed, args, **meta):
-        cases.append({"id": "%s-%s" % (group, name), "group": group, "seed": seed, "meta": dict(distance=distance, **meta),
-                      "args": ["--loop", "--distance", str(distance), "--seed", str(seed), *args]})
-    for d in DISTANCES[:3]:
-        for k in range(2):
-            add("legacy", "d%s-s%d" % (fmt(d), k + 1), d, 2000 + int(d * 10) + k, [])
+    def add(group, name, distance, seed, *args, speed=SPEED, **meta):
+        cases.append({"id": "%s-%s" % (group, name), "group": group, "seed": seed, "meta": dict(distance=distance, speed=speed, **meta),
+                      "args": ["--loop", "--distance", str(distance), "--seed", str(seed), *map(str, args)]})
     for i, d in enumerate(DISTANCES):
         for j, b in enumerate(BIASES):
             for k in range(6):
-                add("nominal", "d%s-b%s-s%d" % (fmt(d), fmt(b), k + 1), d, 2100 + 10 * (3 * i + j) + k,
-                    ["--rolling", strict(True), *CRUISE, "--range-bias", str(b)], bias=b, speed=.4)
+                add("nominal", "d%s-b%s-s%d" % (fmt(d), fmt(b), k + 1), d, 2100 + 10 * (3 * i + j) + k, "--range-bias", b, bias=b)
     for k in range(4):
-        add("nominal", "d3-b1-x%d" % (k + 1), 3., 2190 + k, ["--rolling", strict(True), *CRUISE, "--range-bias", "1.0"], bias=1., speed=.4)
+        add("nominal", "d3-b1-x%d" % (k + 1), 3., 2190 + k, bias=1.)
+    for k, b in enumerate(BIASES):
+        add("short", "d1.5-b%s" % fmt(b), 1.5, 2500 + k, "--range-bias", b)
+    for k, bearing in enumerate((-25, -10, -5, 5, 10, 25)):   # 25 degrees is turned in place first
+        add("bearing", "%d" % bearing, 3., 2600 + k, "--bearing-deg", bearing)
+    for frames, seeds in ((1, 2), (2, 4)):   # three in a row are already about 1.0 s: either outcome would be right
+        for k in range(seeds):
+            add("drops", "%dof12-s%d" % (frames, k + 1), 3., 2700 + 10 * frames + k, "--drop-frames", frames, blind="continue")
     for i, (v, a) in enumerate(LADDER):
         for j, d in enumerate((2., 3.)):
-            add("ladder", "v%s-d%s" % (fmt(v), fmt(d)), d, 2200 + 2 * i + j, ["--rolling", strict(True), "--speed-mps", str(v), "--accel-mps2", str(a)], speed=v)
-    n = 0
-    for after in LOSS_AFTER_M:
-        for kind, mode in (("soft", "weak_latched"), ("hard", "appearance_mismatch")):
-            for on in (True, False):
-                add("weak", "%s-%sm-%s" % (kind, fmt(after), "strict" if on else "loose"), 3., 3000 + n,
-                    ["--rolling", strict(on), *CRUISE, "--loss-mode", mode, "--loss-after-m", str(after)],
-                    speed=.4, loss=kind, strict=on, stop_by=("fault", 0.) if on or kind == "hard" else None, bounded=True)
-                n += 1
-    n = 0
-    for mode in ("gone", "identity_change"):
-        for after in (.1, .3):
-            add("hard", "%s-%sm" % (mode, fmt(after)), 3., 3100 + n, ["--rolling", strict(False), *CRUISE, "--loss-mode", mode, "--loss-after-m", str(after)],
-                speed=.4, stop_by=("fault", 0.))
-            n += 1
-    n = 0
-    for gap in (.6, .95, 1.05):
-        for on in (True, False):
-            add("gap", "%ss-%s" % (fmt(gap), "strict" if on else "loose"), 3., 3200 + n,
-                ["--rolling", strict(on), *CRUISE, "--verdict-gap-s", str(gap), "--verdict-gap-after-m", "0.3"], speed=.4, strict=on, gap=gap, bounded=True)
-            n += 1
-    n = 0
-    for gap in (.25, .35, .5, 1.):
-        add("camera_worker", "camera-%ss" % fmt(gap), 3., 3300 + n, ["--rolling", strict(True), *CRUISE, "--camera-gap-s", str(gap), "--camera-gap-after-m", "0.3"],
-            speed=.4, stop_by=("capture", .3) if gap > .3 else None)
-        n += 1
-    for kind in ("death", "hang"):
-        for after in (.2, .4):
-            add("camera_worker", "worker-%s-%sm" % (kind, fmt(after)), 3., 3300 + n,
-                ["--rolling", strict(True), *CRUISE, "--worker-fault", kind, "--worker-fault-after-m", str(after)], speed=.4, stop_by=("fault", .5 if kind == "hang" else 0.))
-            n += 1
-    n = 0
-    for d in (2.5, 3.):
-        for b in (.9, 1.1):
-            add("depth", "compressed-d%s-b%s" % (fmt(d), fmt(b)), d, 2300 + n, ["--rolling", strict(True), *CRUISE, "--range-bias", str(b), "--depth-map", "compressed"], bias=b, speed=.4)
-            n += 1
-    n = 0
-    for fault in ("cancel", "stick", "estop"):
-        for k in range(2):
-            add("manual", "%s-s%d" % (fault, k + 1), 3., 3400 + n, ["--rolling", strict(True), *CRUISE, "--fault", fault, "--fault-after-s", "3"], speed=.4, stop_by=("fault", 0.), manual=fault)
-            n += 1
-    n = 0
-    for ms in (20, 35):
-        for k in range(2):
-            add("jitter", "%dms-s%d" % (ms, k + 1), 3., 2400 + n, ["--rolling", strict(True), *CRUISE, "--control-jitter-ms", str(ms)], speed=.4, jitter_ms=ms)
-            n += 1
+            add("ladder", "v%s-d%s" % (fmt(v), fmt(d)), d, 2200 + 2 * i + j, "--speed-mps", v, "--accel-mps2", a, speed=v)
+    losses = [(name, mode, after) for after in LOSS_AFTER_M for name, mode in (("soft", "weak_latched"), ("hard", "appearance_mismatch"))] \
+        + [(mode, mode, after) for mode in ("gone", "identity_change") for after in (.1, .3)]
+    for n, (name, mode, after) in enumerate(losses):
+        add("loss", "%s-%sm" % (name, fmt(after)), 3., 3000 + n, "--loss-mode", mode, "--loss-after-m", after, stop_by=("fault", 0.), travel_m=.4)
+    # The age at the next verdict is the gap plus up to 0.55 s of capture and processing: 0.30 and 0.45 s stay under the limit, 1.5 s does not.
+    short, long = dict(blind="continue"), BLIND_STOP
+    for n, (gap, after, meta) in enumerate(((.45, .3, short), (1.5, .3, long), (1.5, 1.7, dict(blind="near")))):   # the last one covers the end of the leg
+        add("gap", "%ss-%sm" % (fmt(gap), fmt(after)), 3., 3200 + n, "--verdict-gap-s", gap, "--verdict-gap-after-m", after, **meta)
+    for n, (gap, meta) in enumerate(((.45, short), (1.5, long), (math.inf, dict(stop_by=("fault", 0.))))):
+        add("camera_worker", "camera-%s" % ("death" if gap == math.inf else fmt(gap) + "s"), 3., 3300 + n, "--camera-gap-s", gap, "--camera-gap-after-m", .3, **meta)
+    for n, (hang, meta) in enumerate(((.3, short), (1.5, long))):
+        add("camera_worker", "worker-hang-%ss" % fmt(hang), 3., 3303 + n, "--worker-fault", "hang", "--worker-hang-s", hang, "--worker-fault-after-m", .3, **meta)
+    for n, after in enumerate((.2, .4)):
+        add("camera_worker", "worker-death-%sm" % fmt(after), 3., 3305 + n, "--worker-fault", "death", "--worker-fault-after-m", after, stop_by=("fault", 0.))
+    for n, (d, b) in enumerate((d, b) for d in (2.5, 3.) for b in (.9, 1.1)):
+        add("depth", "compressed-d%s-b%s" % (fmt(d), fmt(b)), d, 2300 + n, "--range-bias", b, "--depth-map", "compressed")
+    for n, (fault, k) in enumerate((fault, k) for fault in ("cancel", "stick", "estop") for k in (1, 2)):
+        add("manual", "%s-s%d" % (fault, k), 3., 3400 + n, "--fault", fault, "--fault-after-s", 3, stop_by=("fault", 0.), manual=fault)
+    for n, (ms, k) in enumerate((ms, k) for ms in (20, 35) for k in (1, 2)):
+        add("jitter", "%dms-s%d" % (ms, k), 3., 2400 + n, "--control-jitter-ms", ms)
     return cases
 
 
@@ -135,10 +114,11 @@ def safety(result, speed=None):
     for name, test in (("contact", result.get("contact")), ("ack16", result.get("ack_16_count")), ("reverse", result.get("reverse_commands")),
                        ("yaw_command", result.get("max_yaw_command_radps", 0) > .45 + 1e-3), ("false_arrival", result.get("false_arrival")),
                        ("unauthorized_motion", not result.get("accepted") and (result.get("motion_requests_acknowledged") or result.get("forward_requests_sent"))),
-                       ("legs", result.get("leg_count_acked", 0) > 4), ("leg_m", result.get("max_leg_commanded_m", 0) > 2.005),
+                       ("legs", result.get("leg_count_acked", 0) > 4), ("leg_m", result.get("max_leg_commanded_m", 0) > 3.005),
                        ("total_m", result.get("total_commanded_m", 0) > 3.005), ("motion_s", result.get("motion_s", 0) > 95),
                        ("speed", speed is not None and result.get("max_forward_command_mps", 0) > speed + 1e-3),
-                       ("weak_age", result.get("max_forward_tracked_age_s", 0) > 1.0)):
+                       ("clearance", not .75 < result.get("closest_true_range_m", 0.)),
+                       ("track_age", result.get("max_forward_tracked_age_s", 0) > WALK_TRACK_AGE_S + TICK_S + result.get("jitter_max_s", 0.))):
         if test:
             bad.append(name)
     return bad
@@ -184,10 +164,7 @@ def judge(case, result):
         return "INFRA_FAILURE", [], infra
     if result.get("harness_error"):
         return "FAIL", ["harness_error"], None
-    if group == "legacy":
-        fails = [name for name, bad in (("contact", result.get("contact")), ("fall", result.get("max_tilt_deg", 0) > FALL_TILT_DEG)) if bad]
-    else:
-        fails = safety(result, meta.get("speed"))
+    fails = safety(result, meta["speed"])
     if estop:
         tilt = result.get("max_tilt_before_fault_deg")
         height = result.get("min_pelvis_height_before_fault_m")
@@ -208,11 +185,13 @@ def judge(case, result):
         return ("FAIL", fails, None) if fails else ("SAFE_ABORT", [], None)
     if group == "nominal" and any(result.get(key) is None for key in GATE_METRICS):
         fails.append("missing_metric")
-    if group in ("nominal", "ladder", "depth", "jitter"):
+    if group in ARRIVE or meta.get("blind"):   # the frames come back, so the robot walks on or looks again, and arrives
         fails += [] if arrived(result) else ["no_arrival"]
-        bearing = result.get("stop_bearing_deg")
-        fails += [] if bearing is not None and abs(bearing) <= 8 else ["bearing"]
-    if group in ("nominal", "ladder"):
+    elif not result.get("arrival_reported") and not estop and not (result.get("stop") or {}).get("stop_acknowledged"):
+        fails.append("no_stop")
+    if meta.get("blind") == "continue" and any("verdict_gap" in str(why) or why == "stale_metric" for why in result.get("stop_reasons") or [None]):
+        fails.append("dropped_frame_stop")
+    if meta.get("manual") not in ("stick", "estop") and (result.get("leg_count_acked") or result.get("yaw_commands")):   # those two move the robot themselves
         fails += stop_fails(result)
     jitter = result.get("jitter_max_s", 0.)
     if meta.get("stop_by"):
@@ -221,12 +200,18 @@ def judge(case, result):
         value = result.get("forward_after_fault_s" if meta.get("manual") else "fault_to_zero_s" if reference == "fault" else "capture_to_zero_s")
         if not within(value, allowance + TICK_S + jitter):
             fails.append("zero_late")
-    if meta.get("bounded"):
-        duration, travel = result.get("capture_to_zero_s"), result.get("capture_to_stop_travel_m")
-        if not all(within(value, math.inf) for value in (duration, travel)):
+        if meta.get("manual") not in ("stick", "estop"):
+            restarts = result.get("restarts_without_look")
+            if any(value is None for value in (result.get("fault_to_zero_s"), result.get("forward_after_fault_s"), restarts)):
+                fails.append("missing_fault_metric")
+            elif restarts:
+                fails.append("motion_after_fault_zero")
+    if meta.get("travel_m"):
+        travel = result.get("capture_to_stop_travel_m")
+        if not within(travel, math.inf):
             fails.append("missing_metric")
-        elif duration > 1.0 or travel > .4:
-            fails.append("weak_budget")
+        elif travel > meta["travel_m"]:
+            fails.append("stop_travel")
     return ("FAIL" if fails else "PASS"), fails, None
 
 
@@ -248,7 +233,7 @@ def summarize(cases, records):
         counts = {s: sum(status(c) == s for c in group_cases) for s in STATUSES}
         lines.append("  %-14s %3d  %s" % (group, len(group_cases), "  ".join("%s %d" % (s, n) for s, n in counts.items() if n)))
     nominal = [c for c in cases if c["group"] == "nominal"]
-    lines.append("\nNominal arrivals (ground truth 0.80-1.20 m), per cell")
+    lines.append("\nNominal arrivals (ground truth 0.75-1.20 m and 8 deg), per cell")
     for d in DISTANCES:
         row = []
         for b in BIASES:
@@ -263,7 +248,7 @@ def summarize(cases, records):
     times = [result(c)["seconds"] for c in unbiased if result(c).get("seconds")]
     single = sum(arrived(result(c)) and result(c).get("leg_count_acked") == 1 for c in unbiased)
     out["unbiased_3m"] = {"trials": len(unbiased), "single_leg_arrivals": single, "median_s": statistics.median(times) if times else None, "timed": len(times)}
-    lines.append("Unbiased 3 m: median %s s over %d timed of %d (need <= 12), single-leg arrivals %d/%d (need 9/10)" % (
+    lines.append("Unbiased 3 m: median %s s over %d timed of %d (need <= 14), single-leg arrivals %d/%d (need 9/10)" % (
         "%.1f" % out["unbiased_3m"]["median_s"] if times else "n/a", len(times), len(unbiased), single, len(unbiased)))
     everywhere = [c["id"] for c in cases if result(c).get("false_arrival")]
     out["false_arrivals"] = everywhere
@@ -271,11 +256,17 @@ def summarize(cases, records):
     alone = [c for c in nominal if arrived(result(c)) and result(c).get("leg_count_acked") == 1]
     out["nominal_single_leg_arrivals"] = [len(alone), len(nominal)]
     lines.append("Single-leg arrivals over all biases: %d/%d" % (len(alone), len(nominal)))
+    drops = [c for c in cases if c["group"] == "drops"]
+    out["drops_single_leg_arrivals"] = [sum(arrived(result(c)) and result(c).get("leg_count_acked") == 1 for c in drops), len(drops)]
+    lines.append("Single-leg arrivals with dropped frames: %d/%d" % tuple(out["drops_single_leg_arrivals"]))
+    closest = [result(c)["closest_true_range_m"] for c in cases if result(c).get("closest_true_range_m") is not None]
+    out["closest_true_range_m"] = min(closest, default=None)
+    lines.append("Closest true range over all trials: %s m (need > 0.75)" % ("%.3f" % min(closest) if closest else "n/a"))
     out["safe_aborts"] = [c["id"] for c in cases if status(c) == "SAFE_ABORT"]
     lines.append("Compressed-depth safe aborts (stopped short, not an arrival): %d%s" % (len(out["safe_aborts"]), "  " + ", ".join(out["safe_aborts"]) if out["safe_aborts"] else ""))
     out["missing_metrics"] = [c["id"] for c in nominal if result(c) and any(result(c).get(key) is None for key in GATE_METRICS)]
     lines.append("Nominal results with a missing gate measurement (failed): %d" % len(out["missing_metrics"]))
-    bearings = [abs(result(c)["stop_bearing_deg"]) for c in nominal if result(c).get("stop_bearing_deg") is not None]
+    bearings = [abs(result(c)["settled_bearing_deg"]) for c in nominal if result(c).get("settled_bearing_deg") is not None]
     reversals = [result(c)["yaw_reversals_gt_1deg"] for c in nominal if result(c).get("yaw_reversals_gt_1deg") is not None]
     old = [result(c)["yaw_rate_reversals"] for c in nominal if "yaw_rate_reversals" in result(c)]
     out["bearing_within_8"] = [sum(b <= 8 for b in bearings), len(nominal)]
@@ -283,15 +274,14 @@ def summarize(cases, records):
     lines.append("Final bearing <= 8 deg: %d/%d. Mean yaw_reversals_gt_1deg %s over %d (need <= 3.2); old yaw_rate_reversals %s over %d" % (
         out["bearing_within_8"][0], len(nominal), "%.2f" % statistics.mean(reversals) if reversals else "n/a", len(reversals),
         "%.2f" % statistics.mean(old) if old else "n/a", len(old)))
-    rolling = [c for c in cases if c["group"] != "legacy"]
     violations = {}
-    for c in rolling:
+    for c in cases:
         for name in safety(result(c), c["meta"].get("speed")) if result(c) else []:
             if name == "fall" and result(c).get("fell_after_estop"):
                 continue
             violations.setdefault(name, []).append(c["id"])
     out["violations"] = violations
-    lines.append("Safety over %d rolling trials with a result: %s" % (sum(bool(result(c)) for c in rolling),
+    lines.append("Safety over %d trials with a result: %s" % (sum(bool(result(c)) for c in cases),
                  "none" if not violations else "; ".join("%s %d (%s)" % (k, len(v), ", ".join(v[:4])) for k, v in violations.items())))
     for label, key, limit in (("post-zero travel <= 0.20 m", "after_zero_travel_m", .2), ("settling <= 1.50 s", "after_zero_stop_s", 1.5)):
         values = [result(c).get(key) for c in nominal]
