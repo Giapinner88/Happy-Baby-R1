@@ -496,3 +496,13 @@ def test_a_broken_camera_or_speaker_leaves_a_working_robot():
     assert reply.end == "failed" and reply.said == [] and w.d.history == [] or "4" not in str(w.d.history)
     w.sees, w.d.speak = [2], speak
     assert "2 người" in w.ask("Có mấy người?").said[0]
+
+
+def test_the_model_reads_the_facts_when_the_lookup_is_not_sure():
+    w = World(local=["Mình chưa rõ về vé VIP. "], cloud=["Mình chưa rõ về vé VIP. "])
+    w.d.knowledge = kb.Knowledge(kb.Library(events=(kb.DATA / "samples",)), w.ledger, lambda: 1_907_722_800.0)  # 2030-06-15
+    w.d.knowledge.activate(["sen-xanh"])
+    assert w.ask("Vé VIP của sự kiện bao nhiêu?").said == ["Mình chưa rõ về vé VIP."]
+    assert "Vào cửa Ngày hội Sữa Sen Xanh được miễn phí" in str(w.asked[-1][1])
+    w.ask("Kể chuyện khủng long đi")
+    assert "Vào cửa Ngày hội Sữa Sen Xanh được miễn phí" not in str(w.asked[-1][1][-1])

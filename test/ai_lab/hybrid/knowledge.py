@@ -130,7 +130,7 @@ _LEXICON = {
                "|xin số|gọi số|số nào để|nhắn tin",
     "place": "ở đâu|chỗ nào|đâu vậy|đâu thế|đâu rồi|nằm đâu|địa điểm|địa chỉ|khu nào|khúc nào|đường nào|tầng mấy|tầng nào"
              "|sảnh nào|gian nào|phòng nào",
-    "organizers": "ai tổ chức|do ai|của ai|ai làm|ai đứng ra|đứng sau|tổ chức bởi|đơn vị tổ chức|ban tổ chức|tài trợ"
+    "organizers": "đại sứ|ai tổ chức|do ai|của ai|ai làm|ai đứng ra|đứng sau|tổ chức bởi|đơn vị tổ chức|ban tổ chức|tài trợ"
                   "|nhà tài trợ|phối hợp|đối tác|hãng nào|những hãng|thương hiệu nào|nhãn hàng nào|đơn vị nào|công ty nào"
                   "|bên nào|ai tham gia",
     "promotion": "khuyến mãi|giảm giá|ưu đãi|quà tặng|tặng quà|quà cáp|quà gì|phần quà|trúng quà|trúng thưởng|tặng gì"

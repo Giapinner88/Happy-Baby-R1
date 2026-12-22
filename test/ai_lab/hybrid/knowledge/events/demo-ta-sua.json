@@ -88,10 +88,9 @@
     },
     {
       "key": "robot-events",
-      "topic": "programme",
+      "topic": "organizers",
       "questions": [
-        "Robot thường hoạt động ở đâu?",
-        "Robot là khách mời ở những cửa hàng nào?"
+        "Robot là khách mời danh dự ở những cửa hàng nào?"
       ],
       "text": "Robot Hạnh Phúc R1 hoạt động chủ yếu tại các sự kiện Mẹ và Bé, và là khách mời danh dự tại các cửa hàng mẹ và bé là đối tác của Magicwave.",
       "source": "origin/develop@b1780e5:voice_openai_standardization_20261015/source/HB/voice_r1/config/prompt.txt line 1 and 6 (older prompt, a8d0394, 2026-10-16; the wording is not in the current prompt); not confirmed by the event organizers, dates in this file are placeholders"

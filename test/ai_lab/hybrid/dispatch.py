@@ -332,6 +332,7 @@ class Dispatcher:
 
     async def _model(self, reply, question, group):
         """Stream one model, sentence by sentence. The other one is tried once if nothing at all came out."""
+        self.knowledge.offer(question, tools=self.tools)  # the lookup was not sure: the model reads the likely facts
         first = self.prefer(group)
         order = [first] if group == "action" else [first, "local" if first == "cloud" else "cloud"]
         for name in order:
