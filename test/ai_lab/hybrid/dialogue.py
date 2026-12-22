@@ -92,10 +92,14 @@ def count(evidence, turn=0):
                 "Trước mặt mình đang vắng tanh, chưa thấy ai hết nha.",
             ), turn)
         return _pick((
-            "Để mình xem nào, trước mặt mình đang có %d người nè.",
-            "Mình đếm được có %d người ở trước mặt đó.",
-            "Ở trước mặt mình đang có %d người nha.",
-            "Nhìn sơ là thấy có %d người đứng trước mặt đó bạn.",
+            "Để mình xem nào, trước mặt mình đang có %d người nè!",
+            "Dễ quá nhỉ, mình đếm được đúng %d người trước mặt luôn! Bạn thấy mình tinh mắt hông?",
+            "Ùi nhìn phát ra ngay, có %d người ở đây nha!",
+            "Tít tít, %d người chuẩn luôn! Có đông vui quá chừng hông nè?",
+            "Mình đếm nhanh lắm, trước mặt có %d người đó. Đố khó hơn đi!",
+            "Ở trước mặt mình đang có %d người nha, bạn đếm lại thử xem có đúng hông?",
+            "Nhìn sơ là thấy ngay %d người đứng trước mặt rồi, mình siêu hông nào?",
+            "Mình đếm được có %d người ở trước mặt đó bạn ơi.",
         ), turn) % n
     if n == 0:
         return _pick((
@@ -104,10 +108,14 @@ def count(evidence, turn=0):
             "Bạn đang nắm chặt tay mà, đâu có giơ ngón nào đâu nha.",
         ), turn)
     return _pick((
-        "Để mình đếm nhé, bạn đang giơ %d ngón tay nè.",
-        "Mình thấy bạn đang xòe %d ngón tay đó.",
-        "Ừm, %d ngón tay nha bạn.",
-        "Rõ rồi, bạn đang giơ %d ngón tay nè.",
+        "Dễ quá đi, bạn đang giơ %d ngón tay đúng hông? Thấy mình siêu hông?",
+        "Mình thấy rõ luôn, %d ngón tay nè!",
+        "Tít tít, đếm xong rồi, đúng %d ngón tay luôn nha!",
+        "Ùi câu này dễ ợt, bạn đang xòe %d ngón tay đó!",
+        "Để mình đếm nhé, %d ngón tay chuẩn không cần chỉnh nè!",
+        "Rõ rồi, bạn đang giơ %d ngón tay. Đố mình tiếp đi nào!",
+        "Ừm, %d ngón tay nha bạn, mình nhìn nhanh ghê chưa?",
+        "Mình thấy bạn đang xòe %d ngón tay đó bạn ơi.",
     ), turn) % n
 
 

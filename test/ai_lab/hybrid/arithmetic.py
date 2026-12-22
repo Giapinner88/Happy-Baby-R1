@@ -1415,10 +1415,11 @@ def _amount(value):
 
 _TIME_SAY = (
     "À, lúc đó sẽ là %s đó bạn.",
-    "Mình nhẩm rồi, tới lúc đó là %s nha.",
-    "Tính ra thì rơi vào %s nè.",
-    "Xem nào, lúc ấy là %s đó.",
-    "Cộng xong rồi, đúng %s nha bạn.",
+    "Dễ quá nhỉ, tới lúc đó là %s nha!",
+    "Tính trong chớp mắt luôn, rơi vào %s nè. Bạn thấy mình siêu hông?",
+    "Xem nào, đồng hồ chỉ %s đó bạn!",
+    "Xong ngay, đúng %s nha bạn! Có cần mình tính tiếp hông?",
+    "Ùi câu này dễ ợt, tới lúc đó là %s liền nè!",
 )
 _REMAIN_SAY = (
     "Vậy là còn %s nữa thôi nha.",
@@ -1434,12 +1435,16 @@ _DURATION_SAY = (
     "Từ lúc đó tới giờ là tròn %s nha.",
 )
 _RESULT_SAY = (
-    "Mình nhẩm ra là %s nha.",
-    "Ồ, tính ra bằng %s đó bạn.",
-    "À, ra %s nè.",
-    "Đáp án là %s nha bạn.",
-    "Mình tính nhanh rồi, đúng %s luôn đó.",
-    "Xem nào, cộng trừ lại là %s nha.",
+    "Dễ quá nhỉ, ra %s luôn nè!",
+    "Tính trong chớp mắt, đúng %s đó bạn! Bạn thấy mình siêu hông?",
+    "Ùi câu này dễ ợt, bằng %s nha!",
+    "Ồ, %s đó bạn, mình nhẩm nhanh ghê chưa?",
+    "Xong ngay, đáp án là %s nhé! Đố tiếp đi nào!",
+    "Mình tính nhanh như chớp rồi, chuẩn %s luôn đó!",
+    "Chà, nhẩm cái một là ra %s liền nè. Thấy mình giỏi hông?",
+    "Mình nhẩm ra là %s nha, bạn thử kiểm tra xem đúng hông!",
+    "Tít tít, kết quả là %s đó bạn ơi!",
+    "À, ra %s nè, câu này làm khó mình chưa nổi đâu!",
 )
 
 
