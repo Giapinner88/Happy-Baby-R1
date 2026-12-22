@@ -392,6 +392,9 @@ class CameraConsent:
             if verdict != GRANTED:
                 logger.info("Camera tool refused: {}", verdict)
                 status, guidance = _RESULTS[verdict]
+                if task and self._local_turns and verdict == UNCLEAR:
+                    guidance = ("Chưa rõ người dùng muốn đi tới hay tìm và chỉ vật nào. "
+                                "Hỏi lại thao tác và vật đích, rồi chờ. Không gọi công cụ trong lượt này.")
                 # The overlay reads "answer", the base tool reads "guidance".
                 await params.result_callback(
                     {"ok": False, "status": status, "guidance": guidance, "answer": guidance}

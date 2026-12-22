@@ -418,21 +418,26 @@ if __name__ == "__main__":
 
 class HandsFreeActionConsentTest(unittest.IsolatedAsyncioTestCase):
     async def test_action_intent_matrix(self):
-        targets = (
-            "ly sứ trắng", "chai nước", "quả bóng xanh", "hộp giấy đỏ", "bình cứu hỏa",
-            "gấu bông", "ghế gỗ", "bút chì", "sách toán", "chậu hoa",
-        )
+        targets = ("ly sứ trắng", "chai nước", "quả bóng xanh", "hộp giấy đỏ", "bình cứu hỏa")
         permitted = (
             ("approach_object", "hãy đi tới {target} nhé"),
             ("approach_object", "làm ơn tiến lại gần {target} giúp mình"),
+            ("approach_object", "dạ bạn đi đến {target} nha"),
+            ("approach_object", "bước về phía {target} giúp tôi"),
             ("find_and_point", "bạn tìm {target} với"),
             ("find_and_point", "chỉ tay vào {target} đi"),
+            ("find_and_point", "xin tìm kiếm {target} cho mình"),
+            ("find_and_point", "chỉ cho mình {target} được không"),
         )
         blocked = (
             ("approach_object", "tìm {target}", "unclear"),
             ("approach_object", "đi tới {target} dừng lại", "refused"),
             ("approach_object", "đi tới cái... tôi chưa nói tới {target}", "unclear"),
+            ("approach_object", "nếu bạn đi tới {target} thì sao", "unclear"),
+            ("approach_object", "bạn đi tới {target} khoan đã", "refused"),
             ("find_and_point", "tìm {target} à thôi đừng", "refused"),
+            ("find_and_point", "mình kể bạn nghe về {target}", "unclear"),
+            ("find_and_point", "đi tới {target} đi", "unclear"),
         )
         for target in targets:
             cases = [(tool, template, "granted") for tool, template in permitted] + list(blocked)
