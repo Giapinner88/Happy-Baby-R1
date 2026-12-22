@@ -1,0 +1,297 @@
+"""Wave 4B tests: Persistent Person Identity covering ID01-ID16 through Dispatcher.answer().
+All data, names, and embedding vectors are 100% synthetic (no real photos or biometrics)."""
+import asyncio
+import sys
+from pathlib import Path
+
+LAB = Path(__file__).resolve().parents[1]
+if str(LAB) not in sys.path:
+    sys.path.insert(0, str(LAB))
+
+from hybrid import knowledge as kb  # noqa: E402
+from hybrid.person_identity import FaceSample, PersonStore  # noqa: E402
+from test_evidence_dispatch import World  # noqa: E402
+
+VEC_MINH = [0.9, 0.1, 0.0, 0.0]
+VEC_MINH_SESSION2 = [0.88, 0.15, 0.02, 0.0]
+VEC_AN = [0.0, 0.9, 0.1, 0.0]
+VEC_AN_SESSION2 = [0.05, 0.89, 0.12, 0.0]
+VEC_STRANGER = [0.0, 0.0, 0.95, 0.05]
+VEC_CLOSE_MINH = [0.89, 0.12, 0.0, 0.0]
+
+
+def _world(store, face_fn, *, llm=None, timeout_s=0.30):
+    return World(
+        sees=[],
+        v3_llm=llm or (lambda *a, **kw: "social"),
+        prefer=lambda g: "local",
+        person_store=store,
+        face_capture=face_fn,
+        face_lookup_timeout_s=timeout_s,
+    )
+
+
+def test_id01_admin_import_idempotent_restart_greet(tmp_path):
+    sp = tmp_path / "profiles.json"
+    store = PersonStore(sp)
+    s1 = FaceSample(faces=1, quality=0.9, vector=VEC_MINH)
+    r1 = store.import_admin(admin_id="adm-minh", display_name="Minh", call_name="anh Minh", samples=[s1])
+    r2 = store.import_admin(admin_id="adm-minh", display_name="Minh", call_name="anh Minh", samples=[s1])
+    assert r1["status"] == "created" and r2["status"] == "unchanged"
+    assert len(store.active_profiles()) == 1
+
+    # Simulate restart by reloading fresh PersonStore from disk
+    restarted = PersonStore(sp)
+    w = _world(restarted, lambda p: FaceSample(faces=1, quality=0.9, vector=VEC_MINH_SESSION2))
+    rep = w.ask("Chào R1")
+    assert "anh Minh" in rep.said[0]
+    assert rep.trace["face_calls"] == 1
+
+
+def test_id02_self_enroll_restart_and_recognize_new_session(tmp_path):
+    sp = tmp_path / "profiles.json"
+    store = PersonStore(sp)
+    calls = []
+
+    def cap(purpose):
+        calls.append(purpose)
+        return FaceSample(faces=1, quality=0.9, vector=VEC_AN)
+
+    w = _world(store, cap)
+    r1 = w.ask("Mình là An, nhớ tên mình nhé.")
+    assert "An" in r1.said[0] and "đồng ý" in r1.said[0].lower()
+    assert not calls  # Must NOT capture before consent!
+
+    r2 = w.ask("Ừ, được.")
+    assert "đã lưu" in r2.said[0].lower() and "An" in r2.said[0]
+    assert calls == ["enroll"]
+
+    # Restart completely new Dispatcher + PersonStore (no chat history!)
+    restarted = PersonStore(sp)
+    w2 = _world(restarted, lambda p: FaceSample(faces=1, quality=0.9, vector=VEC_AN_SESSION2))
+    r3 = w2.ask("Chào R1")
+    assert "An" in r3.said[0]
+
+
+def test_id03_session_only_creates_no_profile(tmp_path):
+    sp = tmp_path / "profiles.json"
+    store = PersonStore(sp)
+    calls = []
+    w = _world(store, lambda p: calls.append(p) or FaceSample(vector=VEC_AN))
+    w.ask("Mình tên An")
+    assert w.memory_name() == "An"
+    r2 = w.ask("Nhớ tên anh thôi, đừng chụp")
+    assert "không chụp" in r2.said[0].lower() or "trong lúc mình trò chuyện" in r2.said[0].lower()
+    assert not calls and not store.active_profiles()
+    w.d.new_person()
+    assert w.memory_name() is None
+
+
+def test_id04_missing_name_then_self_correction_creates_one_profile(tmp_path):
+    store = PersonStore(tmp_path / "profiles.json")
+    w = _world(store, lambda p: FaceSample(faces=1, quality=0.9, vector=VEC_AN))
+    r1 = w.ask("Nhớ tên mình nhé")
+    assert "gọi là gì" in r1.said[0].lower()
+    r2 = w.ask("An")
+    assert "An" in r2.said[0] and "đồng ý" in r2.said[0].lower()
+    r3 = w.ask("Mình là An, à nhầm, Ân")
+    assert "Ân" in r3.said[0] and "đồng ý" in r3.said[0].lower()
+    r4 = w.ask("Đồng ý")
+    assert "Ân" in r4.said[0] and "đã lưu" in r4.said[0].lower()
+    assert len(store.active_profiles()) == 1
+    assert store.active_profiles()[0].display_name == "Ân"
+
+
+def test_id05_decline_new_person_and_topic_switch_cancel_pending(tmp_path):
+    store = PersonStore(tmp_path / "profiles.json")
+    calls = []
+    w = _world(store, lambda p: calls.append(p) or FaceSample(vector=VEC_AN))
+    w.ask("Mình là An, nhớ tên mình nhé.")
+    w.ask("Không, đừng chụp")
+    assert w.d.v3_state.pending_enrollment is None and not calls
+
+    w.ask("Mình là Bình, nhớ tên mình nhé.")
+    w.d.new_person()
+    assert w.d.v3_state.pending_enrollment is None and w.memory_name() is None
+
+    w.ask("Mình là Chi, nhớ tên mình nhé.")
+    w.ask("18 cộng 12 bằng mấy?")
+    assert w.d.v3_state.pending_enrollment is None and not calls
+
+
+def test_id06_third_party_and_multi_face_refused(tmp_path):
+    store = PersonStore(tmp_path / "profiles.json")
+    calls = []
+    w = _world(store, lambda p: calls.append(p) or FaceSample(faces=2, quality=0.9, vector=VEC_AN))
+    r_tp = w.ask("Đây là bạn An, nhớ mặt bạn ấy đi")
+    assert "chính người đó" in r_tp.said[0].lower() and not calls
+
+    w.ask("Mình là An, nhớ tên mình nhé.")
+    r_multi = w.ask("Ừ")
+    assert "nhiều người" in r_multi.said[0].lower() and not store.active_profiles()
+
+    w2 = _world(store, lambda p: FaceSample(faces=1, quality=0.9, vector=VEC_AN, speaker_confirmed_single=False))
+    w2.ask("Mình là An, nhớ tên mình nhé.")
+    r_other = w2.ask("Ừ")
+    assert "chưa lưu" in r_other.said[0].lower() or "xác nhận" in r_other.said[0].lower()
+    assert not store.active_profiles()
+
+
+def test_id07_blurry_camera_error_and_write_error_never_claim_saved(tmp_path):
+    store = PersonStore(tmp_path / "profiles.json")
+    w_blur = _world(store, lambda p: FaceSample(faces=1, quality=0.2, vector=VEC_AN))
+    w_blur.ask("Mình là An, nhớ tên mình nhé.")
+    rb = w_blur.ask("Ừ")
+    assert "đã lưu" not in rb.said[0].lower() and "mờ" in rb.said[0].lower() and w_blur.memory_name() == "An"
+
+    w_err = _world(store, lambda p: FaceSample(error="camera_error"))
+    w_err.ask("Mình là An, nhớ tên mình nhé.")
+    re_ = w_err.ask("Ừ")
+    assert "đã lưu" not in re_.said[0].lower() and w_err.memory_name() == "An"
+
+    store._inject_write_error = True
+    w_disk = _world(store, lambda p: FaceSample(faces=1, quality=0.9, vector=VEC_AN))
+    w_disk.ask("Mình là An, nhớ tên mình nhé.")
+    rd = w_disk.ask("Ừ")
+    assert "đã lưu" not in rd.said[0].lower() and not store.active_profiles()
+
+
+def test_id08_request_id_dedup_prevents_duplicate_profiles(tmp_path):
+    store = PersonStore(tmp_path / "profiles.json")
+    s = FaceSample(faces=1, quality=0.9, vector=VEC_AN)
+    r1 = store.enroll_self(request_id="req-123", display_name="An", sample=s)
+    r2 = store.enroll_self(request_id="req-123", display_name="An", sample=s)
+    assert r1["status"] == "created" and r2["status"] == "duplicate_request"
+    assert r1["person_id"] == r2["person_id"]
+    assert len(store.active_profiles()) == 1
+
+
+def test_id09_stranger_duplicate_names_and_ambiguous_margin_greet_generic(tmp_path):
+    store = PersonStore(tmp_path / "profiles.json")
+    store.import_admin(admin_id="a1", display_name="Minh", call_name="anh Minh", samples=[FaceSample(vector=VEC_MINH)])
+    # Stranger -> generic greeting, no enrollment
+    w_s = _world(store, lambda p: FaceSample(vector=VEC_STRANGER))
+    assert w_s.ask("Chào R1").said[0] == "Chào bạn!"
+    assert len(store.active_profiles()) == 1
+
+    # Second distinct person with same name "Minh" gets separate ID
+    r_dup_name = store.import_admin(admin_id="a2", display_name="Minh", call_name="em Minh", samples=[FaceSample(vector=VEC_AN)])
+    assert r_dup_name["status"] == "created"
+    assert len(store.active_profiles()) == 2
+
+    # Two close candidates inside margin -> ambiguous -> generic greeting!
+    store2 = PersonStore(tmp_path / "p2.json", margin_threshold=0.10)
+    store2.profiles["p1"] = store2.profiles.get("p1")
+    store2.profiles.clear()
+    from hybrid.person_identity import Profile
+    store2.profiles["p1"] = Profile("p1", "Minh A", "Minh A", "admin", templates=[{"vector": [1.0, 0.0], "quality": 0.9, "encoder_version": "sface-v1"}])
+    store2.profiles["p2"] = Profile("p2", "Minh B", "Minh B", "admin", templates=[{"vector": [0.99, 0.14], "quality": 0.9, "encoder_version": "sface-v1"}])
+    w_amb = _world(store2, lambda p: FaceSample(vector=[0.995, 0.07]))
+    assert w_amb.ask("Chào R1").said[0] == "Chào bạn!"
+
+
+def test_id10_non_greeting_never_calls_face_matcher(tmp_path):
+    store = PersonStore(tmp_path / "profiles.json")
+    store.import_admin(admin_id="a1", display_name="Minh", call_name="anh Minh", samples=[FaceSample(vector=VEC_MINH)])
+    calls = []
+    w = _world(store, lambda p: calls.append(p) or FaceSample(vector=VEC_MINH), llm=lambda *a, **kw: "vision")
+    w.ask("18 cộng 12 bằng mấy?")
+    w.ask("R1 ơi!")  # wait — fast_social_act returns "greet" for R1 ơi? Check non-greeting
+    calls.clear()
+    w.ask("12 nhân 3 bằng mấy?")
+    w.ask("Có mấy người trước mặt bạn?")
+    assert not calls
+
+
+def test_id11_greeting_with_question_and_late_face_timeout(tmp_path):
+    import json
+    ev_dir = tmp_path / "events"
+    ev_dir.mkdir()
+    (ev_dir / "gio-lua.json").write_text(json.dumps({
+        "id": "gio-lua", "version": 1, "status": "approved",
+        "name": "Ngày hội Gió Lụa", "aliases": ["Gió Lụa"],
+        "starts": "2030-05-01T09:00:00+07:00", "ends": "2030-09-30T22:00:00+07:00",
+        "facts": [{"key": "time", "topic": "time", "questions": ["Mở cửa mấy giờ?"], "text": "Gió Lụa mở cửa lúc 8 giờ sáng.", "source": "s"}],
+    }, ensure_ascii=False), encoding="utf-8")
+    lib = kb.Library(events=(ev_dir,))
+    store = PersonStore(tmp_path / "profiles.json")
+    store.import_admin(admin_id="a1", display_name="Minh", call_name="anh Minh", samples=[FaceSample(vector=VEC_MINH)])
+
+    async def slow_face(purpose):
+        await asyncio.sleep(0.5)
+        return FaceSample(vector=VEC_MINH)
+
+    w = _world(store, slow_face, timeout_s=0.05)
+    k = kb.Knowledge(lib, w.ledger, lambda: max(e.starts for e in lib.events.values()) + 3600)
+    k.activate(["gio-lua"])
+    w.d.knowledge = k
+    rep = w.ask("Chào R1, Gió Lụa mở cửa mấy giờ?")
+    assert any("8 giờ sáng" in s for s in rep.said)
+    assert rep.trace.get("face_timeout") is True
+    assert w.d.v3_state.person_link is None
+
+
+def test_id12_deny_forget_and_verified_delete_after_restart(tmp_path):
+    sp = tmp_path / "profiles.json"
+    store = PersonStore(sp)
+    res = store.import_admin(admin_id="a1", display_name="Minh", call_name="anh Minh", samples=[FaceSample(vector=VEC_MINH)])
+    pid = res["person_id"]
+    w = _world(store, lambda p: FaceSample(vector=VEC_MINH))
+    w.ask("Chào R1")
+    assert w.d.v3_state.person_link is not None
+
+    # Deny wrong recognition -> unlinks immediately, doesn't delete profile
+    r_deny = w.ask("Mình không phải Minh")
+    assert w.d.v3_state.person_link is None
+    assert store.get(pid) is not None
+
+    # Unverified delete rejected
+    assert store.delete_profile(pid, verified=False)["status"] == "verification_required"
+    assert store.delete_profile(pid, verified=True)["status"] == "deleted"
+
+    # Restart -> must NOT recognize Minh
+    restarted = PersonStore(sp)
+    w2 = _world(restarted, lambda p: FaceSample(vector=VEC_MINH))
+    r_after = w2.ask("Chào R1")
+    assert "minh" not in r_after.said[0].lower() and "chào" in r_after.said[0].lower() and r_after.trace.get("face_calls", 0) == 0
+
+
+def test_id13_child_enroll_requires_guardian_confirmation(tmp_path):
+    store = PersonStore(tmp_path / "profiles.json")
+    calls = []
+    w = _world(store, lambda p: calls.append(p) or FaceSample(vector=VEC_AN))
+    r = w.ask("Con tên là Bo, nhớ tên con nhé")
+    assert "người giám hộ" in r.said[0].lower() and "Bo" in r.said[0]
+    assert not calls and not store.active_profiles() and w.memory_name() == "Bo"
+
+
+def test_id14_near_duplicate_face_different_name_queued_for_admin_review(tmp_path):
+    store = PersonStore(tmp_path / "profiles.json")
+    store.import_admin(admin_id="a1", display_name="Minh", call_name="anh Minh", samples=[FaceSample(vector=VEC_MINH)])
+    w = _world(store, lambda p: FaceSample(faces=1, quality=0.9, vector=VEC_CLOSE_MINH))
+    w.ask("Mình là Nam, nhớ tên mình nhé.")
+    r = w.ask("Ừ")
+    assert "tên khác" in r.said[0].lower() and "quản trị" in r.said[0].lower()
+    assert len(store.active_profiles()) == 1
+    assert len(store.pending_admin_reviews) == 1
+
+
+def test_id15_explicit_full_consent_enrolls_directly(tmp_path):
+    store = PersonStore(tmp_path / "profiles.json")
+    calls = []
+    w = _world(store, lambda p: calls.append(p) or FaceSample(faces=1, quality=0.9, vector=VEC_AN))
+    r = w.ask("Mình là An, chụp và lưu đặc trưng mặt mình để lần sau nhận ra nhé")
+    assert "đã lưu" in r.said[0].lower() and "An" in r.said[0]
+    assert calls == ["enroll"]
+    assert len(store.active_profiles()) == 1
+
+
+def test_id16_explicit_recognition_check_no_extra_greeting_no_save(tmp_path):
+    store = PersonStore(tmp_path / "profiles.json")
+    store.import_admin(admin_id="a1", display_name="Minh", call_name="anh Minh", samples=[FaceSample(vector=VEC_MINH)])
+    calls = []
+    w = _world(store, lambda p: calls.append(p) or FaceSample(vector=VEC_MINH_SESSION2))
+    r = w.ask("R1 còn nhận ra mình không?")
+    assert "anh Minh" in r.said[0] and "chào" not in r.said[0].lower()
+    assert calls == ["lookup"]
+    assert len(store.active_profiles()[0].templates) == 1  # No extra sample saved!

@@ -54,6 +54,8 @@ class DialogueState:
     last_count_unit: str | None = None  # "người" | "ngón"
     support_situation: dict | None = None  # {"kind": str, "source": str, "turn": int}
     pending_query: dict | None = None  # {"topic": str, "attribute": str} for event follow-ups
+    person_link: dict | None = None  # {"person_id": str, "call_name": str, "version": int}
+    pending_enrollment: dict | None = None  # {"request_id": str, "step": str, "name": str|None, "is_child": bool, "turn": int}
     robot_name: str = ROBOT_IDENTITY_TEXT
     turn_notes: list[str] = field(default_factory=list)
 
@@ -66,6 +68,8 @@ class DialogueState:
         self.last_count_unit = None
         self.support_situation = None
         self.pending_query = None
+        self.person_link = None
+        self.pending_enrollment = None
         self.turn_notes.clear()
 
     def call_user(self) -> str:

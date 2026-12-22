@@ -26,7 +26,7 @@ if str(LAB / "router") not in sys.path:
     sys.path.insert(0, str(LAB / "router"))
 import router  # noqa: E402  the lab router of L06: groups, stop words, the tool gate
 
-from . import arithmetic, dialogue, gestures, knowledge as kb, looking, rag_v4, stage2, v3  # noqa: E402
+from . import arithmetic, dialogue, gestures, knowledge as kb, looking, person_identity, rag_v4, stage2, v3  # noqa: E402
 from .evidence import Evidence, Value  # noqa: E402
 from .claim_check import check  # noqa: E402
 from .memory import Memory  # noqa: E402
@@ -83,12 +83,16 @@ class Dispatcher:
 
     def __init__(self, ledger, knowledge, *, look, models, speak, tools=(), prefer=lambda group: "cloud", look_uses=("local",),
                  look_s=2.0, first_piece_s=3.0, piece_s=3.0, confirm_s=10.0, voice="approved",
-                 select_fact=None, describe=None, solve_math=None, judge_claim=None, classify_intent=None, rag_select=None, select_gesture=None, v3_llm=None):
+                 select_fact=None, describe=None, solve_math=None, judge_claim=None, classify_intent=None, rag_select=None, select_gesture=None, v3_llm=None, person_store=None, face_capture=None, face_lookup_timeout_s=0.30):
         self.ledger, self.knowledge, self.look, self.models, self.speak = ledger, knowledge, look, models, speak
         self.select_fact, self.describe = select_fact, describe
         self.solve_math, self.judge_claim, self.classify_intent, self.rag_select = solve_math, judge_claim, classify_intent, rag_select
         self.select_gesture = select_gesture
         self.v3_llm = v3_llm
+        self.person_store = person_store
+        self.face_capture = face_capture
+        self.face_lookup_timeout_s = face_lookup_timeout_s
+        self._seen_enroll_rids = set()
         self.v3_state = v3.DialogueState()
         self.tools, self.gate, self.prefer, self.voice = tuple(tools), router.Gate(tools), prefer, voice
         self.look_uses = ("capture", "process", "remember", *look_uses)
@@ -844,6 +848,180 @@ class Dispatcher:
                              "revision": e.link.revision, "grant": e.link.grant, "expires": e.expires})
 
 
+    async def _capture_face(self, reply, purpose, timeout_s=None):
+        """Capture one frame strictly for 'lookup' or 'enroll' (never background, never leaks vectors)."""
+        if self.face_capture is None:
+            return person_identity.FaceSample(error="no_camera")
+        reply.trace["face_calls"] = reply.trace.get("face_calls", 0) + 1
+        reply.trace["face_purpose"] = purpose
+        tmo = self.face_lookup_timeout_s if timeout_s is None else timeout_s
+        try:
+            res = self.face_capture(purpose)
+            if asyncio.iscoroutine(res) or asyncio.isfuture(res):
+                sample = await asyncio.wait_for(res, tmo)
+            else:
+                sample = await asyncio.wait_for(asyncio.to_thread(lambda: res), tmo)
+            self._alive(reply)
+            return sample
+        except asyncio.TimeoutError:
+            reply.trace["face_timeout"] = True
+            return person_identity.FaceSample(error="timeout")
+        except Stale:
+            raise
+        except Exception:
+            return person_identity.FaceSample(error="camera_error")
+
+    async def _complete_enrollment(self, reply, name, request_id, *, is_child=False, greeted=False):
+        """Execute one verified face enrollment commit (never claims saved on failure!)."""
+        if is_child:
+            reply.why = "identity_child_guard"
+            self.v3_state.pending_enrollment = None
+            return await self._rule(
+                reply,
+                f"Mình nhớ tên {name} trong lúc trò chuyện nhé. Để lưu khuôn mặt lâu dài cho bạn nhỏ, cần có xác nhận của ba mẹ hoặc người giám hộ qua quản trị trước nha.",
+            )
+        if self.person_store is None or self.face_capture is None:
+            reply.why = "identity_session_only"
+            self.v3_state.pending_enrollment = None
+            return await self._rule(reply, f"Mình nhớ tên {name} trong lúc trò chuyện rồi nhé!")
+        sample = await self._capture_face(reply, "enroll", timeout_s=max(self.look_s, 1.5))
+        if sample.error or sample.faces != 1 or not sample.speaker_confirmed_single or sample.quality < self.person_store.min_quality or sample.vector is None:
+            reply.why = "identity_enroll_failed"
+            self.v3_state.pending_enrollment = None
+            if sample.faces > 1:
+                return await self._rule(reply, "Mình thấy có nhiều người trong khung hình nên chưa lưu được. Bạn đứng một mình trước camera rồi thử lại nhé!")
+            if not sample.speaker_confirmed_single:
+                return await self._rule(reply, "Mình cần chính người muốn đăng ký xác nhận trước khi lưu nhé.")
+            if sample.error:
+                return await self._rule(reply, f"Camera đang gặp trục trặc nên mình chưa lưu khuôn mặt được. Mình vẫn nhớ tên {name} trong lúc trò chuyện nhé!")
+            return await self._rule(reply, f"Ảnh hơi mờ nên mình chưa lưu được. Bạn nhìn rõ về phía mình để thử lại nhé, tạm thời mình vẫn nhớ tên {name}.")
+        out = self.person_store.enroll_self(request_id=request_id, display_name=name, sample=sample)
+        self._alive(reply)
+        self.v3_state.pending_enrollment = None
+        st = out.get("status")
+        if st in ("created", "duplicate_request", "already_enrolled"):
+            pid = out.get("person_id")
+            prof = self.person_store.get(pid) if pid else None
+            if prof:
+                self.v3_state.person_link = {"person_id": prof.person_id, "call_name": prof.call_name, "version": prof.version}
+            reply.why = "identity_enrolled"
+            pfx = f"Chào {name}! " if greeted else ""
+            return await self._rule(reply, f"{pfx}Mình đã lưu rồi, {name} nhé.")
+        if st == "conflict_review":
+            reply.why = "identity_conflict"
+            return await self._rule(reply, "Mình thấy khuôn mặt này rất giống một hồ sơ đã có với tên khác nên tạm chưa tạo mới. Nhờ quản trị viên kiểm tra giúp nhé!")
+        reply.why = "identity_enroll_failed"
+        return await self._rule(reply, f"Kho hồ sơ đang lỗi hoặc đầy nên mình chưa lưu được. Mình vẫn nhớ tên {name} trong lúc trò chuyện nhé!")
+
+    async def _handle_person_identity(self, question, reply, call, self_w):
+        """Handle person identity enrollment, recognition, denial, and deletion before reduction.
+        Returns None to continue normal turn handling, or list[Evidence] when fully handled."""
+        import uuid
+        if self.person_store is None and self.face_capture is None:
+            return None
+        pe = self.v3_state.pending_enrollment
+        intent, info = person_identity.classify_identity_intent(question)
+
+        # 1. Handle active pending enrollment state
+        if pe is not None:
+            if intent == "deny_identity" or intent == "delete_profile":
+                self.v3_state.pending_enrollment = None
+            elif person_identity.is_confirm_no(question):
+                self.v3_state.pending_enrollment = None
+                reply.why = "identity_declined"
+                nm = pe.get("name")
+                return await self._rule(reply, f"Được thôi, mình chỉ nhớ tên {nm} trong lúc trò chuyện này nhé." if nm else "Được thôi, mình không lưu khuôn mặt đâu nhé.")
+            elif pe["step"] == "await_consent" and person_identity.is_confirm_yes(question):
+                return await self._complete_enrollment(reply, pe["name"], pe["request_id"], is_child=pe.get("is_child", False))
+            elif pe["step"] == "await_consent" and info.get("name"):
+                # Self-correction of name while confirming (ID04: "Mình là An, à nhầm, Ân")
+                new_nm = info["name"]
+                self.memory.hear(f"mình tên là {new_nm}", self.memory.version)
+                pe["name"] = new_nm
+                reply.why = "identity_confirm_rename"
+                return await self._rule(reply, f"Mình sửa lại là {new_nm} nhé. Để lần sau nhận ra bạn, mình chụp một tấm và lưu đặc trưng khuôn mặt cùng tên {new_nm}, bạn đồng ý chứ?")
+            elif pe["step"] == "await_name":
+                nm = info.get("name")
+                if not nm:
+                    m_bare = re.fullmatch(r"([A-ZÀ-Ỹ][^\s,?.!]{1,20}(?:\s+[A-ZÀ-Ỹ][^\s,?.!]{1,20})?)[.!]*", (question or "").strip())
+                    nm = m_bare.group(1).strip() if m_bare else None
+                if nm:
+                    self.memory.hear(f"mình tên là {nm}", self.memory.version)
+                    if pe.get("is_child"):
+                        self.v3_state.pending_enrollment = None
+                        reply.why = "identity_child_guard"
+                        return await self._rule(reply, f"Mình nhớ tên {nm} trong lúc trò chuyện nhé. Lưu khuôn mặt lâu dài cần người giám hộ xác nhận qua quản trị.")
+                    pe["name"] = nm
+                    pe["step"] = "await_consent"
+                    reply.why = "identity_ask_consent"
+                    return await self._rule(reply, f"Chào {nm}! Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên {nm}. Bạn đồng ý chứ?")
+                # Topic switch -> cancel pending
+                self.v3_state.pending_enrollment = None
+            else:
+                # Any unrelated turn cancels pending enrollment (ID05)
+                self.v3_state.pending_enrollment = None
+
+        # 2. Check new identity intents on original text
+        if intent == "delete_profile":
+            self.v3_state.person_link = None
+            self.memory.forget("name", version=self.memory.version)
+            reply.why = "identity_delete_pending"
+            return await self._rule(reply, "Mình đã ngừng dùng tên nhận diện của bạn ngay rồi nhé. Để xóa hẳn hồ sơ lưu lâu dài, cần xác minh qua quản trị viên hoặc công cụ quản lý hồ sơ.")
+        if intent == "deny_identity":
+            self.v3_state.person_link = None
+            self.memory.forget("name", version=self.memory.version)
+            reply.why = "identity_denied_link"
+            return await self._rule(reply, "Xin lỗi mình nhận nhầm rồi, mình ngừng dùng tên đó ngay nhé. Bạn tên là gì nhỉ?")
+        if intent == "third_party_request":
+            reply.why = "identity_third_party"
+            return await self._rule(reply, "Mình chỉ lưu khuôn mặt khi chính người đó đồng ý nhé. Bạn ấy có thể đứng trước mình và tự đăng ký nha.")
+        if intent == "check_recognition":
+            # ID16: one-shot lookup, NO extra greeting, NO saving new sample!
+            if self.person_store is None or not self.person_store.has_active_profiles():
+                reply.why = "identity_check"
+                return await self._rule(reply, "Mình chưa có hồ sơ nhận diện nào được lưu cả.")
+            sample = await self._capture_face(reply, "lookup")
+            m = self.person_store.match_sample(sample)
+            reply.why = "identity_check"
+            if m.status == "matched":
+                self.v3_state.person_link = {"person_id": m.person_id, "call_name": m.call_name, "version": m.version}
+                return await self._rule(reply, f"Có, mình nhận ra {m.call_name} nhé!")
+            return await self._rule(reply, "Mình chưa nhận ra chắc chắn lúc này nên không dám đoán đâu.")
+        if intent == "session_only":
+            nm = info.get("name")
+            if nm:
+                self.memory.hear(f"mình tên là {nm}", self.memory.version)
+            reply.why = "identity_session_only"
+            return await self._rule(reply, f"Được, trong lúc mình trò chuyện, mình sẽ gọi bạn là {nm} nhé." if nm else "Được, mình chỉ nhớ trong phiên này thôi và không chụp ảnh đâu nhé.")
+        if intent == "direct_enroll":
+            nm = info.get("name") or self.memory.facts().get("name")
+            if not nm:
+                rid = "enr-" + uuid.uuid4().hex[:10]
+                self.v3_state.pending_enrollment = {"request_id": rid, "step": "await_name", "name": None, "is_child": info.get("is_child", False), "turn": self.ledger.turn}
+                reply.why = "identity_ask_name"
+                return await self._rule(reply, "Bạn muốn mình gọi là gì để mình lưu cùng nhé?")
+            self.memory.hear(f"mình tên là {nm}", self.memory.version)
+            rid = "enr-" + uuid.uuid4().hex[:10]
+            return await self._complete_enrollment(reply, nm, rid, is_child=info.get("is_child", False))
+        if intent == "request_enroll":
+            nm = info.get("name") or self.memory.facts().get("name")
+            greeted = bool(re.match(r"^(?:xin\s+)?chào|^(?:hi|hello)\b", (question or "").strip(), re.I))
+            if nm:
+                self.memory.hear(f"mình tên là {nm}", self.memory.version)
+            if info.get("is_child"):
+                reply.why = "identity_child_guard"
+                msg = f"Mình nhớ tên {nm} trong lúc trò chuyện nhé. Lưu khuôn mặt lâu dài cần ba mẹ hoặc người giám hộ xác nhận qua quản trị." if nm else "Mình có thể nhớ tên trong lúc trò chuyện thôi, bạn muốn mình gọi là gì nhỉ?"
+                return await self._rule(reply, msg)
+            rid = "enr-" + uuid.uuid4().hex[:10]
+            if not nm:
+                self.v3_state.pending_enrollment = {"request_id": rid, "step": "await_name", "name": None, "is_child": False, "turn": self.ledger.turn}
+                reply.why = "identity_ask_name"
+                return await self._rule(reply, "Bạn muốn mình gọi là gì?")
+            self.v3_state.pending_enrollment = {"request_id": rid, "step": "await_consent", "name": nm, "is_child": False, "turn": self.ledger.turn}
+            reply.why = "identity_ask_consent"
+            return await self._rule(reply, f"Chào {nm}! Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên {nm}. Bạn đồng ý chứ?")
+        return None
+
     async def _answer_v3(self, question, offer, reply):
         """Hierarchical 3-tier architecture: Deterministic contracts -> Coarse 7-domain router -> Isolated handlers."""
         group = self._route(question)
@@ -940,7 +1118,14 @@ class Dispatcher:
                 topics_r, spec_r = rag_v4.detect_requested_topics(greet_rest)
                 ev_hits_r, _ = self.knowledge.library.rag_index.match_events(greet_rest, active_ids)
                 if (topics_r or spec_r) and ev_hits_r:
-                    await self._say(reply, f"Chào {call}!")
+                    g_text = f"Chào {call}!"
+                    if self.person_store is not None and self.face_capture is not None and self.person_store.has_active_profiles():
+                        s_g = await self._capture_face(reply, "lookup")
+                        m_g = self.person_store.match_sample(s_g)
+                        if m_g.status == "matched":
+                            self.v3_state.person_link = {"person_id": m_g.person_id, "call_name": m_g.call_name, "version": m_g.version}
+                            g_text = f"Chào {m_g.call_name}!"
+                    await self._say(reply, g_text)
                     return await self._answer_v3_event(reply, greet_rest, prev_user, active_ids)
 
         if v3.is_negated_gesture_only(question):
@@ -961,6 +1146,11 @@ class Dispatcher:
                 self.v3_state.last_speech_act = "gesture"
                 return []
             return await self._rule(reply, dialogue.pick_turn(dialogue.NO_GESTURE_SAY, self.ledger.turn))
+
+        # Wave 4B: Person Identity check on original utterance (before memory reduction).
+        id_done = await self._handle_person_identity(question, reply, call, self_w)
+        if id_done is not None:
+            return id_done
 
         # Memory is the sole owner of forget/stop/new_person/ask-remember intent (never force a synthetic forget!).
         mem_probe = v3.resolve_self_intro_text(question) or question
@@ -985,6 +1175,10 @@ class Dispatcher:
                 self._prune()
                 reply.why = "memory"
                 reply.trace["handler"] = f"memory_{heard.kind}"
+                had_link = self.v3_state.person_link is not None
+                if heard.kind == "forgot" and had_link:
+                    self.v3_state.person_link = None
+                    return await self._rule(reply, "Mình đã quên tên trong phiên này rồi nhé. Bạn có muốn xóa cả hồ sơ nhận diện lưu lâu dài không?")
                 return await self._rule(reply, heard.say or f"{self_w.capitalize()} đã quên thông tin đó rồi nhé.")
             elif heard.kind == "ask" and re.search(r"\bđừng quên\b", said):
                 name = self.memory.facts().get("name")
@@ -1101,6 +1295,13 @@ class Dispatcher:
         if fast_soc is not None:
             self.v3_state.last_speech_act = fast_soc
             reply.why = "chat"
+            if fast_soc == "greet" and self.person_store is not None and self.face_capture is not None and self.person_store.has_active_profiles():
+                sample = await self._capture_face(reply, "lookup")
+                m = self.person_store.match_sample(sample)
+                if m.status == "matched":
+                    self.v3_state.person_link = {"person_id": m.person_id, "call_name": m.call_name, "version": m.version}
+                    return await self._rule(reply, f"Chào {m.call_name}, vui được gặp lại bạn!")
+                return await self._rule(reply, "Chào bạn!")
             return await self._rule(reply, v3.safe_chat_fallback(fast_soc, self.v3_state, self.memory.facts().get("name"), turn=self.ledger.turn))
 
         # Tier 1D: Direct RAG V4 fast path for unambiguous keyed/pending event queries (0 LLM calls!)
