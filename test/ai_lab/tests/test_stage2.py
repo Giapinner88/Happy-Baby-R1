@@ -214,3 +214,36 @@ def test_inline_correction_and_clock_deterministic():
     assert stage2.solve_clock_deterministic("12 giờ trưa trừ đi 1 tiếng 45 phút là mấy giờ").value == "10 giờ 15"
     assert stage2.solve_clock_deterministic("còn 18 phút nữa là tới 18:00, vậy bây giờ là mấy giờ").value == "17 giờ 42"
     assert stage2.solve_clock_deterministic("chiếu lại mỗi 20 phút 1 lần lần đầu lúc 10 giờ thì lần thứ 4 là mấy giờ").value == "11 giờ 00"
+
+
+def test_mixed_scales_askback_and_natural_gestures():
+    from hybrid import gestures
+    # Mixed digits + Vietnamese scales and "rưỡi"
+    assert "11000" in stage2.normalize_vi_math("mua 4 quyen vo moi quyen 11 nghin")
+    assert "28000" in stage2.normalize_vi_math("3 hộp sữa giá 28 nghìn")
+    assert "160000" in stage2.normalize_vi_math("giam 25% cua 160 nghin")
+    assert "2500000" in stage2.normalize_vi_math("giá 2.5 triệu đồng")
+    assert "12.5" in stage2.normalize_vi_math("12 rưỡi cộng 7 rưỡi")
+    assert "7.5" in stage2.normalize_vi_math("12 rưỡi cộng 7 rưỡi")
+    assert "3 giờ 30 chiều" in stage2.normalize_vi_math("bây giờ là 3 rưỡi chiều")
+
+    # Ask-back guards for incomplete math/clock inputs (no false positive on full multi-operand math!)
+    assert stage2.missing_math_guard("chia đều 48 cái bánh cho mấy bạn")
+    assert stage2.missing_math_guard("có 50000 đồng đi mua kẹo xong còn thừa bao nhiêu")
+    assert stage2.missing_math_guard("lấy 36 cộng với số bên kia bằng bao nhiêu")
+    assert stage2.missing_math_guard("15% của số đó bằng bao nhiêu")
+    assert stage2.missing_math_guard("gấp 4 lần số viên bi của hùng là bao nhiêu")
+    assert stage2.missing_math_guard("lớp học bắt đầu lúc 9 giờ sáng còn bao nhiêu phút nữa mới xong")
+    assert stage2.missing_math_guard("xe buýt chuyến trước lúc 8 giờ sáng, hỏi chuyến kế tiếp lúc mấy giờ")
+    assert stage2.missing_math_guard("từ lúc bắt đầu cho tới 15 giờ 30 là bao nhiêu phút")
+    assert not stage2.missing_math_guard("mua 3 hộp giá 28000 đưa 100000 còn thừa bao nhiêu")
+
+    # Natural gestures allowed while idioms/online traps stay blocked
+    assert gestures.read("vay tay chao be na di ban oi") == "wave"
+    assert gestures.read("Đưa tay ra bắt tay làm quen với chú Hùng chút nhé!") == "handshake"
+    assert gestures.read("Tạo một dáng thật ngầu để bố mẹ chụp hình cho bé nào.") == "cool_pose"
+    assert gestures.read("lam dong tac tha tim gui tang ca nha di robot") == "heart"
+    assert gestures.read("Đưa hai tay làm động tác tặng quà cho em bé sinh nhật nhé.") == "give_gift"
+    assert gestures.read("thả tim trên mạng cho mẹ đi") is None
+    assert gestures.read("tha tim tren tiktok") is None
+    assert gestures.read("bắt tay vào làm bài đi") is None

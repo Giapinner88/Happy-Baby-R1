@@ -209,6 +209,18 @@ def normalize_vi_math(text: str) -> str:
         r"\1.\3 \2",
         res,
     )
+    # Mixed Arabic digits + Vietnamese scale words ("11 nghin" -> "11000", "2.5 triệu" -> "2500000").
+    def _scale_repl(m, mult):
+        val = Fraction(m.group(1)) * mult
+        return str(int(val)) if val.denominator == 1 else str(float(val))
+    res = re.sub(r"\b(\d+(?:\.\d+)?)\s*(?:nghìn|ngàn|nghin|ngan|1000)\b", lambda m: _scale_repl(m, 1000), res)
+    res = re.sub(r"\b(\d+(?:\.\d+)?)\s*(?:triệu|trieu|1000000)\b", lambda m: _scale_repl(m, 1000000), res)
+    res = re.sub(
+        r"\b(\d{1,2})\s+rưỡi\s+(sáng|trưa|chiều|tối|đêm)\b",
+        r"\1 giờ 30 \2",
+        res,
+    )
+    res = re.sub(r"\b(\d+)\s+rưỡi\b", r"\1.5", res)
     return res
 
 
@@ -284,7 +296,7 @@ MATH_SYSTEM = (
     "Nếu câu có từ tự sửa ('à không', 'à nhầm', 'à quên', 'ý mình là', 'quên mất'): thay số/phép tính NGAY TRƯỚC từ tự sửa bằng giá trị mới, GIỮ NGUYÊN phần đầu câu.\n"
     "Trả ĐÚNG 1 dòng JSON:\n"
     '- {"k":"none"}: KHÔNG phải bài toán (kể chuyện, tuổi, số nhà, SĐT, năm sinh, ngày tháng, chào hỏi, nói đồng ý kiểu "100% luôn").\n'
-    '- {"k":"ask"}: LÀ câu hỏi toán nhưng THIẾU số đầu vào (vd "cộng số này với A", giảm/tăng/lãi % thiếu giá gốc, hỏi mấy giờ xong thiếu mốc/thời lượng, "lần đầu H:M hỏi lần thứ N" thiếu chu kỳ lặp, "đổi cái này ra mét" thiếu số).\n'
+    '- {"k":"ask"}: LÀ câu hỏi toán nhưng THIẾU số đầu vào hoặc bạn KHÔNG chắc đủ dữ kiện (ưu tiên hỏi lại thay vì đoán bừa) (vd "cộng số này với A", giảm/tăng/lãi % thiếu giá gốc, hỏi mấy giờ xong thiếu mốc/thời lượng, "lần đầu H:M hỏi lần thứ N" thiếu chu kỳ lặp, "đổi cái này ra mét" thiếu số).\n'
     '- {"k":"expr","e":"<digits . + - * / ( )>"}:\n'
     '  • tìm số chưa biết: "số nào + A = B" -> B-A; "B - số nào = A" -> B-A; "A * số nào = B" -> B/A\n'
     '  • phần trăm: "A% của B" -> (A/100)*B; "B giảm A%" -> B*(1-A/100); "B tăng A%" -> B*(1+A/100); "giá B bớt D giảm mấy %" -> (D/B)*100; "gửi B lãi A%" -> B*(A/100)\n'
@@ -362,11 +374,24 @@ def missing_math_guard(norm_q: str) -> bool:
         and re.search(r"\blần\s+thứ\s+\d+\b", norm_q)
         and not re.search(r"\b(?:mỗi|cách|cứ)\s+\d+\s*(?:phút|giờ|tiếng)\b", norm_q)
     )
+    missing_divisor = bool(re.search(r"\bchia\s+(?:đều\s+)?\d+(?:\.\d+)?\b.*?\bcho\s+mấy\b", norm_q)) and len(nums) == 1
+    missing_change = bool(re.search(r"\bcòn\s+(?:thừa|dư|lại)\s+bao\s+nhiêu\b", norm_q)) and len(nums) == 1
+    missing_ref = bool(re.search(r"\b(?:số\s+này|số\s+đó|số\s+kia|số\s+bên\s+kia|gấp\s+\d+\s+lần\s+số\b)", norm_q)) and len(nums) == 1
+    has_only_one_time = len(re.findall(r"\b\d{1,2}\s*(?:giờ|:|h)(?:\s*\d{1,2})?", norm_q)) == 1
+    has_dur_word = bool(re.search(r"\d+\s*(?:phút|tiếng)|nửa\s+tiếng|rưỡi|\b(?:mỗi|cách|cứ)\s+\d+", norm_q))
+    missing_clock_dur = bool(
+        (re.search(r"\bbắt\s+đầu\s+lúc\b", norm_q) and re.search(r"\bcòn\s+bao\s+nhiêu\s+phút\b|\bmấy\s+giờ\s+(?:xong|kết\s+thúc|tan|hết)\b", norm_q) and has_only_one_time and not has_dur_word)
+        or (re.search(r"\bchuyến\s+trước\s+lúc\b", norm_q) and re.search(r"\bchuyến\s+(?:kế\s+tiếp|sau)\b", norm_q) and has_only_one_time and not has_dur_word)
+        or (re.search(r"\btừ\s+lúc\s+bắt\s+đầu\s+(?:cho\s+)?(?:tới|đến)\b", norm_q) and has_only_one_time)
+    )
     return (
         has_no_base_pct
         or no_num_conv
         or missing_repeat
-        or (bool(re.search(r"\bsố này\b", norm_q)) and len(nums) == 1)
+        or missing_divisor
+        or missing_change
+        or missing_ref
+        or missing_clock_dur
         or (bool(re.search(r"\bmấy giờ (?:tan|xong|hết|kết thúc)\b", norm_q)) and not re.search(r"\b\d{1,2}\s*(?:giờ|:|h)", norm_q) and len(nums) <= 1)
     )
 
