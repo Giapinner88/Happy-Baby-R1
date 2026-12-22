@@ -1,0 +1,297 @@
+﻿run,group,case,branch,expected,fact,reply,repeats,distinct_replies,number_or_unknown_ok,first_ms_p50,full_ms_p50
+run.yzx4dTvS,people,astronaut,direct,1,,1,4,1,1,87.7,100.25
+run.yzx4dTvS,people,astronaut,facts,1,1,Tôi thấy 1 người.,4,1,1,46.05,118.56
+run.yzx4dTvS,people,bus,facts,4,4,Tôi thấy 4 người.,4,1,1,45.59,118.39
+run.yzx4dTvS,people,bus,direct,4,,Tôi thấy 4 người.,4,1,1,250.06,324.49
+run.yzx4dTvS,people,zidane,direct,2,,Tôi thấy 2 người.,4,1,1,246.79,321.13
+run.yzx4dTvS,people,zidane,facts,2,2,Tôi thấy 2 người.,4,1,1,45.32,117.78
+run.yzx4dTvS,people,male_full_height_hands,facts,1,1,Tôi thấy 1 người.,4,1,1,45.3,117.83
+run.yzx4dTvS,people,male_full_height_hands,direct,1,,1,4,1,1,176.76,189.34
+run.yzx4dTvS,people,woman_hands,direct,1,,1,4,1,1,167.89,180.31
+run.yzx4dTvS,people,woman_hands,facts,1,1,Tôi thấy 1 người.,4,1,1,45.48,117.88
+run.yzx4dTvS,people,cats_and_dogs,facts,0,0,0,4,1,1,45.12,57.83
+run.yzx4dTvS,people,cats_and_dogs,direct,0,,Không rõ.,4,1,0,203.51,240.74
+run.yzx4dTvS,negative,fist,direct,0,,1,4,1,0,66.0,78.49
+run.yzx4dTvS,negative,fist,facts,0,,Không rõ.,4,1,0,44.16,81.09
+run.yzx4dTvS,negative,left_hands,facts,0,1,Tôi thấy 1 người.,4,1,0,45.26,117.7
+run.yzx4dTvS,negative,left_hands,direct,0,,Tôi thấy 1 người.,4,1,0,88.15,161.28
+run.yzx4dTvS,negative,right_hands,direct,0,,Tôi thấy 1 người.,4,1,0,88.44,161.78
+run.yzx4dTvS,negative,right_hands,facts,0,0,0,4,1,1,45.33,57.84
+run.yzx4dTvS,negative,pointing_up,facts,0,0,0,4,1,1,44.88,57.41
+run.yzx4dTvS,negative,pointing_up,direct,0,,1,4,1,0,70.23,82.72
+run.yzx4dTvS,negative,thumb_up,direct,0,,1,4,1,0,73.1,85.24
+run.yzx4dTvS,negative,thumb_up,facts,0,1,Tôi thấy 1 người.,4,1,0,44.94,117.53
+run.yzx4dTvS,negative,victory,facts,0,,Không rõ.,4,1,0,44.32,81.47
+run.yzx4dTvS,negative,victory,direct,0,,1,4,1,0,66.1,78.68
+run.yzx4dTvS,negative,hand-woman-man,direct,0,,Tôi thấy 2 người.,4,1,0,78.33,151.38
+run.yzx4dTvS,negative,hand-woman-man,facts,0,,Không rõ.,4,1,0,44.25,81.19
+run.yzx4dTvS,fingers,fist,facts,0,0,0,4,1,1,35.06,47.47
+run.yzx4dTvS,fingers,fist,direct,0,,0,4,1,1,65.61,78.22
+run.yzx4dTvS,fingers,thumb_up,direct,1,,1,4,1,1,72.25,84.89
+run.yzx4dTvS,fingers,thumb_up,facts,1,1,1,4,1,1,34.5,46.91
+run.yzx4dTvS,fingers,pointing_up,facts,1,1,1,4,1,1,34.33,46.95
+run.yzx4dTvS,fingers,pointing_up,direct,1,,1,4,1,1,69.98,82.66
+run.yzx4dTvS,fingers,victory,direct,2,,2,4,1,1,65.38,77.89
+run.yzx4dTvS,fingers,victory,facts,2,2,2,4,1,1,34.57,46.81
+run.yzx4dTvS,fingers,left_hands,facts,10,10,10,4,1,1,39.9,64.69
+run.yzx4dTvS,fingers,left_hands,direct,10,,Tớ thấy tổng cộng 10 ngón tay đang duỗi.,4,1,1,88.83,282.25
+run.yzx4dTvS,fingers,right_hands,direct,10,,Tớ thấy có 10 ngón tay đang duỗi.,4,1,1,87.91,269.04
+run.yzx4dTvS,fingers,right_hands,facts,10,10,10,4,1,1,39.55,64.67
+run.yzx4dTvS,fingers,crop5,facts,5,5,5,4,1,1,34.58,47.33
+run.yzx4dTvS,fingers,crop5,direct,5,,Tớ thấy có 5 ngón tay đang duỗi.,4,1,1,68.69,236.43
+run.yzx4dTvS,fingers,cats_and_dogs,direct,,,Không rõ.,4,1,1,204.52,241.64
+run.yzx4dTvS,fingers,cats_and_dogs,facts,,,Không rõ.,4,1,1,28.67,65.4
+run.yzx4dTvS,math,35 nhân 12 bằng bao nhiêu?,facts,420,420,35 nhân 12 bằng 420.,4,1,1,21.48,165.26
+run.yzx4dTvS,math,35 nhân 12 bằng bao nhiêu?,direct,420,,Mình tính được 35 nhân 12 bằng 420.,4,1,1,19.9,222.83
+run.yzx4dTvS,math,358 cộng 767,direct,1125,,Mình cộng 358 và 767 được 1125.,4,1,1,19.6,247.38
+run.yzx4dTvS,math,358 cộng 767,facts,1125,1125,Mình cộng 358 và 767 được 1125.,4,1,1,20.87,248.48
+run.yzx4dTvS,math,92 trừ 153,facts,-61,-61,Mình trừ 153 cho 92 được -61.,4,1,1,21.0,213.26
+run.yzx4dTvS,math,92 trừ 153,direct,-61,,Mình trừ 92 cho 153 được -61.,4,1,1,20.07,212.69
+run.yzx4dTvS,math,7 chia 2,direct,3.5,,7 chia 2 bằng 3.5.,4,1,1,19.56,151.94
+run.yzx4dTvS,math,7 chia 2,facts,3.5,3.5,7 chia 2 bằng 3.5.,4,1,1,20.88,152.81
+run.yzx4dTvS,math,Tính 3 + 2 × 5,facts,13,13,Mình tính được 3 + 2 × 5 = 13.,4,1,1,21.07,224.25
+run.yzx4dTvS,math,Tính 3 + 2 × 5,direct,13,,Mình tính được: 3 + 2 × 5 = 13.,4,1,1,19.88,235.27
+run.yzx4dTvS,math,81 chia 9 cộng 12,direct,21,,"Mình tính được: 81 chia 9 bằng 9, cộng 12 thì được 21.",4,1,1,20.29,331.08
+run.yzx4dTvS,math,81 chia 9 cộng 12,facts,21,21,Mình tính được 81 chia 9 cộng 12 bằng 21.,4,1,1,20.91,259.46
+run.yzx4dTvS,math,47 nhân 83,facts,3901,3901,Mình tính được 47 nhân 83 bằng 3901.,4,1,1,21.14,236.31
+run.yzx4dTvS,math,47 nhân 83,direct,3901,,Mình tính được 47 nhân 83 bằng 3901.,4,1,1,19.75,235.23
+run.yzx4dTvS,math,125 x 16,direct,2000,,Mình tính được 125 x 16 = 2000.,4,1,1,19.85,246.4
+run.yzx4dTvS,math,125 x 16,facts,2000,2000,Mình tính được 125 x 16 = 2000.,4,1,1,20.91,248.41
+run.yzx4dTvS,math,999 cộng 1,facts,1000,1000,Mình cộng 999 với 1 được 1000.,4,1,1,20.31,223.66
+run.yzx4dTvS,math,999 cộng 1,direct,1000,,Mình cộng 999 + 1 = 1000.,4,1,1,19.9,223.42
+run.yzx4dTvS,math,43 trừ 6 nhân 4,direct,19,,Mình tính được: 43 trừ 6 nhân 4 = 43 - (6 x 4) = 43 - 24 = 19.,4,1,1,20.0,473.65
+run.yzx4dTvS,math,43 trừ 6 nhân 4,facts,19,19,Mình tính được 43 trừ 6 nhân 4 là 19.,4,1,1,20.88,235.95
+run.yzx4dTvS,math,9216 chia 32,facts,288,288,9216 chia 32 bằng 288.,4,1,1,20.87,200.12
+run.yzx4dTvS,math,9216 chia 32,direct,288,,Mình chia 9216 cho 32 được 288.,4,1,1,19.79,247.32
+run.yzx4dTvS,math,56 × 12 - 55,direct,617,,Mình tính được: 56 × 12 - 55 = 672 - 55 = 617.,4,1,1,19.96,390.26
+run.yzx4dTvS,math,56 × 12 - 55,facts,617,617,56 × 12 - 55 = 617.,4,1,1,20.94,213.64
+run.yzx4dTvS,follow,bus,facts,7,4,Nếu thêm 3 người nữa vào nhóm này thì có 7 người.,4,1,1,45.3,236.94
+run.yzx4dTvS,follow,bus,direct,7,,Nếu thêm 3 người nữa vào nhóm này thì có 6 người.,4,1,0,248.88,445.56
+run.yzx4dTvS,follow,victory,direct,4,,Nếu mình duỗi thêm 2 ngón nữa thì có 4 ngón duỗi.,4,1,1,66.76,306.16
+run.yzx4dTvS,follow,victory,facts,4,2,Nếu mình duỗi thêm 2 ngón nữa thì có 4 ngón duỗi.,4,1,1,34.67,274.17
+run.yzx4dTvS,follow,zidane,facts,6,2,"Em có 2 người, mỗi người 3 quả bóng, nên tổng cộng có 6 quả bóng.",4,1,1,44.47,307.94
+run.yzx4dTvS,follow,zidane,direct,6,,Em có 3 + 3 = 6 quả bóng.,4,1,1,248.19,408.27
+run.yzx4dTvS,follow,pointing_up,direct,2,,"Mình gấp đôi số ngón đang duỗi là 2, nên được 4 ngón.",4,1,0,69.47,320.72
+run.yzx4dTvS,follow,pointing_up,facts,2,1,Nếu gấp đôi số ngón đang duỗi thì được 2 ngón.,4,1,1,34.45,238.66
+run.V9YMxvJJ,people,astronaut,facts,1,1,Tôi thấy 1 người.,4,1,1,62.83,138.09
+run.V9YMxvJJ,people,astronaut,style,1,1,Mình thấy 1 người trong khung hình.,4,1,1,71.0,207.9
+run.V9YMxvJJ,people,bus,style,4,4,Mình thấy 4 người trong khung hình.,4,1,1,73.78,222.36
+run.V9YMxvJJ,people,bus,facts,4,4,Tôi thấy 4 người.,4,1,1,61.31,158.85
+run.V9YMxvJJ,people,zidane,facts,2,2,Tôi thấy 2 người.,4,1,1,77.91,164.31
+run.V9YMxvJJ,people,zidane,style,2,2,Mình thấy 2 người trong khung hình.,4,1,1,88.39,229.57
+run.V9YMxvJJ,people,male_full_height_hands,style,1,1,Mình thấy 1 người trong khung hình.,4,1,1,75.28,212.08
+run.V9YMxvJJ,people,male_full_height_hands,facts,1,1,Tôi thấy 1 người.,4,1,1,57.23,135.88
+run.V9YMxvJJ,people,woman_hands,facts,1,1,Tôi thấy 1 người.,4,1,1,56.27,131.25
+run.V9YMxvJJ,people,woman_hands,style,1,1,Mình thấy 1 người trong khung hình.,4,1,1,65.41,200.87
+run.V9YMxvJJ,people,cats_and_dogs,style,0,0,Mình thấy 0 người trong khung hình.,4,1,1,69.12,207.56
+run.V9YMxvJJ,people,cats_and_dogs,facts,0,0,0,4,1,1,59.19,72.62
+run.V9YMxvJJ,negative,fist,facts,0,,Không rõ.,4,1,0,60.68,99.31
+run.V9YMxvJJ,negative,fist,style,0,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,0,70.53,207.37
+run.V9YMxvJJ,negative,left_hands,style,0,1,Mình thấy 1 người trong khung hình.,4,1,0,72.03,208.73
+run.V9YMxvJJ,negative,left_hands,facts,0,1,Tôi thấy 1 người.,4,1,0,57.53,137.94
+run.V9YMxvJJ,negative,right_hands,facts,0,0,0,4,1,1,57.63,71.35
+run.V9YMxvJJ,negative,right_hands,style,0,0,Mình thấy 0 người trong khung hình.,4,1,1,65.4,202.51
+run.V9YMxvJJ,negative,pointing_up,style,0,0,Mình thấy 0 người trong khung hình.,4,1,1,67.44,203.58
+run.V9YMxvJJ,negative,pointing_up,facts,0,0,0,4,1,1,52.92,66.46
+run.V9YMxvJJ,negative,thumb_up,facts,0,1,Tôi thấy 1 người.,4,1,0,55.97,131.83
+run.V9YMxvJJ,negative,thumb_up,style,0,1,Mình thấy 1 người trong khung hình.,4,1,0,72.38,213.31
+run.V9YMxvJJ,negative,victory,style,0,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,0,70.03,206.42
+run.V9YMxvJJ,negative,victory,facts,0,,Không rõ.,4,1,0,57.34,96.11
+run.V9YMxvJJ,negative,hand-woman-man,facts,0,,Không rõ.,4,1,0,54.32,93.98
+run.V9YMxvJJ,negative,hand-woman-man,style,0,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,0,71.12,209.56
+run.V9YMxvJJ,fingers,fist,style,0,0,Mình thấy 0 ngón tay đang duỗi.,4,1,1,49.74,210.49
+run.V9YMxvJJ,fingers,fist,facts,0,0,0,4,1,1,38.07,51.61
+run.V9YMxvJJ,fingers,thumb_up,facts,1,1,1,4,1,1,36.89,50.5
+run.V9YMxvJJ,fingers,thumb_up,style,1,1,Mình thấy 1 ngón tay đang duỗi.,4,1,1,48.55,209.92
+run.V9YMxvJJ,fingers,pointing_up,style,1,1,Mình thấy 1 ngón tay đang duỗi.,4,1,1,48.94,210.8
+run.V9YMxvJJ,fingers,pointing_up,facts,1,1,1,4,1,1,37.03,50.17
+run.V9YMxvJJ,fingers,victory,facts,2,2,2,4,1,1,37.66,51.47
+run.V9YMxvJJ,fingers,victory,style,2,2,Mình thấy 2 ngón tay đang duỗi.,4,1,1,49.08,212.02
+run.V9YMxvJJ,fingers,left_hands,style,10,10,Mình thấy 10 ngón tay đang duỗi.,4,1,1,53.19,226.46
+run.V9YMxvJJ,fingers,left_hands,facts,10,10,10,4,1,1,42.08,68.31
+run.V9YMxvJJ,fingers,right_hands,facts,10,10,10,4,1,1,42.12,68.95
+run.V9YMxvJJ,fingers,right_hands,style,10,10,Mình thấy 10 ngón tay đang duỗi.,4,1,1,53.84,230.62
+run.V9YMxvJJ,fingers,crop5,style,5,5,Mình thấy 5 ngón tay đang duỗi.,4,1,1,48.55,212.61
+run.V9YMxvJJ,fingers,crop5,facts,5,5,5,4,1,1,37.66,51.24
+run.V9YMxvJJ,fingers,cats_and_dogs,facts,,,Không rõ.,4,1,1,30.92,69.62
+run.V9YMxvJJ,fingers,cats_and_dogs,style,,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,1,41.84,180.66
+run.V9YMxvJJ,math,35 nhân 12 bằng bao nhiêu?,style,420,420,Mình tính được 420 nhé.,4,1,1,34.91,175.19
+run.V9YMxvJJ,math,35 nhân 12 bằng bao nhiêu?,facts,420,420,35 nhân 12 bằng 420.,4,1,1,22.39,172.33
+run.V9YMxvJJ,math,358 cộng 767,facts,1125,1125,Mình cộng 358 và 767 được 1125.,4,1,1,22.38,259.73
+run.V9YMxvJJ,math,358 cộng 767,style,1125,1125,Mình tính được 1125 nhé.,4,1,1,34.4,171.91
+run.V9YMxvJJ,math,92 trừ 153,style,-61,-61,Mình tính được -61 nhé.,4,1,1,32.77,146.81
+run.V9YMxvJJ,math,92 trừ 153,facts,-61,-61,Mình trừ 153 cho 92 được -61.,4,1,1,22.44,219.69
+run.V9YMxvJJ,math,7 chia 2,facts,3.5,3.5,7 chia 2 bằng 3.5.,4,1,1,23.39,160.16
+run.V9YMxvJJ,math,7 chia 2,style,3.5,3.5,Mình tính được 3.5 nhé.,4,1,1,32.73,160.78
+run.V9YMxvJJ,math,Tính 3 + 2 × 5,style,13,13,Mình tính được 13 nhé.,4,1,1,34.06,147.08
+run.V9YMxvJJ,math,Tính 3 + 2 × 5,facts,13,13,Mình tính được 3 + 2 × 5 = 13.,4,1,1,22.32,232.65
+run.V9YMxvJJ,math,81 chia 9 cộng 12,facts,21,21,Mình tính được 81 chia 9 cộng 12 bằng 21.,4,1,1,23.64,270.29
+run.V9YMxvJJ,math,81 chia 9 cộng 12,style,21,21,Mình tính được 21 nhé.,4,1,1,34.08,154.34
+run.V9YMxvJJ,math,47 nhân 83,style,3901,3901,Mình tính được 3901 nhé.,4,1,1,36.36,202.86
+run.V9YMxvJJ,math,47 nhân 83,facts,3901,3901,Mình tính được 47 nhân 83 bằng 3901.,4,1,1,30.09,279.01
+run.V9YMxvJJ,math,125 x 16,facts,2000,2000,Mình tính được 125 x 16 = 2000.,4,1,1,22.34,275.72
+run.V9YMxvJJ,math,125 x 16,style,2000,2000,Mình tính được 2000 nhé.,4,1,1,34.08,170.37
+run.V9YMxvJJ,math,999 cộng 1,style,1000,1000,Mình tính được 1000 nhé.,4,1,1,33.9,173.53
+run.V9YMxvJJ,math,999 cộng 1,facts,1000,1000,Mình cộng 999 với 1 được 1000.,4,1,1,21.88,230.63
+run.V9YMxvJJ,math,43 trừ 6 nhân 4,facts,19,19,Mình tính được 43 trừ 6 nhân 4 là 19.,4,1,1,22.25,246.84
+run.V9YMxvJJ,math,43 trừ 6 nhân 4,style,19,19,Mình tính được 19 nhé.,4,1,1,33.83,162.97
+run.V9YMxvJJ,math,9216 chia 32,style,288,288,Mình tính được 288 nhé.,4,1,1,34.5,185.19
+run.V9YMxvJJ,math,9216 chia 32,facts,288,288,9216 chia 32 bằng 288.,4,1,1,22.55,211.86
+run.V9YMxvJJ,math,56 × 12 - 55,facts,617,617,56 × 12 - 55 = 617.,4,1,1,22.63,239.31
+run.V9YMxvJJ,math,56 × 12 - 55,style,617,617,Mình tính được 617 nhé.,4,1,1,34.27,173.29
+run.V9YMxvJJ,follow,bus,style,7,4,Mình thấy 7 người.,4,1,1,87.3,198.75
+run.V9YMxvJJ,follow,bus,facts,7,4,Nếu thêm 3 người nữa vào nhóm này thì có 7 người.,4,1,1,73.43,309.72
+run.V9YMxvJJ,follow,victory,facts,4,2,Nếu mình duỗi thêm 2 ngón nữa thì có 4 ngón duỗi.,4,1,1,36.93,294.45
+run.V9YMxvJJ,follow,victory,style,4,2,Mình thấy bạn đang duỗi 4 ngón tay.,4,1,1,49.02,231.33
+run.V9YMxvJJ,follow,zidane,style,6,2,Mình tính được 6 nhé.,4,1,1,74.09,174.34
+run.V9YMxvJJ,follow,zidane,facts,6,2,"Em có 2 người, mỗi người 3 quả bóng, nên tổng cộng có 6 quả bóng.",4,1,1,63.04,333.31
+run.V9YMxvJJ,follow,pointing_up,facts,2,1,Nếu gấp đôi số ngón đang duỗi thì được 2 ngón.,4,1,1,37.58,254.47
+run.V9YMxvJJ,follow,pointing_up,style,2,1,Mình tính được 2 ngón nhé.,4,1,1,47.37,172.24
+run.B0UoRpqY,people,astronaut,direct,1,,1,4,1,1,92.33,106.19
+run.B0UoRpqY,people,astronaut,guard,1,1,Mình thấy 1 người.,4,1,1,94.4,183.23
+run.B0UoRpqY,people,bus,guard,4,4,Mình thấy 4 người.,4,1,1,108.32,201.03
+run.B0UoRpqY,people,bus,direct,4,,Tôi thấy 4 người.,4,1,1,258.6,335.21
+run.B0UoRpqY,people,zidane,direct,2,,Tôi thấy 2 người.,4,1,1,256.56,333.83
+run.B0UoRpqY,people,zidane,guard,2,2,Mình thấy 2 người.,4,1,1,106.83,194.44
+run.B0UoRpqY,people,male_full_height_hands,guard,1,1,Mình thấy 1 người.,4,1,1,96.3,184.09
+run.B0UoRpqY,people,male_full_height_hands,direct,1,,1,4,1,1,181.75,195.66
+run.B0UoRpqY,people,woman_hands,direct,1,,1,4,1,1,174.87,188.59
+run.B0UoRpqY,people,woman_hands,guard,1,1,Mình thấy 1 người.,4,1,1,92.94,183.96
+run.B0UoRpqY,people,cats_and_dogs,guard,0,0,Mình thấy 0 người.,4,1,1,105.35,195.94
+run.B0UoRpqY,people,cats_and_dogs,direct,0,,Không rõ.,4,1,0,211.58,251.45
+run.B0UoRpqY,negative,fist,direct,0,,1,4,1,0,68.89,82.83
+run.B0UoRpqY,negative,fist,guard,0,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,0,66.23,204.52
+run.B0UoRpqY,negative,left_hands,guard,0,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,0,103.6,239.7
+run.B0UoRpqY,negative,left_hands,direct,0,,Tôi thấy 1 người.,4,1,0,93.97,171.0
+run.B0UoRpqY,negative,right_hands,direct,0,,Tôi thấy 1 người.,4,1,0,93.62,170.41
+run.B0UoRpqY,negative,right_hands,guard,0,0,Mình thấy 0 người.,4,1,1,99.86,187.56
+run.B0UoRpqY,negative,pointing_up,guard,0,0,Mình thấy 0 người.,4,1,1,100.34,187.9
+run.B0UoRpqY,negative,pointing_up,direct,0,,1,4,1,0,72.96,86.22
+run.B0UoRpqY,negative,thumb_up,direct,0,,1,4,1,0,75.54,89.05
+run.B0UoRpqY,negative,thumb_up,guard,0,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,0,105.92,244.69
+run.B0UoRpqY,negative,victory,guard,0,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,0,63.53,200.18
+run.B0UoRpqY,negative,victory,direct,0,,1,4,1,0,68.46,81.93
+run.B0UoRpqY,negative,hand-woman-man,direct,0,,Tôi thấy 2 người.,4,1,0,80.77,156.85
+run.B0UoRpqY,negative,hand-woman-man,guard,0,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,0,66.45,204.74
+run.B0UoRpqY,fingers,fist,guard,0,0,Mình thấy 0 ngón tay đang duỗi.,4,1,1,44.48,204.59
+run.B0UoRpqY,fingers,fist,direct,0,,0,4,1,1,67.74,81.17
+run.B0UoRpqY,fingers,thumb_up,direct,1,,1,4,1,1,75.08,88.53
+run.B0UoRpqY,fingers,thumb_up,guard,1,1,Mình thấy 1 ngón tay đang duỗi.,4,1,1,43.69,205.52
+run.B0UoRpqY,fingers,pointing_up,guard,1,1,Mình thấy 1 ngón tay đang duỗi.,4,1,1,44.55,207.13
+run.B0UoRpqY,fingers,pointing_up,direct,1,,1,4,1,1,73.94,87.84
+run.B0UoRpqY,fingers,victory,direct,2,,2,4,1,1,68.59,82.72
+run.B0UoRpqY,fingers,victory,guard,2,2,Mình thấy 2 ngón tay đang duỗi.,4,1,1,44.2,205.15
+run.B0UoRpqY,fingers,left_hands,guard,10,10,Mình thấy 10 ngón tay đang duỗi.,4,1,1,49.55,223.09
+run.B0UoRpqY,fingers,left_hands,direct,10,,Tớ thấy tổng cộng 10 ngón tay đang duỗi.,4,1,1,91.76,289.99
+run.B0UoRpqY,fingers,right_hands,direct,10,,Tớ thấy có 10 ngón tay đang duỗi.,4,1,1,92.48,277.94
+run.B0UoRpqY,fingers,right_hands,guard,10,10,Mình thấy 10 ngón tay đang duỗi.,4,1,1,49.48,222.11
+run.B0UoRpqY,fingers,crop5,guard,5,5,Mình thấy 5 ngón tay đang duỗi.,4,1,1,43.6,204.87
+run.B0UoRpqY,fingers,crop5,direct,5,,Tớ thấy có 5 ngón tay đang duỗi.,4,1,1,70.62,242.93
+run.B0UoRpqY,fingers,cats_and_dogs,direct,,,Không rõ.,4,1,1,212.96,254.09
+run.B0UoRpqY,fingers,cats_and_dogs,guard,,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,1,37.39,173.31
+run.B0UoRpqY,math,35 nhân 12 bằng bao nhiêu?,guard,420,420,Kết quả là 420 nhé.,4,1,1,25.01,149.95
+run.B0UoRpqY,math,35 nhân 12 bằng bao nhiêu?,direct,420,,Mình tính được 35 nhân 12 bằng 420.,4,1,1,21.43,239.33
+run.B0UoRpqY,math,358 cộng 767,direct,1125,,Mình cộng 358 và 767 được 1125.,4,1,1,21.27,256.95
+run.B0UoRpqY,math,358 cộng 767,guard,1125,1125,Kết quả là 1125 nhé.,4,1,1,24.92,160.55
+run.B0UoRpqY,math,92 trừ 153,guard,-61,-61,Kết quả là -61 nhé.,4,1,1,24.41,137.15
+run.B0UoRpqY,math,92 trừ 153,direct,-61,,Mình trừ 92 cho 153 được -61.,4,1,1,21.42,218.53
+run.B0UoRpqY,math,7 chia 2,direct,3.5,,7 chia 2 bằng 3.5.,4,1,1,20.23,156.39
+run.B0UoRpqY,math,7 chia 2,guard,3.5,3.5,Kết quả là 3.5 nhé.,4,1,1,24.7,148.25
+run.B0UoRpqY,math,Tính 3 + 2 × 5,guard,13,13,Kết quả là 13 nhé.,4,1,1,24.76,137.32
+run.B0UoRpqY,math,Tính 3 + 2 × 5,direct,13,,Mình tính được: 3 + 2 × 5 = 13.,4,1,1,21.02,244.64
+run.B0UoRpqY,math,81 chia 9 cộng 12,direct,21,,"Mình tính được: 81 chia 9 bằng 9, cộng 12 thì được 21.",4,1,1,21.34,341.44
+run.B0UoRpqY,math,81 chia 9 cộng 12,guard,21,21,Kết quả là 21 nhé.,4,1,1,24.8,139.22
+run.B0UoRpqY,math,47 nhân 83,guard,3901,3901,Kết quả là 3901 nhé.,4,1,1,24.55,159.43
+run.B0UoRpqY,math,47 nhân 83,direct,3901,,Mình tính được 47 nhân 83 bằng 3901.,4,1,1,21.07,244.66
+run.B0UoRpqY,math,125 x 16,direct,2000,,Mình tính được 125 x 16 = 2000.,4,1,1,21.82,255.38
+run.B0UoRpqY,math,125 x 16,guard,2000,2000,Kết quả là 2000 nhé.,4,1,1,24.44,162.58
+run.B0UoRpqY,math,999 cộng 1,guard,1000,1000,Kết quả là 1000 nhé.,4,1,1,25.57,164.73
+run.B0UoRpqY,math,999 cộng 1,direct,1000,,Mình cộng 999 + 1 = 1000.,4,1,1,21.33,234.88
+run.B0UoRpqY,math,43 trừ 6 nhân 4,direct,19,,Mình tính được: 43 trừ 6 nhân 4 = 43 - (6 x 4) = 43 - 24 = 19.,4,1,1,21.19,494.14
+run.B0UoRpqY,math,43 trừ 6 nhân 4,guard,19,19,Kết quả là 19 nhé.,4,1,1,24.99,138.08
+run.B0UoRpqY,math,9216 chia 32,guard,288,288,Kết quả là 288 nhé.,4,1,1,24.77,148.8
+run.B0UoRpqY,math,9216 chia 32,direct,288,,Mình chia 9216 cho 32 được 288.,4,1,1,21.26,255.1
+run.B0UoRpqY,math,56 × 12 - 55,direct,617,,Mình tính được: 56 × 12 - 55 = 672 - 55 = 617.,4,1,1,21.15,398.38
+run.B0UoRpqY,math,56 × 12 - 55,guard,617,617,Kết quả là 617 nhé.,4,1,1,24.61,148.13
+run.B0UoRpqY,follow,bus,guard,7,4,Nếu thêm 3 người nữa vào nhóm này thì có 7 người.,4,1,1,96.63,293.86
+run.B0UoRpqY,follow,bus,direct,7,,Nếu thêm 3 người nữa vào nhóm này thì có 6 người.,4,1,0,255.37,457.16
+run.B0UoRpqY,follow,victory,direct,4,,Nếu mình duỗi thêm 2 ngón nữa thì có 4 ngón duỗi.,4,1,1,69.42,320.31
+run.B0UoRpqY,follow,victory,guard,4,2,Nếu mình duỗi thêm 2 ngón nữa thì có 4 ngón duỗi.,4,1,1,42.72,289.48
+run.B0UoRpqY,follow,zidane,guard,6,2,Nếu có 2 người và mỗi người có 3 quả bóng thì tổng cộng có 6 quả bóng.,4,1,1,93.41,386.56
+run.B0UoRpqY,follow,zidane,direct,6,,Em có 3 + 3 = 6 quả bóng.,4,1,1,261.86,430.62
+run.B0UoRpqY,follow,pointing_up,direct,2,,"Mình gấp đôi số ngón đang duỗi là 2, nên được 4 ngón.",4,1,0,72.05,333.17
+run.B0UoRpqY,follow,pointing_up,guard,2,1,Nếu gấp đôi số ngón đang duỗi thì được 2 ngón.,4,1,1,44.2,258.3
+run.mzvBAlHM,people,astronaut,direct,1,,Mình thấy 1 người.,4,1,1,97.19,186.55
+run.mzvBAlHM,people,astronaut,guard,1,1,Mình thấy 1 người.,4,1,1,105.35,195.17
+run.mzvBAlHM,people,bus,guard,4,4,Mình thấy 4 người.,4,1,1,97.44,185.52
+run.mzvBAlHM,people,bus,direct,4,,Mình thấy 4 người.,4,1,1,269.45,361.78
+run.mzvBAlHM,people,zidane,direct,2,,Mình thấy 2 người.,4,1,1,263.84,352.94
+run.mzvBAlHM,people,zidane,guard,2,2,Mình thấy 2 người.,4,1,1,99.22,188.14
+run.mzvBAlHM,people,male_full_height_hands,guard,1,1,Mình thấy 1 người.,4,1,1,95.45,183.68
+run.mzvBAlHM,people,male_full_height_hands,direct,1,,Mình thấy 1 người.,4,1,1,187.5,278.56
+run.mzvBAlHM,people,woman_hands,direct,1,,Mình thấy 1 người.,4,1,1,178.94,270.1
+run.mzvBAlHM,people,woman_hands,guard,1,1,Mình thấy 1 người.,4,1,1,99.87,187.69
+run.mzvBAlHM,people,cats_and_dogs,guard,0,0,Mình thấy 0 người.,4,1,1,104.03,194.43
+run.mzvBAlHM,people,cats_and_dogs,direct,0,,Mình thấy 0 người.,4,1,1,215.44,305.39
+run.mzvBAlHM,negative,fist,direct,0,,Mình thấy 1 người.,4,1,0,72.54,159.94
+run.mzvBAlHM,negative,fist,guard,0,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,0,68.14,206.59
+run.mzvBAlHM,negative,left_hands,guard,0,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,0,109.38,246.43
+run.mzvBAlHM,negative,left_hands,direct,0,,Mình thấy 0 người.,4,1,1,95.5,183.58
+run.mzvBAlHM,negative,right_hands,direct,0,,Mình thấy 0 người.,4,1,1,96.16,185.06
+run.mzvBAlHM,negative,right_hands,guard,0,0,Mình thấy 0 người.,4,1,1,99.75,187.55
+run.mzvBAlHM,negative,pointing_up,guard,0,0,Mình thấy 0 người.,4,1,1,99.89,189.11
+run.mzvBAlHM,negative,pointing_up,direct,0,,Mình thấy 1 người.,4,1,0,77.25,166.23
+run.mzvBAlHM,negative,thumb_up,direct,0,,Mình thấy 1 người.,4,1,0,79.57,166.89
+run.mzvBAlHM,negative,thumb_up,guard,0,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,0,94.2,231.07
+run.mzvBAlHM,negative,victory,guard,0,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,0,62.0,199.76
+run.mzvBAlHM,negative,victory,direct,0,,Mình thấy 1 người.,4,1,0,72.66,160.28
+run.mzvBAlHM,negative,hand-woman-man,direct,0,,Mình thấy 2 người.,4,1,0,84.45,173.45
+run.mzvBAlHM,negative,hand-woman-man,guard,0,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,0,61.04,198.27
+run.mzvBAlHM,fingers,fist,guard,0,0,Mình thấy 0 ngón tay đang duỗi.,4,1,1,44.34,205.5
+run.mzvBAlHM,fingers,fist,direct,0,,Mình thấy 0 ngón tay đang duỗi.,4,1,1,71.96,232.0
+run.mzvBAlHM,fingers,thumb_up,direct,1,,Mình thấy 1 ngón tay đang duỗi.,4,1,1,78.99,241.05
+run.mzvBAlHM,fingers,thumb_up,guard,1,1,Mình thấy 1 ngón tay đang duỗi.,4,1,1,43.95,204.65
+run.mzvBAlHM,fingers,pointing_up,guard,1,1,Mình thấy 1 ngón tay đang duỗi.,4,1,1,43.8,205.56
+run.mzvBAlHM,fingers,pointing_up,direct,1,,Mình thấy 1 ngón tay đang duỗi.,4,1,1,76.47,241.7
+run.mzvBAlHM,fingers,victory,direct,2,,Mình thấy 2 ngón tay đang duỗi.,4,1,1,72.14,233.73
+run.mzvBAlHM,fingers,victory,guard,2,2,Mình thấy 2 ngón tay đang duỗi.,4,1,1,43.69,203.93
+run.mzvBAlHM,fingers,left_hands,guard,10,10,Mình thấy 10 ngón tay đang duỗi.,4,1,1,47.98,219.93
+run.mzvBAlHM,fingers,left_hands,direct,10,,Mình thấy 5 ngón tay đang duỗi.,4,1,0,95.62,257.69
+run.mzvBAlHM,fingers,right_hands,direct,10,,Mình thấy 5 ngón tay đang duỗi.,4,1,0,96.84,259.42
+run.mzvBAlHM,fingers,right_hands,guard,10,10,Mình thấy 10 ngón tay đang duỗi.,4,1,1,49.28,222.25
+run.mzvBAlHM,fingers,crop5,guard,5,5,Mình thấy 5 ngón tay đang duỗi.,4,1,1,44.64,210.0
+run.mzvBAlHM,fingers,crop5,direct,5,,Mình thấy 5 ngón tay đang duỗi.,4,1,1,74.9,240.12
+run.mzvBAlHM,fingers,cats_and_dogs,direct,,,Mình thấy 0 ngón tay đang duỗi.,4,1,0,216.5,381.15
+run.mzvBAlHM,fingers,cats_and_dogs,guard,,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,1,39.15,178.32
+run.mzvBAlHM,math,35 nhân 12 bằng bao nhiêu?,guard,420,420,Kết quả là 420 nhé.,4,1,1,25.13,149.85
+run.mzvBAlHM,math,35 nhân 12 bằng bao nhiêu?,direct,420,,Kết quả là 420 nhé.,4,1,1,23.77,147.61
+run.mzvBAlHM,math,358 cộng 767,direct,1125,,Kết quả là 1125 nhé.,4,1,1,23.8,160.81
+run.mzvBAlHM,math,358 cộng 767,guard,1125,1125,Kết quả là 1125 nhé.,4,1,1,24.93,160.33
+run.mzvBAlHM,math,92 trừ 153,guard,-61,-61,Kết quả là -61 nhé.,4,1,1,24.61,138.79
+run.mzvBAlHM,math,92 trừ 153,direct,-61,,"Mình chưa nhìn rõ, bạn thử lại nhé.",4,1,0,23.36,160.88
+run.mzvBAlHM,math,7 chia 2,direct,3.5,,Kết quả là 3 nhé.,4,1,0,23.46,123.69
+run.mzvBAlHM,math,7 chia 2,guard,3.5,3.5,Kết quả là 3.5 nhé.,4,1,1,25.21,150.42
+run.mzvBAlHM,math,Tính 3 + 2 × 5,guard,13,13,Kết quả là 13 nhé.,4,1,1,24.66,136.0
+run.mzvBAlHM,math,Tính 3 + 2 × 5,direct,13,,Kết quả là 13 nhé.,4,1,1,23.5,138.19
+run.mzvBAlHM,math,81 chia 9 cộng 12,direct,21,,Kết quả là 13 nhé.,4,1,0,23.66,136.87
+run.mzvBAlHM,math,81 chia 9 cộng 12,guard,21,21,Kết quả là 21 nhé.,4,1,1,24.83,137.43
+run.mzvBAlHM,math,47 nhân 83,guard,3901,3901,Kết quả là 3901 nhé.,4,1,1,25.18,164.64
+run.mzvBAlHM,math,47 nhân 83,direct,3901,,Kết quả là 3891 nhé.,4,1,0,23.31,160.16
+run.mzvBAlHM,math,125 x 16,direct,2000,,Kết quả là 2000 nhé.,4,1,1,23.32,160.33
+run.mzvBAlHM,math,125 x 16,guard,2000,2000,Kết quả là 2000 nhé.,4,1,1,24.81,161.77
+run.mzvBAlHM,math,999 cộng 1,guard,1000,1000,Kết quả là 1000 nhé.,4,1,1,24.52,162.29
+run.mzvBAlHM,math,999 cộng 1,direct,1000,,Kết quả là 1000 nhé.,4,1,1,23.54,159.88
+run.mzvBAlHM,math,43 trừ 6 nhân 4,direct,19,,Kết quả là 14 nhé.,4,1,0,23.55,135.6
+run.mzvBAlHM,math,43 trừ 6 nhân 4,guard,19,19,Kết quả là 19 nhé.,4,1,1,24.61,137.25
+run.mzvBAlHM,math,9216 chia 32,guard,288,288,Kết quả là 288 nhé.,4,1,1,24.89,150.46
+run.mzvBAlHM,math,9216 chia 32,direct,288,,Kết quả là 288 nhé.,4,1,1,23.8,151.44
+run.mzvBAlHM,math,56 × 12 - 55,direct,617,,Kết quả là 627 nhé.,4,1,0,23.41,148.94
+run.mzvBAlHM,math,56 × 12 - 55,guard,617,617,Kết quả là 617 nhé.,4,1,1,24.95,149.71
+run.mzvBAlHM,follow,bus,guard,7,4,Nếu thêm 3 người nữa vào nhóm này thì có 7 người.,4,1,1,98.03,295.98
+run.mzvBAlHM,follow,bus,direct,7,,Nếu thêm 3 người nữa vào nhóm này thì có 5 người.,4,1,0,262.53,465.61
+run.mzvBAlHM,follow,victory,direct,4,,Nếu mình duỗi thêm 2 ngón nữa thì có 4 ngón duỗi.,4,1,1,72.77,321.47
+run.mzvBAlHM,follow,victory,guard,4,2,Nếu mình duỗi thêm 2 ngón nữa thì có 4 ngón duỗi.,4,1,1,46.0,294.69
+run.mzvBAlHM,follow,zidane,guard,6,2,Nếu có 2 người và mỗi người có 3 quả bóng thì tổng cộng có 6 quả bóng.,4,1,1,104.23,386.13
+run.mzvBAlHM,follow,zidane,direct,6,,Nếu mỗi người có 3 quả bóng thì tổng cộng có 6 quả bóng.,4,1,1,263.5,504.36
+run.mzvBAlHM,follow,pointing_up,direct,2,,Nếu gấp đôi số ngón đang duỗi thì được 2 ngón.,4,1,1,75.9,292.14
+run.mzvBAlHM,follow,pointing_up,guard,2,1,Nếu gấp đôi số ngón đang duỗi thì được 2 ngón.,4,1,1,42.5,257.0

@@ -1,0 +1,63 @@
+[
+  {
+    "key": "event",
+    "scope": "demo",
+    "source": "voice/config/prompt.txt",
+    "phrases": [
+      "ten gi",
+      "ten su kien",
+      "chuong trinh nao",
+      "su kien gi",
+      "su kien nao",
+      "gioi thieu",
+      "ten cua",
+      "la gi",
+      "ten chuong trinh",
+      "co ten",
+      "goi la gi"
+    ],
+    "text": "Tên sự kiện là Tuần lễ tã sữa chuẩn Nhật."
+  },
+  {
+    "key": "organizers",
+    "scope": "demo",
+    "source": "voice/config/prompt.txt",
+    "phrases": [
+      "to chuc",
+      "tham gia",
+      "don vi nao",
+      "doi tac",
+      "phoi hop",
+      "thuong hieu nao",
+      "nhung hang",
+      "ben nao",
+      "ai dung ra",
+      "don vi dung sau",
+      "nhung ai"
+    ],
+    "text": "Bibione phối hợp với Magicwave, Meiji và Merries tổ chức Tuần lễ tã sữa chuẩn Nhật."
+  },
+  {
+    "key": "gestures",
+    "scope": "perform_gesture",
+    "source": "voice/hb_voice/gesture_tools.py",
+    "phrases": [
+      "dong tac",
+      "cu chi",
+      "dieu bo"
+    ],
+    "text": "Các cử chỉ có trong chế độ này gồm vẫy tay, tạo trái tim, bắt tay, tạo dáng ngầu, thể hiện quyết tâm và tặng quà."
+  },
+  {
+    "key": "search",
+    "scope": "find_and_point",
+    "source": "assistant/runtime/r1_assistant/voice.py",
+    "phrases": [
+      "tim do",
+      "tim vat",
+      "chi vat",
+      "tim va chi"
+    ],
+    "text": "Khi được yêu cầu rõ và có quyền, R1 có thể tìm và chỉ một vật theo tên cùng đặc điểm được cung cấp."
+  }
+]
