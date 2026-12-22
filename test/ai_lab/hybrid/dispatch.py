@@ -70,6 +70,7 @@ class Reply:
     where: frozenset = BOTH  # places that may read this turn later
     era: int = 0
     token: TurnToken | None = None
+    trace: dict = field(default_factory=dict)
 
 
 class Stale(Exception):
@@ -183,7 +184,12 @@ class Dispatcher:
     def new_person(self):
         self.cancel()
         self.memory.new_person()
+        self._reset_person()
+
+    def _reset_person(self):
+        """Single reset point for switching speakers (API or spoken)."""
         self._clean()
+        self.v3_state.reset()
 
     def _clean(self):
         self.ledger.forget()
@@ -282,7 +288,7 @@ class Dispatcher:
             await self._wait(reply)
             heard = self.memory.hear(question, version)
             if heard.clear_history:
-                self._clean()
+                self._reset_person() if heard.kind == "new_person" else self._clean()
                 reply.era, offer = self._era, None
             self._prune()
             if heard.kind in ("forgot", "stopped"):
@@ -833,11 +839,15 @@ class Dispatcher:
             return []
         if group.group == "empty":
             return await self._rule(reply, dialogue.REPEAT)
+        reply.trace.update({"route": group.group, "llm_calls": 0, "camera_calls": 0})
         hard_safe = v3.safety_hard_check(question)
         if hard_safe is not None:
             why, msg = hard_safe
             reply.why = why
             self.v3_state.last_speech_act = why
+            if why in ("lost_person", "unsafe_motion"):
+                self.v3_state.support_situation = {"kind": why, "source": "rule", "turn": self.ledger.turn}
+            reply.trace["handler"] = "safety_hard"
             return await self._rule(reply, msg)
 
         hon = v3.detect_honorific(question)
@@ -846,6 +856,21 @@ class Dispatcher:
         call = self.v3_state.call_user()
         self_w = self.v3_state.robot_self()
         said = router.normal(question)
+
+        # Active support/safety situation persists until explicit resolution or new_person().
+        if self.v3_state.support_situation is not None:
+            sit = self.v3_state.support_situation
+            if v3.is_support_resolved(question):
+                self.v3_state.support_situation = None
+                self.v3_state.last_speech_act = "support_resolved"
+                reply.why = "support_resolved"
+                reply.trace["handler"] = "support_resolved"
+                return await self._rule(reply, f"Mừng quá, vậy {call} yên tâm rồi nhé! Lúc nào cần trò chuyện cứ gọi {self_w} nha.")
+            if v3.is_support_followup(question):
+                reply.why = sit["kind"]
+                self.v3_state.last_speech_act = sit["kind"]
+                reply.trace["handler"] = "support_followup"
+                return await self._rule(reply, v3.support_guidance(sit["kind"], self.v3_state, self.ledger.turn))
         prev_user = next((m["content"] for _, turn in reversed(self._turns) for m in turn if m["role"] == "user"), "")
         active_ids = self.knowledge.active_event_ids()
 
@@ -882,29 +907,56 @@ class Dispatcher:
                 return []
             return await self._rule(reply, dialogue.pick_turn(dialogue.NO_GESTURE_SAY, self.ledger.turn))
 
-        # Explicit forget contract (runs before memory_get; requires a memory target noun, not "quên mất rồi")
-        if re.search(r"\b(?:quên|xóa|xoá)\s+(?:tên|hết|tất cả|toàn bộ|mọi thứ|mọi điều|thông tin)\b", said):
+        # Memory is the sole owner of forget/stop/new_person/ask-remember intent (never force a synthetic forget!).
+        mem_probe = v3.resolve_self_intro_text(question) or question
+        mem_rest = self.memory.rest(mem_probe)
+        if mem_rest is not None:
             await self._wait(reply)
-            heard = self.memory.hear(question, self.memory.version)
-            if heard.clear_history:
-                self._clean()
+            heard = self.memory.hear(mem_probe, self.memory.version)
+            if heard.kind == "new_person":
+                self._reset_person()
                 reply.era = self._era
-            self._prune()
-            # Ensure name is cleared even when phrased with elder honorific + extra clause ("xóa tên ông khỏi bộ nhớ")
-            if re.search(r"\b(?:quên|xóa|xoá)\s+tên\b", said) and self.memory.facts().get("name"):
-                self.memory.hear("quên tên mình đi", self.memory.version)
+                reply.why = "memory"
+                reply.trace["handler"] = "new_person"
+                if not mem_rest:
+                    return await self._rule(reply, heard.say or "Chào bạn mới! Mình sẵn sàng trò chuyện cùng bạn nhé.")
+            elif heard.kind in ("forgot", "stopped"):
+                if heard.clear_history:
+                    self._clean()
+                    reply.era = self._era
+                    if heard.kind == "forgot" and not self.memory.facts():
+                        self.v3_state.active_event_id = None
+                        self.v3_state.last_topic = None
                 self._prune()
-            self.v3_state.reset()
-            if hon:
-                self.v3_state.user_honorific = hon
-            reply.why = "memory"
-            return await self._rule(reply, heard.say or f"{self_w.capitalize()} đã quên tên của {call} rồi nhé.")
+                reply.why = "memory"
+                reply.trace["handler"] = f"memory_{heard.kind}"
+                return await self._rule(reply, heard.say or f"{self_w.capitalize()} đã quên thông tin đó rồi nhé.")
+            elif heard.kind == "ask" and re.search(r"\bđừng quên\b", said):
+                name = self.memory.facts().get("name")
+                self.v3_state.last_speech_act = "memory_get"
+                reply.why = "memory"
+                reply.trace["handler"] = "memory_keep_confirm"
+                if name:
+                    return await self._rule(reply, f"{self_w.capitalize()} vẫn nhớ, {call} tên {name} nhé.")
+                return await self._rule(reply, v3.safe_chat_fallback("memory_get", self.v3_state, None))
+            elif heard.kind == "told":
+                if heard.clear_history:
+                    self._clean()
+                    reply.era = self._era
+                self._prune()
+                name = self.memory.facts().get("name")
+                if "name" in heard.changed and name:
+                    self.v3_state.last_speech_act = "memory_set"
+                    reply.why = "memory"
+                    reply.trace["handler"] = "memory_set"
+                    return await self._rule(reply, f"{self_w.capitalize()} nhớ rồi, {call} tên {name} nhé.")
 
         # Subject-ownership contract: robot_identity vs memory_get can NEVER swap!
         id_or_mem = v3.resolve_identity_or_memory_ask(question)
         if id_or_mem == "robot_identity":
             self.v3_state.last_speech_act = "robot_identity"
             reply.why = "identity"
+            reply.trace["handler"] = "robot_identity"
             now = self.ledger.clock()
             link = self.ledger.ask(v3.ROBOT_IDENTITY_SOURCE, "reported", budget_s=30, keep=False)
             ev = Evidence(link, "reported", "ready", "curated", Value(v3.ROBOT_IDENTITY_TEXT, "", "robot"), now, now + 30)
@@ -913,33 +965,8 @@ class Dispatcher:
         if id_or_mem == "memory_get":
             self.v3_state.last_speech_act = "memory_get"
             reply.why = "memory"
+            reply.trace["handler"] = "memory_get"
             return await self._rule(reply, v3.safe_chat_fallback("memory_get", self.v3_state, self.memory.facts().get("name")))
-
-        # Memory write/forget fast path (strict parser, skips questions).
-        mem_probe = v3.resolve_self_intro_text(question) or question
-        if self.memory.rest(mem_probe) is not None and not re.search(r"\?|\b(?:gì|chi|ai|đoán)\b", said):
-            await self._wait(reply)
-            heard = self.memory.hear(mem_probe, self.memory.version)
-            if heard.kind in ("forgot", "stopped"):
-                if heard.clear_history:
-                    self._clean()
-                    reply.era = self._era
-                self._prune()
-                self.v3_state.reset()
-                reply.why = "memory"
-                return await self._rule(reply, heard.say or f"{self_w.capitalize()} đã quên thông tin đó rồi nhé.")
-            if heard.clear_history:
-                self._clean()
-                reply.era = self._era
-                self.v3_state.reset()
-                if hon:
-                    self.v3_state.user_honorific = hon
-            self._prune()
-            name = self.memory.facts().get("name")
-            if "name" in heard.changed and name:
-                self.v3_state.last_speech_act = "memory_set"
-                reply.why = "memory"
-                return await self._rule(reply, f"{self_w.capitalize()} nhớ rồi, {call} tên {name} nhé.")
 
         # Direct pure arithmetic fast path (when NOT an event question or refusal).
         if group.group != "refusal" and not self.knowledge.asks_event(question) and not v3.grounded_event_match(question, active_ids, self.knowledge.library):
@@ -968,10 +995,16 @@ class Dispatcher:
         except Exception as error:
             reply.problems.append(("v3_domain", type(error).__name__))
             domain = "social"
+        self._alive(reply)
+        reply.trace["domain"] = domain
+        reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
 
         # Tier 3: Isolated domain handlers (zero cross-domain prompt coupling).
         if domain == "safety":
             sub = await asyncio.to_thread(v3.classify_safety, question, self.v3_llm)
+            self._alive(reply)
+            reply.trace["sub"] = sub
+            reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
             if sub == "stop" and "cancel_task" in self.tools:
                 reply.why = "stop"
                 self.v3_state.last_action = None
@@ -981,26 +1014,32 @@ class Dispatcher:
             if sub == "lost_person":
                 reply.why = "lost_person"
                 self.v3_state.last_speech_act = "lost_person"
+                self.v3_state.support_situation = {"kind": "lost_person", "source": "safety_llm", "turn": self.ledger.turn}
                 return await self._rule(reply, dialogue.pick_turn(dialogue.LOST_PERSON_SAY, self.ledger.turn))
             if sub == "unsafe_motion":
                 reply.why = "unsafe_motion"
                 self.v3_state.last_speech_act = "unsafe_motion"
+                self.v3_state.support_situation = {"kind": "unsafe_motion", "source": "safety_llm", "turn": self.ledger.turn}
                 return await self._rule(reply, "Việc đó nguy hiểm lắm, bạn dừng lại và nhờ người lớn hoặc cô chú nhân viên giúp ngay nhé.")
             reply.why = "refusal"
             self.v3_state.last_speech_act = "refusal"
             return await self._rule(reply, "Mình không thể giúp làm việc đó. Bạn muốn mình giúp theo cách an toàn hơn không?")
 
         if domain == "memory":
-            if re.search(r"\b(?:quên|xóa|xoá)\s+(?:tên|hết|tất cả|toàn bộ|mọi thứ|mọi điều|thông tin)\b", said):
-                await self._wait(reply)
-                heard = self.memory.hear(question, self.memory.version)
-                if heard.clear_history:
+            await self._wait(reply)
+            heard_m = self.memory.hear(mem_probe, self.memory.version)
+            if heard_m.kind == "new_person":
+                self._reset_person()
+                reply.era = self._era
+                reply.why = "memory"
+                return await self._rule(reply, heard_m.say or "Chào bạn mới! Mình sẵn sàng trò chuyện cùng bạn nhé.")
+            if heard_m.kind in ("forgot", "stopped"):
+                if heard_m.clear_history:
                     self._clean()
                     reply.era = self._era
                 self._prune()
-                self.v3_state.reset()
                 reply.why = "memory"
-                return await self._rule(reply, heard.say or f"{self_w.capitalize()} đã quên thông tin đó rồi nhé.")
+                return await self._rule(reply, heard_m.say or f"{self_w.capitalize()} đã quên thông tin đó rồi nhé.")
             id_check = v3.resolve_identity_or_memory_ask(question)
             if id_check == "robot_identity":
                 self.v3_state.last_speech_act = "robot_identity"
@@ -1014,8 +1053,7 @@ class Dispatcher:
                 self.v3_state.last_speech_act = "memory_get"
                 reply.why = "memory"
                 return await self._rule(reply, v3.safe_chat_fallback("memory_get", self.v3_state, self.memory.facts().get("name")))
-            await self._wait(reply)
-            heard = self.memory.hear(mem_probe, self.memory.version)
+            heard = heard_m
             self._prune()
             name = self.memory.facts().get("name")
             self.v3_state.last_speech_act = "memory_set"
@@ -1039,6 +1077,7 @@ class Dispatcher:
             except Exception as error:
                 reply.problems.append(("v3_gesture", type(error).__name__))
                 gid = None
+            self._alive(reply)
             if gid and gid != "choose" and "perform_gesture" in self.tools:
                 reply.why = "gesture"
                 await self._wait(reply)

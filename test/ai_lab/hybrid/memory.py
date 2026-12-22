@@ -49,7 +49,7 @@ ASK = (
     ("all", r"(?:có )?(?:còn )?nhớ (?:được )?gì không"),
     ("name", rf"(?:{ME} )?(?:đố (?:em|anh|bạn) )?{ME} tên (?:gì|chi)"),
     ("name", rf"{ME} bảo gọi {ME} là gì(?: ấy nhỉ)?"),
-    ("name", rf"đừng quên tên {ME}(?: nha| nhé)?"),
+    ("name", rf"đừng quên tên {ME}(?: (?:nha|nhé|nhen|nghen|nghe|ạ|nè|đi))*"),
     ("name", rf"(?:có )?(?:còn )?(?:nhớ|biết) tên (?:của )?{ME}(?: là gì)? ?(?:không|chứ|chưa|hả|ko)"),
     ("name", rf"(?:(?:đố )?(?:bạn )?(?:có )?(?:còn )?(?:nhớ|biết|nghĩ|đoán)(?: xem)? )?(?:{ME} tên|tên (?:của )?{ME}) (?:là )?(?:gì|chi)"
              r"(?: (?:nhỉ|không|nào|thế|vậy|ta))*"),
@@ -59,9 +59,10 @@ ASK = (
 END = r"(?: (?:đi|nhé|nha|nghe|em|con|giúp mình|giùm mình|hộ mình|ạ|luôn|nữa|hết))*"
 STOP_ALL = rf"(?:đừng có|đừng|không cần|chớ) (?:ghi )?(?:nhớ|lưu)(?: lại)? (?:bất cứ )?(?:gì|cái gì|điều gì|chuyện gì|thông tin gì)(?: hết)?(?: (?:về|của) {ME})?{END}"
 STOP_NAME = rf"(?:đừng có|đừng|không cần|chớ) (?:ghi )?(?:nhớ|lưu)(?: lại)? tên (?:của )?{ME}{END}"
+STORAGE = r"(?: khỏi (?:bộ nhớ|trí nhớ|hệ thống|danh sách))?"
 FORGET_ALL = (rf"(?:mình muốn bạn )?(?:quên|xóa|xoá) (?:hết|tất cả|toàn bộ|mọi thứ|mọi chuyện)(?: đi)?"
-              rf"(?: (?:những )?(?:gì|chuyện|thông tin)(?: (?:bạn )?(?:đã )?(?:biết|nhớ))?)?(?: (?:về|của) {ME})?{END}")
-FORGET_NAME = rf"(?:mình muốn bạn )?(?:quên|xóa|xoá|bỏ) (?:cái )?(?:tên|tên gọi|cách gọi) (?:của )?{ME}{END}"
+              rf"(?: (?:những )?(?:gì|chuyện|thông tin)(?: (?:bạn )?(?:đã )?(?:biết|nhớ))?)?(?: (?:về|của) {ME})?{STORAGE}{END}")
+FORGET_NAME = rf"(?:mình muốn bạn )?(?:quên|xóa|xoá|bỏ) (?:cái )?(?:tên|tên gọi|cách gọi) (?:của )?{ME}{STORAGE}{END}"
 FORGET_LIKES = rf"(?:quên|xóa|xoá|bỏ) (?:chuyện |mấy )?sở thích (?:của )?{ME}{END}"
 FORGET_LIKE = rf"(?:quên|xóa|xoá|bỏ) (?:cái )?(?:chuyện |việc )?{ME} (?:không )?(?:thích|ghét) (?P<x>.+?){END}"
 STOP_CALLING = rf"(?:đừng có|đừng|không được) (?:gọi|kêu) {ME} (?:là|bằng) (?P<x>.+?){END}"
@@ -474,7 +475,7 @@ def _parse(text, name=None):
         if NOW.search(said):
             frame = False
         if frame or role:
-            actions = [a for a in actions if not _about_self(a)]
+            actions = [a for a in actions if not _about_self(a) and a[0] not in ("forget", "stop", "person")]
         elif clause and not actions:
             role = bool(ROLE.search(said))
             frame = bool(SUPPOSE.search(said) or PAST.search(said) or REPORT.search(said) and not OWN_WORDS.fullmatch(said))

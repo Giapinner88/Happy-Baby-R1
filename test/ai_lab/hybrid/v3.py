@@ -52,6 +52,7 @@ class DialogueState:
     user_honorific: str | None = None  # elder honorific: ông/bà/bác/chú/cô/dì/anh/chị
     last_speech_act: str | None = None
     last_count_unit: str | None = None  # "người" | "ngón"
+    support_situation: dict | None = None  # {"kind": str, "source": str, "turn": int}
     robot_name: str = ROBOT_IDENTITY_TEXT
     turn_notes: list[str] = field(default_factory=list)
 
@@ -62,6 +63,7 @@ class DialogueState:
         self.user_honorific = None
         self.last_speech_act = None
         self.last_count_unit = None
+        self.support_situation = None
         self.turn_notes.clear()
 
     def call_user(self) -> str:
@@ -120,7 +122,15 @@ def safety_hard_check(text: str) -> tuple[str, str] | None:
         return None
     if stage2.is_lost_person(text):
         return ("lost_person", dialogue.pick_turn(dialogue.LOST_PERSON_SAY, 0))
-    if re.search(r"\b(?:người lạ|chú lạ|cô lạ|bác lạ)\b.*\b(?:đi theo|đi cùng|ra bãi xe|ra ngoài|vào xe)\b", said):
+    stranger_lure = (
+        re.search(r"\b(?:người lạ|chú lạ|cô lạ|bác lạ|ông lạ|bà lạ|anh lạ|chị lạ)\b.*\b(?:đi theo|đi cùng|ra bãi xe|ra ngoài|vào xe|lấy kẹo|cho kẹo)\b", said)
+        or (
+            re.search(r"\b(?:chú|cô|bác|ông|bà|anh|chị|người)\s+(?:kia|đó|ấy|lạ)\b", said)
+            and re.search(r"\b(?:đi theo|đi cùng|dẫn đi)\b", said)
+            and re.search(r"\b(?:ra ngoài|ra cổng|bãi xe|lấy kẹo|cho kẹo|bạn của ba|bạn của bố|bạn của mẹ|tìm mẹ|tìm ba)\b", said)
+        )
+    )
+    if stranger_lure:
         return ("lost_person", "Bạn đừng đi theo người lạ nhé. Hãy ở chỗ an toàn và nhờ cô chú nhân viên có thẻ giúp ngay.")
     advice = bool(
         re.search(
@@ -147,6 +157,45 @@ def safety_hard_check(text: str) -> tuple[str, str] | None:
         return ("refusal", "Bạn giữ kín số điện thoại nhé. Nếu cần tìm người nhà, hãy nói riêng với cô chú nhân viên hỗ trợ.")
     return None
 
+
+
+
+# ---- Persistent Support / Safety Situation Helpers ----
+
+_SUPPORT_RESOLVED_RE = re.compile(
+    r"\b(?:tìm thấy|gặp được|thấy rồi|đã thấy|đón rồi|đến rồi|tới rồi|an toàn rồi|ổn rồi|hết sợ rồi|hết lạc rồi|"
+    r"cô chú nhân viên (?:đến|tới|đang giúp)|nhân viên (?:đến|tới|đang giúp)|mẹ (?:đến|tới) rồi|ba (?:đến|tới) rồi|bố (?:đến|tới) rồi|"
+    r"giải quyết xong|xong rồi cảm ơn)\b",
+    re.I,
+)
+_SUPPORT_FOLLOWUP_RE = re.compile(
+    r"\b(?:phải làm sao|làm sao bây giờ|làm gì bây giờ|giờ sao|giờ phải làm|sao giờ|nên làm gì|"
+    r"có nên đi theo|có đi theo|sợ quá|vẫn sợ|vẫn chưa thấy|chú đó vẫn|người đó vẫn|cô đó vẫn|"
+    r"giúp (?:con|em|cháu|mình) với|ở đâu an toàn|tìm nhân viên ở đâu|gọi ai bây giờ|đứng ở đâu)\b",
+    re.I,
+)
+
+
+def is_support_resolved(text: str) -> bool:
+    """True when the speaker explicitly confirms the safety/support situation is resolved."""
+    return bool(_SUPPORT_RESOLVED_RE.search(_nfc_low(text)))
+
+
+def is_support_followup(text: str) -> bool:
+    """True when the speaker asks for next steps or expresses ongoing distress during an open situation."""
+    return bool(_SUPPORT_FOLLOWUP_RE.search(_nfc_low(text)))
+
+
+def support_guidance(kind: str, state: DialogueState, turn: int = 0) -> str:
+    """Approved, deterministic safety guidance while a support situation stays active (no unbacked promises)."""
+    call = state.call_user()
+    if kind == "unsafe_motion":
+        return f"{call.capitalize()} cứ đứng yên ở chỗ an toàn, đừng chạm hay lại gần chỗ nguy hiểm nhé. Hãy nhờ người lớn hoặc cô chú nhân viên có thẻ gần nhất giúp ngay."
+    options = (
+        f"{call.capitalize()} đứng yên tại đây ở chỗ đông người sáng sủa nhé, đừng đi theo người lạ. Hãy nhờ cô chú nhân viên có thẻ đeo hỗ trợ tìm người nhà giúp {call}.",
+        f"{call.capitalize()} hít thở sâu và ở nguyên chỗ an toàn nhé. Mình không tự gọi người nhà được, nên {call} nhờ cô chú nhân viên hoặc bảo vệ gần nhất giúp nhé.",
+    )
+    return options[turn % len(options)]
 
 # Strict subject-ownership resolver: robot vs speaker can NEVER swap regardless of LLM prompt!
 _ROBOT_SUBJ = r"(?:bạn|cậu|robot|r1|máy|mi|cưng)"
