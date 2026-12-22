@@ -4,6 +4,7 @@ import asyncio
 from collections import deque
 import math
 import os
+import signal
 import sys
 import time
 from array import array
@@ -19,6 +20,7 @@ from pipecat.frames.frames import (
     EndFrame,
     Frame,
     InterruptionFrame,
+    LLMFullResponseStartFrame,
     OutputAudioRawFrame,
     TTSStartedFrame,
     TTSStoppedFrame,
@@ -112,6 +114,16 @@ def mic_source_cue_pcm(external: bool, *, sample_rate: int = 16000) -> bytes:
 # Fraction of full scale where the output limiter starts bending (only used when gain > 1).
 LIMITER_KNEE = 0.7
 
+# PCM is written to the bridge only this far ahead of the estimated play position. The rest waits here, where
+# hold() can pause it without losing a sample and stop_now() can drop it.
+# A larger lead is safer against gaps when this process is busy, but a held answer stays audible for that long.
+LEAD_S = 0.25
+WRITE_S = 0.1
+HOLD_LIMIT_S = 3.0  # a hold that nobody ends must not leave the robot silent
+STOP_ACK_S = 0.5
+STOPPED_MESSAGE = "r1_bridge speaker stopped"
+
+
 class UnitreeSpeakerBridge(FrameProcessor):
     """Mirror output audio frames to `unitree_bridge/r1_bridge speaker`.
 
@@ -172,6 +184,15 @@ class UnitreeSpeakerBridge(FrameProcessor):
         self._debug_speaker_frames = 0
         self._voice_idle_task: asyncio.Task | None = None
         self._playback_deadline = 0.0
+        self._queue = bytearray()  # PCM of the bridge format that was not written yet
+        self._pump_task: asyncio.Task | None = None
+        self._wake = asyncio.Event()
+        self._held_until = 0.0
+        self._written = 0  # bytes since the start, without what stop_now() cut off
+        self._answer_from = 0  # value of _written where the current answer starts
+        self._stopping: asyncio.subprocess.Process | None = None
+        self._stopped = asyncio.Event()
+        self._on_played = None
         self._marker_refresh_s = 0.25
         # Grace period after the queued PCM should have finished playing.  It
         # covers what this process cannot observe: the DDS hop to PC1, the
@@ -193,6 +214,7 @@ class UnitreeSpeakerBridge(FrameProcessor):
             self._clear_deferred_audio()
             await self._preempt_process()
         elif not old.speaker_allowed and new.speaker_allowed:
+            self._start_pump()
             await self._flush_deferred_audio()
 
     def _clear_deferred_audio(self) -> None:
@@ -223,6 +245,117 @@ class UnitreeSpeakerBridge(FrameProcessor):
                 await self._write_audio_locked(frame)
             if not self._deferred_audio:
                 self._deferred_audio_bytes = 0
+
+    # ------------------------------------------------------------ interrupting the answer
+    def set_played_callback(self, callback) -> None:
+        """callback(pcm16k, at): PCM that was just written, and the estimated time.monotonic() at which it starts."""
+        self._on_played = callback
+
+    async def hold(self) -> None:
+        """Pause the answer. What the bridge already has (at most LEAD_S) is still played; nothing is lost."""
+        self._held_until = time.monotonic() + HOLD_LIMIT_S
+
+    async def resume(self) -> None:
+        self._held_until = 0.0
+        self._wake.set()
+
+    async def stop_now(self) -> None:
+        """Silence the speaker and forget the rest of the answer, also what is still to come from the TTS."""
+        self._drop_until_next_tts = True
+        self._clear_deferred_audio()
+        self._held_until = 0.0
+        self._written -= self._unplayed_bytes()
+        self._playback_deadline = time.monotonic()
+        self._drop_queue()
+        process = self._process
+        if process and process.returncode is None:
+            self._stopped.clear()
+            self._stopping = process
+            process.send_signal(signal.SIGUSR1)
+        if self._voice_idle_task:
+            await self.cancel_task(self._voice_idle_task)
+            self._voice_idle_task = None
+        await self._mark_bot_stopped()
+        if self._gate:
+            await self._gate.set_voice_speaking(False)
+
+    def heard_s(self) -> float:
+        """Seconds of the current answer that were played, by the clock of this process.
+
+        The way to the speaker and its buffer are not visible here, so the true value is a little lower.
+        """
+        return max(0, self._written - self._unplayed_bytes() - self._answer_from) / (self._sample_rate * 2)
+
+    def _unplayed_bytes(self) -> int:
+        return int(max(0.0, self._playback_deadline - time.monotonic()) * self._sample_rate) * 2
+
+    def _drop_queue(self) -> None:
+        self._queue.clear()
+        self._answer_from = min(self._answer_from, self._written)
+
+    def _start_pump(self) -> None:
+        self._wake.set()
+        if self._queue and not self._pump_task:
+            self._pump_task = self.create_task(self._pump())
+
+    async def _wait(self, seconds: float) -> None:
+        self._wake.clear()
+        try:
+            await asyncio.wait_for(self._wake.wait(), seconds)
+        except asyncio.TimeoutError:
+            pass
+
+    async def _pump(self) -> None:
+        size = int(self._sample_rate * WRITE_S) * 2
+        try:
+            while self._queue:
+                if self._gate and not self._gate.snapshot.speaker_allowed:
+                    return  # started again when the speaker is free
+                now = time.monotonic()
+                lead = self._playback_deadline - now
+                if now < self._held_until:
+                    await self._wait(self._held_until - now)
+                elif lead > LEAD_S - WRITE_S:
+                    await asyncio.sleep(lead - (LEAD_S - WRITE_S))
+                elif len(self._queue) < size and lead > WRITE_S:
+                    await self._wait(lead - WRITE_S)  # more of this sentence may be on its way
+                else:
+                    await self._write_to_bridge(size)
+        finally:
+            self._pump_task = None
+
+    async def _write_to_bridge(self, size: int) -> None:
+        if self._stopping:
+            # The bridge empties its pipe when it stops, so nothing new may be in there before it is done.
+            stopping = self._stopping
+            try:
+                await asyncio.wait_for(self._stopped.wait(), STOP_ACK_S)
+            except asyncio.TimeoutError:
+                logger.warning("Speaker bridge did not confirm the stop; starting it again")
+                await self._finish_process(stopping, graceful=False)
+            self._stopping = None
+        process = await self._ensure_process()
+        if not process or not process.stdin:
+            self._drop_queue()
+            return
+        # Nothing awaits between here and the end of the bookkeeping, so a stop never sees half of it.
+        audio = bytes(self._queue[:size])
+        if not audio or self._stopping or time.monotonic() < self._held_until:
+            return
+        del self._queue[:size]
+        starts_at = max(time.monotonic(), self._playback_deadline)
+        self._written += len(audio)
+        self._extend_playback_deadline(len(audio))
+        try:
+            process.stdin.write(audio)
+            if self._on_played:
+                self._on_played(audio, starts_at)
+            await self._mark_voice_speaking(0)
+            await process.stdin.drain()
+            self._track_audio(len(audio))
+        except (BrokenPipeError, ConnectionResetError) as error:
+            logger.warning(f"Unitree speaker bridge pipe closed: {error}")
+            await self._finish_process(process, graceful=False)
 
     def _extend_playback_deadline(self, audio_bytes: int):
         """Estimate when PCM already handed to the bridge will finish playing.
@@ -261,12 +394,10 @@ class UnitreeSpeakerBridge(FrameProcessor):
         # place is insufficient for responses longer than gesture_voice_stale_s.
         try:
             while True:
-                remaining = (
-                    self._playback_deadline + self._playback_tail_s - time.monotonic()
-                )
+                remaining = self._remaining_s()
                 if remaining > 0:
                     await asyncio.sleep(min(self._marker_refresh_s, remaining))
-                    if self._playback_deadline + self._playback_tail_s > time.monotonic():
+                    if self._remaining_s() > 0:
                         self._touch_speaking_marker()
                     continue
 
@@ -279,10 +410,16 @@ class UnitreeSpeakerBridge(FrameProcessor):
                 # that window extended the deadline synchronously, so re-check it:
                 # returning now would latch voice_speaking with nobody left to
                 # clear it and the microphone would never reopen.
-                if self._playback_deadline + self._playback_tail_s <= time.monotonic():
+                if self._remaining_s() <= 0:
                     return
         finally:
             self._voice_idle_task = None
+
+    def _remaining_s(self) -> float:
+        """How long the answer still occupies the speaker, echo tail included."""
+        if self._pump_task and self._queue:
+            return self._marker_refresh_s  # not written yet, or on hold
+        return self._playback_deadline + self._playback_tail_s - time.monotonic()
 
     async def _mark_bot_stopped(self):
         self._clear_speaking_marker()
@@ -345,6 +482,9 @@ class UnitreeSpeakerBridge(FrameProcessor):
             message = line.decode(errors="replace").strip()
             if message.startswith("r1_bridge speaker ready:"):
                 logger.info(f"Unitree speaker bridge: {message}")
+            elif message.startswith(STOPPED_MESSAGE):
+                if process is self._stopping:
+                    self._stopped.set()
             else:
                 logger.warning(f"Unitree speaker bridge stderr: {message}")
 
@@ -394,10 +534,6 @@ class UnitreeSpeakerBridge(FrameProcessor):
             await self._write_audio_locked(frame)
 
     async def _write_audio_locked(self, frame: OutputAudioRawFrame):
-        process = await self._ensure_process()
-        if not process or not process.stdin:
-            return
-
         audio = frame.audio
         if frame.num_channels == 2:
             stereo = array("h")
@@ -416,16 +552,8 @@ class UnitreeSpeakerBridge(FrameProcessor):
             return
 
         audio = await self._resampler.resample(audio, frame.sample_rate, self._sample_rate)
-        audio = self._apply_gain(audio)
-
-        try:
-            process.stdin.write(audio)
-            await process.stdin.drain()
-            self._track_audio(len(audio))
-            await self._mark_voice_speaking(len(audio))
-        except (BrokenPipeError, ConnectionResetError) as error:
-            logger.warning(f"Unitree speaker bridge pipe closed: {error}")
-            await self._finish_process(process, graceful=False)
+        self._queue += self._apply_gain(audio)
+        self._start_pump()
 
     async def play_mode_cue(self, enabled: bool) -> bool:
         """Play the local conversation on/off cue if voice owns the speaker."""
@@ -496,7 +624,18 @@ class UnitreeSpeakerBridge(FrameProcessor):
             samples.byteswap()
         return samples.tobytes()
 
+    async def _stop_pump(self) -> None:
+        self._written -= self._unplayed_bytes()
+        self._playback_deadline = time.monotonic()
+        self._drop_queue()
+        if self._pump_task:
+            await self.cancel_task(self._pump_task)
+            self._pump_task = None
+        self._stopping = None
+        self._held_until = 0.0
+
     async def _preempt_process(self):
+        await self._stop_pump()
         if self._voice_idle_task:
             await self.cancel_task(self._voice_idle_task)
             self._voice_idle_task = None
@@ -530,6 +669,7 @@ class UnitreeSpeakerBridge(FrameProcessor):
                 await process.wait()
 
     async def _stop_process(self):
+        await self._stop_pump()
         if self._voice_idle_task:
             await self.cancel_task(self._voice_idle_task)
             self._voice_idle_task = None
@@ -550,15 +690,22 @@ class UnitreeSpeakerBridge(FrameProcessor):
             # thẳng vào tiến trình bridge mới và phát đè lên câu trả lời mới.
             self._drop_until_next_tts = True
             self._clear_deferred_audio()
+            self._drop_queue()
             # Trạng thái bộ lọc thuộc về luồng vừa bị bỏ; mang sang lượt sau là méo.
             # Tráo dưới khoá: cue F1/F2 có thể đang resample ngay lúc này.
             async with self._write_lock:
                 self._resampler = create_stream_resampler(quality="QQ")
         elif isinstance(frame, TTSStartedFrame):
             self._drop_until_next_tts = False
+            if self._gate and not self._gate.snapshot.speaker_allowed:
+                self._drop_queue()
             # A new response supersedes any old response that was waiting for
             # the high-level speaker reservation to end.
             self._clear_deferred_audio()
+        elif isinstance(frame, LLMFullResponseStartFrame):
+            # One response can have several of these. While its audio is still playing the count goes on.
+            if self._drop_until_next_tts or not (self._queue or self._unplayed_bytes()):
+                self._answer_from = self._written
 
         if direction is FrameDirection.DOWNSTREAM and isinstance(frame, OutputAudioRawFrame):
             if not self._drop_until_next_tts:
