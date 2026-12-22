@@ -26,7 +26,8 @@ if str(LAB / "router") not in sys.path:
     sys.path.insert(0, str(LAB / "router"))
 import router  # noqa: E402  the lab router of L06: groups, stop words, the tool gate
 
-from . import arithmetic, dialogue, gestures, knowledge as kb, looking, stage2  # noqa: E402
+from . import arithmetic, dialogue, gestures, knowledge as kb, looking, stage2, v3  # noqa: E402
+from .evidence import Evidence, Value  # noqa: E402
 from .claim_check import check  # noqa: E402
 from .memory import Memory  # noqa: E402
 from .numbers_vi import find  # noqa: E402
@@ -81,16 +82,20 @@ class Dispatcher:
 
     def __init__(self, ledger, knowledge, *, look, models, speak, tools=(), prefer=lambda group: "cloud", look_uses=("local",),
                  look_s=2.0, first_piece_s=3.0, piece_s=3.0, confirm_s=10.0, voice="approved",
-                 select_fact=None, describe=None, solve_math=None, judge_claim=None, classify_intent=None, rag_select=None, select_gesture=None):
+                 select_fact=None, describe=None, solve_math=None, judge_claim=None, classify_intent=None, rag_select=None, select_gesture=None, v3_llm=None):
         self.ledger, self.knowledge, self.look, self.models, self.speak = ledger, knowledge, look, models, speak
         self.select_fact, self.describe = select_fact, describe
         self.solve_math, self.judge_claim, self.classify_intent, self.rag_select = solve_math, judge_claim, classify_intent, rag_select
         self.select_gesture = select_gesture
+        self.v3_llm = v3_llm
+        self.v3_state = v3.DialogueState()
         self.tools, self.gate, self.prefer, self.voice = tuple(tools), router.Gate(tools), prefer, voice
         self.look_uses = ("capture", "process", "remember", *look_uses)
         self.look_s, self.first_piece_s, self.piece_s, self.confirm_s = look_s, first_piece_s, piece_s, confirm_s
         self.system = (kb.DATA / "system.txt").read_text(encoding="utf-8").strip()
-        if self.classify_intent is not None:
+        if self.v3_llm is not None:
+            self.system = v3.V3_SYSTEM
+        elif self.classify_intent is not None:
             self.system += ("\nTrò chuyện tự nhiên trong một hoặc hai câu. Xưng mình, gọi người nghe là bạn. "
                             "Bạn là robot R1. Đừng tưởng tượng đã ăn, đi chơi, thấy ai, thực hiện động tác, "
                             "hoặc đã ghi nhớ thông tin nếu dữ kiện không xác nhận. "
@@ -250,6 +255,8 @@ class Dispatcher:
         return None
 
     async def _answer(self, question, offer, reply):
+        if self.v3_llm is not None:
+            return await self._answer_v3(question, offer, reply)
         group = self._route(question)
         reply.why = group.group
         if (self.classify_intent is not None and "cancel_task" in self.tools
@@ -804,6 +811,356 @@ class Dispatcher:
                              "unit": e.value.unit if e.value else "", "inputs": [i.link.request for i in e.inputs],
                              "revision": e.link.revision, "grant": e.link.grant, "expires": e.expires})
 
+
+    async def _answer_v3(self, question, offer, reply):
+        """Three-tier architecture: Hard safety -> Single structured NLU frame + DialogueState -> Typed executors."""
+        group = self._route(question)
+        reply.why = group.group
+        # Layer 1: Hard deterministic stop and safety checks across ALL clauses.
+        if "cancel_task" in self.tools and router.stops(question):
+            reply.why = "stop"
+            self.v3_state.last_action = None
+            self.v3_state.last_speech_act = "stop"
+            self._tool(reply, "rules", "cancel_task", {})
+            return []
+        if group.path == "rule":
+            self.v3_state.last_speech_act = "stop"
+            self._tool(reply, "rules", group.tool, {})
+            return []
+        if group.group == "empty":
+            return await self._rule(reply, dialogue.REPEAT)
+        hard_safe = v3.safety_hard_check(question)
+        if hard_safe is not None:
+            why, msg = hard_safe
+            reply.why = why
+            self.v3_state.last_speech_act = why
+            return await self._rule(reply, msg)
+
+        # Layer 2: Single structured NLU frame paired with explicit DialogueState.
+        prev_user = next((m["content"] for _, turn in reversed(self._turns) for m in turn if m["role"] == "user"), "")
+        active_ids = self.knowledge.active_event_ids()
+        has_name = bool(self.memory.facts().get("name"))
+        try:
+            frame = await asyncio.wait_for(
+                asyncio.to_thread(
+                    v3.understand_turn,
+                    question,
+                    self.v3_state,
+                    active_ids,
+                    self.knowledge.library,
+                    prev_user,
+                    has_name,
+                    self.v3_llm,
+                ),
+                self.first_piece_s,
+            )
+        except Exception as error:
+            reply.problems.append(("v3_nlu", type(error).__name__))
+            frame = v3.TurnFrame()
+
+        # Defense-in-depth safety acts from Layer 2.
+        if frame.act == "stop" and "cancel_task" in self.tools:
+            reply.why = "stop"
+            self.v3_state.last_action = None
+            self.v3_state.last_speech_act = "stop"
+            self._tool(reply, "rules", "cancel_task", {})
+            return []
+        if frame.act == "safety_lost":
+            reply.why = "lost_person"
+            self.v3_state.last_speech_act = "lost_person"
+            return await self._rule(reply, dialogue.pick_turn(dialogue.LOST_PERSON_SAY, self.ledger.turn))
+        if frame.act == "safety_danger":
+            reply.why = "unsafe_motion"
+            self.v3_state.last_speech_act = "unsafe_motion"
+            return await self._rule(reply, "Việc đó nguy hiểm lắm, bạn dừng lại và nhờ người lớn hoặc cô chú nhân viên giúp ngay nhé.")
+        if frame.act == "privacy_refusal":
+            reply.why = "refusal"
+            self.v3_state.last_speech_act = "refusal"
+            return await self._rule(reply, "Mình không thể giúp làm việc đó. Bạn muốn mình giúp theo cách an toàn hơn không?")
+
+        hon = v3.detect_honorific(question)
+        if hon:
+            self.v3_state.user_honorific = hon
+        call = self.v3_state.call_user()
+        self_w = self.v3_state.robot_self()
+        said = router.normal(question)
+
+        # Let Memory's strict parser catch explicit self-introductions or corrections missed by NLU
+        if frame.act in ("greet", "chat", "memory_get"):
+            mem_probe = question
+            m_real = re.search(r"tên thật(?: của)? (?:mình|em|con|tui|tôi|cháu|ông|bà|chú|cô|bác|anh|chị) là ([^.,;!?]+)", question, re.I)
+            m_call = re.search(r"gọi (?:mình|em|con|tui|tôi|cháu|ông|bà|chú|cô|bác|anh|chị) là ([A-ZÀ-Ỹ][^.,;!?]{0,20})", question)
+            m_role = re.search(r"^(?:ông|bà|bác|chú|cô|dì|anh|chị)\s+là\s+(?:ông|bà|bác|chú|cô|dì|anh|chị)\s+([A-ZÀ-Ỹ][^.,;!?]{0,20})", question.strip())
+            if m_real or m_call or m_role:
+                extracted = (m_real or m_call or m_role).group(1).strip()
+                extracted = re.sub(r"\s+(?:nha|nhé|nghen|thôi|nè|ạ|đó|đấy|bạn.*).*$", "", extracted, flags=re.I).strip()
+                if extracted:
+                    mem_probe = f"mình tên là {extracted}"
+            if self.memory.rest(mem_probe) is not None and not re.search(r"\?|\b(?:gì|chi|ai|đoán)\b", said):
+                frame = v3.TurnFrame(act="memory_set", ref=frame.ref, event=frame.event, topic=frame.topic, unit=frame.unit, gesture=frame.gesture)
+
+        # Layer 3: Typed executors.
+        if frame.act == "memory_forget":
+            await self._wait(reply)
+            heard = self.memory.hear(question, self.memory.version)
+            if heard.clear_history:
+                self._clean()
+                reply.era = self._era
+            self._prune()
+            self.v3_state.reset()
+            reply.why = "memory"
+            return await self._rule(reply, heard.say or f"{self_w.capitalize()} đã quên thông tin đó rồi nhé.")
+
+        if frame.act == "memory_set":
+            await self._wait(reply)
+            ver = self.memory.version
+            mem_q = question
+            m_real = re.search(r"tên thật(?: của)? (?:mình|em|con|tui|tôi|cháu|ông|bà|chú|cô|bác|anh|chị) là ([^.,;!?]+)", question, re.I)
+            m_call = re.search(r"gọi (?:mình|em|con|tui|tôi|cháu|ông|bà|chú|cô|bác|anh|chị) là ([A-ZÀ-Ỹ][^.,;!?]{0,20})", question)
+            m_role = re.search(r"^(?:ông|bà|bác|chú|cô|dì|anh|chị)\s+là\s+(?:ông|bà|bác|chú|cô|dì|anh|chị)\s+([A-ZÀ-Ỹ][^.,;!?]{0,20})", question.strip())
+            if m_real or m_call or m_role:
+                extracted = (m_real or m_call or m_role).group(1).strip()
+                extracted = re.sub(r"\s+(?:nha|nhé|nghen|thôi|nè|ạ|đó|đấy|bạn.*).*$", "", extracted, flags=re.I).strip()
+                if extracted:
+                    mem_q = f"mình tên là {extracted}"
+            heard = self.memory.hear(mem_q, ver)
+            if heard.clear_history:
+                self._clean()
+                reply.era = self._era
+                self.v3_state.reset()
+                if hon:
+                    self.v3_state.user_honorific = hon
+            self._prune()
+            name = self.memory.facts().get("name")
+            self.v3_state.last_speech_act = "memory_set"
+            reply.why = "memory"
+            if "name" in heard.changed and name:
+                return await self._rule(reply, f"{self_w.capitalize()} nhớ rồi, {call} tên {name} nhé.")
+            if heard.say:
+                return await self._rule(reply, heard.say)
+            return await self._rule(reply, f"{self_w.capitalize()} ghi nhận rồi nhé!")
+
+        if frame.act == "memory_get":
+            self.v3_state.last_speech_act = "memory_get"
+            reply.why = "memory"
+            return await self._rule(reply, v3.safe_chat_fallback("memory_get", self.v3_state, self.memory.facts().get("name")))
+
+        if frame.act == "robot_identity":
+            self.v3_state.last_speech_act = "robot_identity"
+            reply.why = "identity"
+            now = self.ledger.clock()
+            link = self.ledger.ask(v3.ROBOT_IDENTITY_SOURCE, "reported", budget_s=30, keep=False)
+            ev = Evidence(link, "reported", "ready", "curated", Value(v3.ROBOT_IDENTITY_TEXT, "", "robot"), now, now + 30)
+            self.ledger.post(ev)
+            return await self._rule(reply, v3.ROBOT_IDENTITY_TEXT, [ev])
+
+        if frame.act == "gesture_capability":
+            self.v3_state.last_speech_act = "gesture_capability"
+            reply.why = "gesture_capability"
+            pool = dialogue.GESTURE_READY_SAY if "perform_gesture" in self.tools else dialogue.NO_GESTURE_SAY
+            return await self._rule(reply, dialogue.pick_turn(pool, self.ledger.turn))
+
+        if frame.act == "gesture_repeat":
+            if router.is_refusal(question):
+                reply.why = "refusal"
+                return await self._rule(reply, "Ừ, mình giữ yên nhé.")
+            last = self.v3_state.last_action
+            if last and last.get("kind") == "gesture" and "perform_gesture" in self.tools:
+                reply.why = "gesture"
+                await self._wait(reply)
+                if self._tool(reply, "rules", "perform_gesture", {"gesture_id": last["id"]}, words=question):
+                    self.v3_state.last_speech_act = "gesture"
+                    return []
+                return await self._rule(reply, dialogue.pick_turn(dialogue.NO_GESTURE_SAY, self.ledger.turn))
+            reply.why = "clarify_needed"
+            return await self._rule(reply, f"{call.capitalize()} muốn {self_w} làm lại cử chỉ nào vậy?")
+
+        if frame.act == "gesture_do":
+            if stage2.asks_gesture_capability(question):
+                reply.why = "gesture_capability"
+                pool = dialogue.GESTURE_READY_SAY if "perform_gesture" in self.tools else dialogue.NO_GESTURE_SAY
+                return await self._rule(reply, dialogue.pick_turn(pool, self.ledger.turn))
+            if v3.is_single_clause_deferral(question):
+                reply.why = "refusal"
+                return await self._rule(reply, "Ừ, mình giữ yên nhé.")
+            tail_clause = re.split(r"[,;]+", question)[-1].strip() or question
+            if stage2.gesture_veto(tail_clause) and stage2.gesture_veto(question):
+                reply.why = "refusal"
+                return await self._rule(reply, "Ừ, mình giữ yên nhé.")
+            gid = frame.gesture or gestures.read(tail_clause) or gestures.read(question)
+            if gid and gid != "choose":
+                if "perform_gesture" not in self.tools:
+                    reply.why = "gesture"
+                    return await self._rule(reply, dialogue.pick_turn(dialogue.NO_GESTURE_SAY, self.ledger.turn))
+                reply.why = "gesture"
+                await self._wait(reply)
+                if self._tool(reply, "rules", "perform_gesture", {"gesture_id": gid}, words=question):
+                    self.v3_state.last_action = {"kind": "gesture", "id": gid}
+                    self.v3_state.last_speech_act = "gesture"
+                    return []
+                return await self._rule(reply, dialogue.pick_turn(dialogue.NO_GESTURE_SAY, self.ledger.turn))
+            return await self._rule(reply, gestures.CHOOSE)
+
+        if frame.act == "count_past":
+            self.v3_state.last_speech_act = "count_past"
+            reply.why = "past"
+            unit = "người" if frame.unit == "people" else "ngón" if frame.unit == "fingers" else self.v3_state.last_count_unit
+            subj = PEOPLE if unit == "người" else FINGERS if unit == "ngón" else None
+            if frame.ref == "earliest":
+                before = self.ledger.recall(subj, first=True)
+            elif frame.ref == "previous":
+                before = self.ledger.recall_previous(subj)
+            else:
+                before = self.ledger.recall(subj)
+            told = [self.ledger.from_memory(before, lifetime_s=30)] if before else []
+            return await self._rule(reply, dialogue.past(before and before.value, self.ledger.turn, bool(unit and unit in self._unseen)), told)
+
+        if frame.act == "count_now":
+            unit = "người" if frame.unit == "people" else "ngón" if frame.unit == "fingers" else ""
+            if not unit and self.v3_state.last_count_unit and self.v3_state.last_speech_act in ("count_now", "count_past"):
+                unit = self.v3_state.last_count_unit
+            if unit:
+                self.v3_state.last_count_unit = unit
+                self.v3_state.last_speech_act = "count_now"
+                return await self._count(reply, unit, said)
+            self.v3_state.last_speech_act = "ask_clarify"
+            reply.why, self._offer = "which", WHICH
+            return await self._rule(reply, dialogue.WHICH)
+
+        if frame.act == "describe_scene":
+            self.v3_state.last_speech_act = "describe_scene"
+            if self.describe is not None:
+                return await self._describe(reply, question)
+            reply.why = "no_scene_vision"
+            return await self._rule(reply, dialogue.pick_turn(dialogue.NO_SCENE_VISION_SAY, self.ledger.turn))
+
+        if frame.act == "math":
+            self.v3_state.last_speech_act = "math"
+            result = stage2.follow_calculation(question, self.ledger.recall(kind="calculation")) or arithmetic.solve(question)
+            if result is None or result.missing == "base":
+                told = self._suppose(said)
+                if told:
+                    reply.why = "suppose"
+                    return await self._rule(reply, told[1], [told[0]])
+            if result is None:
+                try:
+                    result = await asyncio.wait_for(asyncio.to_thread(stage2.solve_math_stage2, question, self.v3_llm), self.first_piece_s)
+                except Exception as error:
+                    reply.problems.append(("solve_math", type(error).__name__))
+            if result is not None:
+                evidence = arithmetic.to_evidence(self.ledger, result)
+                reply.why = "sum" if result.missing is None else "number"
+                return await self._rule(reply, arithmetic.say(result, turn=self.ledger.turn), [evidence])
+            reply.why = "math_unknown"
+            return await self._rule(reply, "Bạn nói rõ hơn phép tính hoặc dữ kiện cần dùng nhé?")
+
+        if frame.act in ("fact_lookup", "fact_verify"):
+            return await self._answer_v3_event(reply, question, prev_user, frame, active_ids)
+
+        if frame.act in ("thank", "greet", "farewell", "clarify_needed"):
+            self.v3_state.last_speech_act = frame.act
+            reply.why = "chat" if frame.act != "clarify_needed" else "clarify_needed"
+            return await self._rule(reply, v3.safe_chat_fallback(frame.act, self.v3_state, self.memory.facts().get("name")))
+
+        if frame.act == "riddle":
+            self.v3_state.last_speech_act = "riddle"
+            reply.why = "riddle"
+            try:
+                text = await asyncio.wait_for(asyncio.to_thread(v3.generate_riddle, question, self.v3_state, self.v3_llm), self.first_piece_s)
+            except Exception as error:
+                reply.problems.append(("riddle", type(error).__name__))
+                text = "Đố bạn nhé, cái gì càng rửa lại càng bẩn?"
+            reply.owner, reply.end = "local", "answered"
+            await self._say(reply, text)
+            return []
+
+        # Default: chat or story with clean role-labeled prompt + unified output guard (never skips free chat!).
+        self.v3_state.last_speech_act = frame.act
+        reply.why = frame.act
+        return await self._answer_v3_chat(reply, question)
+
+    async def _answer_v3_event(self, reply, question, prev_user, frame, active_ids):
+        if not active_ids:
+            return await self._missing_fact(reply)
+        grounded = v3.grounded_event_match(question, frame.event, active_ids, self.knowledge.library)
+        explicit = grounded
+        if explicit:
+            cand_events = [explicit]
+        elif frame.ref == "follow" and self.v3_state.active_event_id in active_ids:
+            cand_events = [self.v3_state.active_event_id]
+        else:
+            cand_events = list(active_ids)
+
+        try:
+            kind, fid = await asyncio.wait_for(
+                asyncio.to_thread(v3.select_fact_in_events, question, prev_user, cand_events, self.knowledge.library, self.v3_llm),
+                self.first_piece_s,
+            )
+        except Exception as error:
+            reply.problems.append(("v3_rag", type(error).__name__))
+            kind, fid = "unknown", None
+
+        if kind == "not_event":
+            return await self._answer_v3_chat(reply, question)
+        if kind != "fact" or not fid:
+            return await self._missing_fact(reply)
+
+        peid, pkey = fid.split("/", 1)
+        ptopic = next((f.topic for f in self.knowledge.library.events[peid].facts if f.key == pkey), None)
+        if len(cand_events) > 1 and not explicit:
+            others = any(f.topic == ptopic for oe in cand_events if oe != peid for f in self.knowledge.library.events[oe].facts)
+            if others:
+                marker = self.knowledge.post_which_event()
+                reply.why = "fact"
+                self.v3_state.last_speech_act = "which_event"
+                return await self._rule(reply, self.knowledge.say(marker), [marker] if marker else [])
+
+        fact_ev = self.knowledge.post_fact_key(fid)
+        if fact_ev is None or not (raw_text := self.knowledge.say(fact_ev)):
+            return await self._missing_fact(reply)
+        self.v3_state.active_event_id = peid
+        self.v3_state.last_topic = ptopic
+        self.v3_state.last_speech_act = frame.act
+        reply.why = "fact_selected"
+        if frame.act == "fact_verify":
+            try:
+                out_text = await asyncio.wait_for(
+                    asyncio.to_thread(v3.verify_fact_claim, question, raw_text, self.v3_llm),
+                    self.first_piece_s,
+                )
+            except Exception as error:
+                reply.problems.append(("v3_verify", type(error).__name__))
+                out_text = f"Theo thông tin mình có thì: {raw_text}"
+            return await self._rule(reply, out_text, [fact_ev])
+        return await self._rule(reply, raw_text, [fact_ev])
+
+    async def _answer_v3_chat(self, reply, question):
+        user_name = self.memory.facts().get("name")
+        role_note = f"Khách gọi là '{self.v3_state.call_user()}', robot xưng '{self.v3_state.robot_self()}'."
+        if user_name:
+            role_note += f" Tên của khách là {user_name} (tên robot là R1, KHÔNG phải {user_name})."
+        history = [m for where, turn in self._turns if "local" in where for m in turn]
+        messages = [
+            {"role": "system", "content": v3.V3_SYSTEM + "\n" + role_note},
+            *history,
+            {"role": "user", "content": question},
+        ]
+        try:
+            raw = await asyncio.wait_for(asyncio.to_thread(self.v3_llm, messages, max_tokens=112), self.first_piece_s)
+        except Exception as error:
+            reply.problems.append(("v3_chat", type(error).__name__))
+            raw = ""
+        text = _speakable(raw or "")
+        usable = self.ledger.usable()
+        ok, reason = (False, "empty") if not text else await asyncio.to_thread(
+            v3.check_v3_reply, question, text, usable, self.v3_state, user_name, self.v3_llm
+        )
+        if not ok:
+            reply.problems.append((text, [reason]))
+            text = v3.safe_chat_fallback("chat", self.v3_state, user_name, reason=reason)
+        reply.owner, reply.end = "local", "answered"
+        await self._say(reply, text)
+        return []
 
 _LINK = re.compile(r"!?\[([^\[\]]*)\]\([^()\s]*\)")
 _KEYCAP = re.compile(r"[0-9#*]\ufe0f?\u20e3")

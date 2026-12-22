@@ -30,7 +30,7 @@ _FILL = frozenset("""à ạ á ơi ờ ừ ừm dạ vâng này nè đây đó �
     mới nữa rồi giờ bây hiện tại thì là có được không hông hong chưa em con cháu anh chị cô chú bác ông bà bạn mình tôi tui tớ robot r1 người ta
     hết thảy tất cả tổng cộng cả kể đang đứng ở trước mặt trong khung hình xung quanh quanh nhìn thấy đếm mấy bao nhiêu nhiêu ngón tay giơ xòe xoè
     duỗi đưa lên ra gần đố biết đoán hãy làm ơn phiền chỗ phòng đủ thật sự thực tế bên cạnh cùng nhau một chút xíu tí đứa khách nhóc mạng mống trẻ
-    mọi tụi nhỏ bọn nhà bé luôn đúng ý mà thôi ai đông vắng lắm quá hỏi các mau nhanh lên hộ nhờ và rứa hè ni ngó chìa máy ảnh tay mở số dì ấy đoán chắc năm phải thử còn""".split())
+    mọi tụi nhỏ bọn nhà bé luôn đúng ý mà thôi ai đông vắng lắm quá hỏi các mau nhanh lên hộ nhờ và rứa hè ni ngó chìa máy ảnh tay mở số dì ấy đoán chắc phải thử còn""".split())
 _PAST = re.compile(r"\b(?:(?:lúc|hồi|khi|vừa|ban) nãy|nãy(?: giờ)?|lúc trước|lần trước|hồi trước|trước đó|(?:lúc|lần|hồi) đầu(?: tiên)?|lần nhìn trước)\b")
 _FIRST = re.compile(r"\b(?:lúc|lần|hồi) đầu\b|\bđầu tiên\b")
 _TURN = re.compile(r"\b(?:à không|ý là|nhầm|thôi)\s+(?=(?:\w+ ){0,2}?(?:đếm|coi|xem|nhìn)\b)")  # "đếm người à không đếm ngón tay"

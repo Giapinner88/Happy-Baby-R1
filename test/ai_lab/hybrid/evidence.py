@@ -260,6 +260,11 @@ class Ledger:
         """The newest remembered value, or the first one. It says what was, never what is."""
         return next((p for p in (self._past if first else reversed(self._past)) if p.kind == kind and subject in (None, p.value.subject)), None)
 
+    def recall_previous(self, subject=None, kind="observation"):
+        """The observation right before the newest one for ``subject``, or None."""
+        matches = [p for p in self._past if p.kind == kind and subject in (None, p.value.subject)]
+        return matches[-2] if len(matches) >= 2 else (matches[0] if matches else None)
+
     def from_memory(self, past, *, lifetime_s):
         """A remembered value as `reported` evidence of this turn, so that a new sum can build on it."""
         if past not in self._past:
