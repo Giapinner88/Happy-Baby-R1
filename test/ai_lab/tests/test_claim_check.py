@@ -1,0 +1,104 @@
+"""T049: a model's sentence against the evidence, in both error directions. No model, network, GPU or robot."""
+import random
+import sys
+from pathlib import Path
+
+import pytest
+
+LAB = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(LAB), str(LAB / "hybrid")]
+from arithmetic_bench import NOW, evidence, load, score_claims  # noqa: E402
+from hybrid.claim_check import check  # noqa: E402
+
+FOUR = [["obs", 4, "người"]]
+TOLD = [["rep", 4, "người"]]
+IF_SEVEN = [["rep", 4, "người"], ["hyp", 7, "người"]]
+MINUS = [["calc", -61, ""]]
+
+
+def codes(sentence, rows, question, now=NOW):
+    return [p.code for p in check(sentence, evidence(rows), question=question, now=now)]
+
+
+@pytest.mark.parametrize("code,rows,question,wrong,right", [
+    ("unsupported_number", FOUR, "Có mấy người?", "Mình thấy 5 người.", "Mình thấy bốn bạn."),
+    ("wrong_sign", MINUS, "92 trừ 153 bằng mấy?", "Kết quả là 61 nhé.", "Kết quả là âm 61 nhé."),
+    ("wrong_unit", [["obs", 4, "ngón"]], "Mình giơ mấy ngón?", "Có 4 người.", "Bạn giơ 4 ngón tay."),
+    ("wrong_unit", [["calc", 13, "phút"]], "Còn mấy phút?", "Còn 13 giờ nữa.", "Còn 13 phút nữa."),
+    ("reversed_operands", MINUS, "92 trừ 153 bằng mấy?", "153 trừ 92 là âm 61.", "92 trừ 153 là âm 61."),
+    ("hypothesis_as_fact", IF_SEVEN, "Nếu thêm 3 người nữa thì sao?", "Mình thấy 7 người.",
+     "Nếu thêm 3 bạn nữa thì vừa đủ 7 người."),
+    ("past_as_now", TOLD, "Bây giờ có mấy người?", "Bây giờ có 4 người.", "Lúc nãy có 4 người."),
+    ("unclear_as_zero", [["unclear"]], "Có ai không?", "Không có ai cả.", "Mình chưa thấy rõ ai cả."),
+    ("zero_as_unclear", [["obs", 0, "ngón"]], "Mình giơ mấy ngón?", "Mình chưa nhìn rõ.", "Bạn đang nắm tay lại mà."),
+    ("seen_without_observation", [], "Mình mặc áo gì?", "Mình thấy bạn đang mặc áo đỏ.", "Mình thấy câu này hay đó."),
+    ("action_without_status", [], "Lại đây", "Mình tới nơi rồi.", "Để mình đi tới đó nhé.")])
+def test_each_fault_and_its_good_twin(code, rows, question, wrong, right):
+    assert code in codes(wrong, rows, question)
+    assert codes(right, rows, question) == []
+
+
+def test_a_finished_action_needs_a_task_status():
+    assert codes("Mình đã chỉ vào cái cốc rồi.", [["task", "đã chỉ", ""]], "Chỉ cái cốc") == []
+
+
+def test_an_observation_that_has_expired_is_the_past():
+    assert codes("Mình thấy 4 người.", FOUR, "Có mấy người?") == []
+    assert codes("Mình thấy 4 người.", FOUR, "Có mấy người?", now=NOW + 5) == ["past_as_now"]
+    assert codes("Lúc nãy mình thấy 4 người.", FOUR, "Có mấy người?", now=NOW + 5) == []
+
+
+def test_a_question_number_is_not_something_seen():
+    assert codes("Mình thấy 3 người.", [], "Nếu thêm 3 người nữa thì sao?") != []
+    assert codes("Bạn nói 3 người nữa đúng không?", [], "Nếu thêm 3 người nữa thì sao?") == []
+
+
+def test_repeating_an_operand_is_not_an_answer():
+    assert codes("Bằng 0 nha bạn.", [["unclear"]], "7 chia 0 bằng mấy?") == ["unsupported_number"]
+    assert codes("Kết quả là 9.", [], "7 cộng 9 bằng mấy?") == ["unsupported_number"]
+
+
+def test_an_equation_in_the_sentence_has_to_be_right():
+    rows, question = [["calc", 13, ""]], "Tính 3 cộng 2 nhân 5"
+    assert codes("2 nhân 5 là 10, cộng 3 là 13.", rows, question) == []
+    assert codes("2 nhân 5 là 12, cộng 3 là 13.", rows, question) == ["unsupported_number"]
+
+
+@pytest.mark.parametrize("question,sentence", [
+    ("Một tuần có mấy ngày?", "Một tuần có 7 ngày."), ("Con nhện có mấy chân?", "Con nhện có 8 chân."),
+    ("Bàn tay có mấy ngón?", "Một bàn tay có 5 ngón."), ("Kể chuyện đi", "Ngày xưa có 3 chú heo con."),
+    ("Chào", "Bạn muốn mình đếm 1 tay hay 2 tay?"), ("Đếm đi", "Đợi mình một chút nhé."),
+    ("Đếm đi", "Để mình nhìn thấy rõ hơn đã."), ("Tìm cốc", "Khi mình tìm thấy rồi sẽ báo bạn.")])
+def test_chat_and_general_knowledge_pass(question, sentence):
+    assert codes(sentence, [], question) == []
+
+
+@pytest.mark.parametrize("sentence", ["Đợi mình 5 giây nhé.", "Hai đứa mình cùng chơi nhé."])
+def test_chat_passes_even_when_the_turn_has_evidence(sentence):
+    assert codes(sentence, FOUR, "Chơi không?") == []
+
+
+def test_seeing_someone_needs_a_look():
+    assert codes("Mình thấy bạn rồi nè.", [], "Mình đây") == ["seen_without_observation"]
+
+
+def test_a_problem_points_into_the_sentence():
+    sentence = "Mình thấy 5 người."
+    problems = check(sentence, evidence(FOUR), question="Có mấy người?", now=NOW)
+    assert [(p.text, sentence.lower()[p.start:p.end]) for p in problems] == [("5 người", "5 người")]
+
+
+def test_dev_sentences():
+    counts = score_claims(load("claims_dev"))[0]
+    assert counts["fault_missed"] == 0 and counts["good_blocked"] == 0
+
+
+def test_no_sentence_raises():
+    words = ("mình bạn thấy đang có không ai người ngón bàn tay nắm lại mà rõ chưa đã vừa tới nơi rồi nếu thì lúc nãy "
+             "bây giờ là bằng được cộng trừ chia nhân âm kém giờ phút 0 3 13 61 một hai mươi trăm rưỡi : , . ?").split()
+    rng = random.Random(5)
+    rows = evidence([["obs", 0, "người"], ["rep", 4, "ngón"], ["calc", "15 giờ 23", ""], ["unclear"]])
+    for _ in range(20000):
+        sentence, question = (" ".join(rng.choice(words) for _ in range(rng.randint(0, 12))) for _ in range(2))
+        for problem in check(sentence, rng.sample(rows, rng.randint(0, 4)), question=question, now=NOW):
+            assert problem.code and 0 <= problem.start < problem.end
