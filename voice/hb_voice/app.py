@@ -59,6 +59,7 @@ from .resilience import (
     realtime_service_state,
 )
 from .tts import ResilientElevenLabsTTSService
+from .vision_reply import VisionReplyCoordinator
 from .vision_tools import VISION_TOOL_INSTRUCTIONS, VisionToolController
 
 
@@ -164,6 +165,8 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         super().__init__(*args, **kwargs)
         self._transcript_observer = None
         self._input_turn_listener = None
+        self._tool_responses = None  # call_id -> (function calls in its response, status); None: not tracked
+        self._tool_response_waiters = {}
 
     def set_transcript_observer(self, observer) -> None:
         """Receive (text, item_id) of each final transcript before it enters the pipeline."""
@@ -210,6 +213,52 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
             logger.info("Realtime session confirmed tools={}", names)
             if "perform_gesture" in self._functions and "perform_gesture" not in names:
                 logger.error("Realtime session is missing perform_gesture; voice gestures cannot run")
+
+    # Hooks for VisionReplyCoordinator (camera.direct_tool_reply): Pipecat 1.5 has no public API for these.
+    def track_tool_responses(self) -> None:
+        if self._tool_responses is None:
+            self._tool_responses = {}
+
+    async def wait_tool_response(self, call_id: str, timeout_s: float):
+        """(function calls in the response that made call_id, its status) after its response.done, or None."""
+        if call_id not in self._tool_responses:
+            waiter = self._tool_response_waiters.setdefault(call_id, asyncio.Event())
+            try:
+                await asyncio.wait_for(waiter.wait(), timeout_s)
+            except asyncio.TimeoutError:
+                return None
+            finally:
+                self._tool_response_waiters.pop(call_id, None)
+        return self._tool_responses.pop(call_id, None)
+
+    def pending_tool_calls(self) -> int:
+        return len(self._pending_function_calls)
+
+    def claim_tool_output(self, call_id: str) -> None:
+        """This call's output is sent elsewhere: the context pass must not send it, nor ask for a reply."""
+        self._completed_tool_calls.add(call_id)
+
+    @property
+    def realtime_ready(self) -> bool:
+        return self._websocket is not None and not self._disconnecting and self._api_session_ready
+
+    async def send_tool_output(self, call_id: str, result) -> None:
+        # The same bytes the context pass would send: the aggregator's JSON, encoded again by _send_tool_result.
+        await self._send_tool_result(call_id, json.dumps(result, ensure_ascii=False))
+
+    async def request_response(self) -> None:
+        await self._create_response()
+
+    async def _handle_evt_response_done(self, evt):
+        await super()._handle_evt_response_done(evt)  # first: its end frames must precede the follow-up's start
+        if self._tool_responses is not None:
+            calls = [item.call_id for item in evt.response.output if item.type == "function_call"]
+            for call_id in calls:
+                self._tool_responses[call_id] = (len(calls), evt.response.status)
+                if call_id in self._tool_response_waiters:
+                    self._tool_response_waiters[call_id].set()
+            while len(self._tool_responses) > 32:
+                self._tool_responses.pop(next(iter(self._tool_responses)))
 
     async def _handle_context(self, context) -> None:
         if self._context is None:
@@ -348,6 +397,10 @@ async def run_bot(
         ),
     )
     consent.attach(llm)
+    if config.camera_direct_tool_reply:
+        vision_controller.reply = VisionReplyCoordinator(
+            llm, timeout_ms=config.camera_reply_timeout_ms, latency_tracker=latency_tracker
+        )
     # SessionProperties advertises tools to OpenAI, but Pipecat does not bind
     # their Python handlers until a later tool/context update. Bind the always-on
     # camera handler before the first user turn can call it.

@@ -113,6 +113,8 @@ class VoiceConfig:
     camera_worker_warm_timeout_ms: int = 5000
     camera_worker_kill_grace_ms: int = 250
     camera_worker_frame_max_age_ms: int = 1000
+    camera_direct_tool_reply: bool = False
+    camera_reply_timeout_ms: int = 2000
 
     @classmethod
     def load(cls, tuning_path: str | Path | None = None) -> "VoiceConfig":
@@ -352,7 +354,7 @@ class VoiceConfig:
         _range("camera.prefetch_ttl_s", camera_prefetch_ttl_s, 0.5, 30.0)
         # Optional keys: a tuning file without them keeps the worker off.
         worker = {"worker_enabled": False, "worker_warm_timeout_ms": 5000, "worker_kill_grace_ms": 250,
-                  "worker_frame_max_age_ms": 1000, **camera}
+                  "worker_frame_max_age_ms": 1000, "direct_tool_reply": False, "reply_timeout_ms": 2000, **camera}
         camera_worker_enabled = _boolean(worker, "worker_enabled", path)
         camera_worker_warm_timeout_ms = _integer(worker, "worker_warm_timeout_ms", path)
         camera_worker_kill_grace_ms = _integer(worker, "worker_kill_grace_ms", path)
@@ -360,6 +362,9 @@ class VoiceConfig:
         _range("camera.worker_warm_timeout_ms", camera_worker_warm_timeout_ms, 500, 15000)
         _range("camera.worker_kill_grace_ms", camera_worker_kill_grace_ms, 50, 1000)
         _range("camera.worker_frame_max_age_ms", camera_worker_frame_max_age_ms, 200, 3000)
+        camera_direct_tool_reply = _boolean(worker, "direct_tool_reply", path)
+        camera_reply_timeout_ms = _integer(worker, "reply_timeout_ms", path)
+        _range("camera.reply_timeout_ms", camera_reply_timeout_ms, 250, 5000)
         if camera_worker_enabled:  # the worker protocol carries at most 16 MB of JPEG
             _range("camera.max_jpeg_bytes with camera.worker_enabled", camera_max_jpeg_bytes, 4, 16_000_000)
         network_interface = os.getenv("UNITREE_NETWORK_INTERFACE", "eth10").strip()
@@ -463,6 +468,8 @@ class VoiceConfig:
             camera_worker_warm_timeout_ms=camera_worker_warm_timeout_ms,
             camera_worker_kill_grace_ms=camera_worker_kill_grace_ms,
             camera_worker_frame_max_age_ms=camera_worker_frame_max_age_ms,
+            camera_direct_tool_reply=camera_direct_tool_reply,
+            camera_reply_timeout_ms=camera_reply_timeout_ms,
         )
 
     @property

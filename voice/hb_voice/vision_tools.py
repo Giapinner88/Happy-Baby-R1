@@ -151,6 +151,7 @@ class VisionToolController:
         self._camera_tool_consumed = False
         self._latency_tracker = latency_tracker
         self._camera_worker = camera_worker  # a CameraWorkerClient, or None: every capture then runs the old probe
+        self.reply = None  # a VisionReplyCoordinator when camera.direct_tool_reply is on
 
     def prefetch(self) -> bool:
         """Start one bounded capture when transcript hints at a visual question."""
@@ -185,6 +186,8 @@ class VisionToolController:
     def stop_captures(self) -> None:
         """The turn is over: nothing it asked for may still open the camera or send an image."""
         self._permit.revoke()
+        if self.reply is not None:
+            self.reply.invalidate_turn(self._permit.turn_id)
         self._permit = _Permit(next(self._turns))
         self.discard_prefetch()
 
@@ -288,6 +291,7 @@ class VisionToolController:
     async def inspect_camera(self, params) -> None:
         """Append a fresh JPEG before returning the result that resumes the model."""
         permit = _PERMIT.get() or self._permit
+        reply = self.reply
         try:
             self._tool_capture_active = True
             self._camera_tool_consumed = True
@@ -312,11 +316,12 @@ class VisionToolController:
                 ],
             )
             permit.check()
-            await params.llm.send_client_event(
-                events.ConversationItemCreateEvent(item=item)
-            )
-            if self._latency_tracker:
-                self._latency_tracker.mark("image_attached")
+            if reply is None:
+                await params.llm.send_client_event(
+                    events.ConversationItemCreateEvent(item=item)
+                )
+                if self._latency_tracker:
+                    self._latency_tracker.mark("image_attached")
             result: dict[str, Any] = {
                 "ok": True,
                 "status": "image_attached",
@@ -339,7 +344,15 @@ class VisionToolController:
                 prefetch_wait_ms,
                 capture.sha256[:16],
             )
+        except asyncio.CancelledError:
+            if reply is not None:
+                reply.cancelled(params.tool_call_id)
+            raise
         except Exception as error:
+            if reply is not None and (isinstance(error, CaptureStopped) or not permit.valid):
+                self._tool_capture_active = False
+                await reply.abandon(call_id=params.tool_call_id, result_callback=params.result_callback)
+                return
             logger.error("Vision tool could not capture/attach a frame: {}", error)
             result = {
                 "ok": False,
@@ -352,6 +365,12 @@ class VisionToolController:
             }
         finally:
             self._tool_capture_active = False
+        if reply is not None and result["ok"]:
+            await reply.complete_image_call(
+                turn_id=permit.turn_id, call_id=params.tool_call_id, permit=permit,
+                image_item=item, result=result, result_callback=params.result_callback,
+            )
+            return
         await params.result_callback(result)
 
     def _capture_authorized(self, permit: _Permit, *, lease_fd: int, lease_id: str) -> CameraCapture:
