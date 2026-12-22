@@ -1052,7 +1052,7 @@ class Dispatcher:
                 reply.why = "sum" if result.missing is None else "number"
                 return await self._rule(reply, arithmetic.say(result, turn=self.ledger.turn), [evidence])
             reply.why = "math_unknown"
-            return await self._rule(reply, "Bạn nói rõ hơn phép tính hoặc dữ kiện cần dùng nhé?")
+            return await self._rule(reply, "Câu này hơi rối một chút, bạn đọc gọn từng phép một để mình tính cho chuẩn nhé!")
 
         if frame.act in ("fact_lookup", "fact_verify"):
             return await self._answer_v3_event(reply, question, prev_user, frame, active_ids)
@@ -1101,6 +1101,8 @@ class Dispatcher:
             kind, fid = "unknown", None
 
         if kind == "not_event":
+            if frame.act == "fact_verify" or frame.topic in ("price", "place", "time", "organizers", "products"):
+                return await self._missing_fact(reply)
             return await self._answer_v3_chat(reply, question)
         if kind != "fact" or not fid:
             return await self._missing_fact(reply)
