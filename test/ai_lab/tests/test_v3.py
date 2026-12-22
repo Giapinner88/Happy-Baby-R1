@@ -91,6 +91,9 @@ def test_tier1_fast_gesture_and_social_avoid_llm():
     assert v3.fast_social_act("Cảm ơn bạn nhiều nha!") == "thank"
     assert v3.fast_social_act("Tạm biệt, hẹn gặp lại nha!") == "farewell"
     assert v3.fast_social_act("Chào bé rồi vẫy tay cho bé coi") is None
+    assert v3.fast_social_act("R1 có đang nghe mình nói hông ta?") == "check_in"
+    st = v3.DialogueState()
+    assert "nghe rõ" in v3.safe_chat_fallback("check_in", st)
 
 
 def test_v3_event_switch_never_overridden_by_previous_event(tmp_path):

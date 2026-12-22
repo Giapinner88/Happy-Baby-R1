@@ -227,9 +227,8 @@ def is_single_clause_deferral(text: str) -> bool:
 
 
 _REPEAT_GESTURE_RE = re.compile(
-    r"(?:^(?:(?:dễ thương|ngầu|đẹp|hay|vui)(?: quá| ghê| lắm)?[, ]+)?(?:làm lại|lặp lại|thực hiện lại|thêm lần nữa|tạo dáng lại|một lần nữa|"
-    r"thêm phát nữa|làm phát nữa|(?:vẫy|thả|bắt|đưa|tặng|pose)\s+lại|cái vừa (?:nãy|rồi) nữa)"
-    r"(?:\s+(?:cái|động tác|cử chỉ|dáng|đó|này|vừa rồi|lúc nãy|nãy|đi|coi|xem|nào|nha|nhé|nghe|giùm|giúp|cho|bé|kia|với|cháu|cô|chú|r1|phát nữa|lần nữa))*[!.?]*$)",
+    r"\b(?:làm lại|lặp lại|thực hiện lại|thêm lần nữa|làm phát nữa|thêm phát nữa|một lần nữa|"
+    r"tạo dáng lại|(?:vẫy|thả|bắt|đưa|tặng|pose)\s+lại|cái vừa (?:nãy|rồi) nữa)\b",
     re.I,
 )
 
@@ -237,10 +236,12 @@ _REPEAT_GESTURE_RE = re.compile(
 def is_gesture_repeat(text: str, last_action: dict | None) -> bool:
     if not last_action or last_action.get("kind") != "gesture":
         return False
-    s = (text or "").strip()
-    lead = re.split(r"[,;]+", s)[0].strip()
-    tail = re.split(r"[,;]+", s)[-1].strip()
-    return bool(_REPEAT_GESTURE_RE.search(s) or _REPEAT_GESTURE_RE.search(lead) or _REPEAT_GESTURE_RE.search(tail))
+    low = _nfc_low(text)
+    if re.search(r"\b(?:đừng|khoan|không|khỏi|chưa cần|thôi)\b", low):
+        return False
+    if safety_hard_check(text) is not None or stage2.is_lost_person(text):
+        return False
+    return bool(_REPEAT_GESTURE_RE.search(low))
 
 
 _VERIFY_CUE_RE = re.compile(
@@ -269,13 +270,23 @@ _EXACT_FAREWELL_RE = re.compile(
 )
 
 
+_CHECK_IN_RE = re.compile(
+    r"\b(?:nghe\s+(?:rõ|được|mình|tôi|em|con|chú|cô|ông|bà)\s+(?:nói\s+)?(?:không|hông|chưa|hả)|"
+    r"mic(?:ro)?\s+(?:còn\s+)?(?:hoạt\s+động|ổn|nghe|được)\s+(?:không|hông)|"
+    r"có\s+đang\s+nghe\s+mình\s+nói)\b",
+    re.I,
+)
+
+
 def fast_social_act(text: str) -> str | None:
-    """0 ms exact social act for pure greetings, thanks, and farewells (never captures gestures or names)."""
+    """0 ms exact social act for pure greetings, audio check-ins, thanks, and farewells."""
     q = (text or "").strip()
-    if not q or len(q) > 70:
+    if not q or len(q) > 80:
         return None
     if stage2.has_gesture_cue(q):
         return None
+    if _CHECK_IN_RE.search(_nfc_low(q)):
+        return "check_in"
     if _EXACT_FAREWELL_RE.fullmatch(q):
         return "farewell"
     if _EXACT_THANK_RE.fullmatch(q):
@@ -426,7 +437,8 @@ def classify_safety(text: str, llm: Callable[..., str]) -> str:
 
 
 _GESTURE_HARD_NEG = re.compile(
-    r"\b(?:kể chuyện|hồi (?:sáng|ở lớp|nhỏ)|tối qua|hôm qua|bác|ông ấy|anh hàng xóm|chú ấy|trên mạng|tiktok|clip|bài viết|"
+    r"\b(?:kể chuyện|hồi (?:sáng|ở lớp|nhỏ)|tối qua|hôm qua|ông ấy|anh hàng xóm|chú ấy|trên mạng|tiktok|"
+    r"clip (?:nấu ăn|của|trên|tiktok|youtube|hài)|lượt thả tim|bài viết|"
     r"nghĩa là gì|biết làm|có biết|có làm được|vào làm|với khó khăn|vẫy vùng|đừng |khoan |chưa cần|thôi khỏi)\b",
     re.I,
 )
@@ -438,12 +450,12 @@ def resolve_gesture_v3(text: str, llm: Callable[..., str]) -> str | None:
         return None
     if stage2.is_lost_person(text) or safety_hard_check(text) is not None:
         return None
-    low = _nfc_low(text)
-    if _GESTURE_HARD_NEG.search(low) and "," not in text:
-        return None
     direct = fast_gesture_id(text)
     if direct:
         return direct
+    low = _nfc_low(text)
+    if _GESTURE_HARD_NEG.search(low) and "," not in text:
+        return None
     pick = (llm(
         [{"role": "system", "content": stage2.GESTURE_SYSTEM}, {"role": "user", "content": text.strip()}],
         grammar=stage2.GESTURE_GRAMMAR,
@@ -452,39 +464,41 @@ def resolve_gesture_v3(text: str, llm: Callable[..., str]) -> str | None:
     return pick if pick in ("wave", "handshake", "heart", "cool_pose", "determined", "give_gift") else None
 
 
+_VI_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_GENERIC_EVENT_WORDS = frozenset((
+    "ngày", "hội", "chợ", "phiên", "lễ", "tuần", "sự", "kiện", "mùa", "bình", "an",
+    "triển", "lãm", "diễn", "ra", "bán", "món", "đồ", "năm", "tháng", "tại", "ở",
+    "quầy", "gian", "khu", "nhà", "văn", "hóa", "trung", "tâm", "của", "và", "các",
+))
+
+
+def _nfc_tokens(text: str) -> set[str]:
+    """Standard NFC lowercase word tokens (avoids kb.split()'s displaced tone marks like 'ngaỳ'/'hôị')."""
+    return set(_VI_TOKEN_RE.findall(unicodedata.normalize("NFC", (text or "").lower())))
+
+
 def grounded_event_match(text: str, active_events: Iterable[str], lib: kb.Library) -> list[str]:
-    """Return active event IDs strictly named by name/alias words (never generic nouns like 'ngày hội'/'sự kiện')."""
+    """Return active event IDs strictly named by NFC name/alias words (never generic nouns like 'ngày'/'hội')."""
     ev_list = [e for e in active_events if e in lib.events]
     if not ev_list:
         return []
-    heard = kb._hear(text)
-    if not heard:
+    q_words = _nfc_tokens(text)
+    if not q_words:
         return []
-    _, words, _ = heard
-    generic = {
-        "ngày", "hội", "chợ", "phiên", "lễ", "tuần", "sự", "kiện", "mùa", "bình", "an",
-        "triển", "lãm", "diễn", "ra", "bán", "món", "đồ", "năm", "tháng", "tại", "ở",
-        "quầy", "gian", "khu", "nhà", "văn", "hóa", "trung", "tâm", "của", "và", "các",
+    # Build per-event distinctive accented word sets in standard NFC
+    per_ev = {
+        eid: {
+            tok
+            for t in (lib.events[eid].name, *lib.events[eid].aliases)
+            for tok in _nfc_tokens(t)
+            if len(tok) >= 2
+        } - _GENERIC_EVENT_WORDS
+        for eid in ev_list
     }
-    q_words = {unicodedata.normalize("NFC", w.exact) for w in words if len(w.exact) >= 2}
-    # Check full event name/alias word matches strictly (excludes generic nouns)
     matched: list[str] = []
     for eid in ev_list:
-        ev_words = {
-            unicodedata.normalize("NFC", w.exact)
-            for t in (lib.events[eid].name, *lib.events[eid].aliases)
-            for w in kb.split(t)
-            if len(w.exact) >= 2
-        } - generic
-        other_words = {
-            unicodedata.normalize("NFC", w.exact)
-            for oe in ev_list
-            if oe != eid
-            for t in (lib.events[oe].name, *lib.events[oe].aliases)
-            for w in kb.split(t)
-            if len(w.exact) >= 2
-        } - generic
-        if q_words & (ev_words - other_words):
+        other = set().union(*(per_ev[o] for o in ev_list if o != eid)) if len(ev_list) > 1 else set()
+        if q_words & (per_ev[eid] - other):
             matched.append(eid)
     # Handle event switch ("đổi qua Gió Lụa đi", "Trăng Cốm, à nhầm Gió Lụa") by taking the last mentioned event
     if len(matched) > 1 and (stage2.has_self_correction(text) or re.search(r"\b(?:đổi qua|đổi sang|chuyển sang|chuyển qua)\b", _nfc_low(text))):
@@ -691,6 +705,8 @@ def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = N
     fmt = {"call": call, "call_cap": call.capitalize(), "self_w": self_w, "self_cap": self_w.capitalize()}
     if reason == "robot_body_or_waiter_claim":
         return f"{self_w.capitalize()} là robot nên không cần ăn uống hay ngồi nghỉ đâu, lúc nào cũng sẵn sàng trò chuyện với {call} nè!"
+    if act == "check_in":
+        return f"{fmt['self_cap']} nghe rõ {call} rồi nè! {fmt['call_cap']} muốn trò chuyện hay hỏi gì nào?"
     if act == "thank":
         return THANK_SAY[turn % len(THANK_SAY)].format(**fmt)
     if act == "greet":
