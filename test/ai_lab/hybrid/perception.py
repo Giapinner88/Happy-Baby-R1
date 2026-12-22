@@ -562,6 +562,9 @@ class Worker:
             self._lose(ledger, "worker_died")
         return link
 
+    def waits_for(self, request):
+        return request in self._pending
+
     def cancel(self, request):
         """Stop the work on one request. A result that still comes is the ledger's to judge."""
         sent = self._pending.get(request)
@@ -683,11 +686,11 @@ class Worker:
             process.wait()  # reaped, no zombie stays behind
 
 
-def command(yolo, pose, threads=2):
-    """What `Worker` starts. It appends the descriptor of its socket."""
+def command(yolo, pose, threads=2, python=sys.executable):
+    """What `Worker` starts. It appends the descriptor of its socket. `python` is the one that has cv2 and the models' packages."""
     root = str(Path(__file__).resolve().parents[1])
     code = "import sys; sys.path.insert(0, %r); from hybrid.perception import main; main(sys.argv[1:])" % root
-    return [sys.executable, "-c", code, str(yolo), str(pose), str(threads)]
+    return [str(python), "-c", code, str(yolo), str(pose), str(threads)]
 
 
 def main(argv):
