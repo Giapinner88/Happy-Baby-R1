@@ -40,27 +40,27 @@ class Receiver:
     def __init__(self):
         self.armed = False
         self.session = self.sequence = self.deadline = self.velocity_time = 0
-        self.vx = F32(0.)
+        self.vx = self.wz = F32(0.)
         self.stats = collections.Counter()
         self.stored = []   # (stamp_us, vx) of every accepted command, for the independent check below
 
     def tick(self, now):
         if self.armed and now >= self.deadline:
-            self.armed, self.vx = False, F32(0.)   # latched: only a new Hello re-arms
+            self.armed, self.vx, self.wz = False, F32(0.), F32(0.)   # latched: only a new Hello re-arms
             self.stats["lease_expired"] += 1
 
-    def receive(self, kind, session, sequence, deadline, vx, now):
+    def receive(self, kind, session, sequence, deadline, vx, now, wz=0.):
         """Returns the status name. kind: 'hello', 'command', 'stop', 'release'."""
         self.tick(now)
-        vx = F32(vx)
-        if not session or not np.isfinite(vx) or vx < 0 or vx > self.MAX_VX:
+        vx, wz = F32(vx), F32(wz)
+        if not session or not np.isfinite(vx) or not np.isfinite(wz) or vx < 0 or vx > self.MAX_VX or abs(wz) > F32(.5):
             return self._count("Invalid")
         if deadline <= now or deadline - now > self.MAX_AHEAD_US:
             return self._count("Expired")
         if kind == "stop":
             if vx:
                 return self._count("Invalid")
-            self.armed, self.vx = False, F32(0.)
+            self.armed, self.vx, self.wz = False, F32(0.), F32(0.)
             return self._count("Stopped")
         if kind == "release":
             return self._count("Released")
@@ -68,18 +68,22 @@ class Receiver:
             if vx or self.armed or session == self.session:
                 return self._count("Session")
             self.session, self.sequence, self.deadline, self.velocity_time = session, sequence, deadline, now
-            self.armed, self.vx = True, F32(0.)
+            self.armed, self.vx, self.wz = True, F32(0.), F32(0.)
             return self._count("Ready")
         if not self.armed or session != self.session:
             return self._count("Session")
         if sequence <= self.sequence:
             return self._count("Sequence")
         dt = F32(now - self.velocity_time) * F32(1e-6)
-        if vx != 0 and vx > self.vx + self.ACCEL * dt + F32(1e-6):
+        if (vx != 0 or wz != 0) and (vx > self.vx + self.ACCEL * dt + F32(1e-6) or abs(wz - self.wz) > dt + F32(1e-6)):
             return self._count("Slew")
-        self.sequence, self.deadline, self.vx, self.velocity_time = sequence, deadline, vx, now
+        self.sequence, self.deadline, self.vx, self.wz, self.velocity_time = sequence, deadline, vx, wz, now
         self.stored.append((now, float(vx)))
         return self._count("Stored")
+
+    def yaw_rate(self, now):
+        self.tick(now)
+        return float(self.wz) if self.armed else 0.
 
     def _count(self, name):
         self.stats[name] += 1
@@ -109,6 +113,17 @@ def test_the_receiver_model_is_the_real_check():
     assert rx.velocity(now + 280001) == 0. and rx.stats["lease_expired"] == 1
 
 
+def test_the_receiver_model_limits_the_yaw_slew():
+    rx, now = Receiver(), 5_000_000
+    rx.receive("hello", 7, 1, now + 100000, 0., now)
+    assert rx.receive("command", 7, 2, now + 150000, 0., now + 50000, .0501) == "Slew"    # 1 rad/s^2 over 50 ms
+    assert rx.receive("command", 7, 2, now + 150000, 0., now + 50000, .05) == "Stored"
+    assert rx.receive("command", 7, 3, now + 200000, .01, now + 100000, 0.) == "Stored"
+    assert rx.receive("command", 7, 4, now + 250000, .01, now + 110000, .02) == "Slew"
+    assert rx.receive("command", 7, 4, now + 250000, 0., now + 110000, 0.) == "Stored"    # zero on both axes always passes
+    assert rx.receive("command", 7, 5, now + 250000, 0., now + 120000, .6) == "Invalid"
+
+
 def test_a_stamp_taken_before_recvfrom_would_break_the_proof():
     """Why W4 stamps each packet after recvfrom: with one stamp per drain, a later packet inherits an earlier time and the
     interval the receiver sees can be shorter than the interval the sender reasoned about."""
@@ -128,7 +143,8 @@ def test_a_stamp_taken_before_recvfrom_would_break_the_proof():
 class Sim:
     """The real planner and the runtime's send loop in virtual time. See the module docstring."""
 
-    def __init__(self, distance=3., bias=1., latency=.05, forward=0., jitter=0., seed=0, strict=True, fixed_step=None, t_limit=90.):
+    def __init__(self, distance=3., bias=1., latency=.05, forward=0., jitter=0., seed=0, strict=True, fixed_step=None, t_limit=90., bearing=0.):
+        self.bearing, self.yaw = bearing, 0.
         self.rng = random.Random(seed)
         self.p = make(strict_loss_stop=strict)
         self.D, self.bias, self.latency, self.forward, self.jitter = distance, bias, latency, forward, jitter
@@ -146,7 +162,7 @@ class Sim:
         self.unsafe = []          # facts the fail-safe checks collect
 
     # --- the wire
-    def exchange(self, kind, vx, start):
+    def exchange(self, kind, vx, start, wz=0.):
         """One blocking APV.send. Returns the time the acknowledgement is read; None when the owner refused."""
         jitter = self.rng.uniform(0., self.jitter) if self.jitter else 0.
         dispatch = start + jitter
@@ -158,7 +174,7 @@ class Sim:
         deadline = int(dispatch * 1e6) + 100000
         name = {"hello": "hello", 2: "command", 3: "stop", 5: "release"}[kind]
         self._run_to(arrival)
-        status = self.rx.receive(name, self.session, self.sequence, deadline, vx if kind != 3 else 0., stamp)
+        status = self.rx.receive(name, self.session, self.sequence, deadline, vx if kind != 3 else 0., stamp, wz)
         if kind == 2:
             self.sent.append((dispatch, stamp, vx))
         ack = arrival + back
@@ -166,7 +182,7 @@ class Sim:
         if status != wanted:
             self.rejected = self.rejected or status
             return ack, None
-        return ack, {"vx_mps": vx, "wz_radps": 0., "received_monotonic_s": ack}
+        return ack, {"vx_mps": vx, "wz_radps": wz, "received_monotonic_s": ack}
 
     # --- the world
     def _run_to(self, until):
@@ -183,10 +199,11 @@ class Sim:
                 if self.coast > 150:   # 0.15 s of latency, then the measured 0.136 m stop from 0.40 m/s
                     self.speed = max(0., self.speed - self.v0 ** 2 / (2 * .136 * (self.v0 / .4) ** 2) * .001)
             self.walked += self.speed * (self.t - self._last_t)
+            self.yaw += self.rx.yaw_rate(int(self.t * 1e6)) * (self.t - self._last_t)
             self._last_t = self.t
             while self.frame_at <= self.t + 1e-9:
                 self.captured.append(self.frame_at)
-                self.results.append((self.frame_at + .15, self.frame_at, self.bias * (self.D - self.walked)))
+                self.results.append((self.frame_at + .15, self.frame_at, self.bias * (self.D - self.walked), self.bearing - self.yaw))
                 self.frame_at += 1 / 6
 
     _last_t = T0
@@ -194,7 +211,7 @@ class Sim:
     def _frame(self, now):
         ready = [r for r in self.results if r[0] <= now + 1e-9]
         self.results = [r for r in self.results if r[0] > now + 1e-9]
-        return event(ready[-1][1], ready[-1][2]) if ready else None
+        return event(ready[-1][1], ready[-1][2], bearing=ready[-1][3]) if ready else None
 
     # --- the runtime loop
     def run(self):
@@ -210,22 +227,22 @@ class Sim:
                 self.end = (now, status["state"], status["reason"])
                 break
             at = now
-            if status["state"] == "APPROACH" and not self.apv:
+            if status["state"] in ("APPROACH", "ALIGN") and not self.apv:
                 self.apv = True
                 ack, reply = self.exchange("hello", 0., at)
                 at = ack
                 planner.vx = 0.
                 ack, reply = self.exchange(2, 0., at)   # the handoff zero
                 at, self.last_ack = ack, reply or self.last_ack
-            elif self.apv and status["state"] in ("APPROACH", "WAITING"):
-                vx = status["proposal"]["vx_mps"]
+            elif self.apv and status["state"] in ("APPROACH", "ALIGN", "WAITING"):
+                vx, wz = status["proposal"]["vx_mps"], status["proposal"]["wz_radps"]
                 if self.fixed_step is not None and vx > 0:
                     vx = min(.40, (self.last_ack or {}).get("vx_mps", 0.) + self.fixed_step)
                 jitter_late = False
-                if status["send"] and vx > 0 and self.jitter:   # the dispatch slack of the runtime: a late positive is skipped
+                if status["send"] and (vx > 0 or wz) and self.jitter:   # the dispatch slack of the runtime: a late positive is skipped
                     jitter_late = self.rng.uniform(0., self.jitter) > ra.DISPATCH_SLACK_S
                 if status["send"] and not jitter_late:
-                    ack, reply = self.exchange(2, vx, at)
+                    ack, reply = self.exchange(2, vx, at, wz)
                     at, self.last_ack = ack, reply or self.last_ack
             if self.rejected:
                 self.end = (at, "REJECTED", self.rejected)
@@ -295,6 +312,19 @@ def test_no_slew_violation_and_the_ramp_goes_on_while_inputs_are_fresh(latency, 
     assert .88 / 1.1 <= sim.true_distance <= 1.08 / .9 and not sim.unsafe
 
 
+@pytest.mark.parametrize("seed", [0, 1])
+@pytest.mark.parametrize("bearing", [.2, -.25, .5])
+@pytest.mark.parametrize("latency,forward,jitter", [(0., .005, .005), (.025, .012, .008), (.05, .012, .008), (.1, 0., 0.)])
+def test_steering_and_turning_never_break_either_slew_limit(latency, forward, jitter, bearing, seed):
+    sim = Sim(3., 1., latency, forward, jitter, seed, bearing=bearing, t_limit=60.).run()
+    assert sim.rx.stats["Slew"] == 0, dict(sim.rx.stats)
+    assert not sim.unsafe and sim.speed == 0.
+    if latency < .1:
+        assert sim.end[1:] == ("DONE", "estimated_visual_goal") and abs(sim.bearing - sim.yaw) <= math.radians(8), (sim.end, sim.yaw)
+    else:   # the round trip alone uses the whole lease: a safe stop
+        assert sim.rejected in ("Session", "Expired") and sim.rx.stats["lease_expired"] >= 1, dict(sim.rx.stats)
+
+
 def test_the_ramp_to_cruise_takes_58_increments_and_4_35_s_at_50_ms_latency():
     sim = Sim(3., 1., .05).run()
     count, ramp_s = ramp_stats(sim)
@@ -353,7 +383,7 @@ def test_the_gate_has_teeth_a_fixed_increment_sender_violates_the_receiver_check
 def test_only_the_walk_is_ever_held_never_a_stop_or_a_keepalive_zero():
     sim = Sim(3., 1., .05).run()
     rows = sim.log
-    assert all(send for _, phase, vx, send in rows if phase != "ADVANCE"), "a zero was held"
+    assert all(send for _, phase, vx, send in rows if phase not in ra.MOTION), "a zero was held"
     held = [r for r in rows if not r[3]]
     assert held and all(r[1] == "ADVANCE" for r in held)
     first_stop = next(i for i, r in enumerate(rows) if r[1] == "SETTLE")
@@ -383,17 +413,17 @@ def test_ideal_plant_walk_table(distance, bias):
 
 # filled from the table run (ideal plant, 50 ms ACK latency, no jitter): legs, true end distance, seconds
 EXPECTED = {
-    (2., .9): (2, 1.175, 12.05), (2., 1., ): (1, 1.030, 9.05), (2., 1.1): (1, .929, 9.20),
-    (2.5, .9): (2, 1.179, 13.35), (2.5, 1.): (1, 1.029, 10.20), (2.5, 1.1): (1, .909, 10.55),
-    (3., .9): (2, 1.182, 14.85), (3., 1.): (1, 1.049, 11.55), (3., 1.1): (2, .943, 15.35)}
+    (2., .9): (1, 1.171, 9.70), (2., 1.): (1, .991, 10.20), (2., 1.1): (1, .890, 10.20),
+    (2.5, .9): (2, 1.101, 15.00), (2.5, 1.): (1, .990, 11.30), (2.5, 1.1): (1, .891, 11.50),
+    (3., .9): (2, 1.114, 16.50), (3., 1.): (1, .993, 12.50), (3., 1.1): (1, .963, 12.70)}
 
 
-def test_the_unbiased_three_metre_walk_is_one_leg_and_still_under_the_12_s_target_at_50_ms_latency():
+def test_the_unbiased_three_metre_walk_is_one_leg_near_the_standoff_at_50_ms_latency():
     sim = walk(3., 1.)
-    assert sim.status["segment_index"] == 1 and sim.seconds < 12. and sim.true_distance == pytest.approx(1.05, abs=.02)
+    assert sim.status["segment_index"] == 1 and sim.seconds < 13. and sim.true_distance == pytest.approx(1.0, abs=.02)
     count, ramp_s = ramp_stats(sim)
     assert (count, ramp_s) == (58, pytest.approx(4.3, abs=.1)), (count, ramp_s)
-    # first look 2.35 s, ramp and cruise to the trigger 4.35 s + 1.75 s... and the final look 2.35 s
+    # D36 item 8 computes about 12.5 s at 50 ms latency; the 12 s gate is the 2 ms case of test_w2_planner
     print("3 m at 50 ms ACK latency: %.2f s, ramp %d increments %.2f s, end %.3f m" % (sim.seconds, count, ramp_s, sim.true_distance))
 
 

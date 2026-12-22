@@ -635,16 +635,16 @@ class Manager:
                             apv=APV(release_after_stop=True) if self.config.get('release_owner_after_stop',False) else APV()
                             command=handoff_zero(command,hybrid if hybrid is not None else (orient if orient is not None else gate))
                             status['owner_handoff_zero']=True
-                        # One command outstanding. The planner holds a walking command until it is due (ACK + 25 ms, 50 ms after the last send);
+                        # One command outstanding. The planner holds a walking or turning command until it is due (ACK + 25 ms, 50 ms after the last send);
                         # a stop goes out at once. A walking command whose safety inputs are older than the dispatch slack is not sent either.
-                        late=rolling and command['vx_mps']>0 and time.monotonic()-computed_at>DISPATCH_SLACK_S
+                        late=rolling and (command['vx_mps']>0 or command['wz_radps']!=0) and time.monotonic()-computed_at>DISPATCH_SLACK_S
                         if status.get('send',True) and not late:
                             status['ack']=apv.send(2,command['vx_mps'],command['wz_radps']);commands+=command['vx_mps']>0 or command['wz_radps']!=0
                             status.update(hardware_authority=True,hardware_command={'vx_mps':command['vx_mps'],'wz_radps':command['wz_radps']})
                         else:status['send']=False
                     if rolling:
                         if status['ack'] is not None:last_ack=status['ack']
-                        elif not self.config['execute'] and status.get('send',True):last_ack={'vx_mps':command['vx_mps'],'wz_radps':0.,'received_monotonic_s':time.monotonic()}   # shadow: nothing is sent, the proposal stands in for the acknowledgement
+                        elif not self.config['execute'] and status.get('send',True):last_ack={'vx_mps':command['vx_mps'],'wz_radps':command['wz_radps'],'received_monotonic_s':time.monotonic()}   # shadow: nothing is sent, the proposal stands in for the acknowledgement
                     if status['state'] in ('APPROACH','ALIGN','DONE'):accept_once(status,now)   # shadow, or already there
                     status['accepted']=self.accepted
                     trace_tick+=1
@@ -656,7 +656,7 @@ class Manager:
                         if not look_once:raise ValueError('inference worker stopped')
                         worker_fault=True
                     if rolling:
-                        # The 20 Hz grid never runs ahead of the clock and a slow send is not made up in a burst; while a leg walks the loop
+                        # The 20 Hz grid never runs ahead of the clock and a slow send is not made up in a burst; while the robot walks or turns the loop
                         # also wakes when the next walking command is due, which can fall between two grid ticks.
                         after=time.monotonic()
                         if after>=next_tick:next_tick=max(next_tick+.05,after)

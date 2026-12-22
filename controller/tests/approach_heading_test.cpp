@@ -360,9 +360,31 @@ void ImuJumpResetsReference() {
     assert(Tick(k, Manual(), 0.3f, 0.5f) < 0.0f);
 }
 
+// W4 only: steer_yaw 0 lets the tail of a yaw pulse through and latches afresh after it. Without the
+// high-speed profile the params, and so every command, are the ones from before.
+void HighSpeedPassesPulseTails() {
+    const Params legacy = heading_hold::ApproachParams(0.5f, false), w4 = heading_hold::ApproachParams(0.5f, true);
+    assert(legacy.kp == 2.0f && legacy.max_yaw == 0.5f && legacy.move_min == 0.05f && legacy.relatch_gyro == 3.0f);
+    assert(legacy.jump_step == 0.2f && legacy.steer_yaw == 0.05f && legacy.keep_ref_s == 2.5f);
+    assert(legacy.trim_ki == 0.0f && legacy.trim_max == 0.4f);
+    assert(w4.steer_yaw == 0.0f && w4.kp == legacy.kp && w4.max_yaw == legacy.max_yaw && w4.move_min == legacy.move_min);
+    assert(w4.relatch_gyro == legacy.relatch_gyro && w4.jump_step == legacy.jump_step && w4.keep_ref_s == legacy.keep_ref_s);
+    State old, now;
+    Tick(old, legacy, 0.2f, 0.0f);
+    Tick(now, w4, 0.2f, 0.0f);
+    float a = 0.03f, b = 0.03f;   // a pulse tail: below the old steering threshold the hold overwrites it
+    old.Apply(legacy, 0.2f, 0.0f, 0.02f, 0.0f, kDt, a);
+    assert(a < 0.0f);
+    assert(now.Apply(w4, 0.2f, 0.0f, 0.02f, 0.0f, kDt, b) == Reset::kSteer && b == 0.03f && !now.active());
+    // Pulse over: latch where the robot points, then hold that heading.
+    assert(Tick(now, w4, 0.2f, 0.15f) == 0.0f);
+    assert(now.active() && Tick(now, w4, 0.2f, 0.10f) > 0.0f);
+}
+
 } // namespace
 
 int main() {
+    HighSpeedPassesPulseTails();
     ManualUnchanged();
     PullsBackAndClamps();
     RelatchOnOwnerChange();

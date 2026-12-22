@@ -1,14 +1,17 @@
 """Rolling approach planner: one stationary look plans a whole leg of up to 2 m at up to 0.40 m/s.
 
 Pure: no threads, no I/O, no clock reads; time is passed in. Every input that is missing, stale or inconsistent
-commands zero. Distances integrated here are acknowledged commands (ramp included), never measured displacement.
+commands zero. Distances and angles integrated here are acknowledged commands, never measured displacement.
 update() returns the VisualSegments status contract, so runtime.py can pick either planner through one factory.
-Python never commands yaw (wz is always 0, T3 holds the heading), lateral or reverse motion.
+Python never commands lateral or reverse motion.
 
-Flow: LOOK (1.50 s at acknowledged zero, then 5 new distinct frames, median) -> arrival, or a leg plan ->
-ADVANCE (slew-limited ramp, zero at the braking trigger) -> SETTLE (zero until 1.50 s of acknowledged zero) -> LOOK.
-Frames taken while moving may only shorten a leg. Arrival is decided only by a stationary look, 0.88 <= d <= 1.08 m
-(the standoff stays 1.00 m; with a uniform depth bias of +-10 % that band guarantees a true distance of 0.80 to 1.20 m).
+Flow: LOOK (1.50 s at acknowledged zero on both axes, then 5 new distinct frames, median) -> arrival, or a leg plan ->
+ADVANCE (accelerate, cruise and brake so that the commanded area equals the leg) -> SETTLE -> LOOK.
+A measured bearing above 0.05 rad is turned by one yaw pulse of that size during the leg, with vx <= 0.20 m/s while it
+lasts. Above 0.30 rad, or when the leg is too short to hold the pulse, the robot turns in place first (ALIGN, at most
+0.45 rad/s and 5 s, then SETTLE and LOOK); two ALIGN in a row abort. Frames taken while moving may only shorten a leg.
+Arrival is decided only by a stationary look, 0.88 <= d <= 1.08 m whatever the bearing (the standoff stays 1.00 m; with
+a uniform depth bias of +-10 % that band guarantees a true distance of 0.80 to 1.20 m).
 
 Frozen input contract of update(event, now, cancelled=False, *, ...). W2b and the simulator build against it.
 All stamps are time.monotonic() seconds on the clock of `now`.
@@ -33,15 +36,15 @@ All stamps are time.monotonic() seconds on the clock of `now`.
   hard_fault        None, or a reason string for a sensor error or dead worker: terminal at once.
 Output: the VisualSegments status plus weak, first_loss_reason, stop_reason, plan_m, camera_age_s, zero_ack_since_s,
 send, send_due_s and last_send_s.
-Sender schedule (C6, ACK-relative). One command is outstanding at a time: the runtime sends the proposal on every update
-whose `send` is true, at `now`, and waits for its acknowledgement. A positive command is due no earlier than
-max(last_send + 0.050, ack_received + 0.025); before that `send` is false, send_due_s is the due time, the proposal holds
-the acknowledged speed and nothing goes out. While a leg walks the runtime wakes at that due time (wake_time), not only
-on the 20 Hz grid. At dispatch
-dt = min(0.050, max(0, now - ack_received - 0.002)) and vx = min(target, 0.40, ack_vx + max_accel * dt). Causality gives
-r0 <= ack_received <= now <= r1 for consecutive accepted receiver stamps, so dt <= r1 - r0 and the receiver's slew check
-(p.vx <= vx + max_accel * (r1 - r0)) cannot fail whatever the forward delay. A zero is never held. At 50 ms ACK latency
-the spacing is 75 ms, the increment 0.0069 m/s and the ramp to 0.40 m/s takes 58 increments, about 4.35 s.
+Sender schedule (C6, ACK-relative, ADVANCE and ALIGN). One command is outstanding at a time: the runtime sends the
+proposal on every update whose `send` is true, at `now`, and waits for its acknowledgement. A walking command, braking
+included, is due no earlier than max(last_send + 0.050, ack_received + 0.025); before that `send` is false, send_due_s is
+the due time, the proposal holds the acknowledged speeds and nothing goes out. The runtime wakes at that due time
+(wake_time), not only on the 20 Hz grid. At dispatch q = min(0.050, max(0, now - ack_received - 0.002)): the forward speed
+rises by at most max_accel * q and the yaw rate changes by at most q rad/s. Causality gives r0 <= ack_received <= now <= r1
+for consecutive accepted receiver stamps, so q <= r1 - r0 and the receiver's slew checks cannot fail whatever the forward
+delay. With latency = ack_received - last_send and h = max(0.050, latency + 0.025), the speed sent is the largest one whose
+braking staircase at max_accel still fits in the distance (or angle) left. A safety stop is never held.
 capture_epoch grows when the 1.50 s dwell ends (ask for a fresh capture then). Terminal reasons: DONE
 'estimated_visual_goal'; losses 'target_lost: <first reason>', 'visual recheck timeout', 'initial visual measurement
 timeout', 'look_once alignment not converged' (all already T5 losses); faults 'rolling_fault: <why>'; and
@@ -63,13 +66,16 @@ CAMERA_STALE_S, CAMERA_FAULT_S, CAMERA_TIMEOUTS, WORKER_STALL_S = .30, .45, 2, .
 ACK_MAX_AGE_S, ACK_LATENCY_S, ACK_WINDOW_S, TICK_S, MAX_GAP_S = .25, .002, .050, .05, .25
 SEND_MIN_S, ACK_GAP_S, SEND_EPS_S, DISPATCH_SLACK_S = .050, .025, 1e-6, .010
 WEAK_MAX_M, WEAK_MAX_S, WEAK_FACTOR, GUARD_S, EVIDENCE_MAX_AGE_S = .40, 1., 1.05, .10, .30
-MAX_INITIAL_BEARING_RAD, MAX_WALK_BEARING_RAD = .15, .30
+MAX_WALK_BEARING_RAD = .30
 NO_PROGRESS_MIN_LEG_M, NO_PROGRESS_MIN_GAIN_M = .15, .03
+YAW_IGNORE_RAD, STEER_MAX_RADPS, ALIGN_MAX_RADPS, ALIGN_TIMEOUT_S, YAW_ACK_MAX_RADPS = .05, .20, .45, 5., .50
+STEER_MAX_MPS, FORWARD_MIN_MPS, FORWARD_MIN_S, RATE_MIN = .20, .05, .10, 1e-6
+MOTION = ('ADVANCE', 'ALIGN')
 KEYS = {'enabled', 'strict_loss_stop', 'max_v_mps', 'max_accel_mps2'}
 WEAK_REASONS = {'forward_flow_failed', 'backward_flow_failed', 'insufficient_consistent_features',
                 'insufficient_features_after_update', 'affine_estimation_failed', 'geometry_gate'}
 GONE_REASONS = {'object_outside_image', 'appearance_mismatch'}
-STATE = {'LOOK': 'WAITING', 'SETTLE': 'WAITING', 'ADVANCE': 'APPROACH', 'DONE': 'DONE', 'ABORTED': 'ABORTED'}
+STATE = {'LOOK': 'WAITING', 'SETTLE': 'WAITING', 'ADVANCE': 'APPROACH', 'ALIGN': 'ALIGN', 'DONE': 'DONE', 'ABORTED': 'ABORTED'}
 
 
 def _num(value):
@@ -82,10 +88,46 @@ def brake_reserve(speed):
     return .136 * (v / V_CAP) ** 2 + .15 * v + .05
 
 
+def _area(speed, step, h):
+    """h * sum(max(speed - k * step, 0)): what is still commanded when this speed goes out now and then brakes by `step`."""
+    total = 0.
+    while speed > 0:
+        if step <= 0:
+            return math.inf
+        total, speed = total + speed, speed - step
+    return h * total
+
+
+def profile_speed(remaining, step, h, top):
+    """The largest speed up to `top` whose braking staircase fits in `remaining` (32 bisections)."""
+    remaining = max(0., remaining)
+    if _area(top, step, h) <= remaining:
+        return top
+    low, high = 0., top
+    for _ in range(32):
+        middle = (low + high) / 2
+        low, high = (middle, high) if _area(middle, step, h) <= remaining else (low, middle)
+    return low
+
+
+def steer_rate(bearing, turned, ack_wz, latency, q, h, cap):
+    """Next yaw rate of one pulse of `bearing` rad, `turned` rad of it already commanded. Never changes by more than q."""
+    sign = math.copysign(1., bearing)
+    top = min(cap, abs(ack_wz) + q)
+    rate = max(0., abs(ack_wz) - q, profile_speed(abs(bearing) - sign * (turned + ack_wz * latency), q, h, top))
+    return sign * rate if rate >= RATE_MIN else 0.
+
+
+def cadence(latency):
+    """(h, q) expected for an acknowledgement latency: the send spacing and the slew time of one command."""
+    h = max(SEND_MIN_S, latency + ACK_GAP_S)
+    return h, min(ACK_WINDOW_S, max(0., h - latency - ACK_LATENCY_S))
+
+
 def wake_time(phase, last_send, ack_recv, next_tick, now):
-    """When the control loop should run again. Normally the next 20 Hz tick; while a leg walks, also the moment the next
+    """When the control loop should run again. Normally the next 20 Hz tick; while the robot walks or turns, also the moment the next
     positive command is due, max(last_send + 50 ms, ack + 25 ms), if that comes sooner (status: phase, last_send_s)."""
-    if phase != 'ADVANCE':
+    if phase not in MOTION:
         return next_tick
     if ack_recv is None:
         return next_tick
@@ -135,7 +177,9 @@ class RollingApproach:
         self.max_total, self.max_duration, self.max_age = segments['max_total_commanded_m'], segments['max_duration_s'], MEASUREMENT_MAX_AGE_S
         self.phase = 'LOOK'
         self.start = self.last_time = self.phase_start = self.deadline = None
-        self.vx = self.wz = self.held_vx = 0.
+        self.vx = self.wz = self.held_vx = self.held_wz = 0.
+        self.latency, self.turned, self.goal, self.leg_m_target = ACK_LATENCY_S, 0., 0., None
+        self.after_leg = self.aligned = False
         self.total_m = self.leg_m = self.last_leg_m = 0.
         self.history = collections.deque(maxlen=400)
         self.ack_recv = None
@@ -165,11 +209,13 @@ class RollingApproach:
         dt = now - self.last_time
         if not 0 <= dt <= MAX_GAP_S:
             return self._abort('invalid control clock' if dt < 0 else 'visual segment control gap', now)
+        before, last, previous = (self.held_vx, self.held_wz), self.last_time, self.ack_recv
         self.last_time = now
         fault = self._take_ack(ack, now)
-        step = self.held_vx * dt
-        self.total_m, self.leg_m = self.total_m + step, self.leg_m + step
-        self.history.append((now, self.total_m))
+        split = now if self.ack_recv == previous else min(now, max(last, self.ack_recv))   # the old command held until the reply
+        self._integrate(before[0], before[1], split - last, split)
+        if split < now:
+            self._integrate(self.held_vx, self.held_wz, now - split, now)
         why = ('cancelled' if cancelled else None) or ('rolling_fault: %s' % (hard_fault,) if hard_fault else None) or fault \
             or self._health(now, camera_capture_s, camera_timeouts, worker_progress_s) or self._budget(now)
         sample = None
@@ -177,31 +223,38 @@ class RollingApproach:
             why, sample = self._observe(event, now)
         if why:
             return self._abort(why, now)
-        if self.phase == 'ADVANCE':
+        if self.phase in MOTION:
             self._advance(sample, evidence, now)
         elif self.phase == 'SETTLE':
             self._settle(now)
         if self.phase == 'LOOK' and not self.terminal:
             self._look(sample, now)
-        if self.terminal or self.phase != 'ADVANCE':
-            self.vx = 0.
+        if self.terminal or self.phase not in MOTION:
+            self.vx = self.wz = 0.
         self._schedule(now)
         return self._report(now)
+
+    def _integrate(self, vx, wz, dt, at):
+        step = vx * dt
+        self.total_m, self.leg_m, self.turned = self.total_m + step, self.leg_m + step, self.turned + wz * dt
+        self.history.append((at, self.total_m))
 
     # ---- inputs ----
     def _take_ack(self, ack, now):
         if ack is None:
             return None
         vx, wz, recv = ack.get('vx_mps'), ack.get('wz_radps'), ack.get('received_monotonic_s')
-        if not (_num(vx) and _num(wz) and _num(recv)) or not 0 <= vx <= self.max_v + 1e-6 or wz != 0 or recv > now + 1e-3:
+        if not (_num(vx) and _num(wz) and _num(recv)) or not 0 <= vx <= self.max_v + 1e-6 or not abs(wz) <= YAW_ACK_MAX_RADPS + 1e-6 or recv > now + 1e-3:
             return 'rolling_fault: invalid ack'
         if self.ack_recv is not None:
             if recv < self.ack_recv:
                 return 'rolling_fault: ack out of order'
             if recv == self.ack_recv:
                 return None
-        self.ack_recv, self.held_vx = recv, float(vx)
-        if vx != 0:
+        if self.last_send is not None and 0 <= recv - self.last_send <= ACK_MAX_AGE_S:
+            self.latency = recv - self.last_send
+        self.ack_recv, self.held_vx, self.held_wz = recv, float(vx), float(wz)
+        if vx != 0 or wz != 0:
             self.zero_since = None
             self.samples = []
         elif self.zero_since is None and recv > self.zero_after:
@@ -209,7 +262,7 @@ class RollingApproach:
         return None
 
     def _health(self, now, camera_capture_s, camera_timeouts, worker_progress_s):
-        moving = self.phase == 'ADVANCE'
+        moving = self.phase in MOTION
         self.worker_ok = _num(worker_progress_s)
         if self.worker_ok:
             self.worker_seen = True
@@ -286,7 +339,7 @@ class RollingApproach:
 
     # ---- phases ----
     def _look(self, sample, now):
-        if self.camera_stale or not self.worker_ok or self.zero_since is None or self.held_vx != 0:
+        if self.camera_stale or not self.worker_ok or self.zero_since is None or self.held_vx != 0 or self.held_wz != 0:
             self.samples = []
         elif sample and sample[0] >= self.zero_since + DWELL_S:
             self.samples.append(sample)
@@ -307,28 +360,52 @@ class RollingApproach:
             return self._finish('DONE', 'estimated_visual_goal', now)
         if distance < ARRIVAL_MIN_M:
             return self._abort('too_close', now)
-        if self.prev_look_d is not None and self.last_leg_m >= NO_PROGRESS_MIN_LEG_M \
-                and self.prev_look_d - distance < NO_PROGRESS_MIN_GAIN_M:
-            self.no_progress += 1
-        else:
-            self.no_progress = 0
-        self.prev_look_d = distance
+        if self.after_leg:   # one forward leg ago; a turn in place is not progress and not the lack of it
+            if self.last_leg_m >= NO_PROGRESS_MIN_LEG_M and self.prev_look_d - distance < NO_PROGRESS_MIN_GAIN_M:
+                self.no_progress += 1
+            else:
+                self.no_progress = 0
+            self.after_leg = False
         if self.no_progress >= 2:
             return self._abort('depth_no_progress', now)
         if self.leg_index >= MAX_LEGS:
             return self._abort('leg_limit', now)
-        if abs(bearing) > MAX_INITIAL_BEARING_RAD:
-            return self._abort('look_once alignment not converged', now)
         if distance - MIN_LEG_M < ARRIVAL_MIN_M:
             return self._abort('too_close', now)  # even the smallest commandable leg would end below the band
-        plan = min(max(distance - STANDOFF_M, MIN_LEG_M), MAX_LEG_M, self.max_total - self.total_m)
+        plan = min(MAX_LEG_M, max(distance - STANDOFF_M, MIN_LEG_M), self.max_total - self.total_m)
         if plan < MIN_LEG_M:
             return self._abort('insufficient_motion_budget', now)
-        self.leg_index += 1
-        self.plan_m, self.leg_m, self.leg_start, self.phase, self.phase_start = plan, 0., now, 'ADVANCE', now
+        goal = bearing if abs(bearing) > YAW_IGNORE_RAD else 0.
+        align = abs(goal) > MAX_WALK_BEARING_RAD or goal != 0. and self.forward_after_steer_s(goal, plan) < FORWARD_MIN_S
+        if align and self.aligned:
+            return self._abort('look_once alignment not converged', now)
+        self.aligned = align
+        if align:
+            self.phase = 'ALIGN'
+        else:
+            self.leg_index += 1
+            self.phase, self.prev_look_d = 'ADVANCE', distance
+            self.plan_m = self.leg_m_target = plan
+        self.goal, self.turned, self.leg_m, self.leg_start, self.phase_start = goal, 0., 0., now, now
         self.zero_since, self.zero_after, self.stop_reason = None, math.inf, None
         self.moving.clear()
         self._advance(None, None, now)
+
+    def forward_after_steer_s(self, bearing, leg):
+        """Seconds above 0.05 m/s that remain after the yaw pulse, both profiles played at the expected cadence."""
+        h, q = cadence(self.latency)
+        v = w = gone = turned = seconds = 0.
+        for _ in range(2000):
+            if bearing:
+                w = steer_rate(bearing, turned, w, 0., q, h, STEER_MAX_RADPS)
+                if w == 0.:
+                    bearing = 0.
+            v = profile_speed(leg - gone, self.max_a * h, h, min(STEER_MAX_MPS if bearing else self.max_v, v + self.max_a * q))
+            if v < RATE_MIN and not bearing:
+                break
+            seconds += h if not bearing and v > FORWARD_MIN_MPS else 0.
+            gone, turned = gone + v * h, turned + w * h
+        return seconds
 
     def _settle(self, now):
         if self.zero_since is not None and now - self.zero_since >= DWELL_S:
@@ -338,41 +415,62 @@ class RollingApproach:
             self._abort('motion_settle_timeout', now)
 
     def _advance(self, sample, evidence, now):
-        speed = max(self.held_vx, self.vx)
-        remaining = self.plan_m - self.leg_m
+        align, speed = self.phase == 'ALIGN', max(self.held_vx, self.vx)
+        steering = align or self.goal != 0. or self.held_wz != 0.
         if self.camera_stale:
             return self._stop('camera_stale', now)
         if self.ack_recv is None and now - self.leg_start > ACK_MAX_AGE_S or \
                 self.ack_recv is not None and now - self.ack_recv > ACK_MAX_AGE_S:
             return self._stop('ack_stale', now)
-        if now - self.leg_start >= MAX_LEG_S:
-            return self._stop('leg_time', now)
+        if now - self.leg_start >= (ALIGN_TIMEOUT_S if align else MAX_LEG_S):
+            return self._stop('align_time' if align else 'leg_time', now)
         gap = self.tracked_capture_s is None or now - self.tracked_capture_s > MEASUREMENT_MAX_AGE_S
         hold = self.weak or gap
         if hold:
-            if self.strict:
-                return self._stop('strict_loss: %s' % (self.first_loss or 'verdict_gap'), now)
+            if self.strict or steering:   # a turn is never continued on a track that is not there
+                return self._stop('%s: %s' % ('strict_loss' if self.strict else 'steer_loss', self.first_loss or 'verdict_gap'), now)
             if not self._weak_ok(speed, evidence, now):
                 return self._stop('weak_budget', now)
-        early = self._moving_stop(sample, speed, now)
+        early = self._moving_stop(sample, now)
         if early:
             return self._stop(early, now)
-        if remaining <= brake_reserve(speed):
-            return self._stop('planned_stop', now)
-        step = self.max_a * min(max(now - self.ack_recv - ACK_LATENCY_S, 0.), ACK_WINDOW_S) if self.ack_recv is not None else 0.
-        target = min(self.max_v, self.held_vx + step)
-        if hold or remaining <= brake_reserve(target) + target * TICK_S:
-            target = min(target, self.held_vx)  # no acceleration while weak, or when the reserve for more speed is not there
-        self.vx = target
+        if now + SEND_EPS_S < self._due():
+            return None   # held; _schedule keeps the acknowledged command
+        latency = self.latency
+        h = max(SEND_MIN_S, latency + ACK_GAP_S)
+        q = 0. if self.ack_recv is None else min(ACK_WINDOW_S, max(now - self.ack_recv - ACK_LATENCY_S, 0.))
+        wz = 0.
+        if self.goal:
+            wz = steer_rate(self.goal, self.turned, self.held_wz, latency, q, h, ALIGN_MAX_RADPS if align else STEER_MAX_RADPS)
+            if wz == 0. and q > 0:
+                self.goal = 0.
+        if align:
+            self.vx, self.wz = 0., wz
+            if not self.goal and wz == 0.:
+                return self._stop('align_done', now)
+            return None
+        top = min(STEER_MAX_MPS if self.goal else self.max_v, self.held_vx + self.max_a * q)
+        if hold:
+            top = min(top, self.held_vx)  # no acceleration while weak
+        vx = profile_speed(self.leg_m_target - self.leg_m - self.held_vx * latency, self.max_a * h, h, top)
+        vx = vx if vx >= RATE_MIN else 0.
+        if vx == 0. and wz == 0. and top > RATE_MIN:
+            return self._stop('early_visual_stop' if self.leg_m_target < self.plan_m - .02 else 'planned_stop', now)
+        self.vx, self.wz = vx, wz
+
+    def _due(self):
+        """C6: max(last_send + 50 ms, ack + 25 ms); at once while nothing has been acknowledged."""
+        if self.ack_recv is None:
+            return -math.inf
+        return max(-math.inf if self.last_send is None else self.last_send + SEND_MIN_S, self.ack_recv + ACK_GAP_S)
 
     def _schedule(self, now):
-        """C6: a command of the walk waits for max(last_send + 50 ms, ack + 25 ms). A stop, a fault and every other phase go at once."""
+        """A walking or turning command waits until it is due. A stop, a fault and every other phase go at once."""
         self.send, self.send_due = True, None
-        if self.phase == 'ADVANCE' and not self.terminal:   # a stop leaves ADVANCE, so it is never held
-            due = -math.inf if self.ack_recv is None else max(
-                -math.inf if self.last_send is None else self.last_send + SEND_MIN_S, self.ack_recv + ACK_GAP_S)   # nothing sent yet: go
+        if self.phase in MOTION and not self.terminal:   # a stop leaves ADVANCE and ALIGN, so it is never held
+            due = self._due()
             if now + SEND_EPS_S < due:
-                self.send, self.send_due, self.vx = False, due, self.held_vx
+                self.send, self.send_due, self.vx, self.wz = False, due, self.held_vx, self.held_wz
         if self.send:
             self.last_send = now
 
@@ -390,7 +488,8 @@ class RollingApproach:
         return isinstance(evidence, dict) and evidence.get('ok') is True and _num(evidence.get('capture_s')) \
             and 0 <= now - evidence['capture_s'] <= EVIDENCE_MAX_AGE_S and evidence.get('target_id') in (None, self.identity)
 
-    def _moving_stop(self, sample, speed, now):
+    def _moving_stop(self, sample, now):
+        """Frames taken while moving: a stop reason at once, else they may only shorten the leg."""
         if sample:
             at_capture = self._total_at(sample[0])
             if at_capture is not None:
@@ -399,12 +498,14 @@ class RollingApproach:
                 if 0 <= now - s <= MEASUREMENT_MAX_AGE_S]
         if not near:
             return None
-        if abs(near[-1][2]) > MAX_WALK_BEARING_RAD:
+        if self.phase == 'ADVANCE' and abs(near[-1][2]) > MAX_WALK_BEARING_RAD:
             return 'bearing_exceeded'
         if near[-1][1] <= ARRIVAL_MIN_M:
             return 'early_visual_stop'
-        if statistics.median(n[1] for n in near) <= STANDOFF_M + brake_reserve(speed):
-            return 'early_visual_stop'
+        if self.phase == 'ADVANCE':
+            seen = statistics.median(n[1] for n in near)
+            # The newest median, never a running minimum: at 3 % range noise the minimum of many medians cuts every far leg short.
+            self.leg_m_target = min(self.plan_m, max(MIN_LEG_M, self.leg_m + seen - STANDOFF_M))
         return None
 
     def _total_at(self, stamp):
@@ -423,8 +524,10 @@ class RollingApproach:
         return None
 
     def _stop(self, reason, now):
-        """Zero at once, no deceleration ramp; the leg is over, only a fresh stationary look can plan another."""
-        self.vx, self.stop_reason, self.last_leg_m = 0., reason, self.leg_m
+        """Zero on both axes at once; the leg or the turn is over, only a fresh stationary look can plan another."""
+        if self.phase == 'ADVANCE':
+            self.last_leg_m, self.after_leg = self.leg_m, True
+        self.vx, self.wz, self.goal, self.stop_reason = 0., 0., 0., reason
         self.phase, self.phase_start, self.deadline = 'SETTLE', now, now + SETTLE_TIMEOUT_S
         self.zero_since, self.zero_after, self.samples = None, now, []
         self.moving.clear()
@@ -435,14 +538,14 @@ class RollingApproach:
 
     def _finish(self, phase, reason, now):
         if not self.terminal:
-            self.terminal, self.phase, self.vx = (phase, reason), phase, 0.
+            self.terminal, self.phase, self.vx, self.wz = (phase, reason), phase, 0., 0.
             self.send, self.send_due = True, None
         return self._report(now)
 
     def _report(self, now):
         state, reason = self.terminal or (STATE[self.phase], 'rolling_' + self.phase.lower())
         stamp = (self.measurement or {}).get('stamp')
-        return {'state': state, 'reason': reason, 'phase': self.phase, 'proposal': {'vx_mps': self.vx, 'wz_radps': 0.},
+        return {'state': state, 'reason': reason, 'phase': self.phase, 'proposal': {'vx_mps': self.vx, 'wz_radps': self.wz},
                 'hardware_authority': False, 'navigation_ready': False, 'physical_arrival_verified': False,
                 'stationary_verified': False, 'position_source': 'live_camera_body_point',
                 'distance_source': 'acknowledged_command_integral_not_measured_steps',
@@ -452,6 +555,6 @@ class RollingApproach:
                 'visual_bearing_rad': None if self.look is None else self.look[1],
                 'segment_index': self.leg_index, 'segment_commanded_m': self.leg_m, 'total_commanded_m': self.total_m,
                 'capture_epoch': self.capture_epoch, 'freshness_limit_s': MEASUREMENT_MAX_AGE_S, 'look_once': True,
-                'plan_m': self.plan_m, 'weak': self.weak, 'first_loss_reason': self.first_loss, 'stop_reason': self.stop_reason,
+                'plan_m': self.plan_m, 'leg_target_m': self.leg_m_target, 'turn_commanded_rad': self.turned, 'weak': self.weak, 'first_loss_reason': self.first_loss, 'stop_reason': self.stop_reason,
                 'strict_loss_stop': self.strict, 'camera_age_s': self.camera_age, 'stationary_samples': len(self.samples),
                 'zero_ack_since_s': self.zero_since, 'send': self.send, 'send_due_s': self.send_due, 'last_send_s': self.last_send, 'brake_reserve_m': brake_reserve(max(self.held_vx, self.vx))}

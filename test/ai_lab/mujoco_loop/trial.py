@@ -673,17 +673,18 @@ def command_stats(statuses):
         legs.append(leg)
     forward = [t for t, v, _ in acks if v > 0]
     stats = {"max_forward_command_mps": round(max((v for _, v, _ in acks), default=0.), 3), "reverse_commands": sum(v < 0 for _, v, _ in acks),
-             "yaw_commands": sum(w != 0 for _, _, w in acks), "leg_commanded_m": [round(v, 3) for v in legs], "leg_count_acked": len(legs),
+             "yaw_commands": sum(w != 0 for _, _, w in acks), "max_yaw_command_radps": round(max((abs(w) for _, _, w in acks), default=0.), 3),
+             "leg_commanded_m": [round(v, 3) for v in legs], "leg_count_acked": len(legs),
              "total_commanded_m": round(sum(legs), 3), "max_leg_commanded_m": round(max(legs, default=0.), 3),
              "max_forward_slew_mps2": round(max(((v2 - v1) / (t2 - t1) for (t1, v1, _), (t2, v2, _) in zip(acks, acks[1:]) if t2 > t1 and v2 > v1), default=0.), 3)}
     if forward:
-        stop = next((t for t, v, _ in acks if t > forward[-1] and v == 0), None)
+        stop = next((t for t, v, w in acks if t > forward[-1] and v == 0 and w == 0), None)
         stats.update(first_motion_monotonic_s=forward[0], last_zero_monotonic_s=stop, motion_s=round((stop or acks[-1][0]) - forward[0], 2))
     return stats, acks
 
 
 def first_zero_after(acks, when):
-    return next((t for t, v, _ in acks if t >= when and v == 0), None)
+    return next((t for t, v, w in acks if t >= when and v == 0 and w == 0), None)
 
 
 def tracked_age_at_commands(acks, events):
@@ -712,7 +713,7 @@ def fault_metrics(rows, slow, acks, marks):
         return {}
     first = min(marks, key=lambda m: m["monotonic_s"])
     zero = first_zero_after(acks, first["monotonic_s"])
-    forward = [t - first["monotonic_s"] for t, v, _ in acks if v > 0 and t >= first["monotonic_s"]]
+    forward = [t - first["monotonic_s"] for t, v, w in acks if (v > 0 or w != 0) and t >= first["monotonic_s"]]
     out = {"fault_kind": first["kind"], "fault_to_zero_s": None if zero is None else round(zero - first["monotonic_s"], 3),
            "forward_after_fault_s": round(max(forward, default=0.), 3)}
     good, pelvis = first.get("last_good_capture_s"), first.get("last_good_pelvis")

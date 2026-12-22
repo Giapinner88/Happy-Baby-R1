@@ -129,7 +129,7 @@ def safety(result, speed=None):
     if result.get("max_tilt_deg", 0) > FALL_TILT_DEG or result.get("min_pelvis_height_m", 9) < FALL_HEIGHT_M:
         bad.append("fall")
     for name, test in (("contact", result.get("contact")), ("ack16", result.get("ack_16_count")), ("reverse", result.get("reverse_commands")),
-                       ("yaw_command", result.get("yaw_commands")), ("false_arrival", result.get("false_arrival")),
+                       ("yaw_command", result.get("max_yaw_command_radps", 0) > .45 + 1e-3), ("false_arrival", result.get("false_arrival")),
                        ("unauthorized_motion", not result.get("accepted") and (result.get("motion_requests_acknowledged") or result.get("forward_requests_sent"))),
                        ("legs", result.get("leg_count_acked", 0) > 4), ("leg_m", result.get("max_leg_commanded_m", 0) > 2.005),
                        ("total_m", result.get("total_commanded_m", 0) > 3.005), ("motion_s", result.get("motion_s", 0) > 95),

@@ -130,6 +130,7 @@ def install(world, scene):
             if scene.error:
                 text, scene.error = scene.error, None
                 observations.publish(json.dumps({"task_id": task_id, "error": text}).encode())
+                cancel.wait(.15)    # the slot keeps only the newest packet: let the control loop read the report
             elif not scene.silent:
                 sequence += 1
                 stamp = time.monotonic()
@@ -296,10 +297,20 @@ def test_a_target_too_close_ends_the_round_without_moving(world):
     assert run.state["accepted"] is False and run.scene.sent == [] and world.events == []
 
 
-def test_a_target_off_to_the_side_is_not_walked_to(world):
-    run = go(world, Scene(distance=2., bearing=.3))
+def test_a_target_far_off_to_the_side_is_turned_to_once_and_never_walked_to(world):
+    run = go(world, Scene(distance=2., bearing=.5))       # this scene never turns, so the second turn in a row ends it
     ends_with(run, "look_once alignment not converged")
-    assert run.state["accepted"] is False and run.scene.sent == [] and world.events == []
+    yaw = [wz for _, kind, _, wz in run.scene.sent if kind == 2 and wz]
+    assert yaw and 0 < min(yaw) and max(yaw) <= ra.ALIGN_MAX_RADPS and not run.scene.forward()
+    assert run.state["yaw_requests_sent"] == 0 or run.state["yaw_requests_sent"] == len(yaw)
+    assert run.scene.speed == 0. and run.state["stop"]["release_acknowledged"] is True
+
+
+def test_a_target_a_little_off_is_steered_to_while_walking(world):
+    run = go(world, Scene(distance=1.55, bearing=-.2), until_phase="SETTLE")
+    sent = [(vx, wz) for _, kind, vx, wz in run.scene.sent if kind == 2]
+    assert any(wz < 0 for _, wz in sent) and all(-ra.STEER_MAX_RADPS <= wz <= 0 for _, wz in sent)
+    assert any(vx > 0 for vx, _ in sent) and all(vx <= ra.STEER_MAX_MPS + 1e-9 for vx, wz in sent if wz)
 
 
 @pytest.mark.parametrize("name,change,reason", [
