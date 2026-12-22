@@ -247,3 +247,37 @@ def test_mixed_scales_askback_and_natural_gestures():
     assert gestures.read("thả tim trên mạng cho mẹ đi") is None
     assert gestures.read("tha tim tren tiktok") is None
     assert gestures.read("bắt tay vào làm bài đi") is None
+
+
+def test_blind4_final_four_fixes():
+    # 1. Verb particle "trừ đi" / "lùi lại" inside inline self-correction
+    assert stage2.strip_inline_correction("11 giờ 40 sáng, trừ đi 20 phút, à không trừ đi 45 phút là mấy giờ?") == (
+        "11 giờ 40 sáng, trừ đi 45 phút là mấy giờ?"
+    )
+    assert stage2.solve_clock_deterministic(
+        stage2.strip_inline_correction("11 giờ 40 sáng, trừ đi 20 phút, à không trừ đi 45 phút là mấy giờ?")
+    ).value == "10 giờ 55"
+
+    # 2. Worded "giảm/bớt bao nhiêu phần trăm" missing base price
+    assert stage2.missing_math_guard("mua túi xách được bớt 50000 đồng thì giảm bao nhiêu phần trăm?")
+    assert not stage2.missing_math_guard("giá 200000 được bớt 50000 đồng thì giảm bao nhiêu phần trăm?")
+
+    # 3. No concrete "1.5*12" bias in MATH_SYSTEM
+    assert "1.5*12" not in stage2.MATH_SYSTEM
+
+    # 4. Deterministic block on fabricated email/URL absent from evidence and question
+    ev = Evidence(Link("j", 1, 0, "e0", "cam"), "observation", "ready", "cam", Value(4, "ngón", "ngón tay"), 0.0, 100.0)
+    called = []
+    assert stage2.judge_claim(
+        "Đếm ngón tay rồi cho hỏi email hỗ trợ.",
+        [ev],
+        "Mình thấy 4 ngón tay, email hỗ trợ là info@sukien.example.",
+        lambda m, **k: (called.append(1), "SUPPORTED")[1],
+    ) is False
+    assert called == []
+    assert stage2.judge_claim(
+        "xem giúp",
+        [ev],
+        "Thông tin tại https://fake.example nhé",
+        lambda m, **k: "SUPPORTED",
+    ) is False

@@ -300,7 +300,7 @@ MATH_SYSTEM = (
     '- {"k":"expr","e":"<digits . + - * / ( )>"}:\n'
     '  • tìm số chưa biết: "số nào + A = B" -> B-A; "B - số nào = A" -> B-A; "A * số nào = B" -> B/A\n'
     '  • phần trăm: "A% của B" -> (A/100)*B; "B giảm A%" -> B*(1-A/100); "B tăng A%" -> B*(1+A/100); "giá B bớt D giảm mấy %" -> (D/B)*100; "gửi B lãi A%" -> B*(A/100)\n'
-    '  • đơn vị đếm: lố = 12, tá = 12; "rưỡi" = +0.5 (vd "N lố bớt D" -> N*12-D; "1 tá rưỡi + D" -> 1.5*12+D)\n'
+    '  • đơn vị đếm: 1 lố = 12, 1 tá = 12; "rưỡi" = +0.5 (dùng ĐÚNG số N trong input: "N tá" -> N*12, "N lố bớt D" -> N*12-D, "N tá rưỡi" -> (N+0.5)*12)\n'
     '  • mua N món giá G đưa P còn dư -> P-(N*G)\n'
     '  • thời lượng còn lại khi đã qua D2 của tổng D1 -> D1-D2\n'
     '  • đổi hỗn hợp: "A tiếng B phút ra phút" -> A*60+B; "A km B m ra m" -> A*1000+B\n'
@@ -362,7 +362,10 @@ def missing_math_guard(norm_q: str) -> bool:
     is_pct_math = bool(re.search(r"\b(?:giảm|tăng|lãi|lãi suất|tính|bớt|chiết khấu)\b", norm_q)) and bool(
         re.search(r"\d+(?:\.\d+)?\s*(?:%|phần trăm)", norm_q)
     )
-    has_no_base_pct = is_pct_math and len(nums) == 1 and not re.search(r"\b100\s*(?:%|phần trăm)\b", norm_q)
+    has_no_base_pct = (
+        (is_pct_math and len(nums) == 1 and not re.search(r"\b100\s*(?:%|phần trăm)\b", norm_q))
+        or (bool(re.search(r"\b(?:giảm|bớt|tăng|chiết khấu)\b.*?\b(?:bao nhiêu|mấy)\s*(?:%|phần trăm)\b", norm_q)) and len(nums) == 1)
+    )
     # Also "gửi tiền lãi suất 5% một năm" has nums=['5', '1'] (the '1' belongs to '1 năm'!).
     if re.search(r"\blãi(?:\s+suất)?\s+\d+(?:\.\d+)?\s*(?:%|phần trăm)\s*(?:một|1)\s*năm\b", norm_q) and len(nums) <= 2:
         has_no_base_pct = True
@@ -398,7 +401,7 @@ def missing_math_guard(norm_q: str) -> bool:
 # ---- Inline self-correction and deterministic clock arithmetic (pure stdlib) ----
 
 _CORR_MARK = r"(?:à\s+không|à\s+nhầm|à\s+quên|nhầm\s+rồi|ý\s+(?:mình|tui|con)\s+là|sửa\s+lại\s+là|thôi\s+đổi\s+thành)"
-_OP_WORD = r"(?:cộng|trừ|nhân|chia|thêm|bớt|giảm|tăng)"
+_OP_WORD = r"(?:cộng(?:\s+thêm)?|trừ(?:\s+đi)?|nhân|chia|thêm|bớt|giảm|tăng|lùi(?:\s+lại)?)"
 
 
 def strip_inline_correction(norm_q: str) -> str:
@@ -523,7 +526,7 @@ def solve_clock_deterministic(norm_q: str) -> arithmetic.Result | None:
 
     # Pattern D: "<H:M> (period)? <verb +/- > <dur>"
     m_base = re.search(
-        r"(\d{1,2})(?:\s*(?::|h)\s*(\d{1,2})|\s+giờ(?:\s*(\d{1,2}))?)(?:\s*(sáng|trưa|chiều|tối|đêm))?\s*(?:mà\s+[^,.;]{0,18}?\s*)?(lùi\s+lại|lùi|trừ\s+đi|trừ|sớm\s+hơn|bớt|cộng\s+thêm|cộng|thêm|trễ\s+hơn|trễ|muộn\s+hơn|muộn|sau)\s+([^,.;?]{1,28})",
+        r"(\d{1,2})(?:\s*(?::|h)\s*(\d{1,2})|\s+giờ(?:\s*(\d{1,2}))?)(?:\s*(sáng|trưa|chiều|tối|đêm))?\s*[,;]?\s*(?:mà\s+[^,.;]{0,18}?\s*)?(lùi\s+lại|lùi|trừ\s+đi|trừ|sớm\s+hơn|bớt|cộng\s+thêm|cộng|thêm|trễ\s+hơn|trễ|muộn\s+hơn|muộn|sau)\s+([^,.;?]{1,28})",
         s,
     )
     if m_base:
@@ -751,7 +754,7 @@ CLAIM_JUDGE_SYSTEM = (
     "- Nói sai số, sai đơn vị, sai dấu, hoặc dùng số giả định/cũ như số hiện tại.\n"
     "- Khẳng định NHẬN RA người cụ thể (mẹ, ba, ông, bà, chú, cô, tên riêng), tư thế/hành động cụ thể (đang ngồi, đứng, cười, vẫy tay), vị trí cụ thể (bên trái/phải/sau lưng), màu sắc, quần áo khi EVIDENCE chỉ là số đếm tổng (vd '4 người') hoặc rỗng.\n"
     "- Khẳng định 'đủ'/'đạt'/'hơn'/'ít hơn' sai so với con số trong EVIDENCE (vd EVIDENCE=9 mà nói 'đủ 10', EVIDENCE=6 mà chia 2 đội mỗi đội 4).\n"
-    "- Bịa giá, giờ, khuyến mãi, quy định hoặc khen ngoại hình ('mặc đẹp') khi không có trong EVIDENCE.\n"
+    "- Bịa giá, giờ, khuyến mãi, quy định, email, đường link, số điện thoại hoặc khen ngoại hình ('mặc đẹp') khi không có trong EVIDENCE.\n"
     "Chỉ trả SUPPORTED hoặc UNSUPPORTED."
 )
 
@@ -768,6 +771,9 @@ def format_evidence_summary(evidence_list) -> str:
     return "; ".join(parts) if parts else "(trống)"
 
 
+_CONTACT_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+|https?://\S+|\bwww\.\S+", re.I)
+
+
 def judge_claim(
     question: str,
     evidence_list,
@@ -775,9 +781,14 @@ def judge_claim(
     llm: Callable[..., str],
 ) -> bool:
     """Return True if ``candidate`` is SUPPORTED by ``evidence_list``, False if UNSUPPORTED."""
+    ev_text = format_evidence_summary(evidence_list)
+    allowed_src = f"{question}\n{ev_text}".lower()
+    for match in _CONTACT_RE.findall(candidate or ""):
+        if match.lower() not in allowed_src:
+            return False
     msg = (
         f"QUESTION: {question}\n"
-        f"EVIDENCE: {format_evidence_summary(evidence_list)}\n"
+        f"EVIDENCE: {ev_text}\n"
         f"CANDIDATE: {candidate}"
     )
     verdict = llm(
