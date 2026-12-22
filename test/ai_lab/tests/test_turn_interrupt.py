@@ -520,6 +520,10 @@ def test_listener_sounds_and_echo_do_not_swallow_stop_words():
     from hb_voice.talk_over import nothing_said
 
     assert nothing_said("vâng", "mình kể tiếp nhé", "mình kể")
+    assert nothing_said("mèo ok", "Mèo ăn cá", "Mèo ăn")
+    assert not nothing_said("cá ok", "Mèo ăn cá", "Mèo ăn")
+    assert not nothing_said("dừng ok", "Dừng ở đây nhé", "Dừng ở đây")
+    assert not nothing_said("mèo ok", "Mèo ăn cá không?", "Mèo ăn cá không?")
     assert nothing_said("ừ hử", "mình kể tiếp nhé", "mình kể")
     assert not nothing_said("ừ hử", "bạn đồng ý không?", "bạn đồng ý không?")
     assert not nothing_said("ừ đúng rồi", "bạn đồng ý không?", "bạn đồng ý không?")

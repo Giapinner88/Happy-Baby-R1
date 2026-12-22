@@ -45,9 +45,14 @@ def nothing_said(text: str, robot: str, heard: str) -> bool:
         return True
     if set(said) & _STOP_WORDS:
         return False
+    a_question = heard.rstrip().endswith("?")
     if " ".join(said) in _LISTENING_PHRASES or all(word in _LISTENING for word in said):
-        return not heard.rstrip().endswith("?")  # otherwise it is an answer
-    return len(said) >= 3 and f" {' '.join(said)} " in f" {' '.join(words(heard))} "
+        return not a_question
+    played = f" {' '.join(words(heard))} "
+    if not a_question and 2 <= len(said) <= 3 and said[-1] in _LISTENING:
+        if f" {' '.join(said[:-1])} " in played:
+            return True  # a short echo prefix followed by an acknowledgment
+    return len(said) >= 3 and f" {' '.join(said)} " in played
 
 
 @dataclass
