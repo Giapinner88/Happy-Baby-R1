@@ -43,7 +43,6 @@ PREROLL_S = 0.5
 JUDGED_S = 8
 MODEL_TIMEOUT_S = 0.3
 FIRST_SOUND_WAIT_S = 0.3
-SAME_SENTENCE_S = 1.5  # an answer cut off this early was given too soon: the person goes on with the question
 TRANSCRIPT_WAIT_S = 1.5  # after an interruption, to know whether anything was said
 # The person wears the microphone, so people around them are much quieter. Below the floor a sound opens no turn. It is
 # still searched for a stop order, and soon after speech any voice counts (`near`).
@@ -65,6 +64,7 @@ class Rules:
     unknown_s: float
     incomplete_s: float
     action_silence_s: float = 1.5
+    uncertain_action_silence_s: float = 2.5
     merge_window_s: float = 8.0
     max_turn_s: float = 20.0
     probe_s: float = 5.0  # speech without a pause: look for a stop order in it this often
@@ -239,6 +239,7 @@ class TurnTaker:
         self._silence_s = 0.0
         self._since_ask_s = 0.0
         self._words = 0  # speech windows of this turn
+        self.wire.speech_pending = False
         self._faint, self._faint_quiet_s, self._doubt = 0, 0.0, False  # perhaps the person still spoke after the question was sent
         self._aside: bytearray | None = None  # a voice under the floor, and how long it has lasted
         self._aside_s = self._aside_quiet_s = 0.0
@@ -259,12 +260,14 @@ class TurnTaker:
             if self._asked and self._faint >= START_WINDOWS:
                 self._doubt = True
                 self._faint_quiet_s = 0.0
+                if self._turn is not None and self._turn.reheard:
+                    self._turn.refused, self._turn.final = True, False
             elif not self._faint:
                 self._faint_quiet_s += WINDOW_S
             if start and low:
                 start, aside = False, True
             # Soon after speech the same voice may go on too quietly to open a turn: "... à thôi đừng".
-            near = self._asked and self._silence_s < self.rules.action_silence_s
+            near = self._turn is not None and self._asked and self._silence_s < self._action_silence_s()
             if start or (stay and (hearing or near or self._run)):
                 self._run += 1
                 self._words += 1
@@ -274,6 +277,7 @@ class TurnTaker:
             else:
                 self._run = 0
                 self._silence_s += WINDOW_S
+        self.wire.speech_pending = bool(self._faint or self._run or self._aside is not None)
         turn = self._turn
         if hearing or started:
             self._aside, self._aside_s = None, 0.0
@@ -363,7 +367,11 @@ class TurnTaker:
                 self._beside, self._turn, self._asked, self._words = turn, Turn(), False, 0
                 self._silence_s, self._verdict, self._judged = 0.0, None, False
             return
-        if not turn.final and not self._run and self._silence_s >= self.rules.action_silence_s:
+        if turn.refused and turn.text is not None and not turn.text.strip():
+            self._turn, self._asked = None, False
+            return
+        self._judge_pause()
+        if (not turn.final or turn.calls) and not self.wire.speech_pending and self._silence_s >= self._action_silence_s():
             if self._doubt and turn.calls and not turn.refused and not turn.reheard:
                 if self._faint_quiet_s >= self.rules.complete_s:
                     await self._hear_again(turn)
@@ -390,6 +398,11 @@ class TurnTaker:
         now = time.monotonic()
         busy = len(self._prepared_at) == self._prepared_at.maxlen and now - self._prepared_at[0] < 60.0
         return not busy and now >= self.wire.quiet_until
+
+    def _action_silence_s(self) -> float:
+        if self._verdict is not None and self._verdict >= 0.50:
+            return self.rules.action_silence_s
+        return self.rules.uncertain_action_silence_s
 
     def _ended_at_s(self) -> float:
         if self._verdict is None:
@@ -475,6 +488,7 @@ class TurnTaker:
         """A tool is about to start, but there was a faint sound after the question. Once per turn, ask with it."""
         logger.info("Asking again before a tool starts: there was a faint sound after the question")
         turn.reheard, self._doubt, turn.merged = True, False, True
+        self._silence_s, self._verdict, self._judged = 0.0, None, False
         self.wire.hearing = True
         await self.wire.withdraw(turn, question=True)
         if self._on_merge:
@@ -503,7 +517,7 @@ class TurnTaker:
         await self._person(False)
         results = await self._service.send_results()
         self.wire.confirm(turn)
-        if results and asked:  # otherwise the answer to this turn covers them
+        if results and asked:  # the prepared answer has not seen the newly sent results
             await self.wire.answer_results()
         if not asked:
             await self.wire.ask(turn)
@@ -528,7 +542,8 @@ class TurnTaker:
             if self._words >= START_WINDOWS:
                 begun = bytes(self._turn.audio)
         self._beside, self._cut = None, None
-        same = (answer is not None and answer.turn is turn and self.wire.answers_first(answer) and self.rules.merge and heard.seconds < SAME_SENTENCE_S
+        same = (answer is not None and answer.turn is turn and self.wire.answers_first(answer) and self.rules.merge
+                and heard.count == 0 and heard.intact and not begun
                 and turn.confirmed and not (turn.acted or turn.refused or turn.stopped_early or answer.from_word)
                 and not self.wire.has_run(turn))
         text = "" if same or answer is None else " ".join(answer.text.split()[:answer.from_word + heard.count])
@@ -547,7 +562,7 @@ class TurnTaker:
                 await self.wire.cut(answer, heard.count)
             self._recent = bytearray(begun + audio)
             await self._open()
-            self._turn.refused = self._turn.refused or bool(begun)  # a word may be missing in between, "đừng" above all
+            self._turn.refused |= bool(begun) or not heard.intact  # a word may be missing in between, "đừng" above all
             if answer is not None:
                 self._cut = answer, text
         self._heard = bytearray(await create_stream_resampler(quality="QQ").resample(audio, SERVER_RATE, RATE))
@@ -643,7 +658,8 @@ class TurnTaker:
             if turn.final or turn.refused:
                 self._turn = None
             return
-        turn.refused = not turn.final
+        turn.refused = True
+        turn.final = False
         self._beside = None
         self._forget_audio()
         self._turn = None

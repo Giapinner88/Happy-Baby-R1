@@ -41,6 +41,7 @@ from pipecat.services.openai.realtime.events import (
     InputAudioNoiseReduction,
     InputAudioTranscription,
     ResponseCancelEvent,
+    ResponseCreateEvent,
     SemanticTurnDetection,
     SessionProperties,
     TokenDetails,
@@ -71,6 +72,7 @@ from .resilience import (
 )
 from .tts import ResilientElevenLabsTTSService
 from .talk_over import SpokenWords, TalkOver, wanted as talk_over_wanted
+from .turn_wire import REQUEST_METADATA, REQUEST_PREFIX
 from .turn_taking import TurnTaker, experiment_from_env
 from .vision_reply import VisionReplyCoordinator
 from .vision_tools import VISION_TOOL_INSTRUCTIONS, VisionToolController
@@ -242,7 +244,13 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
             await super()._create_response()
 
     async def send_client_event(self, event):
-        if self._turns is None or self._turns.wire.admit(event):
+        if self._turns is not None and not self._turns.wire.admit(event):
+            return
+        if isinstance(event, ResponseCreateEvent) and (event.event_id or "").startswith(REQUEST_PREFIX):
+            payload = event.model_dump(exclude_none=True)
+            payload.setdefault("response", {})["metadata"] = {REQUEST_METADATA: event.event_id}
+            await self._ws_send(payload)
+        else:
             await super().send_client_event(event)
 
     def _is_turn_detection_disabled(self) -> bool:
@@ -478,7 +486,7 @@ async def run_bot(
         camera_worker=camera_worker,
     )
     # Every later advertise/bind step uses this gated list, never the raw tools.
-    consent = CameraConsent.for_controller(vision_controller)
+    consent = CameraConsent.for_controller(vision_controller, local_turns=turn_rules is not None)
     vision_tools = consent.gate(vision_controller.tools)
     session_tools = list(vision_tools)
     base_system_instruction = config.load_prompt()

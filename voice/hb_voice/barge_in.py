@@ -133,6 +133,7 @@ class BargeIn:
         self._overlap = np.zeros(HOP, np.float32)
         self._clean: deque[np.ndarray] = deque(maxlen=int(KEEP_S * RATE / HOP))
         self._hops = 0
+        self.incomplete = False
         self._seen: deque[bool] = deque(maxlen=MAYBE[1])
         self._voiced = self._silent = 0  # windows of the current sound
         self._began = 0  # hop where the speech began
@@ -173,6 +174,8 @@ class BargeIn:
         try:
             x = np.frombuffer(pcm16k, np.int16).astype(np.float32) / 32768
             start = round(at * RATE)
+            if self._next is not None and abs(start - self._next) > JUMP_S * RATE:
+                self.incomplete |= self._state != "none" or any(self._seen)
             if self._next is None or abs(start - self._next) > JUMP_S * RATE:
                 self._next, self._rest = start, np.zeros(0, np.float32)
             self._next += len(x)

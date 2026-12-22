@@ -31,15 +31,16 @@ from pipecat.services.openai.realtime.events import (
     ResponseProperties,
 )
 
-from .camera_consent import is_refusal
+from .camera_consent import is_withdrawal
 
 # Stopping is safe on half a sentence and must never wait.
 STOP_TOOLS = frozenset({"cancel_task", "cancel_find", "cancel_approach", "cancel_gesture"})
+REQUEST_METADATA = "hb_voice_request"
+REQUEST_PREFIX = "hbt_ask_"
 CALL_READY = "response.function_call_arguments.done"
 BUSY = "conversation_already_has_active_response"
 DYING_RESPONSE_S = 1.5  # how long a cancelled response may take to say it is over
 MAYBE_STOP_S = 3.0  # a dropped answer to a turn this short may still become a stop call, so it is not cancelled
-CHECK_WAIT_S = 1.0  # an answer that is still being written may delay the check this long, then it ends there
 CHECK_S = 5.0       # no answer about a short sound: the tools that wait for it do not start
 PATIENCE_S = 0.3    # unless the next answer has waited this long for it
 RETRY_DELAYS_S = (1.0, 3.0)  # a confirmed question whose answer failed on the server
@@ -62,7 +63,8 @@ class Turn:
     spoken: bool = False     # the robot has started to talk
     merged: bool = False     # speech went on after confirm()
     stopped_early: bool = False  # a stop tool of a withdrawn answer ran: the new answer covers its result
-    holds: bool = False      # a listen_in sound as loud as the person: tools wait until it is known not to be a stop
+    holds: bool = False      # an action waits until a possible stop is resolved
+    checked_turn: Turn | None = None  # the request this side check can invalidate
     listen_in: bool = False  # asked beside the robot's sentence, only for a stop order; dropped at its end
     text: str | None = None  # what the server wrote down
     await_text: bool = False  # hold the reply to a quiet utterance until it has recognizable words
@@ -124,7 +126,7 @@ class TurnWire:
             task.cancel()
         self._tasks.clear()
         self.current: Turn | None = None
-        self.hearing = self.missed = False
+        self.hearing = self.missed = self.speech_pending = False
         self.checking = None
         self._commits: list[_Commit] = []
         self._asks: list[_Ask] = []
@@ -261,8 +263,8 @@ class TurnWire:
                 self._hand_on(message, owner)
 
     async def allow_actions(self, turn: Turn) -> None:
-        turn.refused |= is_refusal(turn.text or "")
-        turn.final = not turn.refused
+        turn.refused |= is_withdrawal(turn.text or "")
+        turn.final = self.on and turn is self.current and not turn.refused
         if turn.final and self._held_back():
             return  # _checked() goes on
         calls, turn.calls = turn.calls, []
@@ -402,7 +404,8 @@ class TurnWire:
         While an answer is being made the question waits for its end. Tools wait for the reply.
         """
         turn.listen_in = True
-        if self.checking is not None:
+        turn.checked_turn = self.current
+        if self.checking is not None and self.checking.checked_turn is turn.checked_turn:
             turn.holds = turn.holds or self.checking.holds
             if not self._checking_started(self.checking):
                 turn.audio = self.checking.audio + turn.audio
@@ -410,8 +413,8 @@ class TurnWire:
         if all(ask.done for ask in self._asks) and not self.hearing:
             await self._check()
         else:
-            self._later(CHECK_WAIT_S, lambda: self._cut_in(turn))
-        self._later(CHECK_WAIT_S + CHECK_S, lambda: self._checked(turn, late=True))
+            await self._cut_in(turn)
+        self._later(CHECK_S, lambda: self._checked(turn, late=True))
 
     def _held_back(self) -> bool:
         return self.checking is not None and self.checking.holds
@@ -442,14 +445,13 @@ class TurnWire:
     async def _checked(self, turn: Turn, *, late: bool = False) -> None:
         if self.checking is not turn:
             return
+        current = turn.checked_turn
+        if current is not None and (is_withdrawal(turn.text or "") or (turn.holds and (late or turn.text is None))):
+            current.refused, current.final = True, False
         self.checking = None
         await self._drop(turn)
-        current = self.current
-        if current is not None:
-            if is_refusal(turn.text or "") or (late and turn.holds):
-                current.refused = True
-            if current.final or current.refused:
-                await self.allow_actions(current)
+        if current is not None and current is self.current and (current.final or current.refused):
+            await self.allow_actions(current)
 
     # ------------------------------------------------------------------ from the server
     async def messages(self, websocket, observe):
@@ -487,8 +489,13 @@ class TurnWire:
         item = event.get("item") or {}
         item_id = event.get("item_id") or item.get("id")
         if kind == "response.created":
-            # In the order asked. One that was given up on (_ask_anyway) can still come late.
-            ask = next((a for a in self._asks if a.response_id is None), None)
+            metadata = event["response"].get("metadata") or {}
+            request = metadata.get(REQUEST_METADATA)
+            pending = [a for a in self._asks if a.response_id is None]
+            # With no tag, accept an unambiguous response from a compatible server.
+            ask = next((a for a in pending if a.event_id == request), None)
+            if request is None and len(pending) == 1:
+                ask = pending[0]
             if ask is not None:
                 ask.response_id, ask.after = response, self._last_item
                 if ask.dead:  # given up on: a cancel sent before now met nothing
@@ -556,22 +563,35 @@ class TurnWire:
                     await self._drop(turn)
                     return
                 self.confirm(turn)
-                if turn.final and turn.calls:
-                    await self.allow_actions(turn)
         if owner is None:
-            self._pass(message)
+            response_event = kind.startswith("response.") or (
+                kind == "conversation.item.added" and event["item"].get("type") == "function_call")
+            if not self.on or not response_event:
+                self._pass(message)
         elif isinstance(owner, _Ask) and kind == "response.done":
             await self._done(message, owner, event["response"])
         elif isinstance(owner, _Ask) and kind == "conversation.item.added" and event["item"].get("name") in STOP_TOOLS:
             self._pass(message)
         elif isinstance(owner, _Ask) and kind == CALL_READY and owner.names.get(event.get("call_id")) in STOP_TOOLS:
+            if event["call_id"] in owner.ran:
+                return
             owner.ran.add(event["call_id"])
             if owner.dead and not owner.turn.acted:
                 owner.turn.stopped_early = True
             self._pass(message)
-            if owner.turn.listen_in and self.current is not None:
-                self.current.refused, self.current.final = True, False  # nothing that it asked for may start now
-                await self.withdraw(self.current, question=False)
+            owner.turn.refused, owner.turn.final = True, False
+            if self.current is not None:
+                current = self.current
+                current.refused, current.final = True, False
+                if owner.turn.listen_in:
+                    await self.withdraw(current, question=False)
+                elif current is owner.turn:
+                    await self.allow_actions(current)
+        elif (isinstance(owner, _Ask) and not owner.dead and self.checking is not None
+              and owner.turn is not self.checking and not owner.done
+              and kind == "response.output_item.added"):
+            self._hand_on(message, owner)
+            await self._cut_in(self.checking)
         elif owner.dead:
             if isinstance(owner, _Ask) and (owner.unwanted or len(owner.turn.audio) / 48000 > MAYBE_STOP_S):
                 await self._cancel_unless_stop([owner])
@@ -579,6 +599,8 @@ class TurnWire:
             await self._call(message, owner, event.get("call_id"))
         else:
             self._hand_on(message, owner)
+            if kind == "conversation.item.input_audio_transcription.completed" and owner.turn.final and owner.turn.calls:
+                await self.allow_actions(owner.turn)
 
     def _hand_on(self, message, owner) -> None:
         if owner.turn.confirmed and not owner.turn.await_text:
@@ -591,9 +613,12 @@ class TurnWire:
     async def _call(self, message, ask: _Ask, call_id: str) -> None:
         """A tool call is complete: run it, keep it, or tell the model that it may not run."""
         turn = ask.turn
-        if is_refusal(turn.text or ""):
+        if ask.dead or ask.cancelled or call_id in ask.ran or (ask.done and not ask.whole):
+            return
+        if turn.text is not None and (not turn.text.strip() or is_withdrawal(turn.text)):
             turn.refused, turn.final = True, False
-        if turn.final and not turn.await_text and not self.hearing and not self._held_back():
+        if (self.on and turn is self.current and turn.final and ask.whole and turn.text
+                and not turn.await_text and not self.hearing and not self.speech_pending and not self._held_back()):
             ask.ran.add(call_id)
             turn.acted = True
             self._pass(message, ask)
@@ -613,6 +638,9 @@ class TurnWire:
     async def _done(self, message, ask: _Ask, response: dict) -> None:
         ask.done = True
         ask.whole = response.get("status") == "completed"
+        if not ask.whole and any(owner is ask for _, owner in ask.turn.calls):
+            ask.turn.refused, ask.turn.final = True, False
+            ask.turn.calls[:] = [(call, owner) for call, owner in ask.turn.calls if owner is not ask]
         if ask.turn.listen_in:
             await self._drop(ask.turn)
             await self._checked(ask.turn, late=not ask.whole)
@@ -620,6 +648,8 @@ class TurnWire:
             await self._failed(message, ask)
         elif not ask.dead:
             self._hand_on(message, ask)
+            if ask.whole and ask.turn.final and ask.turn.calls:
+                await self.allow_actions(ask.turn)
         elif ask.keep is not None:
             await self._replace(ask)
         else:
@@ -630,6 +660,7 @@ class TurnWire:
         """The server gave no answer. A held one is asked for again at confirm(), a confirmed one a little later."""
         turn = ask.turn
         ask.done = True
+        turn.calls[:] = [(call, owner) for call, owner in turn.calls if owner is not ask]
         self.quiet_until = time.monotonic() + QUIET_AFTER_FAILURE_S
         if ask.ran or turn is not self.current or turn.failures >= len(RETRY_DELAYS_S):
             self._hand_on(message, ask)

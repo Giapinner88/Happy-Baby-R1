@@ -167,7 +167,8 @@ class Server:
             self.error("rate_limit_exceeded", event_id)
         else:
             assert (event.get("response") or {}).get("output_modalities", ["text"]) == ["text"]  # it goes to the TTS
-            self.respond(failure, (event.get("response") or {}).get("tool_choice") != "none")
+            response = event.get("response") or {}
+            self.respond(failure, response.get("tool_choice") != "none", response.get("metadata"))
 
     def tick(self, seconds):
         if self.think_s and self.active is not None:
@@ -175,7 +176,7 @@ class Server:
             if self.active.waited >= self.think_s:
                 self.go()
 
-    def respond(self, failure=None, tools=True):
+    def respond(self, failure=None, tools=True, metadata=None):
         self.count += 1
         conversation = list(self.items.values())
         said = next(text for role, text in reversed(conversation) if role == "user")
@@ -185,7 +186,7 @@ class Server:
             # A stubborn model tries a refused call again.
             outputs = [{"call": "approach_object"}] if tools and "not_requested" in conversation[-1][1] else [
                 {"say": "xong việc"}]
-        self.active = SimpleNamespace(id=f"resp_{self.count}", outputs=outputs, made=[], failure=failure, waited=0.0)
+        self.active = SimpleNamespace(id=f"resp_{self.count}", outputs=outputs, made=[], failure=failure, waited=0.0, metadata=metadata)
         self.emit("response.created", response=self.response("in_progress"))
         if not self.paused and not self.think_s:
             self.go()
@@ -193,7 +194,7 @@ class Server:
     def response(self, status, usage=None):
         details = {"error": {"message": "rate limit"}} if status == "failed" else None
         return {"id": self.active.id, "object": "realtime.response", "status": status, "status_details": details,
-                "output": self.active.made, "usage": usage}
+                "output": self.active.made, "usage": usage, "metadata": self.active.metadata}
 
     def start_outputs(self):
         """The items of the answer exist, nothing in them is finished."""

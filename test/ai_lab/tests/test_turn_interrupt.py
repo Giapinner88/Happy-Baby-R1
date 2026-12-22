@@ -124,14 +124,15 @@ def test_a_stop_order_over_the_answer(tmp_path):
     run(rig_for("s3", tmp_path), story)
 
 
-def test_a_sound_without_words_does_not_end_the_answer(tmp_path):
+@pytest.mark.parametrize("sound", ["", "vâng", "ừ hử"])
+def test_a_sound_without_words_does_not_end_the_answer(sound, tmp_path):
     async def story(rig):
         await talking(rig, sound_s=3.0)
         rig.server.script["chào bạn"] = [{"say": "Một câu dài, " + "nói mãi " * 20 + "vẫn chưa hết."}]
         await rig.say("chào bạn")
         await robot_talks(rig)
         await rig.quiet(1.7)
-        await rig.say("", 0.5)
+        await rig.say(sound, 0.5)
         assert interrupted(rig)
         for _ in range(100):
             if len(rig.said) > 1:
@@ -209,7 +210,8 @@ def test_background_without_words_is_learned(tmp_path):
         for _ in range(6):
             await rig.say("", level=1300)
             await rig.quiet(1.0)
-        assert 2 <= len(rig.server.asked) <= 3
+        # Below-floor audio can still be transcribed by the stop check.
+        assert 2 <= rig.opened <= 3
         assert not rig.said
         await rig.say("chào bạn", level=2500)
         await rig.quiet(1.0)
@@ -510,3 +512,15 @@ def test_reconnect_keeps_new_audio_and_requires_live_silence(tmp_path):
         assert rig.ran == ["approach_object"]
 
     run(rig_for("s3", tmp_path), story)
+
+
+def test_listener_sounds_and_echo_do_not_swallow_stop_words():
+    from hb_voice.talk_over import nothing_said
+
+    assert nothing_said("vâng", "mình kể tiếp nhé", "mình kể")
+    assert nothing_said("ừ hử", "mình kể tiếp nhé", "mình kể")
+    assert not nothing_said("ừ hử", "bạn đồng ý không?", "bạn đồng ý không?")
+    assert not nothing_said("dừng lại ngay", "tôi sẽ dừng lại ngay", "tôi")
+    assert not nothing_said("dừng lại ngay", "tôi sẽ dừng lại ngay", "tôi sẽ dừng lại ngay")
+    assert not nothing_said("mình kể tiếp", "xin chào mình kể tiếp", "xin chào")
+    assert nothing_said("xin chào bạn", "xin chào bạn", "xin chào bạn")

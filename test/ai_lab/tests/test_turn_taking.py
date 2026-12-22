@@ -710,7 +710,7 @@ def test_task_report_while_an_answer_is_held(tmp_path):
         rig.tool_wait = asyncio.Event()
         rig.server.script["đi tới cái ly"] = [{"call": "approach_object"}]
         await rig.say("đi tới cái ly")
-        await rig.quiet(ACT)
+        await rig.quiet(2.8)
         await rig.say("xong chưa")
         await rig.quiet(0.4)
         assert rig.server.asked[-1] == "xong chưa" and rig.said == []
@@ -923,3 +923,66 @@ def test_unknown_structure_is_refused(monkeypatch):
         experiment_from_env()
     monkeypatch.setenv("HB_TURN_STRUCTURE", "")
     assert experiment_from_env()[0] is None
+
+
+@pytest.mark.parametrize("score,threshold", [(0.50, 1.5), (0.49, 2.5), (RuntimeError("judge"), 2.5)])
+def test_action_waits_for_the_correct_amount_of_live_silence(score, threshold, tmp_path):
+    async def story(rig):
+        rig.server.script["đi tới cái ly"] = [{"call": "approach_object"}]
+        await rig.say("đi tới cái ly")
+        await rig.quiet(threshold - 0.15)
+        assert rig.ran == []
+        await rig.quiet(0.30)
+        assert rig.ran == ["approach_object"]
+
+    run(rig_for("s3", tmp_path, judge=Judge(score)), story)
+
+
+@pytest.mark.parametrize("calls", [
+    [{"call": "cancel_task"}, {"call": "approach_object"}],
+    [{"call": "approach_object"}, {"call": "cancel_task"}],
+])
+def test_stop_supersedes_motion_in_the_same_response(calls, tmp_path):
+    async def story(rig):
+        rig.server.script["đi tới cái ly"] = calls
+        await rig.say("đi tới cái ly")
+        await rig.quiet(3.0)
+        assert rig.ran == ["cancel_task"]
+
+    run(rig_for("s3", tmp_path), story)
+
+
+def test_cancelled_answer_does_not_release_held_call(tmp_path):
+    async def story(rig):
+        rig.server.script["đi tới cái ly"] = [{"call": "approach_object"}]
+        finish = rig.server.finish
+        rig.server.finish = lambda status, usage=None: finish("cancelled", usage) if status == "completed" else finish(status, usage)
+        await rig.say("đi tới cái ly")
+        await rig.quiet(3.0)
+        assert not rig.ran
+        rig.unclean = True
+
+    run(rig_for("s3", tmp_path), story)
+
+
+def test_response_created_uses_request_id_when_old_response_is_late():
+    async def story():
+        wire = turn_wire.TurnWire(Service())
+        wire.on = True
+        old, new = turn_wire.Turn(), turn_wire.Turn()
+        wire.current = old
+        old_event = turn_wire.ResponseCreateEvent()
+        assert wire.admit(old_event)
+        await wire.withdraw(old, question=True)
+        wire._asks[0].done = True  # cancelled request timed out before response.created
+        wire.current = new
+        new_event = turn_wire.ResponseCreateEvent()
+        assert wire.admit(new_event)
+        for name, event in (("new", new_event), ("old", old_event)):
+            response = {"id": name, "metadata": {turn_wire.REQUEST_METADATA: event.event_id}}
+            await wire._receive(json.dumps({"type": "response.created", "response": response}))
+        assert [(ask.response_id, ask.turn, ask.dead) for ask in wire._asks] == [
+            ("old", old, True), ("new", new, False),
+        ]
+
+    asyncio.run(story())

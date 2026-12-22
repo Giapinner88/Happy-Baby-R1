@@ -105,6 +105,17 @@ _TASK = re.compile(
     r"(?:tới|đến|lại|ra|vào|sang|qua|về|chỗ|phía|bên|gần|cái|con|quả|người)\b"
 )
 
+# The activity and destination must both occur in the user's request.
+_ACTION = {
+    "approach_object": r"(?:đi|tiến|bước|chạy)(?:\s+(?:tới|đến|lại gần|về phía|qua chỗ|sang chỗ))|(?:đến|tới|lại) gần",
+    "find_and_point": r"tìm(?:\s+kiếm)?|kiếm|chỉ(?:\s+(?:tay vào|cho mình|cho tôi|cho em))?",
+}
+_REQUEST_PREFIX = r"(?:(?:ơi|này|bạn|robot|ừ|dạ|vâng|hãy|xin|làm ơn|giúp mình|giúp tôi|mình muốn bạn)\s+)*"
+_WITHDRAWAL = re.compile(
+    r"\b(?:dừng lại|ngừng lại|khoan(?: đã)?|thôi đừng|hủy(?: đi)?|huỷ(?: đi)?|thôi khỏi)\b"
+    r"|^(?:(?:à|ừ|dạ|vâng|ờ)\s+)*(?:dừng|ngừng|ngưng|thôi|bỏ đi|dẹp)(?:\s+(?:đi|nhé|nha|ạ))*[.!…]*$"
+)
+
 _YES = re.compile(
     r"^(?:dạ\s+|vâng\s+|à\s+)?(?:có|ừ|ừm|ừa|ờ|ok|okay|oke|vâng|dạ|được|đồng ý|rồi|nhất trí|đi)\b"
 )
@@ -133,6 +144,38 @@ def _normalise(text: str) -> str:
 def is_refusal(text: str) -> bool:
     return bool(_REFUSAL.search(_normalise(text)))
 
+
+
+def is_withdrawal(text: str) -> bool:
+    return is_refusal(text) or bool(_WITHDRAWAL.search(_normalise(text)))
+
+
+def matches_task(text: str, tool: str, query: str) -> bool:
+    """Check the transcribed command against the requested physical action and object."""
+    text = _normalise(text)
+    if is_withdrawal(text) or tool not in _ACTION or not isinstance(query, str):
+        return False
+    target = re.findall(r"\w+", _normalise(query))
+    if target and re.fullmatch(_THING, target[0]):
+        target.pop(0)
+    if not target or all(re.fullmatch(rf"(?:{_THING}|{_ASK}|này|kia|đó|đấy|đây|ấy)", word) for word in target):
+        return False
+    prefix = rf"{_REQUEST_PREFIX}(?:{_ACTION[tool]})\s+"
+    match = re.match(prefix, text)
+    if not match:
+        return False
+    spoken = re.split(r"[,.!?…]", text[match.end():], maxsplit=1)[0]
+    tokens = re.findall(r"\w+", spoken)
+    if tokens and re.fullmatch(_THING, tokens[0]):
+        tokens.pop(0)
+    # The model may omit a classifier, but must preserve target qualifiers.
+    while tokens and tokens[-1] in {"đi", "nhé", "nha", "nhá", "ạ", "với", "thử", "được", "không"}:
+        tokens.pop()
+    for suffix in (["giúp", "mình"], ["giúp", "tôi"], ["giúp", "em"], ["cho", "mình"], ["cho", "tôi"], ["cho", "em"]):
+        if tokens[-2:] == suffix:
+            tokens = tokens[:-2]
+            break
+    return tokens == target
 
 def _clauses(text: str) -> list[str]:
     return [c for c in re.split(r"[,.!?…]+", _NOT_ASKED.sub(" ", _ECHO.sub(r" \1, ", text))) if c.strip()]
@@ -173,11 +216,13 @@ class CameraConsent:
         ttl_s: float = 60.0,
         on_grant: Callable[[], object] | None = None,
         on_stop: Callable[[], object] | None = None,
+        local_turns: bool = False,
     ) -> None:
         self._wait_s = wait_s
         self._ttl_s = ttl_s
         self._on_grant = on_grant
         self._on_stop = on_stop
+        self._local_turns = local_turns
         self._turn = 0
         self._text: str | None = None
         self._heard_at = 0.0
@@ -190,10 +235,11 @@ class CameraConsent:
         self._changed = asyncio.Event()
 
     @classmethod
-    def for_controller(cls, controller) -> CameraConsent:
+    def for_controller(cls, controller, *, local_turns: bool = False) -> CameraConsent:
         return cls(
             on_grant=controller.hold_permit,
             on_stop=controller.stop_captures,
+            local_turns=local_turns,
         )
 
     def attach(self, llm) -> None:
@@ -250,7 +296,6 @@ class CameraConsent:
             return
         if self._text is not None and item_id != self._item:
             self.open_turn()
-        self._cut = None  # the aggregator reported the interrupted answer long ago
         self._item = item_id or self._item
         self._text = _normalise(text)
         self._heard_at = time.monotonic()
@@ -259,10 +304,11 @@ class CameraConsent:
     def note_assistant(self, text: str) -> None:
         """An offer to look makes a bare "ừ" in the following turn a real answer."""
         if text.strip() and self._cut:
-            (whole, heard), self._cut = self._cut, None
+            whole, _ = self._cut
             said = " ".join(re.findall(r"\w+", text.lower()))
-            if whole.startswith(said) or said.startswith(whole):
-                text = heard
+            if whole and said and (whole.startswith(said) or said.startswith(whole)):
+                self._cut = None
+                return  # Playback already decided what was heard; this callback may be late.
         if not _OFFER.search(_normalise(text)):
             return
         if self._text is None:  # the person already started the answering turn
@@ -273,17 +319,19 @@ class CameraConsent:
     def cut_off(self, heard: str | None, whole: str = "") -> None:
         """The robot was interrupted: an offer that nobody heard cannot be accepted. None: it says the rest after all."""
         self._cut = None if heard is None else (" ".join(re.findall(r"\w+", whole.lower())), heard)
-        if heard is not None and not _OFFER.search(_normalise(heard)):
-            self._next_reply = None
+        if heard is not None:
+            self._next_reply = "yes" if _OFFER.search(_normalise(heard)) else None
 
     def _wake(self) -> None:
         self._changed.set()
         self._changed = asyncio.Event()
 
-    def _judge(self, task: bool) -> str:
+    def _judge(self, task: bool, tool: str, query: str) -> str:
         text = self._text or ""
-        if is_refusal(text):
+        if is_refusal(text) or (self._local_turns and is_withdrawal(text)):
             return REFUSED
+        if task and self._local_turns:
+            return GRANTED if matches_task(text, tool, query) else UNCLEAR
         if (requests_task if task else requests_look)(text):
             return GRANTED
         if self._reply and _NO.search(text) and len(text.split()) <= 4:
@@ -294,7 +342,7 @@ class CameraConsent:
             return GRANTED
         return UNCLEAR
 
-    async def authorize(self, *, task: bool = False) -> str:
+    async def authorize(self, *, task: bool = False, tool: str = "", query: str = "") -> str:
         """Decide one tool call, waiting briefly for a transcript still in flight."""
         turn = self._turn
         deadline = time.monotonic() + self._wait_s
@@ -313,7 +361,7 @@ class CameraConsent:
             or time.monotonic() - self._heard_at > self._ttl_s
         ):
             return NO_REQUEST
-        verdict = self._judge(task)
+        verdict = self._judge(task, tool, query)
         if verdict == GRANTED:
             self._used = True
         return verdict
@@ -328,16 +376,19 @@ class CameraConsent:
                 description=tool.description,
                 properties=tool.properties,
                 required=tool.required,
-                handler=self._gated(tool.handler, task=tool.name in TASK_TOOLS),
+                handler=self._gated(tool.handler, tool=tool.name),
             )
             if tool.name in LOOK_TOOLS | TASK_TOOLS and tool.handler is not None
             else tool
             for tool in tools
         ]
 
-    def _gated(self, handler, *, task: bool):
+    def _gated(self, handler, *, tool: str):
+        task = tool in TASK_TOOLS
+
         async def run(params) -> None:
-            verdict = await self.authorize(task=task)
+            query = params.arguments.get("query", "") if task and self._local_turns else ""
+            verdict = await self.authorize(task=task, tool=tool, query=query)
             if verdict != GRANTED:
                 logger.info("Camera tool refused: {}", verdict)
                 status, guidance = _RESULTS[verdict]

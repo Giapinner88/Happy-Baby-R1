@@ -24,6 +24,7 @@ WORDS_PER_S = 3.0  # only when the TTS gives no word times; slow on purpose, so 
 WORD_ENDS_S = 0.1  # word times start at the first word, the sound a little earlier
 
 # Sounds of a listener. "dừng", "thôi" and "khoan" are just as short and must never be in here.
+_STOP_WORDS = frozenset("dừng ngừng ngưng khoan đừng thôi hủy huỷ".split())
 _LISTENING = frozenset("ừ ừm ừa ờ ờm à ạ ồ ô dạ vâng ok oke okay uh um hm hmm mm".split())
 
 
@@ -41,9 +42,11 @@ def nothing_said(text: str, robot: str, heard: str) -> bool:
     said = words(text)
     if not said:
         return True
-    if all(word in _LISTENING for word in said):
+    if set(said) & _STOP_WORDS:
+        return False
+    if said in (["ừ", "hử"], ["ừ", "hừ"]) or all(word in _LISTENING for word in said):
         return not heard.rstrip().endswith("?")  # otherwise it is an answer
-    return len(said) >= 3 and f" {' '.join(said)} " in f" {' '.join(words(robot))} "
+    return len(said) >= 3 and f" {' '.join(said)} " in f" {' '.join(words(heard))} "
 
 
 @dataclass
@@ -53,6 +56,7 @@ class Heard:
     seconds: float = 0.0
     count: int = 0  # whole words
     start: str = ""  # the first words of this sound, to find the answer it belongs to
+    intact: bool = True  # no microphone gap during the interruption
 
 
 @dataclass
@@ -240,6 +244,7 @@ class TalkOver:
                 self._low = False
                 if state == "person":
                     heard = self._spoken.heard()
+                    heard.intact = not getattr(ear, "incomplete", False)
                     await self._speaker.stop_now()
                     self._forget()
                     return "person", await self._up(speech), heard
