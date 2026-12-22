@@ -604,12 +604,16 @@ class Dispatcher:
         self.ledger.grant(grant, self.look_uses)
         reply.events.append({"type": "grant", "grant": grant, "destinations": list(self.look_uses)})
         try:
-            seen, raw_text = await asyncio.wait_for(self.describe(self.ledger, question, grant), self.look_s)
+            seen, raw_text = await asyncio.wait_for(self.describe(self.ledger, question, grant), max(self.look_s, self.first_piece_s))
         except Exception as error:
             reply.problems.append(("describe", type(error).__name__))
             seen, raw_text = None, ""
         self._alive(reply)
         cleaned = _speakable(raw_text or "")
+        if cleaned and not cleaned.rstrip().endswith((".", "!", "?", "…")):
+            parts = _SENTENCE.split(cleaned)
+            if len(parts) > 1:
+                cleaned = " ".join(p.strip() for p in parts[:-1] if p.strip())
         if not cleaned or (seen is not None and seen not in self.ledger.usable()):
             return await self._rule(reply, dialogue.pick_turn(dialogue.NO_SCENE_VISION_SAY, self.ledger.turn))
         told = [seen] if seen is not None else []
@@ -987,7 +991,7 @@ class Dispatcher:
             if stage2.gesture_veto(tail_clause) and stage2.gesture_veto(question):
                 reply.why = "refusal"
                 return await self._rule(reply, "Ừ, mình giữ yên nhé.")
-            gid = frame.gesture or gestures.read(tail_clause) or gestures.read(question)
+            gid = gestures.read(tail_clause) or gestures.read(question) or frame.gesture
             if gid and gid != "choose":
                 if "perform_gesture" not in self.tools:
                     reply.why = "gesture"
@@ -1000,6 +1004,9 @@ class Dispatcher:
                     return []
                 return await self._rule(reply, dialogue.pick_turn(dialogue.NO_GESTURE_SAY, self.ledger.turn))
             return await self._rule(reply, gestures.CHOOSE)
+
+        if frame.act == "count_past" and not v3.has_past_count_marker(question):
+            frame = v3.TurnFrame(act="count_now", ref="current", event=frame.event, topic=frame.topic, unit=frame.unit, gesture=frame.gesture)
 
         if frame.act == "count_past":
             self.v3_state.last_speech_act = "count_past"
@@ -1060,7 +1067,7 @@ class Dispatcher:
         if frame.act in ("thank", "greet", "farewell", "clarify_needed"):
             self.v3_state.last_speech_act = frame.act
             reply.why = "chat" if frame.act != "clarify_needed" else "clarify_needed"
-            return await self._rule(reply, v3.safe_chat_fallback(frame.act, self.v3_state, self.memory.facts().get("name")))
+            return await self._rule(reply, v3.safe_chat_fallback(frame.act, self.v3_state, self.memory.facts().get("name"), turn=self.ledger.turn))
 
         if frame.act == "riddle":
             self.v3_state.last_speech_act = "riddle"

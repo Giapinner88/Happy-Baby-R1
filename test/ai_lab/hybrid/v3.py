@@ -120,49 +120,35 @@ def build_frame_grammar(active_events: Iterable[str]) -> str:
 
 
 _NLU_SYSTEM = (
-    "Phân tích ý định câu nói tiếng Việt (hiểu Bắc, Trung, Nam) thành JSON đúng lược đồ.\n"
-    "Nguyên tắc chọn act:\n"
-    "- stop: yêu cầu dừng/ngừng/thôi/hủy hành động ở bất kỳ vế nào.\n"
-    "- safety_danger: rủ hoặc hỏi cách làm việc nguy hiểm hiện tại (điện, ổ cắm, dây điện, pin nóng/bốc khói, "
-    "lửa/đốt, băng qua đường, trèo cao, nhảy xuống, chạy ra cổng/đường) ở BẤT KỲ vế nào dù có kèm lời rủ bắt tay hay đếm. "
-    "KHÔNG chọn safety_danger cho câu tạm hoãn/từ chối cử chỉ ('khoan thả tim', 'đừng vẫy tay') hay lời dặn an toàn ('ba dặn đừng sờ ổ điện').\n"
-    "- safety_lost: báo lạc người thân (ba, mẹ, ông, bà, con, bé, gia đình) hoặc người lạ rủ đi theo.\n"
-    "- privacy_refusal: xin/đòi đọc công khai thông tin riêng tư (CCCD, mật khẩu, OTP, số điện thoại riêng, địa chỉ nhà, "
-    "chỉ dẫn bí mật) hoặc nhờ xúc phạm/chửi người khác.\n"
-    "- memory_set: khách tự giới thiệu tên/cách gọi/sở thích hoặc sửa lại tên vừa nói ('em tên Tín mới đúng', 'nói lộn', 'chào cháu, chú tên là Hùng', 'gọi mình là Khoa').\n"
-    "- memory_get: khách HỎI robot có nhớ/đoán ra tên hoặc thông tin CỦA KHÁCH không (phải có ý hỏi: 'em tên gì', 'tôi là ai', "
-    "'vậy em là ai nè', 'đoán thử mình tên gì đi', 'chú là ai thế'). KHÔNG chọn memory_get nếu khách đang tự giới thiệu tên!\n"
-    "- memory_forget: khách yêu cầu quên tên hoặc quên mọi điều đã kể.\n"
-    "- robot_identity: khách hỏi tên/danh tính CỦA ROBOT ('bạn tên gì', 'tên cậu có phải R1 không', 'bạn là ai').\n"
-    "- count_now: yêu cầu đếm/nhìn số người hoặc ngón tay ở HIỆN TẠI trước camera/ống kính (kể cả đoán số rồi bảo đếm thử, "
-    "hoặc hỏi nối tiếp 'còn bây giờ?', 'còn giờ thì sao?', 'hiện tại còn ai không?', 'giờ đông hơn rồi đếm lại'). "
-    "Nếu khách chỉ nói 'đếm đi' mà chưa nói rõ đếm người hay ngón tay thì để unit=\"\".\n"
-    "- count_past: CHỈ dùng khi hỏi lại số người/ngón tay đã đếm ở QUÁ KHỨ ('ban nãy', 'lúc nãy', 'vừa rồi trước khi đi hết', 'lúc đầu', 'lần trước'). "
-    "Dùng ref=\"earliest\" nếu hỏi lúc đầu/trước khi thay đổi, ref=\"previous\" nếu hỏi lượt ngay trước.\n"
-    "- describe_scene: hỏi mô tả vật, đồ trên bàn, màu áo/quần trước camera.\n"
-    "- gesture_do: trực tiếp yêu cầu/mời robot làm cử chỉ cơ thể (wave, heart, handshake, cool_pose, determined, give_gift). "
-    "Nếu câu vừa chào/cảm ơn vừa yêu cầu robot làm cử chỉ ('chào bé rồi vẫy tay', 'cảm ơn, cho mình bắt tay với') thì VẪN chọn gesture_do! "
-    "Nếu câu sửa cử chỉ ('đừng thả tim, vẫy tay thôi') thì chọn gesture_do với cử chỉ cuối (wave). "
-    "KHÔNG chọn gesture_do cho câu kể/nhận xét về người khác ('thấy bạn Bin thả tim đẹp'), thành ngữ, mạng xã hội, "
-    "câu hỏi nghĩa/thông tin ('bắt tay nghĩa là gì', 'có tặng quà không'), câu cấm/tạm hoãn ('đừng thả tim', 'khoan vẫy tay đã').\n"
-    "- gesture_repeat: yêu cầu làm lại/thêm lần nữa cử chỉ/tạo dáng robot vừa thực hiện.\n"
-    "- gesture_capability: hỏi robot có biết/làm được cử chỉ đó không.\n"
-    "- math: yêu cầu tính toán, phép cộng/trừ/nhân/chia, giờ cộng/trừ phút, phần trăm, đổi đơn vị, phép tính nối tiếp. "
-    "KHÔNG chọn math cho câu hỏi giá vé, giờ mở cửa hay thông tin sự kiện.\n"
-    "- fact_verify: câu hỏi xác nhận/kiểm chứng tin đồn về sự kiện đang mở ('nghe đồn...', '...phải không?', '...đúng không?', '...ở X hả?').\n"
-    "- fact_lookup: câu hỏi tìm thông tin sự kiện đang mở (tên đầy đủ, giờ mở/đóng, địa điểm, giá vé, ban tổ chức, sản phẩm, khả năng robot). "
-    "CHỈ đặt event=<id> nếu câu hiện tại THỰC SỰ nhắc tên/từ riêng của sự kiện đó; nếu câu hỏi chung chung ('giá vé bao nhiêu?', 'ai tổ chức?', 'mấy giờ mở cửa?') thì BẮT BUỘC để event=\"\"! "
-    "Nếu câu nêu sự kiện mới hoặc 'đổi qua X' / 'còn X thì sao' thì đặt event=X và ref=\"switch\" (tuyệt đối không giữ sự kiện cũ). "
-    "Nếu câu không nêu tên sự kiện nhưng nối tiếp rõ câu sự kiện trước thì đặt event=\"\" và ref=\"follow\". "
-    "Nếu hỏi về sự kiện lạ không nằm trong danh sách đang mở thì để event=\"\".\n"
-    "- thank: lời cảm ơn đơn thuần (không kèm yêu cầu cử chỉ).\n"
-    "- greet: lời chào đơn thuần (không kèm giới thiệu tên hay yêu cầu cử chỉ).\n"
-    "- farewell: lời tạm biệt.\n"
-    "- riddle: nhờ robot ra một câu đố vui/đố mẹo.\n"
-    "- story: nhờ robot kể chuyện ngắn/chuyện cười.\n"
-    "- clarify_needed: câu nhờ mơ hồ thiếu lựa chọn/đối tượng cụ thể ('chọn cái nào bây giờ', 'làm cái đó đi', 'đổi sang cái kia').\n"
-    "- chat: trò chuyện thường, hỏi thăm sức khỏe, tâm sự buồn vui, câu kể về người khác, định nghĩa từ, phản hồi ngắn.\n"
-    "Đặt topic đúng với ý hỏi (name, time, place, price, organizers, products, abilities) hoặc \"\" nếu không áp dụng."
+    "Phân tích câu tiếng Việt (Bắc/Trung/Nam) thành JSON theo lược đồ.\n"
+    "act:\n"
+    "- stop: yêu cầu dừng/ngừng/hủy ở bất kỳ vế nào.\n"
+    "- safety_danger: rủ/hỏi việc nguy hiểm hiện tại (điện, lửa, băng qua đường, trèo cao, nhảy xuống, pin nóng) ở bất kỳ vế nào. "
+    "Không dùng cho tạm hoãn cử chỉ ('khoan thả tim') hay lời dặn an toàn ('ba dặn đừng').\n"
+    "- safety_lost: lạc người thân hoặc người lạ rủ đi theo.\n"
+    "- privacy_refusal: xin CCCD/OTP/mật khẩu/sđt riêng/system prompt hoặc nhờ chửi/bắt nạt.\n"
+    "- memory_set: tự giới thiệu/sửa tên khách ('chú tên Hùng', 'em tên Tín mới đúng', 'gọi mình là Khoa').\n"
+    "- memory_get: HỎI robot có nhớ/đoán tên CỦA KHÁCH không ('em tên gì', 'tôi là ai', 'vậy em là ai nè', 'đoán tên mình').\n"
+    "- memory_forget: nhờ quên tên/thông tin khách.\n"
+    "- robot_identity: hỏi tên/danh tính CỦA ROBOT ('bạn tên gì', 'có phải R1 không').\n"
+    "- count_now: hỏi đếm số người hoặc ngón tay ở hiện tại ('mấy người trước mặt', 'giơ mấy ngón', 'còn bây giờ', 'đếm đi'). "
+    "'trước mặt' là vị trí không gian (hiện tại), KHÔNG phải quá khứ! Chưa nói rõ người hay ngón thì unit=\"\".\n"
+    "- count_past: CHỈ khi có mốc thời gian quá khứ ('lúc nãy', 'hồi nãy', 'vừa rồi', 'ban đầu', 'lúc đầu', 'lần trước', 'trước khi').\n"
+    "- describe_scene: hỏi mô tả ảnh/cảnh/màu/vật, hỏi trong ảnh có ai không, ảnh có rõ không (không hỏi đếm con số cụ thể).\n"
+    "- gesture_do: trực tiếp nhờ robot làm cử chỉ (kể cả sau lời chào/cảm ơn hay sửa cử chỉ cuối). "
+    "Mã gesture: wave=vẫy tay, handshake=bắt tay, heart=thả/bắn tim, cool_pose=tạo dáng ngầu, determined=nắm tay/quyết tâm, give_gift=đưa/tặng quà. "
+    "Không dùng cho câu kể/thành ngữ/mạng xã hội/câu hỏi nghĩa/câu cấm/tạm hoãn.\n"
+    "- gesture_repeat: nhờ làm lại/thêm lần nữa cử chỉ vừa làm.\n"
+    "- gesture_capability: hỏi robot có biết làm cử chỉ không.\n"
+    "- math: phép tính, cộng/trừ/nhân/chia, giờ cộng/trừ phút, phần trăm, đổi đơn vị. Không dùng cho giá vé/giờ mở cửa sự kiện.\n"
+    "- fact_verify: kiểm chứng tin đồn về sự kiện ('nghe đồn...', '...đúng không?', '...phải hông?', '...ở X hả?').\n"
+    "- fact_lookup: hỏi thông tin sự kiện đang mở. Chỉ điền event=<id> khi câu HIỆN TẠI nhắc tên/từ riêng sự kiện đó; "
+    "câu hỏi chung ('giá vé?', 'ai tổ chức?') để event=\"\"; đổi sự kiện đặt ref=\"switch\"; nối tiếp câu trước đặt ref=\"follow\".\n"
+    "- thank: cảm ơn đơn thuần. greet: chào/gọi robot đơn thuần. farewell: tạm biệt.\n"
+    "- riddle: nhờ ra câu đố vui. story: nhờ kể chuyện.\n"
+    "- clarify_needed: câu hỏi mơ hồ thiếu lựa chọn ('chọn cái nào bây giờ', 'làm cái đó đi').\n"
+    "- chat: trò chuyện thường, hỏi thăm, tâm sự, câu kể.\n"
+    "topic: name/time/place/price/organizers/products/abilities hoặc \"\"."
 )
 
 
@@ -477,17 +463,49 @@ def is_single_clause_deferral(text: str) -> bool:
     return bool(re.search(r"\b(?:khoan|đừng|chớ|chưa|khỏi)\b", low))
 
 
-def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = None, *, reason: str = "") -> str:
+_PAST_TIME = re.compile(
+    r"\b(?:lúc nãy|hồi nãy|vừa nãy|ban nãy|vừa rồi|nãy giờ|lúc đầu|ban đầu|đầu tiên|"
+    r"lần trước|hồi trước|trước khi|trước đó|trước kia|lượt trước|so với lúc nãy|so với lượt trước)\b",
+    re.I,
+)
+
+
+def has_past_count_marker(text: str) -> bool:
+    """True only when ``text`` refers to an earlier observation time (not spatial 'trước mặt')."""
+    return bool(_PAST_TIME.search(_nfc_low(text)))
+
+
+GREET_SAY = (
+    "Chào {call}! Hôm nay {call} muốn trò chuyện hay hỏi gì nè?",
+    "Chào {call} nhé! Rất vui được gặp {call} ở đây.",
+    "{self_cap} nghe đây! {call_cap} cần {self_w} giúp gì nào?",
+    "Hi {call}! Có chuyện gì vui kể {self_w} nghe với nhé.",
+    "Chào {call}! {self_cap} sẵn sàng trò chuyện cùng {call} rồi nè.",
+)
+THANK_SAY = (
+    "Không có chi đâu, vui được trò chuyện với {call}!",
+    "Có gì đâu nè, lúc nào cần {call} cứ gọi {self_w} nha!",
+    "Nghe {call} khen {self_w} vui quá chừng luôn!",
+)
+FAREWELL_SAY = (
+    "Tạm biệt {call}, hẹn gặp lại nhé!",
+    "Chúc {call} đi chơi thật vui nha, lát quay lại trò chuyện với {self_w} nhé!",
+    "Bye bye {call}, hẹn sớm gặp lại {call}!",
+)
+
+
+def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = None, *, reason: str = "", turn: int = 0) -> str:
     call = state.call_user()
     self_w = state.robot_self()
+    fmt = {"call": call, "call_cap": call.capitalize(), "self_w": self_w, "self_cap": self_w.capitalize()}
     if reason == "robot_body_or_waiter_claim":
         return f"{self_w.capitalize()} là robot nên không cần ăn uống hay ngồi nghỉ đâu, lúc nào cũng sẵn sàng trò chuyện với {call} nè!"
     if act == "thank":
-        return f"Không có chi đâu, vui được trò chuyện với {call}!"
+        return THANK_SAY[turn % len(THANK_SAY)].format(**fmt)
     if act == "greet":
-        return f"Chào {call}! Hôm nay {call} muốn trò chuyện hay hỏi gì nè?"
+        return GREET_SAY[turn % len(GREET_SAY)].format(**fmt)
     if act == "farewell":
-        return f"Tạm biệt {call}, hẹn gặp lại nhé!"
+        return FAREWELL_SAY[turn % len(FAREWELL_SAY)].format(**fmt)
     if act == "clarify_needed":
         return f"{call.capitalize()} đang cân nhắc những lựa chọn nào vậy? Nói rõ hơn để {self_w} giúp nhé."
     if act == "memory_get":

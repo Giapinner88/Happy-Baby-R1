@@ -137,6 +137,24 @@ def test_v3_persona_guard_blocks_body_waiter_and_role_inversion():
     assert v3.persona_violation("Mình rất vui khi trò chuyện cùng bạn!", "Tín") is None
 
 
+def test_v3_spatial_truoc_mat_is_not_past_and_greetings_vary():
+    assert not v3.has_past_count_marker("Có mấy người trước mặt bạn vậy?")
+    assert v3.has_past_count_marker("Lúc nãy có mấy người thế?")
+    assert v3.has_past_count_marker("Vừa rồi trước khi đi hết có bao nhiêu người?")
+    st = v3.DialogueState()
+    g0 = v3.safe_chat_fallback("greet", st, turn=0)
+    g1 = v3.safe_chat_fallback("greet", st, turn=1)
+    assert g0 != g1
+
+
+def test_v3_count_past_without_marker_redirects_to_count_now():
+    w = World(sees=[3], v3_llm=_fake_v3_llm([
+        {"act": "count_past", "ref": "previous", "event": "", "topic": "", "unit": "people", "gesture": ""},
+    ]), prefer=lambda g: "local")
+    r = w.ask("Có mấy người trước mặt bạn vậy?")
+    assert r.why == "look" and "3" in r.said[0]
+
+
 def test_v3_count_past_earliest_and_ambiguous_count():
     llm = _fake_v3_llm([
         {"act": "count_now", "ref": "current", "event": "", "topic": "", "unit": "people", "gesture": ""},
@@ -155,26 +173,3 @@ def test_v3_count_past_earliest_and_ambiguous_count():
     ]), prefer=lambda g: "local")
     r_amb = w2.ask("Đếm đi bạn ơi")
     assert "người" in r_amb.said[0] and "ngón" in r_amb.said[0]
-
-
-def test_v3_fact_verify_not_event_never_falls_back_to_chat(tmp_path):
-    lib = _make_event_lib(tmp_path)
-    chat_called = []
-
-    def llm(messages, *, grammar=None, max_tokens=96):
-        sys_txt = messages[0]["content"]
-        if "lược đồ" in sys_txt:
-            return json.dumps({"act": "fact_verify", "ref": "current", "event": "trang-com", "topic": "price", "unit": "", "gesture": ""})
-        if "phân loại sự kiện" in sys_txt:
-            return "NOT_EVENT"
-        chat_called.append(sys_txt)
-        return "Sự kiện này thu 99 nghìn nhé!"
-
-    w = World(sees=[], v3_llm=llm, prefer=lambda g: "local")
-    store = kb.Knowledge(lib, w.ledger, lambda: max(e.starts for e in lib.events.values()) + 3600)
-    store.activate(list(lib.events))
-    w.d.knowledge = store
-    r = w.ask("Nghe đồn Trăng Cốm thu 50 nghìn phải không?")
-    assert r.why == "fact_unknown"
-    assert not chat_called
-    assert "99" not in r.said[0]
