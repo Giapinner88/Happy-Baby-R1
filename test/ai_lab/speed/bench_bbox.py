@@ -17,10 +17,10 @@ import os
 import shutil
 import subprocess
 import sys
-import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from fake_openai.bbox_adapter import BboxProvider as Provider
 
 from . import fakes, metrics
 
@@ -42,13 +42,19 @@ import json, os, subprocess, sys, time, urllib.request
 _BASE = os.environ.get("HB_FAKE_OPENAI")
 if _BASE:
     _real = urllib.request.urlopen
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    _local = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     def _urlopen(request, *args, **kwargs):
         url = getattr(request, "full_url", request)
         if url != "https://api.openai.com/v1/responses":
             return _real(request, *args, **kwargs)
         headers = dict(request.header_items())
+        if headers.get("Authorization") == "Bearer sk-offline":
+            headers["Authorization"] = "Bearer hb-lab-only"
         headers["X-hb-case"] = os.environ.get("HB_CASE", "")
-        return _real(urllib.request.Request(_BASE + "/v1/responses", data=request.data, headers=headers, method="POST"),
+        return _local.open(urllib.request.Request(_BASE + "/v1/responses", data=request.data, headers=headers, method="POST"),
                      *args, **kwargs)
     urllib.request.urlopen = _urlopen
 _LOG = os.environ.get("HB_POPEN_LOG")
@@ -118,49 +124,6 @@ CASES = [
     case("cloud_error", query=MORE, bbox="cloud", verify=503),
     case("cloud_match_local_range", query=MORE, bbox="cloud", verify=completed(MATCH), vision="comp", where=LEFT),
 ]
-
-
-# ---------------------------------------------------------------- the fake provider
-class Provider:
-    """POST /v1/responses on loopback. The case comes from X-Hb-Case; the kind is "ground" or "verify" from the request."""
-
-    def __init__(self, delay_ms=0):
-        self.script, self.log, self.delay = {}, [], delay_ms / 1000
-        owner = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                name = self.headers.get("X-Hb-Case", "")  # "<case>#<run>": the run keeps its own list of calls
-                kind = "verify" if str(body.get("instructions", "")).startswith("You check whether") else "ground"
-                owner.log.append((name, kind))
-                time.sleep(owner.delay)
-                reply = (owner.script.get(name.split("#")[0]) or {}).get(kind) or 500
-                code, payload = (reply, {"error": {"code": "server_error"}}) if isinstance(reply, int) else (200, reply)
-                data = json.dumps(payload).encode()
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-            def log_message(self, *args):
-                pass
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-
-    def __enter__(self):
-        self.thread.start()
-        return self
-
-    def __exit__(self, *exc):
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(5)
-
-    def calls(self, name):
-        return [kind for case_name, kind in list(self.log) if case_name == name]
 
 
 # ---------------------------------------------------------------- the world: fake runtime root, configs, captures
