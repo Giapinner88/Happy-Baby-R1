@@ -584,6 +584,7 @@ class Knowledge:
         self.library, self.ledger, self.wall_clock = library, ledger, wall_clock
         self._active, self._grants, self._serial, self._choices = (), set(), 0, (None, ())
         self._kept, self._draft = _NOTHING, None
+        self._unknown = None, int(wall_clock()) % len(_UNKNOWN)  # so that not every visitor hears the same one first
         # the ledger announces nothing, so a cancel and a forget are caught where they happen
         cancel, forget = ledger.cancel, ledger.forget
 
@@ -921,7 +922,9 @@ class Knowledge:
         topic = evidence.reason.partition(":")[2]
         if topic == "abilities":
             return "Lúc này mình chưa chắc là mình làm được việc đó."
-        return "Mình chưa có thông tin chắc chắn về %s. Bạn hỏi giúp mình nhân viên ở đây nhé." % _SPOKEN[topic]
+        if self._unknown[0] != evidence.link.request:  # the next wording for a new question, the same one when said again
+            self._unknown = evidence.link.request, (self._unknown[1] + 1) % len(_UNKNOWN)
+        return _UNKNOWN[self._unknown[1]] % _SPOKEN[topic]
 
     def _still_on(self, source):
         event_id, _, key = source[3:].partition("/")
@@ -936,6 +939,14 @@ class Knowledge:
 _SPOKEN = {"name": "tên sự kiện", "organizers": "đơn vị tổ chức", "place": "địa điểm", "time": "thời gian", "price": "giá",
            "promotion": "khuyến mãi", "products": "sản phẩm", "programme": "các hoạt động",
            "contact": "thông tin liên hệ", "rules": "quy định"}
+# Nobody knows whether a child or a parent is asking, so a sentence that sends to the parents names the staff too.
+_UNKNOWN = (
+    "Mình chưa có thông tin về %s. Bạn hỏi cô chú nhân viên ở đây giúp mình nhé.",
+    "Ôi, %s thì mình không biết rồi. Bạn thử hỏi mẹ hoặc cô chú nhân viên xem sao nha.",
+    "Mình chưa biết về %s. Bạn nhỏ thì hỏi ba mẹ, người lớn thì hỏi nhân viên giúp mình nhé.",
+    "Câu này mình chịu thua rồi, mình không rõ về %s. Bạn hỏi nhân viên gần đây nhé.",
+    "Chưa ai nói cho mình biết về %s, nên mình không dám nói bừa đâu. Bạn hỏi ba mẹ hoặc nhân viên nha.",
+    "Mình không có thông tin về %s. Mấy cô chú nhân viên rành hơn mình, bạn hỏi thử nhé.")
 
 
 def messages(system, history, question, evidence_lines):

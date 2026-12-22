@@ -652,6 +652,17 @@ def test_what_the_robot_says(library):
         assert not any(word in sentence for word in ("kb:", "missing", "event", "which", "price", "abilities"))
 
 
+def test_not_knowing_is_said_in_different_ways(library):
+    robot, said = Robot(library), []
+    for _ in range(6):
+        evidence = robot.ask("Sự kiện này có bán xe đạp không?")
+        said.append(robot.knowledge.say(evidence))
+        assert robot.knowledge.say(evidence) == said[-1]
+    assert len(set(said)) == 6 and any("mẹ" in s for s in said)
+    assert all("nhân viên" in s and "sản phẩm" in s and not any(c.isdigit() for c in s) for s in said)
+    assert len({Robot(library, now=NOW + n).knowledge._unknown[1] for n in range(6)}) == 6
+
+
 def test_say_is_only_for_its_own_evidence(library):
     robot = Robot(library)
     robot.ledger.begin()

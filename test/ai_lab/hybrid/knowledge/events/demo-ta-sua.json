@@ -1,6 +1,6 @@
 {
   "id": "demo-ta-sua",
-  "version": 2,
+  "version": 3,
   "status": "draft",
   "name": "Tuần lễ tã sữa chuẩn Nhật",
   "aliases": ["tuần lễ tã sữa", "tã sữa chuẩn Nhật", "tuần lễ tã sữa Nhật"],
@@ -51,6 +51,50 @@
       ],
       "text": "Robot Hạnh Phúc R1 là robot của Magicwave.",
       "source": "origin/develop@b1780e5:voice/config/prompt.txt line 1 (last changed 2a6b366, 2026-10-23); not confirmed by the event organizers, dates in this file are placeholders"
+    },
+    {
+      "key": "ambassador",
+      "topic": "organizers",
+      "questions": [
+        "Bạn là đại sứ của hãng nào?",
+        "Robot làm đại sứ cho thương hiệu nào?"
+      ],
+      "text": "Robot Hạnh Phúc R1 là đại sứ thương hiệu của sữa bột Meiji và tã Merries.",
+      "source": "origin/develop@b1780e5:voice_openai_standardization_20261015/source/HB/voice_r1/config/prompt.txt line 4 (older prompt, a8d0394, 2026-10-16; the wording is not in the current prompt); not confirmed by the event organizers, dates in this file are placeholders"
+    },
+    {
+      "key": "activities",
+      "topic": "programme",
+      "questions": [
+        "Ở đây có hoạt động gì?",
+        "Có trò chơi gì không?",
+        "Có gì vui không?",
+        "Có chụp ảnh check-in không?",
+        "Có tiết mục nhảy không?"
+      ],
+      "text": "Ở đây có trò chơi nhẹ nhàng, nhận quà, chụp ảnh check-in và tiết mục nhảy trên sân khấu.",
+      "source": "origin/develop@b1780e5:voice_openai_standardization_20261015/source/HB/voice_r1/config/prompt.txt line 14 and 16 (older prompt, a8d0394, 2026-10-16; the wording is not in the current prompt); not confirmed by the event organizers, dates in this file are placeholders"
+    },
+    {
+      "key": "gifts",
+      "topic": "promotion",
+      "questions": [
+        "Có quà không?",
+        "Có quà tặng gì không?",
+        "Nhận quà thế nào?"
+      ],
+      "text": "Mình chỉ biết ở đây có hoạt động nhận quà, còn giảm giá hay khuyến mãi khác thì mình chưa rõ. Bạn hỏi cô chú nhân viên giúp mình nhé.",
+      "source": "origin/develop@b1780e5:voice_openai_standardization_20261015/source/HB/voice_r1/config/prompt.txt line 16 (older prompt, a8d0394, 2026-10-16; the wording is not in the current prompt); not confirmed by the event organizers, dates in this file are placeholders"
+    },
+    {
+      "key": "robot-events",
+      "topic": "programme",
+      "questions": [
+        "Robot thường hoạt động ở đâu?",
+        "Robot là khách mời ở những cửa hàng nào?"
+      ],
+      "text": "Robot Hạnh Phúc R1 hoạt động chủ yếu tại các sự kiện Mẹ và Bé, và là khách mời danh dự tại các cửa hàng mẹ và bé là đối tác của Magicwave.",
+      "source": "origin/develop@b1780e5:voice_openai_standardization_20261015/source/HB/voice_r1/config/prompt.txt line 1 and 6 (older prompt, a8d0394, 2026-10-16; the wording is not in the current prompt); not confirmed by the event organizers, dates in this file are placeholders"
     }
   ]
 }
