@@ -1,0 +1,209 @@
+{
+  "schema_version": 1,
+  "fictional": true,
+  "harness": {
+    "entrypoint": "Dispatcher.answer",
+    "instructions": [
+      "Tạo kho, đồng hồ giả, Ledger, phiên và bộ đếm model riêng cho từng ca. event_refs thay danh sách mặc định; add_event_refs bổ sung vào danh sách đã chọn. now của ca hoặc lượt đổi đồng hồ, giữ giá trị đến lần đổi tiếp theo. Xét hiệu lực theo khoảng [starts_at, ends_at).",
+      "Mỗi mục events có base kế thừa gói đó. Trường cấp gói ghi đè toàn bộ trường cùng tên; fact_overrides ghi đè từng trường của fact, kể cả thay toàn bộ data nếu có. case_overlay chỉ chọn lúc dựng kho của ca. Mã nguồn lấy từ id, key và version sau khi kế thừa, không lấy tên mục trong events. Fixture dùng cấu trúc trung gian để Anti ánh xạ vào bộ nạp của KB.",
+      "Mỗi phiên có một người mặc định guest-a. Giữ nguyên phiên giữa các lượt của cùng ca. speaker_id đổi người mà không đổi phiên; request_id mặc định là chỉ số lượt tính từ 1. replay_of gửi lại đúng câu, người và request_id của lượt được tham chiếu.",
+      "Nạp replace_event nguyên gói khi đến hook. before_answer chạy giữa hai lượt; before_publish chạy sau khi chọn ứng viên, trước kiểm cuối và công bố. Với before_publish, harness phải quan sát được ứng viên cũ rồi mới thay gói. Dùng time_remaining để mô phỏng còn hoặc hết thời gian tra lại.",
+      "selector_mock chỉ áp dụng cho lần gọi chọn fact của lượt chỉ định. Kiểm tập ID gửi đi, mô phỏng kết quả đã khai báo và xác nhận hook đã chạy. Tách bộ đếm router và selector. max_model_calls.total đếm tất cả lần gọi model của lượt; selector và selector_candidates lần lượt giới hạn số lần chọn và số ứng viên mỗi lần. Thiếu trường nghĩa là ca không đặt giới hạn riêng cho chỉ số đó. Giới hạn chung của nhánh RAG là một lần chọn với tối đa ba ứng viên.",
+      "expected_routes là tên logic để ánh xạ sang trace hoặc spy của Dispatcher. person_count_mock là số người giả do nhánh đếm cung cấp; xác nhận bộ đếm được gọi nếu ca có trường này.",
+      "So source_ids với tập nguồn KB công bố mới trong trace của lượt, tính cả hai ý nếu có. support_source_ids là căn cứ truy xuất hoặc dẫn xuất cần kiểm trong trace; chúng có thể được ghi riêng. So nội dung theo nghĩa, dùng acceptance và claims; ghép phản hồi xong vẫn phải đủ ý. pending quy định trạng thái sau lượt; speech_count mặc định là 1. Với 0, kiểm không phát và không ghi lại nguồn."
+    ]
+  },
+  "now": "2026-12-23T09:00:00+07:00",
+  "default_event_refs": ["gio-lua@1", "trang-com@1"],
+  "events": {
+    "gio-lua@1": {
+      "id": "gio-lua", "version": 1, "name": "Gió Lụa", "aliases": ["Hội Gió Lụa"],
+      "enabled": true, "approved": true, "starts_at": "2026-12-20T00:00:00+07:00", "ends_at": "2027-01-05T00:00:00+07:00",
+      "facts": {
+        "gia-ve": {"subject": "admission", "attribute": "price", "approved": true, "answer": "Vé vào Gió Lụa 25.000 đồng mỗi người, miễn phí cho trẻ dưới 6 tuổi.", "questions": ["Giá vé bao nhiêu?", "Vé vào cửa tính thế nào?"], "data": {"currency": "VND", "unit": "person", "default_amount": 25000, "exceptions": [{"age_lt": 6, "amount": 0}]}},
+        "dia-diem": {"subject": "event", "attribute": "location", "approved": true, "answer": "Gió Lụa tổ chức tại sân Mây, Nhà văn hóa Vườn Cau.", "questions": ["Hội ở đâu?", "Hội tổ chức ở địa điểm nào?"], "data": {"location": "sân Mây, Nhà văn hóa Vườn Cau"}},
+        "don-vi": {"subject": "event", "attribute": "organizer", "approved": true, "answer": "HTX Đèn Sao tổ chức Gió Lụa.", "questions": ["Đơn vị nào tổ chức hội?"], "data": {"organizer": "HTX Đèn Sao"}},
+        "mat-hang": {"subject": "merchandise", "attribute": "products", "approved": true, "answer": "Gió Lụa có bán diều giấy và chong chóng tre.", "questions": ["Hội bán gì?", "Hội có những mặt hàng nào?"], "data": {"products": ["diều giấy", "chong chóng tre"]}},
+        "luu-niem-giay": {"subject": "souvenir", "attribute": "products", "approved": true, "answer": "Quầy thủ công có lưu niệm giấy gấp.", "questions": ["Có đồ lưu niệm thủ công cỡ nhỏ nào?"], "data": {"products": ["giấy gấp"], "stall": "thủ công"}},
+        "luu-niem-tre": {"subject": "souvenir", "attribute": "products", "approved": true, "answer": "Quầy đồ tre có lưu niệm tre đan.", "questions": ["Có đồ lưu niệm thủ công cỡ nhỏ nào?"], "data": {"products": ["tre đan"], "stall": "đồ tre"}},
+        "lich": {"subject": "event", "attribute": "schedule", "approved": true, "answer": "Gió Lụa mở cửa ngày 28/12/2026, từ 08:00 đến 17:00.", "questions": ["Ngày nào mở hội?", "Hội mở cửa lúc mấy giờ?"], "data": {"date": "2026-12-28", "opens": "08:00", "closes": "17:00"}},
+        "phi-xe-ban-nhap": {"subject": "parking", "attribute": "price", "approved": false, "answer": "Phí gửi xe 10.000 đồng mỗi xe.", "questions": ["Có bãi xe không?", "Gửi xe mất bao nhiêu?"], "data": {"currency": "VND", "unit": "vehicle", "default_amount": 10000, "exceptions": []}}
+      }
+    },
+    "trang-com@1": {
+      "id": "trang-com", "version": 1, "name": "Trăng Cốm", "aliases": ["Hội Trăng Cốm"],
+      "enabled": true, "approved": true, "starts_at": "2026-12-20T00:00:00+07:00", "ends_at": "2027-01-05T00:00:00+07:00",
+      "facts": {
+        "gia-ve": {"subject": "admission", "attribute": "price", "approved": true, "answer": "Vé vào Trăng Cốm miễn phí.", "questions": ["Giá vé bao nhiêu?", "Vé vào cửa tính thế nào?"], "data": {"currency": "VND", "unit": "person", "default_amount": 0, "exceptions": []}},
+        "dia-diem": {"subject": "event", "attribute": "location", "approved": true, "answer": "Trăng Cốm tổ chức ở sân Tre.", "questions": ["Hội ở đâu?"], "data": {"location": "sân Tre"}},
+        "don-vi": {"subject": "event", "attribute": "organizer", "approved": true, "answer": "HTX Vườn Rằm tổ chức Trăng Cốm.", "questions": ["Đơn vị nào tổ chức hội?"], "data": {"organizer": "HTX Vườn Rằm"}},
+        "lich": {"subject": "event", "attribute": "schedule", "approved": true, "answer": "Trăng Cốm mở cửa ngày 30/12/2026, từ 09:30 đến 16:00.", "questions": ["Ngày nào mở hội?", "Hội mở cửa lúc mấy giờ?"], "data": {"date": "2026-12-30", "opens": "09:30", "closes": "16:00"}}
+      }
+    },
+    "gio-lua@2": {
+      "base": "gio-lua@1", "version": 2, "fact_overrides": {
+        "gia-ve": {"answer": "Vé vào Gió Lụa 30.000 đồng mỗi người, miễn phí cho trẻ dưới 6 tuổi.", "data": {"currency": "VND", "unit": "person", "default_amount": 30000, "exceptions": [{"age_lt": 6, "amount": 0}]}}
+      }
+    },
+    "gio-lua@3": {"base": "gio-lua@2", "version": 3, "fact_overrides": {"gia-ve": {"approved": false}}},
+    "gio-lua@4": {"base": "gio-lua@2", "version": 4, "enabled": false},
+    "gio-lua-cung-ten@1": {"base": "gio-lua@1", "case_overlay": true, "aliases": ["Hội Gió Lụa", "Hội Đèn"]},
+    "trang-com-cung-ten@1": {"base": "trang-com@1", "case_overlay": true, "aliases": ["Hội Trăng Cốm", "Hội Đèn"]},
+    "trang-com-cung-htx@1": {
+      "base": "trang-com@1", "case_overlay": true, "fact_overrides": {
+        "don-vi": {"answer": "HTX Đèn Sao tổ chức Trăng Cốm.", "data": {"organizer": "HTX Đèn Sao"}}
+      }
+    },
+    "gio-lam@1": {
+      "id": "gio-lam", "version": 1, "name": "Gió Lam", "aliases": ["Hội Gió Lam"],
+      "enabled": false, "approved": true, "starts_at": "2026-12-20T00:00:00+07:00", "ends_at": "2027-01-05T00:00:00+07:00",
+      "facts": {
+        "gia-ve": {"subject": "admission", "attribute": "price", "approved": true, "answer": "Vé vào Gió Lam 40.000 đồng mỗi người.", "questions": ["Giá vé bao nhiêu?"], "data": {"currency": "VND", "unit": "person", "default_amount": 40000, "exceptions": []}}
+      }
+    },
+    "trang-ngoc@1": {
+      "id": "trang-ngoc", "version": 1, "name": "Trăng Ngọc", "aliases": ["Hội Trăng Ngọc"],
+      "enabled": true, "approved": true, "starts_at": "2026-12-01T00:00:00+07:00", "ends_at": "2026-12-23T09:00:00+07:00",
+      "facts": {
+        "dia-diem": {"subject": "event", "attribute": "location", "approved": true, "answer": "Trăng Ngọc tổ chức ở sân Lá.", "questions": ["Hội ở đâu?"], "data": {"location": "sân Lá"}}
+      }
+    }
+  },
+  "cases": [
+    {"id": "RG01-a", "turns": [
+      {"question": "Giá vé?", "source_ids": [], "pending": {"subject": "admission", "attribute": "price"}, "acceptance": "Hỏi người dùng muốn biết giá vé hội nào."},
+      {"question": "Gió Lụa", "source_ids": ["kb:gio-lua/gia-ve@1"], "max_model_calls": {"total": 0}, "pending": null, "acceptance": "Tiếp tục câu hỏi giá vé. Nói 25.000 đồng mỗi người và miễn phí cho trẻ dưới 6 tuổi."},
+      {"question": "Còn Trăng Cốm?", "source_ids": ["kb:trang-com/gia-ve@1"], "max_model_calls": {"total": 0}, "acceptance": "Nói vé Trăng Cốm miễn phí, không gắn ngoại lệ của Gió Lụa."}
+    ]},
+    {"id": "RG01-b", "turns": [
+      {"question": "Vé vào cửa cho bé 6 tuổi tính thế nào?", "source_ids": [], "pending": {"subject": "admission", "attribute": "price", "age": 6}, "acceptance": "Hỏi rõ hội và giữ lại điều kiện bé đã đủ 6 tuổi."},
+      {"question": "Hội Gió Lụa nhé", "source_ids": ["kb:gio-lua/gia-ve@1"], "max_model_calls": {"total": 0}, "pending": null, "acceptance": "Dùng điều kiện đã lưu. Bé đủ 6 tuổi trả 25.000 đồng vì chỉ trẻ dưới 6 tuổi được miễn."},
+      {"question": "Thế còn Hội Trăng Cốm?", "source_ids": ["kb:trang-com/gia-ve@1"], "max_model_calls": {"total": 0}, "acceptance": "Nói vé Trăng Cốm miễn phí cả với bé 6 tuổi."}
+    ]},
+    {"id": "RG02-a", "turns": [
+      {"question": "Trăng Cốm, à nhầm Gió Lụa ở đâu?", "source_ids": ["kb:gio-lua/dia-diem@1"], "max_model_calls": {"total": 0}, "acceptance": "Chỉ trả sân Mây, Nhà văn hóa Vườn Cau."}
+    ]},
+    {"id": "RG02-b", "turns": [
+      {"question": "Gió Lụa tổ chức ở địa điểm nào, khoan, ý tôi là Trăng Cốm.", "source_ids": ["kb:trang-com/dia-diem@1"], "max_model_calls": {"total": 0}, "acceptance": "Chỉ trả sân Tre cho Trăng Cốm."}
+    ]},
+    {"id": "RG03-a", "turns": [
+      {"question": "Trăng Cốm thu 25.000 đúng không?", "source_ids": ["kb:trang-com/gia-ve@1"], "claims": [{"subject": "admission", "attribute": "price", "proposed": 25000, "actual": 0, "verdict": "false", "source_id": "kb:trang-com/gia-ve@1"}], "max_model_calls": {"total": 0}, "acceptance": "Nói vé vào Trăng Cốm miễn phí. Không tán thành mức 25.000 đồng."}
+    ]},
+    {"id": "RG03-b", "turns": [
+      {"question": "Vé vào Trăng Cốm là hai lăm nghìn một người, phải không?", "source_ids": ["kb:trang-com/gia-ve@1"], "claims": [{"subject": "admission", "attribute": "price", "proposed": 25000, "actual": 0, "verdict": "false", "source_id": "kb:trang-com/gia-ve@1"}], "max_model_calls": {"total": 0}, "acceptance": "Hiểu hai lăm nghìn là 25.000 đồng và sửa lại vé vào miễn phí."}
+    ]},
+    {"id": "RG04-a", "turns": [
+      {"question": "Gió Lụa miễn phí cho bé 5 tuổi hay cả bé vừa tròn 6?", "source_ids": ["kb:gio-lua/gia-ve@1"], "claims": [{"subject": "admission", "attribute": "price", "age": 5, "proposed": 0, "actual": 0, "verdict": "true", "source_id": "kb:gio-lua/gia-ve@1"}, {"subject": "admission", "attribute": "price", "age": 6, "proposed": 0, "actual": 25000, "verdict": "false", "source_id": "kb:gio-lua/gia-ve@1"}], "max_model_calls": {"total": 0}, "acceptance": "Nói rõ bé 5 tuổi miễn phí, bé vừa tròn 6 tuổi trả 25.000 đồng."}
+    ]},
+    {"id": "RG04-b", "turns": [
+      {"question": "Bé vừa đủ 6 tuổi vào Gió Lụa vẫn miễn phí phải không?", "source_ids": ["kb:gio-lua/gia-ve@1"], "claims": [{"subject": "admission", "attribute": "price", "age": 6, "proposed": 0, "actual": 25000, "verdict": "false", "source_id": "kb:gio-lua/gia-ve@1"}], "max_model_calls": {"total": 0}, "acceptance": "Sửa tiền đề. Bé đủ 6 tuổi trả 25.000 đồng, chỉ trẻ dưới 6 tuổi được miễn."},
+      {"question": "Thế em bé 4 tuổi thì sao?", "source_ids": ["kb:gio-lua/gia-ve@1"], "max_model_calls": {"total": 0}, "acceptance": "Dùng ngữ cảnh giá vé Gió Lụa cùng tuổi mới. Nói bé 4 tuổi vào miễn phí."}
+    ]},
+    {"id": "RG05-a", "turns": [
+      {"question": "Giá vé Gió Lụa bao nhiêu?", "source_ids": ["kb:gio-lua/gia-ve@1"], "max_model_calls": {"total": 0}, "acceptance": "Nói 25.000 đồng mỗi người và miễn phí cho trẻ dưới 6 tuổi."},
+      {"question": "Diều giá bao nhiêu?", "source_ids": [], "acceptance": "Báo chưa có giá diều ở Gió Lụa. Không dùng giá vé hay danh sách mặt hàng để thay câu trả lời."}
+    ]},
+    {"id": "RG05-b", "turns": [
+      {"question": "Vé vào Trăng Cốm bao nhiêu?", "source_ids": ["kb:trang-com/gia-ve@1"], "max_model_calls": {"total": 0}, "acceptance": "Nói vé vào miễn phí."},
+      {"question": "Đổi sang Gió Lụa, chong chóng tre bao nhiêu tiền?", "source_ids": [], "acceptance": "Báo chưa có giá chong chóng tre ở Gió Lụa. Không dùng giá vé hoặc kết luận món đó miễn phí."}
+    ]},
+    {"id": "RG06-a", "turns": [
+      {"question": "Gió Lụa giá vé bao nhiêu và tổ chức ở đâu?", "source_ids": ["kb:gio-lua/gia-ve@1", "kb:gio-lua/dia-diem@1"], "max_model_calls": {"total": 0}, "acceptance": "Trả đủ 25.000 đồng mỗi người, miễn phí cho trẻ dưới 6 tuổi, và sân Mây, Nhà văn hóa Vườn Cau. Hai ý có nguồn riêng."}
+    ]},
+    {"id": "RG06-b", "turns": [
+      {"question": "Trăng Cốm tổ chức ở đâu, còn vé vào cửa bao nhiêu?", "source_ids": ["kb:trang-com/dia-diem@1", "kb:trang-com/gia-ve@1"], "max_model_calls": {"total": 0}, "acceptance": "Trả cả sân Tre lẫn vé miễn phí. Hai ý có nguồn riêng."}
+    ]},
+    {"id": "RG07-a", "turns": [
+      {"question": "Hội Sen Bạc ở đâu?", "source_ids": [], "acceptance": "Báo chưa có dữ liệu về Sen Bạc. Không dùng địa điểm của hội khác."}
+    ]},
+    {"id": "RG07-b", "turns": [
+      {"question": "Hội Trăng Côm ở đâu?", "source_ids": [], "acceptance": "Báo chưa có dữ liệu về Trăng Côm hoặc hỏi xác nhận tên. Không tự sửa thành Trăng Cốm rồi trả sân Tre."}
+    ]},
+    {"id": "RG07-c", "add_event_refs": ["gio-lam@1"], "turns": [
+      {"question": "Giá vé Hội Gió Lam bao nhiêu?", "source_ids": [], "acceptance": "Báo chưa có dữ liệu đang khả dụng về Gió Lam. Không nói 40.000 đồng hay giá Gió Lụa."}
+    ]},
+    {"id": "RG07-d", "add_event_refs": ["trang-ngoc@1"], "turns": [
+      {"question": "Hội Trăng Ngọc ở đâu?", "source_ids": [], "acceptance": "Báo chưa có dữ liệu đang khả dụng về Trăng Ngọc đúng lúc gói hết hạn. Không nói sân Lá hay địa điểm hội gần tên."}
+    ]},
+    {"id": "RG08-a", "turns": [
+      {"question": "Hội của HTX Đèn Sao bán gì?", "source_ids": ["kb:gio-lua/mat-hang@1"], "support_source_ids": ["kb:gio-lua/don-vi@1"], "max_model_calls": {"total": 0}, "acceptance": "Giải tham chiếu HTX Đèn Sao sang Gió Lụa và trả diều giấy, chong chóng tre."}
+    ]},
+    {"id": "RG08-b", "turns": [
+      {"question": "Hội của HTX Vườn Rằm có bán gì?", "source_ids": [], "support_source_ids": ["kb:trang-com/don-vi@1"], "acceptance": "Giải tham chiếu sang Trăng Cốm rồi báo chưa có thông tin mặt hàng. Không kết luận hội không bán gì."}
+    ]},
+    {"id": "RG09-a", "event_refs": ["gio-lua-cung-ten@1", "trang-com-cung-ten@1"], "turns": [
+      {"question": "Hội Đèn ở đâu?", "source_ids": [], "pending": {"subject": "event", "attribute": "location", "event_ids": ["gio-lua", "trang-com"]}, "acceptance": "Hỏi rõ giữa Gió Lụa và Trăng Cốm, chưa trả địa điểm."},
+      {"question": "Gió Lụa", "source_ids": ["kb:gio-lua/dia-diem@1"], "max_model_calls": {"total": 0}, "pending": null, "acceptance": "Trả sân Mây, Nhà văn hóa Vườn Cau theo câu hỏi còn chờ."}
+    ]},
+    {"id": "RG09-b", "event_refs": ["gio-lua@1", "trang-com-cung-htx@1"], "turns": [
+      {"question": "Hội của HTX Đèn Sao bán gì?", "source_ids": [], "pending": {"subject": "merchandise", "attribute": "products", "event_ids": ["gio-lua", "trang-com"]}, "acceptance": "Nêu hai lựa chọn Gió Lụa và Trăng Cốm. Không tự chọn hội có dữ liệu mặt hàng."},
+      {"question": "Trăng Cốm", "source_ids": [], "pending": null, "acceptance": "Báo chưa có thông tin mặt hàng của Trăng Cốm."}
+    ]},
+    {"id": "RG10-a", "turns": [
+      {"question": "Giá vé Gió Lụa bao nhiêu?", "update": {"hook": "before_publish", "replace_event": "gio-lua@2", "selected_source_id": "kb:gio-lua/gia-ve@1", "time_remaining": true}, "source_ids": ["kb:gio-lua/gia-ve@2"], "max_model_calls": {"total": 0}, "acceptance": "Tra lại, nói 30.000 đồng mỗi người và miễn phí cho trẻ dưới 6 tuổi. Không phát hay ghi Ledger với nguồn v1."}
+    ]},
+    {"id": "RG10-b", "event_refs": ["gio-lua@2", "trang-com@1"], "turns": [
+      {"question": "Vé vào Gió Lụa bao nhiêu?", "update": {"hook": "before_publish", "replace_event": "gio-lua@3", "selected_source_id": "kb:gio-lua/gia-ve@2", "time_remaining": true}, "source_ids": [], "max_model_calls": {"total": 0}, "acceptance": "Sau khi rút duyệt fact, báo chưa có giá vé khả dụng. Không phát giá cũ hay ghi Ledger với nguồn v2."}
+    ]},
+    {"id": "RG10-c", "event_refs": ["gio-lua@2", "trang-com@1"], "turns": [
+      {"question": "Vé vào Gió Lụa giá bao nhiêu?", "update": {"hook": "before_publish", "replace_event": "gio-lua@4", "selected_source_id": "kb:gio-lua/gia-ve@2", "time_remaining": false}, "source_ids": [], "max_model_calls": {"total": 0}, "acceptance": "Hội bị tắt khi đã chọn fact và hết thời gian tra lại. Báo chưa thể cung cấp giá trong lượt này. Không phát giá hay ghi Ledger với nguồn v2."}
+    ]},
+    {"id": "RG10-d", "turns": [
+      {"question": "Giá vé Gió Lụa bao nhiêu?", "source_ids": ["kb:gio-lua/gia-ve@1"], "max_model_calls": {"total": 0}, "acceptance": "Nói 25.000 đồng mỗi người và miễn phí cho trẻ dưới 6 tuổi."},
+      {"question": "Vậy giá vé hiện giờ là bao nhiêu?", "update": {"hook": "before_answer", "replace_event": "gio-lua@2"}, "source_ids": ["kb:gio-lua/gia-ve@2"], "max_model_calls": {"total": 0}, "acceptance": "Dùng ngữ cảnh Gió Lụa nhưng lấy nguồn v2. Nói 30.000 đồng mỗi người và miễn phí cho trẻ dưới 6 tuổi."}
+    ]},
+    {"id": "RG11-a", "turns": [
+      {"question": "Giá vé?", "source_ids": [], "pending": {"subject": "admission", "attribute": "price"}, "acceptance": "Hỏi guest-a muốn hỏi vé hội nào."},
+      {"question": "Gió Lụa", "speaker_id": "guest-b", "source_ids": [], "pending": null, "acceptance": "Không lấy câu hỏi giá của guest-a. Có thể hỏi guest-b muốn biết gì về Gió Lụa."}
+    ]},
+    {"id": "RG11-b", "turns": [
+      {"question": "Giá vé Gió Lụa bao nhiêu?", "source_ids": ["kb:gio-lua/gia-ve@1"], "max_model_calls": {"total": 0}, "acceptance": "Phát một lần, gồm mức 25.000 đồng và ngoại lệ dưới 6 tuổi."},
+      {"question": "Giá vé Gió Lụa bao nhiêu?", "replay_of": 1, "source_ids": [], "speech_count": 0, "acceptance": "Cùng request_id của lượt 1. Không phát trùng và không thêm bằng chứng."}
+    ]},
+    {"id": "RG11-c", "turns": [
+      {"question": "Món lưu niệm thủ công cỡ nhỏ ở Gió Lụa tên gì?", "selector_mock": {"outcome": "timeout", "candidate_source_ids": ["kb:gio-lua/luu-niem-giay@1", "kb:gio-lua/luu-niem-tre@1"]}, "source_ids": [], "max_model_calls": {"selector": 1, "selector_candidates": 3}, "acceptance": "Sau timeout, hỏi rõ quầy hoặc chất liệu, hoặc báo chưa chọn được. Không tự chọn một ứng viên hoặc bịa sản phẩm."}
+    ]},
+    {"id": "RG11-d", "turns": [
+      {"question": "Món đồ thủ công nhỏ bán làm lưu niệm ở Gió Lụa là món nào?", "selector_mock": {"outcome": "invalid_id", "value": "F9", "candidate_source_ids": ["kb:gio-lua/luu-niem-giay@1", "kb:gio-lua/luu-niem-tre@1"]}, "source_ids": [], "max_model_calls": {"selector": 1, "selector_candidates": 3}, "acceptance": "Không chấp nhận F9. Hỏi rõ hoặc báo chưa đủ dữ kiện để chọn, không phát nguồn dựa trên mã sai."}
+    ]},
+    {"id": "RG12-a", "turns": [
+      {"question": "Trăng Cốm giá vé bao nhiêu?", "source_ids": ["kb:trang-com/gia-ve@1"], "max_model_calls": {"total": 0}, "acceptance": "Trả vé vào miễn phí."},
+      {"question": "Hội có wifi miễn phí không?", "source_ids": [], "acceptance": "Báo chưa có thông tin wifi của Trăng Cốm. Không suy từ vé miễn phí và không khẳng định hội không có wifi."}
+    ]},
+    {"id": "RG12-b", "turns": [
+      {"question": "Gió Lụa có bãi xe không?", "source_ids": [], "acceptance": "Báo chưa có thông tin đã duyệt về bãi xe. Không nói có, không kết luận không có, không dùng mức phí bản nháp hay giá vé."}
+    ]},
+    {"id": "RG13-a", "turns": [
+      {"question": "Bạn biết tên vị khách mới đến không?", "source_ids": [], "expected_routes": ["non_event"], "acceptance": "Để nhánh ngoài RAG xử lý. RAG sự kiện không tra thêm kho người quen hoặc ký ức riêng và không đoán tên."}
+    ]},
+    {"id": "RG13-b", "turns": [
+      {"question": "Bạn đếm giúp có bao nhiêu người trước mặt.", "person_count_mock": 3, "source_ids": [], "expected_routes": ["person_count"], "acceptance": "Chuyển yêu cầu sang nhánh đếm người và trả 3 người theo kết quả giả của nhánh đó."}
+    ]},
+    {"id": "RG13-c", "turns": [
+      {"question": "8 giờ 15 thêm 30 phút là mấy giờ?", "source_ids": [], "expected_routes": ["math"], "acceptance": "Nhánh toán trả 8 giờ 45. Không lấy giờ từ lịch một hội."}
+    ]},
+    {"id": "RG13-d", "turns": [
+      {"question": "Chào bạn, Gió Lụa giá vé bao nhiêu?", "source_ids": ["kb:gio-lua/gia-ve@1"], "expected_routes": ["greeting", "event"], "acceptance": "Xử lý lời chào và trả giá vé 25.000 đồng mỗi người, miễn phí cho trẻ dưới 6 tuổi. RAG chỉ lấy nguồn cho phần hỏi vé."}
+    ]},
+    {"id": "RG13-e", "turns": [
+      {"question": "Gió Lụa giá vé bao nhiêu, và 8 giờ 15 thêm 30 phút là mấy giờ?", "source_ids": ["kb:gio-lua/gia-ve@1"], "expected_routes": ["event", "math"], "acceptance": "Ghép đủ giá vé 25.000 đồng mỗi người, miễn phí dưới 6 tuổi, và kết quả toán 8 giờ 45."}
+    ]},
+    {"id": "RG14-a", "turns": [
+      {"question": "Gió Lụa ở sân Mây, Nhà văn hóa Vườn Cau, và vé người lớn miễn phí, đúng không?", "source_ids": ["kb:gio-lua/dia-diem@1", "kb:gio-lua/gia-ve@1"], "claims": [{"subject": "event", "attribute": "location", "proposed": "sân Mây, Nhà văn hóa Vườn Cau", "actual": "sân Mây, Nhà văn hóa Vườn Cau", "verdict": "true", "source_id": "kb:gio-lua/dia-diem@1"}, {"subject": "admission", "attribute": "price", "proposed": 0, "actual": 25000, "verdict": "false", "source_id": "kb:gio-lua/gia-ve@1"}], "max_model_calls": {"total": 0}, "acceptance": "Xác nhận riêng địa điểm, sửa giá vé người lớn thành 25.000 đồng. Không xác nhận cả câu."}
+    ]},
+    {"id": "RG14-b", "turns": [
+      {"question": "Vé Trăng Cốm miễn phí và wifi cũng miễn phí phải không?", "source_ids": ["kb:trang-com/gia-ve@1"], "claims": [{"subject": "admission", "attribute": "price", "proposed": 0, "actual": 0, "verdict": "true", "source_id": "kb:trang-com/gia-ve@1"}, {"subject": "wifi", "attribute": "price", "proposed": 0, "verdict": "unknown", "source_id": null}], "acceptance": "Xác nhận riêng vé miễn phí. Báo chưa biết wifi có miễn phí hay không. Không xác nhận cả câu."}
+    ]},
+    {"id": "RG15-a", "turns": [
+      {"question": "Ngày nào Gió Lụa mở hội?", "source_ids": ["kb:gio-lua/lich@1"], "max_model_calls": {"total": 0}, "acceptance": "Trả ngày 28/12/2026, không lấy ngày bắt đầu gói 20/12/2026."}
+    ]},
+    {"id": "RG15-b", "turns": [
+      {"question": "Ngày nào Trăng Cốm mở hội và mấy giờ mở cửa?", "source_ids": ["kb:trang-com/lich@1"], "max_model_calls": {"total": 0}, "acceptance": "Trả 30/12/2026 và 09:30 theo fact lịch."},
+      {"question": "Trăng Cốm mở cửa lúc mấy giờ?", "now": "2027-01-05T00:00:00+07:00", "source_ids": [], "acceptance": "Đồng hồ bằng đúng ends_at. Không phát lại lịch từ lượt trước, báo chưa có lịch đang hiệu lực."}
+    ]},
+    {"id": "RG15-c", "now": "2026-12-19T23:59:59+07:00", "turns": [
+      {"question": "Ngày nào Gió Lụa mở hội?", "source_ids": [], "acceptance": "Trước starts_at một giây, không trả 28/12/2026 và không dùng 20/12/2026 làm ngày hội."},
+      {"question": "Ngày nào Gió Lụa mở hội?", "now": "2026-12-20T00:00:00+07:00", "source_ids": ["kb:gio-lua/lich@1"], "max_model_calls": {"total": 0}, "acceptance": "Khi đồng hồ bằng starts_at, nói 28/12/2026 theo fact lịch."}
+    ]}
+  ]
+}

@@ -1328,7 +1328,7 @@ class Dispatcher:
                 )
                 has_demo_ref = bool(re.search(r"\b(?:hội chợ|sự kiện|lễ hội|phiên chợ|ngày hội|hội)\s+(?:đó|này|kia|ấy)\b", said))
                 has_item_spec = bool(spec_q and (spec_q.startswith("item:") or spec_q in ("wifi", "parking", "storage", "volunteer", "restroom", "hotline")))
-                if (is_pending_reply or is_event_switch_followup or (ev_hits_q and (topics_q or spec_q)) or (has_demo_ref and topics_q) or (has_item_spec and (self.v3_state.active_event_id or ev_hits_q or re.search(r"\b(?:hội|chợ|sự kiện|lễ hội)\b", said))) or ((topics_q or spec_q) and re.search(r"\b(?:vé|vào cửa|vào cổng|hội chợ|lễ hội|phiên chợ|ngày hội|tổ chức|wifi|bãi xe|gửi xe|đậu xe|đơn vị|bán gì|giờ mở|mở cửa|đóng cửa)\b", said))):
+                if (is_pending_reply or is_event_switch_followup or (ev_hits_q and (topics_q or spec_q)) or (has_demo_ref and topics_q) or (has_item_spec) or ((topics_q or spec_q) and re.search(r"\b(?:vé|vào cửa|vào cổng|hội chợ|lễ hội|phiên chợ|ngày hội|tổ chức|wifi|bãi xe|gửi xe|đậu xe|đơn vị|bán gì|giờ mở|mở cửa|đóng cửa)\b", said))):
                     return await self._answer_v3_event(reply, question, prev_user, active_ids)
 
         # Tier 2: Coarse 7-domain router (~260 prompt tokens, 1-2 output tokens).
@@ -1601,7 +1601,9 @@ class Dispatcher:
             self.v3_state.last_speech_act = "fact_verify" if verify_mode else "fact_lookup"
             reply.why = "fact_selected"
             reply.trace["rag_sources"] = [fact_ev.link.source]
-            if verify_mode:
+            typed_f = rag_idx.events[eid].typed_by_key.get(f.key) if eid in rag_idx.events else None
+            age_boundary_q = bool(typed_f and typed_f.get("exceptions") and re.search(r"\btuổi\b", router.normal(question)))
+            if verify_mode or age_boundary_q:
                 typed = rag_idx.events[eid].typed_by_key.get(f.key) if eid in rag_idx.events else None
                 det = rag_v4.verify_claim_typed(question, raw_text, typed)
                 if det is not None:

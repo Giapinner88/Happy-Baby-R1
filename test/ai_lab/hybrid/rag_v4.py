@@ -90,8 +90,8 @@ def parse_vnd_amount(text: str) -> int | None:
     best: int | None = None
     for m in _MONEY_NUM_RE.finditer(low):
         raw_num, unit = m.group(1), (m.group(2) or "").lower()
-        # Skip age/hour/date numbers with no currency unit
-        if not unit:
+        # Skip age/hour/date numbers with no currency unit, unless formatted thousands ("25.000")
+        if not unit and not re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", raw_num):
             continue
         if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", raw_num):
             val = int(re.sub(r"[.,]", "", raw_num))
@@ -343,7 +343,7 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
             return [], fkind
 
     topics: list[str] = []
-    if re.search(r"\b(?:giá vé|vé vào|vào cửa|vào cổng|vé cổng|bao nhiêu tiền|hết bao nhiêu|thu phí|thu vé|thu tiền|miễn phí|giá bao nhiêu|vé|thu\s+\d+(?:[.,]\d+)*\s*(?:k|nghìn|ngàn|triệu|đồng|đ|vnd))\b", low):
+    if re.search(r"\b(?:giá vé|vé vào|vào cửa|vào cổng|vé cổng|bao nhiêu tiền|hết bao nhiêu|thu phí|thu vé|thu tiền|miễn phí|giá bao nhiêu|vé|thu\s+\d+(?:[.,]\d{3}|\s*(?:k|nghìn|ngàn|triệu|đồng|đ|vnd)))\b", low):
         topics.append("price")
     if re.search(r"\b(?:ở đâu|địa điểm|tổ chức ở|chỗ nào|tại đâu|sân nào|sảnh nào|địa chỉ)\b", low):
         topics.append("place")
@@ -437,9 +437,19 @@ def retrieve_candidates(
     elif active_event_id in live_ids and (_DEMO_EVENT_REF.search(low) or re.match(r"^(?:còn|thế|vậy|và|tối|sáng|chiều|địa chỉ|ở đâu|mấy giờ|giá|ai|đơn vị)\b", low) or (effective_topics and not _NAMED_EVENT_CUE.search(question))):
         target_eids = [active_event_id]
     elif len(live_ids) == 1:
+        # Check if query contains a capitalized multi-word proper noun (not at sentence start alone) that does NOT match the sole active event!
+        sole = rag_index.events[live_ids[0]]
+        for m_pn in re.finditer(r"(?<!^)(?<![.?!]\s)\b([A-ZÀ-Ỹ][^\s,?.!]+(?:\s+[A-ZÀ-Ỹ][^\s,?.!]+)+)\b", question):
+            pn = nfc_low(m_pn.group(1))
+            if pn in ("việt nam", "hà nội", "sài gòn"):
+                continue
+            if not any(pn in p or p in pn for p in (*sole.name_phrases, *sole.organizer_phrases)):
+                return RetrievalResult("missing", (), topics=tuple(effective_topics), reason="unknown_proper_name", matched_explicit=True)
         target_eids = [live_ids[0]]
     else:
-        if effective_topics:
+        if special_kind and special_kind.startswith("item:"):
+            pass
+        elif effective_topics:
             with_topic = [e for e in live_ids if effective_topics[0] in rag_index.events[e].by_topic]
             if len(with_topic) > 1:
                 return RetrievalResult(
@@ -527,7 +537,11 @@ def retrieve_candidates(
             return RetrievalResult("direct", (eid,), ((eid, cand[0]),), topics=(tp,), reason="typed_topic_direct", matched_explicit=bool(matched))
         if not cand:
             return RetrievalResult("missing", (eid,), topics=(tp,), reason=f"missing_topic:{tp}", matched_explicit=bool(matched))
-        return RetrievalResult("ambiguous", (eid,), tuple((eid, f) for f in cand[:max_candidates]), topics=(tp,), reason="multi_fact_same_topic")
+        if tp == "products" and re.search(r"\bbán\b", low):
+            merch = [f for f in cand if (getattr(f, "structured", None) or {}).get("subject") == "merchandise" or re.search(r"\bbán\b", nfc_low(f.text))]
+            if len(merch) == 1:
+                return RetrievalResult("direct", (eid,), ((eid, merch[0]),), topics=(tp,), reason="products_merch_direct", matched_explicit=bool(matched))
+        return RetrievalResult("ambiguous", (eid,), tuple((eid, f) for f in cand[:max_candidates]), topics=(tp,), reason="multi_fact_same_topic", matched_explicit=bool(matched))
 
     # Otherwise rank with existing BM25 _Index inside target_eids, cap at max_candidates (3)
     heard = kb._hear(question)
