@@ -319,7 +319,9 @@ class RollingApproach:
             return self._abort('leg_limit', now)
         if abs(bearing) > MAX_INITIAL_BEARING_RAD:
             return self._abort('look_once alignment not converged', now)
-        plan = min(distance - STANDOFF_M, MAX_LEG_M, self.max_total - self.total_m)
+        if distance - MIN_LEG_M < ARRIVAL_MIN_M:
+            return self._abort('too_close', now)  # even the smallest commandable leg would end below the band
+        plan = min(max(distance - STANDOFF_M, MIN_LEG_M), MAX_LEG_M, self.max_total - self.total_m)
         if plan < MIN_LEG_M:
             return self._abort('insufficient_motion_budget', now)
         self.leg_index += 1

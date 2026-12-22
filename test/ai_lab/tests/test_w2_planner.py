@@ -383,11 +383,9 @@ def test_settle_times_out_and_is_terminal_when_zero_is_never_acknowledged():
 # ---------------------------------------------------------------- 4. arrival boundaries
 @pytest.mark.parametrize("distance,state,reason", [
     (.5, "ABORTED", "too_close"), (.8, "ABORTED", "too_close"), (.8799, "ABORTED", "too_close"), (.88, "DONE", "estimated_visual_goal"),
-    (1., "DONE", "estimated_visual_goal"), (1.08, "DONE", "estimated_visual_goal"), (1.0801, "ABORTED", "insufficient_motion_budget"),
+    (1., "DONE", "estimated_visual_goal"), (1.08, "DONE", "estimated_visual_goal"), (1.0801, "APPROACH", "rolling_advance"),
     (1.11, "APPROACH", "rolling_advance"), (1.2, "APPROACH", "rolling_advance")])
 def test_arrival_band_is_inclusive_and_too_close_is_not_arrival(distance, state, reason):
-    """Above 1.08 m the existing leg planning applies: a plan under MIN_LEG_M (0.10 m, so a reading between 1.08 and 1.10 m)
-    is insufficient_motion_budget, a dead zone the amendment leaves in place."""
     rig = Rig(auto=False)
     status = rig.look([distance] * 5)
     assert (status["state"], status["reason"]) == (state, reason)
@@ -421,6 +419,17 @@ def test_arrival_is_decided_by_a_stationary_look_only():
 
 
 # ---------------------------------------------------------------- 5. leg limits
+@pytest.mark.parametrize("distance,plan", [(1.081, .10), (1.09, .10), (1.099, .10), (1.10, .10), (1.2, .2)])
+def test_no_dead_zone_above_the_band_a_leg_is_at_least_the_smallest_commandable(distance, plan):
+    rig = Rig(auto=False)
+    status = rig.look([distance] * 5)
+    assert status["phase"] == "ADVANCE" and status["plan_m"] == pytest.approx(plan)
+    assert ra.MIN_LEG_M > brake_reserve(0.) and distance - status["plan_m"] >= ra.ARRIVAL_MIN_M
+    while rig.status["phase"] == "ADVANCE":
+        rig.step(rig.frame(distance))
+    assert rig.status["state"] != "ABORTED" and any(s["proposal"]["vx_mps"] > 0 for s in rig.log)
+
+
 @pytest.mark.parametrize("distance,plan", [(1.5, .5), (2., 1.), (2.5, 1.5), (3., 2.), (3.5, 2.), (9., 2.)])
 def test_leg_is_distance_minus_standoff_and_never_over_two_metres(distance, plan):
     status = Rig(auto=False).look([distance] * 5)
