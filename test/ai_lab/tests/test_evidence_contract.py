@@ -207,5 +207,76 @@ def test_forget(book):
         book.from_memory(past, lifetime_s=1)
 
 
+def test_inputs_must_have_been_accepted(book):
+    refused = look(book, taken=99.0)
+    assert not book.post(refused) and not book.post(add(book, refused, 1, "calculation"))
+    seen = look(book, name="h")
+    book.post(seen)
+    book.revise()
+    assert not book.post(add(book, seen, 1)) and book.for_model("local") == []
+    with pytest.raises(Rejected, match="grant"):
+        book.grant("h", ["process"])  # a name that is used again would revive old evidence
+
+
+def test_memory_keeps_the_limits_and_the_age(book, clock):
+    seen = look(book)
+    book.post(seen)
+    clock.now = 104.0  # told in time, closed after its lifetime
+    book.close(told=[seen.link.request])
+    clock.now = 3700.0
+    book.begin()
+    base = book.from_memory(book.recall(PEOPLE), lifetime_s=20)
+    total = add(book, base, 1, "calculation")
+    assert book.post(total)
+    assert book.for_model("cloud") == []
+    assert all("3600 giây" in json.loads(line)["thời điểm"] for line in book.for_model("local"))
+    book.close(told=[total.link.request])
+    book.begin()
+    book.from_memory(book.recall(PEOPLE, "calculation"), lifetime_s=20)
+    assert book.for_model("cloud") == []
+
+
+def test_unclear_and_private_values_are_not_remembered(book):
+    unclear, private = look(book, state="unclear", name="u"), look(book, name="p", uses=("process", "local"))
+    book.post(unclear), book.post(private)
+    total = add(book, private, 0, "calculation")
+    book.post(total)
+    book.close(told=[unclear.link.request, total.link.request])
+    assert book.recall(PEOPLE) is None and book.recall(kind="calculation") is None
+
+
+def test_forget_reaches_the_running_turn(book):
+    seen = look(book)
+    book.post(seen)
+    book.close(told=[seen.link.request])
+    book.begin()
+    total = add(book, book.from_memory(book.recall(PEOPLE), lifetime_s=20), 1, "calculation")
+    book.post(total)
+    book.forget(PEOPLE)
+    assert book.usable() == []
+    book.close(told=[total.link.request])
+    assert book.recall(kind="calculation") is None
+
+
+def test_one_grant_is_one_picture(book, clock):
+    book.grant("g", ["process", "local"])
+    first = book.ask("yolo", "observation", budget_s=2, grant="g", frame="f1")
+    taken = clock.now
+    clock.now += .5
+    second = book.ask("pose", "observation", budget_s=2, grant="g", frame="f1")  # cross-check of the same picture
+    for link in (first, second):
+        assert book.post(Evidence(link, "observation", "ready", "clear", Value(4, "người", PEOPLE), taken, taken + 1))
+    with pytest.raises(Rejected, match="grant"):
+        book.ask("yolo", "observation", budget_s=2, grant="g", frame="f2")
+
+
+def test_counts_that_cannot_be(book):
+    import unicodedata
+    link = book.ask("x", "reported", budget_s=1)
+    for kind, amount, unit in (("reported", Fraction(-7, 2), "người"), ("observation", -1, unicodedata.normalize("NFD", "người"))):
+        with pytest.raises(Rejected, match="count"):
+            Evidence(link, kind, "ready", "x", Value(amount, unit, PEOPLE), 100.0, 101.0)
+
+
 def test_spoken():
     assert [spoken(x) for x in (-61, Fraction(7, 2), Fraction(1, 3), Fraction(4), Fraction(1, 8), "a")] == ["-61", "3,5", "1/3", "4", "0,125", "a"]

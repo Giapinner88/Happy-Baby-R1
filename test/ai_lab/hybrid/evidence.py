@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from fractions import Fraction
 
@@ -38,6 +39,8 @@ class Value:
             raise Rejected("amount")
         if not isinstance(self.unit, str) or not isinstance(self.subject, str) or not self.subject.strip():
             raise Rejected("subject")
+        for name in ("unit", "subject"):  # the same word typed in two ways would escape the comparisons
+            object.__setattr__(self, name, unicodedata.normalize("NFC", getattr(self, name)))
 
 
 @dataclass(frozen=True)
@@ -78,8 +81,8 @@ class Evidence:
         if not _finite(self.taken) or not _finite(self.expires) or self.expires <= self.taken:
             raise Rejected("time")
         amount = self.value.amount
-        # A hypothesis or a sum may be negative ("4 take away 5"); something seen may not.
-        if self.kind == "observation" and self.value.unit in COUNTED and (type(amount) is not int or amount < 0):
+        # A hypothesis or a sum may be negative ("4 take away 5"); something seen, now or earlier, may not.
+        if self.kind in ("observation", "reported") and self.value.unit in COUNTED and (type(amount) is not int or amount < 0):
             raise Rejected("count")
         if self.kind == "observation" and self.link.frame and not self.link.grant:
             raise Rejected("grant")
@@ -96,6 +99,7 @@ class Past:
     value: Value
     turn: int
     taken: float
+    destinations: frozenset  # where the first grant allowed it to go; time does not widen it
 
 
 @dataclass
@@ -105,6 +109,7 @@ class _Request:
     asked: float
     deadline: float
     keep: bool
+    past: Past | None = None
 
 
 @dataclass
@@ -121,6 +126,7 @@ class Ledger:
         if not self.session:
             raise Rejected("session")
         self._serial, self._pending, self._ready, self._grants, self._past = 0, {}, {}, {}, []
+        self._names, self._frames = set(), {}  # grant names ever used; grant -> (its one frame, when it was first asked for)
 
     # the life of a turn
     def begin(self):
@@ -144,11 +150,12 @@ class Ledger:
         self._need_turn()
         for request in told:
             asked, evidence = self._ready.get(request, (None, None))
-            if evidence is None or not asked.keep or self._problem(evidence):
+            # Told in time and out of date by now is still what was seen then. A revoked grant took its evidence away already.
+            if evidence is None or evidence.state != "ready" or not asked.keep:
                 continue
-            if evidence.link.grant and "remember" not in self._grants[evidence.link.grant]:
+            if any("remember" not in self._grants[g] for g in _grants(evidence)):
                 continue
-            self._past.append(Past(evidence.kind, evidence.value, self.turn, evidence.taken))
+            self._past.append(Past(evidence.kind, evidence.value, self.turn, evidence.taken, self._destinations(evidence)))
         self._drop()
         self.active = False
 
@@ -156,6 +163,7 @@ class Ledger:
         self._pending.clear()
         self._ready.clear()
         self._grants.clear()
+        self._frames.clear()
 
     def _need_turn(self):
         if not self.active:
@@ -164,8 +172,9 @@ class Ledger:
     # permission, for this revision of this turn only
     def grant(self, name, uses):
         self._need_turn()
-        if not name or name in self._grants or not set(uses) <= set(USES):
+        if not name or name in self._names or not set(uses) <= set(USES):
             raise Rejected("grant")
+        self._names.add(name)
         self._grants[name] = frozenset(uses)
 
     def revoke(self, name):
@@ -187,10 +196,14 @@ class Ledger:
             raise Rejected("budget")
         if frame and not grant or grant and not self.allows(grant, "process"):
             raise Rejected("grant")
-        now = self.clock()
+        now = asked = self.clock()
+        if frame:  # one grant is one picture; a second source may look at the same one
+            first, asked = self._frames.setdefault(grant, (frame, now))
+            if first != frame:
+                raise Rejected("grant")
         self._serial += 1
         link = Link(self.session, self.turn, self.revision, "%d.%d.%d" % (self.turn, self.revision, self._serial), source, grant, frame)
-        self._pending[link.request] = _Request(link, kind, now, now + budget_s, keep)
+        self._pending[link.request] = _Request(link, kind, asked, now + budget_s, keep)
         return link
 
     def post(self, evidence):
@@ -201,6 +214,7 @@ class Ledger:
                 "duplicate" if link.request in self._ready else
                 "unknown" if asked is None or asked.link != link else
                 "kind" if evidence.kind not in (asked.kind, "hypothesis") else
+                "inputs" if not all(self._accepted(e) for e in evidence.inputs) else
                 "old" if evidence.kind == "observation" and evidence.state == "ready" and evidence.taken < asked.asked else
                 "late" if self.clock() > asked.deadline else self._problem(evidence))
         self._pending.pop(link.request, None) if asked and asked.link == link else None
@@ -209,6 +223,19 @@ class Ledger:
             return False
         self._ready[link.request] = asked, evidence
         return True
+
+    def _accepted(self, evidence):
+        return self._ready.get(evidence.link.request, (None, None))[1] == evidence
+
+    def _destinations(self, evidence):
+        allowed = {"local", "cloud"}
+        for e in _tree(evidence):
+            if e.link.grant:
+                allowed &= self._grants.get(e.link.grant, frozenset())
+            past = self._ready[e.link.request][0].past
+            if past:
+                allowed &= past.destinations
+        return frozenset(allowed)
 
     def _problem(self, evidence):
         """Why `evidence` cannot support a statement about now, or None."""
@@ -240,11 +267,15 @@ class Ledger:
         link = self.ask("memory:" + past.kind, "reported", budget_s=lifetime_s, keep=False)
         evidence = Evidence(link, "hypothesis" if past.kind == "hypothesis" else "reported", "ready",
                             "told in turn %d" % past.turn, past.value, now, now + lifetime_s)
+        self._pending[link.request].past = past
         if not self.post(evidence):
             raise Rejected("memory")
         return evidence
 
     def forget(self, subject=None):
+        """Also takes away what this turn already built on it."""
+        self._ready = {k: v for k, v in self._ready.items() if subject is not None
+                       and all(e.value is None or e.value.subject != subject for e in _tree(v[1]))}
         self._past = [p for p in self._past if subject is not None and p.value.subject != subject]
 
     def for_model(self, destination):
@@ -253,11 +284,14 @@ class Ledger:
             raise Rejected("destination")
         lines = []
         for e in self.usable():
-            if e.state in ("denied", "cancelled", "expired") or any(not self.allows(g, destination) for g in _grants(e)):
+            if e.state in ("denied", "cancelled", "expired") or destination not in self._destinations(e):
                 continue
             row = {"loại": e.kind, "nguồn": e.link.source, "trạng thái": e.state}
             if e.value:
                 row.update({"giá trị": spoken(e.value.amount), "đơn vị": e.value.unit, "về": e.value.subject})
+            before = [p.taken for t in _tree(e) if (p := self._ready[t.link.request][0].past)]
+            if before:  # a sum on something remembered is no news about now
+                row["thời điểm"] = "lúc trước, cách đây %d giây" % (self.clock() - min(before))
             lines.append(json.dumps(row, ensure_ascii=False))
         return lines
 
