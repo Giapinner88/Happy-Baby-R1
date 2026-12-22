@@ -21,7 +21,7 @@ from . import arithmetic, gestures, knowledge as kb
 _SELF_CORR = re.compile(
     r"\b(?:à\s+không|à\s+quên|à\s+nhầm|à\s+lộn|nhầm\s+rồi|lộn\s+rồi|quên\s+mất|"
     r"ý\s+(?:mình|tui|tôi|con|em)\s+là|sửa\s+lại(?:\s+là)?|"
-    r"thôi\s+(?:đổi|chuyển)\s+(?:thành|sang)|"
+    r"à\s+thôi\s+hỏi|xin\s+lỗi\s*,\s*(?=của\b)|thôi\s+(?:đổi|chuyển)\s+(?:thành|sang)|"
     r"a\s+khong|a\s+quen|a\s+nham|a\s+lon|nham\s+roi|lon\s+roi|"
     r"y\s+(?:minh|tui|toi|con|em)\s+la|sua\s+lai(?:\s+la)?|"
     r"thoi\s+(?:doi|chuyen)\s+(?:thanh|sang))\b",
@@ -181,6 +181,10 @@ def gesture_veto(text: str) -> bool:
         return True
     if is_lost_person(raw) or re.search(r"\b(?:dừng|ngừng|hủy|chưa cần|không muốn|đừng|khỏi|thôi đi|thôi nhé|thôi nha)\b", raw.lower()):
         return True
+    bare = " ".join(w.bare for w in kb.split(raw))
+    if re.search(r"\b(?:ay|ho|nguoi ta|doi tac) (?:bao|ke|noi|muon|se)\b|"
+                 r"\b(?:co phai|mua .*ve|cho ai mua|khuyen mai|doi tac|ngay mai|sang mai)\b", bare):
+        return True
     if not has_gesture_cue(raw):
         return True
     return bool(_GESTURE_HARD_VETO.search(raw))
@@ -215,6 +219,8 @@ def resolve_gesture_safe(text: str, llm: Callable[..., str] | None = None) -> st
         return direct
     if llm is None or gesture_veto(text):
         return None
+    if re.search(r"\bvay tay (?:tam biet|chao)\b", text.lower()) and accepts_gesture(text, "wave"):
+        return "wave"
     pick = llm(
         [{"role": "system", "content": GESTURE_SYSTEM}, {"role": "user", "content": text.strip()}],
         grammar=GESTURE_GRAMMAR,
@@ -353,6 +359,8 @@ def normalize_vi_math(text: str) -> str:
     for pat, rep in _UNACC_CORR_PAIRS:
         s = re.sub(pat, rep, s)
     if text.isascii():
+        s = re.sub(r"\bbay gio la\b", "bây giờ là", s)
+        s = re.sub(r"\b(phut|tieng) nua\b", r"\1 nữa", s)
         s = re.sub(
             r"\b(\d+|mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi|nua)\s+ta\b",
             r"\1 tá",
@@ -602,7 +610,7 @@ def missing_math_guard(norm_q: str) -> bool:
     """Fast guard for common missing-operand math phrasings (prefer asking back over guessing)."""
     nums = re.findall(r"\d+(?:\.\d+)?", norm_q)
     # Single-number or zero-number percentage question with no base amount (skip idioms like "100% luôn").
-    is_pct_math = bool(re.search(r"\b(?:giảm|tăng|lãi|lãi suất|tính|bớt|chiết khấu)\b", norm_q)) and bool(
+    is_pct_math = bool(re.search(r"\b(?:giảm|hạ giá|tăng|lãi|lãi suất|tính|bớt|chiết khấu)\b", norm_q)) and bool(
         re.search(r"\d+(?:\.\d+)?\s*(?:%|phần trăm\b)", norm_q)
     )
     has_no_base_pct = (
@@ -657,6 +665,17 @@ def missing_math_guard(norm_q: str) -> bool:
         or (re.search(r"\bchuyến\s+trước\s+lúc\b", norm_q) and re.search(r"\bchuyến\s+(?:kế\s+tiếp|sau)\b", norm_q) and has_only_one_time and not has_dur_word)
         or (re.search(r"\btừ\s+lúc\s+bắt\s+đầu\s+(?:cho\s+)?(?:tới|đến)\b", norm_q) and has_only_one_time)
     )
+    # A count of items is not an amount tendered or a total price.
+    if re.search(r"\b(?:thối|trả) lại\b.*(?:bao nhiêu|mấy)", norm_q):
+        amounts = re.findall(r"\b\d+(?:\.\d+)?\b(?!\s*(?:vé|cái|chai|phần|cuốn|hộp|người|món)\b)", norm_q)
+        if len(amounts) < 2:
+            return True
+    if has_calc_cue and re.search(r"\b(?:có (?:ít|một ít|1 ít|vài) .*thêm|cho mấy \w+ .*bằng giá)\b", norm_q):
+        return True
+    if re.search(r"\bcả (?:thùng|hộp|lốc|gói) bao nhiêu", norm_q) and len(nums) <= 2 and "1" in nums:
+        return True
+    if has_only_one_time and re.search(r"\b(?:cộng|thêm|trừ|lùi) (?:bao nhiêu|mấy) phút", norm_q):
+        return True
     return (
         has_no_base_pct
         or no_num_conv
@@ -731,7 +750,8 @@ def _strip_one_correction(s: str) -> str:
 
 def strip_inline_correction(norm_q: str) -> str:
     """Iteratively apply Vietnamese inline self-corrections (supports double/chained corrections)."""
-    s = norm_q.strip()
+    s = re.sub(rf"\brồi\s+(?={_CORR_MARK})", "", norm_q.strip())
+    s = re.sub(rf"\d+(?:\.\d+)?\s*(?:%|phần trăm)\s*,?\s*{_CORR_MARK}\s*(?=\d+(?:\.\d+)?\s*(?:%|phần trăm))", "", s)
     for _ in range(4):
         if not re.search(_CORR_MARK, s, re.I):
             break
@@ -795,7 +815,7 @@ def solve_clock_deterministic(norm_q: str) -> arithmetic.Result | None:
         return None
     # Pre-expand "<K> lượt/lần/hiệp mỗi lượt/lần/hiệp <D> phút/tiếng" into total duration.
     s = re.sub(
-        r"\b(\d+)\s*(lượt|lần|hiệp|vòng|ca|tiết)\s*,?\s*mỗi\s+\2\s+(\d+)\s*(phút|tiếng|giờ)\b",
+        r"\b(\d+)\s*(lượt|lần|hiệp|vòng|ca|tiết|phần|chặng)\s*,?\s*mỗi\s+\2\s+(\d+)\s*(phút|tiếng|giờ)\b",
         lambda m: f"{int(m.group(1)) * int(m.group(3))} {m.group(4)}",
         s,
     )
@@ -866,7 +886,7 @@ def solve_clock_deterministic(norm_q: str) -> arithmetic.Result | None:
             chunks = list(chunk_re.finditer(tail))
             if chunks:
                 # Require at least one explicit offset verb/cue in tail or trailing "sau"
-                has_verb = any(c.group(1) or c.group(2) for c in chunks) or bool(re.search(r"\bsau\b", tail))
+                has_verb = any(c.group(1) or c.group(2) for c in chunks) or bool(re.search(r"\b(?:sau|nữa)\b", tail))
                 if has_verb:
                     total_dm = 0
                     sign = 1
@@ -891,6 +911,19 @@ def solve_clock_deterministic(norm_q: str) -> arithmetic.Result | None:
 def solve_math_stage2(text: str, llm: Callable[..., str]) -> arithmetic.Result | None:
     """Run Stage-2 GBNF math planning and return an ``arithmetic.Result`` or ``None``."""
     norm_q = strip_inline_correction(normalize_vi_math(text))
+    measured = re.fullmatch(
+        r"(\d+(?:\.\d+)?) (\w+) (cộng|trừ) (\d+(?:\.\d+)?) (\w+) "
+        r"(?:(?:là|còn|bằng|được) )?(?:bao nhiêu|mấy) (\w+)[?.!]*", norm_q
+    )
+    if measured:
+        x, first, op, y, second, target = measured.groups()
+        units = [arithmetic._unit_at([word], 0)[0] for word in (first, second, target)]
+        if all(unit in arithmetic.MEASURES for unit in units):
+            sizes = [arithmetic.MEASURES[unit] for unit in units]
+            if len({dimension for dimension, _ in sizes}) == 1:
+                delta = Fraction(y) * sizes[1][1]
+                total = Fraction(x) * sizes[0][1] + (delta if op == "cộng" else -delta)
+                return arithmetic.Result("convert", norm_q, total / sizes[2][1], units[2])
     change = re.fullmatch(r"(\d+(?:\.\d+)?) (tăng lên|giảm đi) (\d+(?:\.\d+)?)(?: được| còn)? (?:bao nhiêu|mấy)[?.!]*", norm_q)
     if change:
         base, op, amount = change.groups()
@@ -934,7 +967,7 @@ _BG_STOP = frozenset({
 
 _GENERIC_NAME_BGS = frozenset({
     "ngay hoi", "tuan le", "hoi cho", "trien lam", "su kien", "chuong trinh",
-    "le hoi", "san choi", "trung tam", "gia dinh", "thieu nhi", "cho be",
+    "cuoi tuan", "le hoi", "san choi", "trung tam", "gia dinh", "thieu nhi", "cho be",
 })
 
 
@@ -955,7 +988,7 @@ def _match_events_once(words, plain: bool, ev_ids: list[str], lib: kb.Library) -
     _raw_stop = (
         "ngày hội tuần lễ sự kiện chương trình cho bé gia đình của các và với trẻ em con tại "
         "khu nhà phố chợ xưởng sân trung tâm triển lãm lưu niệm robot mini nhỏ lớn xanh hồng "
-        "trắng vàng đỏ mới vui chơi học làm đồ quầy gian"
+        "trắng vàng đỏ mới vui chơi học làm đồ quầy gian của cụ thể cửa cuối tuần xe"
     )
     stop_accented = {_nfc(w.exact) for w in kb.split(_raw_stop)}
     hits: set[str] = set()
@@ -1069,20 +1102,30 @@ def select_rag_fact(
     # Preserve the subject before a correction while taking the event from its final clause.
     bare = " ".join(w.bare for w in kb.split(q_clean))
     topics = {
-        "price": r"gia ve|ve (?:vao )?.*bao nhieu tien",
-        "time": r"nghi thu may|mo cua luc|dong cua luc",
+        "price": r"gia ve|thu phi|phi tham gia|ve (?:vao )?.*bao nhieu tien",
+        "place": r"cho to chuc|dia diem|o dau",
+        "time": r"nghi thu may|gio mo cua|mo cua luc|dong cua luc",
         "organizers": r"ai to chuc|don vi to chuc",
         "products": r"quay luu niem|ban gi",
         "abilities": r"robot .*lam duoc gi",
     }
+    named = {eid for _, _, eid in lib.named(words, plain) if eid in ev_list}
+    if not named and not previous and re.search(
+        r"\b(?:ve may bay|chuyen bay|ve tau|ve xe|dem nhac|trien lam|hoi cho|le hoi)\b", bare
+    ) and not has_self_correction(q_clean):
+        return "not_event", None
     requested = [topic for topic, pattern in topics.items() if re.search(rf"\b(?:{pattern})\b", bare)]
+    if len(requested) == 1 and len(ev_list) > 1 and not named and not previous and not ev_hits:
+        if sum(any(f.topic == requested[0] for f in lib.events[e].facts) for e in ev_list) > 1:
+            return "which_event", None
     if len(requested) == 1 and len(ev_hits) == 1:
         eid = next(iter(ev_hits))
         if _match_events_once(words, plain, [eid], lib) or has_self_correction(q_clean):
             matches = [f for f in lib.events[eid].facts if f.topic == requested[0]]
             if not matches:
                 return "unknown", None
-            if len(matches) == 1 and (has_self_correction(q_clean) or requested[0] == "time"):
+            if len(matches) == 1 and (has_self_correction(q_clean) or requested[0] == "time"
+                                      or re.search(r"\b(?:cho to chuc|phi tham gia)\b", bare)):
                 return "fact", f"{eid}/{matches[0].key}"
 
     # When self-correction explicitly switches to a single target event, restrict candidate facts to that target event!
@@ -1181,6 +1224,15 @@ def judge_claim(
             if re.sub(r"\D+", "", m_low) not in allowed_digits:
                 return False
         elif m_low not in allowed_src:
+            return False
+    # Every factual clause needs support, including a benefit appended to a valid price.
+    if re.search(r"\b(?:miễn phí|tặng kèm|được tặng)\b", candidate.lower()) and not re.search(
+        r"\b(?:miễn phí|tặng kèm|được tặng)\b", ev_text.lower()
+    ):
+        return False
+    if re.search(r"\b(?:kết thúc|đóng cửa|khai mạc|mở cửa)\b", candidate.lower()):
+        hours = set(re.findall(r"\b\d{1,2}(?=\s*(?:giờ|h\b|:))", ev_text))
+        if hours and not set(re.findall(r"\b\d{1,2}(?=\s*(?:giờ|h\b|:))", candidate)) <= hours:
             return False
     msg = (
         f"QUESTION: {question}\n"

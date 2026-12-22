@@ -518,6 +518,16 @@ class _Sentence:
             return
         sources = {h.source for h in matched}
         counted = claim.unit in _LOOKED_AT or not claim.unit and any(h.unit in _LOOKED_AT for h in matched)
+        if counted and "question" in sources:
+            comparison = re.search(r"\b(chưa đủ|ít hơn|nhiều hơn|đủ)\s*$", self.text[:claim.start])
+            seen = {h.amount for h in held if h.source == "seen" and h.unit == claim.unit}
+            if comparison and len(seen) == 1:
+                actual = next(iter(seen))
+                valid = {"chưa đủ": actual < claim.amount, "ít hơn": actual < claim.amount,
+                         "nhiều hơn": actual > claim.amount, "đủ": actual >= claim.amount}
+                if not valid[comparison[1]]:
+                    self.add("unsupported_number", claim.start, claim.end)
+                return
         if counted and "seen" not in sources and self.here_now(claim):
             code = "hypothesis_as_fact" if "hyp" in sources else "past_as_now" if "past" in sources else None
             self.add(code or "unsupported_number", claim.start, claim.end)

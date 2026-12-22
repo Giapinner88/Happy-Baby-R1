@@ -949,7 +949,8 @@ class Knowledge:
         specific = bool(_specific(rest, plain))
         for borrowed, fits in ((False, lambda f, i: f.topic == topic),
                                (True, lambda f, i: bool(rest) and topic in i.asked[f.key]
-                                and (specific or f.topic in named))):
+                                and (specific or f.topic in named)
+                                and not (topic == "price" and f.topic == "promotion" and "promotion" not in named))):
             found = []
             for event in scope:
                 index = self.library.index[event.id]

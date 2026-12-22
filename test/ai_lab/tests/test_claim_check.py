@@ -190,3 +190,9 @@ def test_no_sentence_raises():
         sentence, question = (" ".join(rng.choice(words) for _ in range(rng.randint(0, 12))) for _ in range(2))
         for problem in check(sentence, rng.sample(rows, rng.randint(0, 4)), question=question, now=NOW):
             assert problem.code and 0 <= problem.start < problem.end
+
+
+def test_comparison_threshold_is_not_a_second_observation():
+    question = "Có nhiều hơn 2 người không?"
+    assert not codes("Có 4 người, nhiều hơn 2 người rồi.", FOUR, question)
+    assert "unsupported_number" in codes("Có 4 người, ít hơn 2 người.", FOUR, question)

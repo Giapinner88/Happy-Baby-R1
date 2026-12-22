@@ -348,3 +348,17 @@ def test_spoken_quantities_and_midnight():
     corrected = stage2.strip_inline_correction(stage2.normalize_vi_math(question))
     assert stage2.solve_clock_deterministic(corrected).value == "8 giờ 35"
     assert stage2.arithmetic.solve("11 giờ 30 tối cộng thêm 1 tiếng là mấy giờ?").value == "0 giờ 30"
+
+
+@pytest.mark.parametrize("question", [
+    "Mua 3 vé hết 120 nghìn thì thối lại bao nhiêu?",
+    "Đưa 200 nghìn thì được trả lại bao nhiêu?",
+    "Hạ giá 10 phần trăm thì trả mấy đồng?",
+])
+def test_missing_price_or_tender_is_not_an_answer(question):
+    assert stage2.missing_math_guard(stage2.normalize_vi_math(question))
+
+
+def test_mixed_unit_sum_uses_requested_unit():
+    result = stage2.solve_math_stage2("2 lít cộng 0,25 lít là bao nhiêu ml", None)
+    assert (result.value, result.unit) == (2250, "mi-li-lít")
