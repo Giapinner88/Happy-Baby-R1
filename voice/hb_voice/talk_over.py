@@ -13,6 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
+import numpy as np
 from loguru import logger
 from pipecat.audio.utils import create_stream_resampler
 from pipecat.frames.frames import OutputAudioRawFrame, TTSStartedFrame, TTSTextFrame
@@ -59,6 +60,14 @@ class _Sound:
     at: float  # seconds of speaker audio before it
     first_pts: int | None = None
     words: list = field(default_factory=list)  # (word, its start in seconds, or None)
+
+
+def loudness(audio: bytes, rate: int) -> float:
+    """The peak that a tenth of the 32 ms windows reach: neither a click nor the pauses count."""
+    samples = np.abs(np.frombuffer(audio, np.int16).astype(np.int32))
+    size = rate * 32 // 1000
+    count = len(samples) // size
+    return float(np.percentile(samples[:count * size].reshape(count, size).max(1), 90)) if count else 0.0
 
 
 class SpokenWords(FrameProcessor):
@@ -111,8 +120,10 @@ class TalkOver:
         self._pool = ThreadPoolExecutor(1, thread_name_prefix="hb-barge-in")
         self._ears: dict = {}  # microphone -> BargeIn; it keeps what it learned about the echo
         self._ear = None
+        self._worked = False  # so that the end of it is logged once
         self._down = create_stream_resampler(quality="QQ")
         self._state = "none"
+        self.floor = lambda: 0.0  # speech with a lower peak comes from somebody else (TurnTaker.floor)
         self.listening = False  # the robot talks and the microphone goes to the detector
         spoken.heard_s = speaker.heard_s
         speaker.set_played_callback(self._played)
@@ -130,19 +141,41 @@ class TalkOver:
             except Exception as error:
                 logger.error("Nobody can interrupt the robot, the detector did not load: {!r}", error)
                 self._ears[source] = None
-        self._ear = self._ears[source]
+        self._ear, self._worked = self._ears[source], False
         self._forget()
+        if self.available:
+            logger.info("The robot can be interrupted through {}", source)
+        else:
+            logger.warning("The robot cannot be interrupted through {}: the microphone is muted while it talks", source)
 
     @property
     def available(self) -> bool:
-        return self._ear is not None and self._ear.available
+        ok = self._ear is not None and self._ear.available
+        if self._worked and not ok:
+            logger.error("The robot can no longer be interrupted: the microphone is muted while it talks")
+        self._worked = ok
+        return ok
 
     def _played(self, pcm: bytes, at: float) -> None:
+        def note(ear):
+            try:
+                ear.played(pcm, at)
+            except Exception as error:  # without the playback the robot would hear itself as a person
+                self._broken(error)
         if self.available:
-            self._pool.submit(self._ear.played, pcm, at)
+            self._pool.submit(note, self._ear)
+
+    def _broken(self, error: Exception) -> None:
+        logger.error("The detector of interruptions failed: {!r}", error)
+        self._ears = {source: None for source in self._ears}
+        self._ear, self._state = None, "none"
 
     def _forget(self) -> None:
-        self._state, self.listening = "none", False
+        self.listening = False
+        self._ear_reset()
+
+    def _ear_reset(self) -> None:
+        self._state, self._low = "none", b""
         self._down = create_stream_resampler(quality="QQ")
         if self._ear is not None:
             self._pool.submit(self._ear.reset)
@@ -159,29 +192,45 @@ class TalkOver:
         before = self._state
         try:
             self._state = await self._run(self._ear.hear, pcm, at)
+            if not self.available:
+                self._state = "none"
+                await self._speaker.resume()
+                return "none", b"", None
+            if self._state in ("person", "maybe") and self._state != before:
+                speech = await self._run(self._ear.take_audio)
+                if loudness(speech, RATE) < self.floor():
+                    if self._state == "maybe":
+                        self._state, self._low = "none", speech  # asked again with the next block
+                        return "none", b"", None
+                    self._ear_reset()
+                    if before == "maybe":
+                        await self._speaker.resume()
+                    return "gone", await self._up(speech), None
             if self._state == "person":
                 speech, heard = await self._run(self._ear.take_audio), self._spoken.heard()
                 await self._speaker.stop_now()
                 self._forget()
                 return "person", await self._up(speech), heard
             if self._state == "maybe":
+                self._low = b""
                 if before != "maybe":
                     await self._speaker.hold()
+            elif self._low:  # somebody else, or a quiet stop order
+                speech, self._low = await self._run(self._ear.take_audio), b""
+                return "gone", await self._up(speech), None
             elif before == "maybe":
                 speech = await self._run(self._ear.take_audio)
                 await self._speaker.resume()
                 return "gone", await self._up(speech), None
             return self._state, b"", None
         except Exception as error:
-            logger.error("The detector failed, the microphone is muted while the robot talks: {!r}", error)
-            self._ears = {source: None for source in self._ears}
-            self._ear, self._state = None, "none"
+            self._broken(error)
             await self._speaker.resume()
             return "none", b"", None
 
     async def ended(self) -> bytes:
         """The robot has finished: speech that had just begun, for the open microphone."""
-        speech = await self._run(self._ear.take_audio) if self.available and self._state == "maybe" else b""
+        speech = await self._run(self._ear.take_audio) if self.available and (self._state == "maybe" or self._low) else b""
         self._forget()
         return await self._up(speech)
 
@@ -198,4 +247,5 @@ class TalkOver:
         return audio[:size]
 
     def close(self) -> None:
+        self._ear, self._worked = None, False
         self._pool.shutdown(wait=False, cancel_futures=True)

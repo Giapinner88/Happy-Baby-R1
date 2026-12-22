@@ -166,6 +166,7 @@ class Server:
         elif failure == "rate_limit":
             self.error("rate_limit_exceeded", event_id)
         else:
+            assert (event.get("response") or {}).get("output_modalities", ["text"]) == ["text"]  # it goes to the TTS
             self.respond(failure, (event.get("response") or {}).get("tool_choice") != "none")
 
     def tick(self, seconds):

@@ -512,14 +512,6 @@ async def run_bot(
         _paired_user_aggregator=user_aggregator,
     )
 
-    cut_text: str | None = None  # an interrupted answer: only this much of it was heard
-
-    def on_cut(heard: str | None) -> None:
-        nonlocal cut_text
-        cut_text = heard
-        if heard is not None:
-            consent.cut_off(heard)
-
     turns: TurnTaker | None = None
     if turn_rules is not None:
         turns = TurnTaker(
@@ -529,7 +521,7 @@ async def run_bot(
             model_path=turn_model,
             on_merge=user_aggregator.reset,  # the first half; the whole utterance is transcribed again
             on_end=latency_tracker.start_turn,
-            on_cut=on_cut,
+            on_cut=consent.cut_off,
         )
         llm.set_turn_taker(turns, context)
         logger.info("Hands-free turns are decided on the robot: {} model={}", turn_rules, turn_model or "bundled")
@@ -799,6 +791,8 @@ async def run_bot(
             config.vad_eagerness_for(source),
             config.noise_reduction_for(source),
         )
+        if turns is not None:
+            turns.worn = source != "r1_multicast"
         if talk_over is not None:
             await talk_over.use(source)
         if vad_ready:
@@ -816,7 +810,10 @@ async def run_bot(
     if talk_over_wanted():
         talk_over = TalkOver(speaker_processor, spoken_words)
         mic_processor.set_talk_over(talk_over, llm.interrupted)
-        logger.info("The robot can be interrupted while it talks")
+        if turns is not None:
+            talk_over.floor = turns.floor
+    else:
+        logger.warning("The robot cannot be interrupted while it talks: HB_BARGE_IN is not 1")
 
     def select_turn_gesture_guard(gesture_hint: bool) -> None:
         guard_this_turn = (
@@ -1016,9 +1013,7 @@ async def run_bot(
     ):
         llm.set_turn_gesture_guard(False)
         gesture_guard_processor.reset_turn()
-        nonlocal cut_text
-        consent.note_assistant((message.content or "") if cut_text is None else cut_text)
-        cut_text = None
+        consent.note_assistant(message.content or "")
         timestamp = f"[{message.timestamp}] " if message.timestamp else ""
         logger.info(f"Transcript: {timestamp}assistant: {message.content}")
 
@@ -1084,6 +1079,7 @@ async def run_bot(
     turn_load_task: asyncio.Task | None = None
     try:
         if turns is not None:
+            turns.worn = active_mic_source != "r1_multicast"
             turn_load_task = asyncio.create_task(turns.load(), name="hb-turn-models")
         if talk_over is not None:
             await talk_over.use(active_mic_source)

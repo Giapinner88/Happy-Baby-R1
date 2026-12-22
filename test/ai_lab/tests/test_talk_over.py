@@ -40,7 +40,8 @@ def test_camera_consent_cut_off_clears_unheard_question():
     # Cut off before the question mark -> bare "ừ" must NOT grant consent.
     gate.cut_off("Bạn có muốn")
     assert gate._next_reply is None
-    # Cut off after the question mark -> stays open.
+    # The same offer in a later turn, cut off after the question mark -> stays open.
+    gate.observe("sao cơ")
     gate.note_assistant("Bạn có muốn mình chụp ảnh không?")
     gate.cut_off("Bạn có muốn mình chụp ảnh không?")
     assert gate._next_reply == "yes"

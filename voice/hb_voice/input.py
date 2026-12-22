@@ -61,6 +61,7 @@ SILENT_PEAK_CEILING = 32
 # open this long, so the quiet consonants and trailing syllables of a sentence
 # are not chopped out of the middle of a turn.
 HANDS_FREE_HANGOVER_S = 1.5
+EARLY_S = 20.0  # speech kept while the turn models load
 # Semantic VAD only decides a turn is over by hearing quiet.  After the hangover
 # the gate would send nothing, so some turns (3.5-4 s of silence needed on
 # 2 of 24 test clips) were never committed.  Until the server commits, or this
@@ -192,6 +193,7 @@ class UnitreeMicBridge(FrameProcessor):
         self._hands_free_stopped_serial: int | None = None
         self._turns = None
         self._talk_over = None
+        self._early = bytearray()  # heard since hands-free was switched on, while the models were still loading
         if self._gate:
             self._gate.add_callback(self._on_gate_change)
 
@@ -372,6 +374,7 @@ class UnitreeMicBridge(FrameProcessor):
             # Do not leak either PTT or hands-free frames across a VAD update.
             self._mode_transition_pending = True
             self._conversation_mode_ready = False
+            self._early.clear()
             # This runs before the app's own conversation callback, so a
             # half-streamed PTT turn is cleared before Semantic VAD is armed.
             await self._discard_active_turn()
@@ -608,6 +611,35 @@ class UnitreeMicBridge(FrameProcessor):
 
         logger.warning(f"{self._source_name} mic process stopped ({self._bridge_status()}).")
 
+    async def _guarded(self, step):
+        """A fault in the turn taking costs one turn, not the microphone. No tool runs from that turn."""
+        try:
+            return await step
+        except Exception as error:
+            logger.exception("Turn taking failed, this turn is dropped: {!r}", error)
+            if self._turns:
+                try:
+                    await self._turns.stop()
+                except Exception as second:
+                    logger.error("The turn could not be dropped: {!r}", second)
+                    self._turns.disconnected()
+            return True
+
+    async def _hear_early(self, audio: bytes) -> None:
+        """Before the block is used: keep it while the models load, hand on what was kept when they are ready."""
+        snapshot = self._gate.snapshot
+        if not snapshot.conv_mode or not snapshot.mic_allowed:
+            self._early.clear()  # with a hole in it a sentence can mean the opposite
+        elif not self._conversation_mode_ready or self._mode_transition_pending:
+            if len(self._early) >= EARLY_S * 2 * self._target_sample_rate:
+                self._early.clear()  # never the end of a sentence without its beginning
+            self._early += audio
+        elif self._early:
+            early, self._early = bytes(self._early), bytearray()
+            logger.info("Hearing {:.1f}s from before the turn models were ready", len(early) / 2 / self._target_sample_rate)
+            for start in range(0, len(early), len(audio)):
+                await self._turns.hear(early[start:start + len(audio)])
+
     async def _heard_over_robot(self, audio: bytes) -> bool:
         """True: the robot talks and this block went to the detector instead of being muted."""
         snapshot, talk = self._gate.snapshot, self._talk_over
@@ -673,7 +705,9 @@ class UnitreeMicBridge(FrameProcessor):
                 audio = apply_pcm16_gain(audio, self._input_gain_db)
                 self._track_audio(source="robot", audio_bytes=len(audio))
                 self._note_audio_content(audio)
-                if self._talk_over and await self._heard_over_robot(audio):
+                if self._turns:
+                    await self._guarded(self._hear_early(audio))
+                if self._talk_over and await self._guarded(self._heard_over_robot(audio)):
                     continue
                 if self._gate and not self._gate.snapshot.mic_allowed:
                     # The mic is muted while the robot speaks.  Close the
@@ -682,7 +716,7 @@ class UnitreeMicBridge(FrameProcessor):
                     # robot's own voice through as a fresh turn.
                     self._reset_hands_free_gate()
                     if self._turns:
-                        await self._turns.mic_closed(by_voice=self._gate.snapshot.voice_speaking)
+                        await self._guarded(self._turns.mic_closed(by_voice=self._gate.snapshot.voice_speaking))
                     continue
                 frame = InputAudioRawFrame(
                     audio=audio,
@@ -697,7 +731,7 @@ class UnitreeMicBridge(FrameProcessor):
                     if not self._conversation_mode_ready or self._mode_transition_pending:
                         continue
                     if self._turns:
-                        await self._turns.hear(audio)
+                        await self._guarded(self._turns.hear(audio))
                         continue
                     # In hands-free mode OpenAI Semantic VAD is the only turn
                     # authority.  Do not emit local UserStarted/Stopped frames.

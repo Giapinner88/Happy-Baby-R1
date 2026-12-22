@@ -186,6 +186,7 @@ class CameraConsent:
         self._old_items: list[str] = []
         self._reply: str | None = None  # what this turn may answer: "yes" or "any"
         self._next_reply: str | None = None
+        self._cut: tuple[str, str] | None = None  # (an interrupted answer, the part of it that was heard)
         self._changed = asyncio.Event()
 
     @classmethod
@@ -249,6 +250,7 @@ class CameraConsent:
             return
         if self._text is not None and item_id != self._item:
             self.open_turn()
+        self._cut = None  # the aggregator reported the interrupted answer long ago
         self._item = item_id or self._item
         self._text = _normalise(text)
         self._heard_at = time.monotonic()
@@ -256,6 +258,11 @@ class CameraConsent:
 
     def note_assistant(self, text: str) -> None:
         """An offer to look makes a bare "ừ" in the following turn a real answer."""
+        if text.strip() and self._cut:
+            (whole, heard), self._cut = self._cut, None
+            said = " ".join(re.findall(r"\w+", text.lower()))
+            if whole.startswith(said) or said.startswith(whole):
+                text = heard
         if not _OFFER.search(_normalise(text)):
             return
         if self._text is None:  # the person already started the answering turn
@@ -263,9 +270,10 @@ class CameraConsent:
         else:
             self._next_reply = self._next_reply or "yes"
 
-    def cut_off(self, heard: str) -> None:
-        """The robot was interrupted: a question that nobody heard cannot be answered with "ừ"."""
-        if "?" not in heard:
+    def cut_off(self, heard: str | None, whole: str = "") -> None:
+        """The robot was interrupted: an offer that nobody heard cannot be accepted. None: it says the rest after all."""
+        self._cut = None if heard is None else (" ".join(re.findall(r"\w+", whole.lower())), heard)
+        if heard is not None and not _OFFER.search(_normalise(heard)):
             self._next_reply = None
 
     def _wake(self) -> None:

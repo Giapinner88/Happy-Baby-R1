@@ -409,7 +409,8 @@ def test_taken_back_in_a_low_voice(name, tmp_path):
 
 
 @pytest.mark.parametrize("name", ALL)
-def test_nothing_is_heard_before_the_models_are_loaded(name, tmp_path):
+def test_nothing_is_sent_before_the_models_are_loaded(name, tmp_path):
+    """What was said meanwhile is kept and judged like any other speech: a repair after it still counts."""
     free = threading.Event()
 
     class Slow(Loudness):
@@ -421,14 +422,14 @@ def test_nothing_is_heard_before_the_models_are_loaded(name, tmp_path):
         switch = asyncio.create_task(rig.mic.set_conversation_mode(True))
         await rig.settle()
         await rig.say("đi tới cái ly")
-        await rig.quiet(LONG)
+        await rig.quiet(0.4)
         assert rig.server.asked == [] and "input_audio_buffer.append" not in rig.server.sent_kinds()
         free.set()
         await switch
         await rig.say("chào bạn")
         await rig.quiet(LONG)
         await rig.robot_done()
-        assert users(rig) == ["chào bạn"]
+        assert " ".join(users(rig)) == "đi tới cái ly chào bạn"
     run(rig_for(name, tmp_path, detector=Slow()), story, hands_free=False, wait_mode=False)
 
 

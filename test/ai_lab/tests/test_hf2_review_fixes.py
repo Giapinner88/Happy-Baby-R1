@@ -47,6 +47,7 @@ def test_fix1_false_interruption_resume_clears_cut_text():
         turns.wire.on = False
         answer = turn_wire._Ask(turn=turn_wire.Turn(), event_id="e1", text="Bạn có muốn mình chụp ảnh không?")
         answer.from_word = 0
+        answer.whole = True
         answer.voiced = True
         turn = turn_wire.Turn(text="ừm")
         turns._turn = turn
