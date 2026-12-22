@@ -310,7 +310,7 @@ class Dispatcher:
                 if told:
                     reply.why = "suppose"
                     return await self._rule(reply, told[1], [told[0]])
-            if result is None and self.solve_math is not None:
+            if result is None and self.solve_math is not None and not self.knowledge.asks_event(asked):
                 try:
                     result = await asyncio.wait_for(self.solve_math(asked), self.first_piece_s)
                 except Exception as error:

@@ -688,6 +688,21 @@ class Knowledge:
     def has_active_event(self):
         return bool(self._running(self.wall_clock()))
 
+    def asks_event(self, question):
+        """Keep event lookups away from speculative math planning."""
+        heard = _hear(question)
+        if not heard:
+            return False
+        plain, words, marks = heard
+        if _is_sum(words, question, plain):
+            return False
+        active = set(self.active_event_ids())
+        if not active:
+            return False
+        if any(eid in active for _, _, eid in self.library.named(words, plain)):
+            return True
+        return bool("event" in marks or "entry" in marks or "organizers" in marks)
+
     def active_event_ids(self):
         """Return currently active event IDs in activation order."""
         return tuple(self._active)

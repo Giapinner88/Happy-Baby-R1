@@ -861,3 +861,18 @@ def test_explicit_gesture_fallback_reaches_the_mock_gate_once():
     world.d.gate.allowed.add("perform_gesture")
     world.ask("Sẵn máy ảnh rồi, làm dáng ngầu chút đi!", forbidden=MOTION - {"perform_gesture"})
     assert [entry["args"] for entry in world.d.gate.admitted] == [{"gesture_id": "cool_pose"}]
+
+
+def test_event_question_precedes_speculative_math():
+    world = event_world("sen-xanh", ["UNKNOWN"])
+    planned = []
+
+    async def plan(question):
+        planned.append(question)
+
+    world.d.solve_math = plan
+    reply = world.ask("Giá vé vào Sen Xanh là bao nhiêu tiền?")
+    assert reply.why.startswith("fact")
+    assert not planned
+    world.ask("Tính 9 nhân với 5, à nhầm 6 bằng mấy?")
+    assert len(planned) == 1
