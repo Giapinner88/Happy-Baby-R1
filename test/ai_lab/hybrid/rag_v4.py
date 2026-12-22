@@ -345,7 +345,11 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
     topics: list[str] = []
     if re.search(r"\b(?:giá vé|vé vào|vào cửa|vào cổng|vé cổng|bao nhiêu tiền|hết bao nhiêu|thu phí|thu vé|thu tiền|miễn phí|giá bao nhiêu|vé|thu\s+\d+(?:[.,]\d{3}|\s*(?:k|nghìn|ngàn|triệu|đồng|đ|vnd)))\b", low):
         topics.append("price")
-    if re.search(r"\b(?:ở đâu|địa điểm|tổ chức ở|chỗ nào|tại đâu|sân nào|sảnh nào|địa chỉ)\b", low):
+    is_subtopic_rule = bool(re.search(
+        r"\b(?:đi lạc|lạc nhau|chụp ảnh|chụp hình|quay phim|hỏi ai|điều kiện|buổi làm thử|cách gọi|ngừng nhận khách|đón khách|bàn thông tin)\b",
+        low,
+    ))
+    if not is_subtopic_rule and re.search(r"\b(?:ở đâu|địa điểm|tổ chức ở|chỗ nào|tại đâu|sân nào|sảnh nào|địa chỉ)\b", low):
         topics.append("place")
     if re.search(r"\b(?:mấy giờ|giờ mở|giờ đóng|mở cửa|đóng cửa|lịch|ngày nào|khi nào|thời gian|khai mạc|bế mạc)\b", low):
         topics.append("time")

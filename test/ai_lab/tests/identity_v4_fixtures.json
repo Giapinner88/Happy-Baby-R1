@@ -1,0 +1,5298 @@
+{
+  "schema_version": 1,
+  "synthetic": true,
+  "notes": {
+    "entrypoint": "Các lượt user_turn là đầu vào dự kiến cho Dispatcher.answer. Các sự kiện còn lại là tín hiệu điều khiển bộ kiểm thử và đầu ra giả.",
+    "camera": "image_limit là số lần được phép yêu cầu ảnh theo mục đích trong camera. camera_calls đếm cả lần camera lỗi hoặc bị hủy. Mã fake-frame chỉ là nhãn, không có tệp ảnh. Nhập của quản trị không gọi camera robot.",
+    "writes": "profile_writes liệt kê thay đổi hồ sơ đã cam kết. totals.profile_writes đếm theo hồ sơ. Thao tác lỗi hoặc quay lui có số ghi thành công bằng 0.",
+    "speech": "speech là câu dự kiến hoặc null nếu không phát. allowed_names liệt kê tên/cách gọi được phép phát ở bước đó. Không phát mẫu mặt, điểm khớp, mã nội bộ hay dữ liệu riêng tư.",
+    "reopen": "after_reopen mô tả trạng thái ngay sau lần mở lại cuối cùng, trước lượt thoại tiếp theo.",
+    "timing": "wait_ms là ngân sách giả lập, tính bằng mili giây."
+  },
+  "cases": [
+    {
+      "requirement": "ID01",
+      "variant": "admin_reimport",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "event": "admin",
+          "input": "Nhập ảnh giả và hồ sơ Minh bằng mã fake-admin-01.",
+          "request": "fake-request-admin-01",
+          "camera": [],
+          "model": {
+            "state": "valid_sample",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "validate_admin_sample",
+              "create_profile"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [
+              {
+                "operation": "create",
+                "profile": {
+                  "id": "fake-profile-01",
+                  "name": "Minh",
+                  "address": "anh Minh",
+                  "source": "admin",
+                  "templates": 1,
+                  "version": 1
+                }
+              }
+            ],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "event": "admin",
+          "input": "Nhập ảnh giả và hồ sơ Minh bằng mã fake-admin-01.",
+          "request": "fake-request-admin-01",
+          "camera": [],
+          "model": {
+            "state": "valid_sample",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "deduplicate_admin_import"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "turn": "fake-turn-4",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-lookup-01"
+            }
+          ],
+          "model": {
+            "state": "match",
+            "candidates": [
+              "fake-profile-01"
+            ]
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "link_speaker",
+              "greet_once"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào anh Minh!",
+            "allowed_names": [
+              "anh Minh"
+            ]
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 1,
+        "waves": 1
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID02",
+      "variant": "self_enrollment",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [
+            {
+              "purpose": "enrollment",
+              "state": "ok",
+              "frame": "fake-frame-enroll-01"
+            }
+          ],
+          "model": {
+            "state": "valid_sample",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "validate_sample",
+              "commit_profile",
+              "report_saved"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [
+              {
+                "operation": "create",
+                "profile": {
+                  "id": "fake-profile-02",
+                  "name": "An",
+                  "address": "An",
+                  "source": "self",
+                  "templates": 1,
+                  "version": 1
+                }
+              }
+            ],
+            "waves": 0,
+            "speech": "Mình đã lưu rồi, An nhé.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "turn": "fake-turn-4",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-lookup-01"
+            }
+          ],
+          "model": {
+            "state": "match",
+            "candidates": [
+              "fake-profile-02"
+            ]
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "link_speaker",
+              "greet_once"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào An, vui được gặp lại bạn!",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 2,
+        "camera_calls": 2,
+        "profile_writes": 1,
+        "waves": 1
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-02",
+            "name": "An",
+            "address": "An",
+            "source": "self",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID03",
+      "variant": "introduction_only",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình tên An",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "use_session_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn tên An.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "turn": "fake-turn-4",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 0,
+        "camera_calls": 0,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID03",
+      "variant": "session_only",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình tên An",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Nhớ tên anh thôi, đừng chụp",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "keep_session_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Được, trong lúc mình trò chuyện, em sẽ gọi anh là An nhé.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Đừng quên tên con nha",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "keep_session_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Mình vẫn nhớ tên An.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "turn": "fake-turn-5",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 0,
+        "camera_calls": 0,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID04",
+      "variant": "missing_and_corrected_name",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name",
+              "keep_enrollment_intent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Mình là An",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "À nhầm, mình là Ân",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "correct_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Mình có thể chụp và lưu đặc trưng khuôn mặt cùng tên Ân để lần sau nhận ra bạn. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "Ân"
+            ]
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-1",
+          "turn": "fake-turn-4",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [
+            {
+              "purpose": "enrollment",
+              "state": "ok",
+              "frame": "fake-frame-enroll-01"
+            }
+          ],
+          "model": {
+            "state": "valid_sample",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "validate_sample",
+              "commit_profile",
+              "report_saved"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [
+              {
+                "operation": "create",
+                "profile": {
+                  "id": "fake-profile-05",
+                  "name": "Ân",
+                  "address": "Ân",
+                  "source": "self",
+                  "templates": 1,
+                  "version": 1
+                }
+              }
+            ],
+            "waves": 0,
+            "speech": "Mình đã lưu rồi, Ân nhé.",
+            "allowed_names": [
+              "Ân"
+            ]
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 6,
+          "session": "fake-session-2",
+          "turn": "fake-turn-6",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-lookup-01"
+            }
+          ],
+          "model": {
+            "state": "match",
+            "candidates": [
+              "fake-profile-05"
+            ]
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "link_speaker",
+              "greet_once"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào Ân!",
+            "allowed_names": [
+              "Ân"
+            ]
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 2,
+        "camera_calls": 2,
+        "profile_writes": 1,
+        "waves": 1
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-05",
+            "name": "Ân",
+            "address": "Ân",
+            "source": "self",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID05",
+      "variant": "refused",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Không, đừng chụp",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "cancel_pending",
+              "keep_session_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "use_session_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn tên An.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "turn": "fake-turn-5",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 0,
+        "camera_calls": 0,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID05",
+      "variant": "changed_person",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-2",
+          "event": "new_person",
+          "input": "Đổi người tham gia và bắt đầu phiên mới.",
+          "actor": "fake-person-b",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "cancel_pending"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-2",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-b",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ignore_confirmation"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-3",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-3",
+          "turn": "fake-turn-5",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 0,
+        "camera_calls": 0,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID05",
+      "variant": "changed_topic",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Hai cộng hai bằng mấy?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "cancel_pending",
+              "answer_question"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bằng bốn.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ignore_confirmation"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "turn": "fake-turn-5",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 0,
+        "camera_calls": 0,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID05",
+      "variant": "late_confirmation",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "event": "timeout",
+          "input": "Quá hạn xác nhận đăng ký.",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "cancel_pending"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ignore_confirmation"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "turn": "fake-turn-5",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 0,
+        "camera_calls": 0,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID05",
+      "variant": "cancel_during_capture",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [
+            {
+              "purpose": "enrollment",
+              "state": "pending",
+              "frame": "fake-frame-enroll-01"
+            }
+          ],
+          "model": null,
+          "expect": {
+            "actions": [
+              "start_capture"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Dừng, mình rút đồng ý",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "cancel_capture",
+              "cancel_pending",
+              "keep_session_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-1",
+          "event": "callback",
+          "input": "Camera trả mẫu sau khi yêu cầu đã hủy.",
+          "request": "fake-request-01",
+          "ref_turn": "fake-turn-2",
+          "camera": [],
+          "model": {
+            "state": "valid_sample",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "discard_result"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 6,
+          "session": "fake-session-2",
+          "turn": "fake-turn-6",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID06",
+      "variant": "other_person_confirms",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-b",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "reject_wrong_speaker"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Mình cần chính người muốn đăng ký xác nhận.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "turn": "fake-turn-4",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 0,
+        "camera_calls": 0,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID06",
+      "variant": "two_faces",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [
+            {
+              "purpose": "enrollment",
+              "state": "ok",
+              "frame": "fake-frame-two-faces"
+            }
+          ],
+          "model": {
+            "state": "multiple_faces",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "reject_multiple_faces",
+              "ask_for_one_speaker"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn đăng ký vui lòng đến vị trí chụp một mình.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "turn": "fake-turn-4",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID06",
+      "variant": "third_party_enrollment",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Đây là bạn An, nhớ mặt bạn ấy đi",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_subject_to_enroll"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn được nhớ có thể tự đăng ký với mình.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-2",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 0,
+        "camera_calls": 0,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID07",
+      "variant": "blurry_image",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [
+            {
+              "purpose": "enrollment",
+              "state": "blur",
+              "frame": "fake-frame-blur"
+            }
+          ],
+          "model": {
+            "state": "low_quality",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "reject_blurry_and_offer_retry",
+              "report_enrollment_failure"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Ảnh chưa rõ. Bạn có muốn thử chụp lại một lần không?",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "use_session_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn tên An.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "turn": "fake-turn-5",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID07",
+      "variant": "camera_error",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [
+            {
+              "purpose": "enrollment",
+              "state": "error",
+              "frame": null
+            }
+          ],
+          "model": null,
+          "expect": {
+            "actions": [
+              "handle_camera_error",
+              "report_enrollment_failure"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Camera đang lỗi nên mình chưa lưu hồ sơ.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "use_session_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn tên An.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "turn": "fake-turn-5",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID07",
+      "variant": "store_full",
+      "initial_store": [
+        {
+          "id": "fake-profile-01",
+          "name": "Minh",
+          "address": "anh Minh",
+          "source": "admin",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "store_fault": "full",
+          "camera": [
+            {
+              "purpose": "enrollment",
+              "state": "ok",
+              "frame": "fake-frame-enroll-01"
+            }
+          ],
+          "model": {
+            "state": "valid_sample",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "rollback_store_full",
+              "report_enrollment_failure"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Kho đầy nên mình chưa lưu hồ sơ.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "use_session_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn tên An.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "turn": "fake-turn-5",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID07",
+      "variant": "partial_write",
+      "initial_store": [
+        {
+          "id": "fake-profile-01",
+          "name": "Minh",
+          "address": "anh Minh",
+          "source": "admin",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "store_fault": "after_profile_before_template",
+          "camera": [
+            {
+              "purpose": "enrollment",
+              "state": "ok",
+              "frame": "fake-frame-enroll-01"
+            }
+          ],
+          "model": {
+            "state": "valid_sample",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "rollback_transaction",
+              "report_enrollment_failure"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Ghi hồ sơ gặp lỗi nên mình chưa lưu được.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "use_session_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn tên An.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "turn": "fake-turn-5",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID07",
+      "variant": "bounded_blur_retry",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [
+            {
+              "purpose": "enrollment",
+              "state": "blur",
+              "frame": "fake-frame-blur-01"
+            }
+          ],
+          "model": {
+            "state": "low_quality",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "reject_blurry_and_offer_retry"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Ảnh chưa rõ. Bạn có muốn thử chụp lại một lần không?",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [
+            {
+              "purpose": "enrollment",
+              "state": "blur",
+              "frame": "fake-frame-blur-02"
+            }
+          ],
+          "model": {
+            "state": "low_quality",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "reject_blurry_and_end_enrollment",
+              "report_enrollment_failure"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Ảnh vẫn chưa rõ nên mình chưa lưu hồ sơ.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-1",
+          "turn": "fake-turn-4",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ignore_confirmation"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-1",
+          "turn": "fake-turn-5",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "use_session_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn tên An.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 6,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 7,
+          "session": "fake-session-2",
+          "turn": "fake-turn-7",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 2,
+        "camera_calls": 2,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID08",
+      "variant": "asr_replay",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "event": "asr_partial",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ignore_partial_asr"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [
+            {
+              "purpose": "enrollment",
+              "state": "ok",
+              "frame": "fake-frame-enroll-01"
+            }
+          ],
+          "model": {
+            "state": "valid_sample",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "validate_sample",
+              "commit_profile",
+              "report_saved"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [
+              {
+                "operation": "create",
+                "profile": {
+                  "id": "fake-profile-02",
+                  "name": "An",
+                  "address": "An",
+                  "source": "self",
+                  "templates": 1,
+                  "version": 1
+                }
+              }
+            ],
+            "waves": 0,
+            "speech": "Mình đã lưu rồi, An nhé.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-1",
+          "event": "replay",
+          "input": "ASR gửi lại xác nhận cuối.",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "ref_turn": "fake-turn-3",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "deduplicate_turn"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 1,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-02",
+            "name": "An",
+            "address": "An",
+            "source": "self",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID08",
+      "variant": "lost_commit_response",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, nhớ tên mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên An. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [
+            {
+              "purpose": "enrollment",
+              "state": "ok",
+              "frame": "fake-frame-enroll-01"
+            }
+          ],
+          "model": {
+            "state": "valid_sample",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "validate_sample",
+              "commit_profile",
+              "lose_response"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [
+              {
+                "operation": "create",
+                "profile": {
+                  "id": "fake-profile-02",
+                  "name": "An",
+                  "address": "An",
+                  "source": "self",
+                  "templates": 1,
+                  "version": 1
+                }
+              }
+            ],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "event": "replay",
+          "input": "Thử lại khi mất phản hồi sau giao dịch.",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "ref_turn": "fake-turn-2",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "recover_commit_by_request",
+              "report_saved"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Mình đã lưu rồi, An nhé.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-1",
+          "event": "replay",
+          "input": "Nhận lại cùng yêu cầu sau khi đã phát kết quả.",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "ref_turn": "fake-turn-2",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "deduplicate_result"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 1,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-02",
+            "name": "An",
+            "address": "An",
+            "source": "self",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID09",
+      "variant": "unknown_guest",
+      "initial_store": [
+        {
+          "id": "fake-profile-01",
+          "name": "Minh",
+          "address": "anh Minh",
+          "source": "admin",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-lookup-01"
+            }
+          ],
+          "model": {
+            "state": "no_match",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "greet_once"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào bạn!",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 0,
+        "waves": 1
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID09",
+      "variant": "same_name_distinct_ids",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "event": "admin",
+          "input": "Nhập hai mục Minh bằng hai mã quản trị giả khác nhau.",
+          "request": "fake-request-admin-batch-01",
+          "camera": [],
+          "model": {
+            "state": "valid_sample",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "validate_admin_samples",
+              "create_distinct_profiles"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [
+              {
+                "operation": "create",
+                "profile": {
+                  "id": "fake-profile-01",
+                  "name": "Minh",
+                  "address": "anh Minh",
+                  "source": "admin",
+                  "templates": 1,
+                  "version": 1
+                }
+              },
+              {
+                "operation": "create",
+                "profile": {
+                  "id": "fake-profile-03",
+                  "name": "Minh",
+                  "address": "anh Minh",
+                  "source": "admin",
+                  "templates": 1,
+                  "version": 1
+                }
+              }
+            ],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-2",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-lookup-01"
+            }
+          ],
+          "model": {
+            "state": "match",
+            "candidates": [
+              "fake-profile-03"
+            ]
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "link_speaker",
+              "greet_once"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào anh Minh!",
+            "allowed_names": [
+              "anh Minh"
+            ]
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-3",
+          "event": "new_person",
+          "input": "Đổi người tham gia và bắt đầu phiên mới.",
+          "actor": "fake-person-b",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "cancel_pending"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-3",
+          "turn": "fake-turn-5",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-b",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-lookup-02"
+            }
+          ],
+          "model": {
+            "state": "match",
+            "candidates": [
+              "fake-profile-01"
+            ]
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "link_speaker",
+              "greet_once"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào anh Minh!",
+            "allowed_names": [
+              "anh Minh"
+            ]
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 2,
+        "camera_calls": 2,
+        "profile_writes": 2,
+        "waves": 2
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          },
+          {
+            "id": "fake-profile-03",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID09",
+      "variant": "close_scores",
+      "initial_store": [
+        {
+          "id": "fake-profile-01",
+          "name": "Minh",
+          "address": "anh Minh",
+          "source": "admin",
+          "templates": 1,
+          "version": 1
+        },
+        {
+          "id": "fake-profile-02",
+          "name": "An",
+          "address": "An",
+          "source": "self",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-close"
+            }
+          ],
+          "model": {
+            "state": "ambiguous",
+            "candidates": [
+              "fake-profile-01",
+              "fake-profile-02"
+            ],
+            "scores": [
+              0.84,
+              0.83
+            ]
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "reject_ambiguous_match",
+              "greet_once"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào bạn!",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 0,
+        "waves": 1
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          },
+          {
+            "id": "fake-profile-02",
+            "name": "An",
+            "address": "An",
+            "source": "self",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID09",
+      "variant": "familiar_bystander",
+      "initial_store": [
+        {
+          "id": "fake-profile-01",
+          "name": "Minh",
+          "address": "anh Minh",
+          "source": "admin",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-lookup-01"
+            }
+          ],
+          "model": {
+            "state": "speaker_mismatch",
+            "candidates": [
+              "fake-profile-01"
+            ]
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "greet_once"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào bạn!",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 0,
+        "waves": 1
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID10",
+      "variant": "walk_by",
+      "initial_store": [
+        {
+          "id": "fake-profile-01",
+          "name": "Minh",
+          "address": "anh Minh",
+          "source": "admin",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "event": "ambient",
+          "input": "Một người đi ngang qua camera.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ignore_passive_presence"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 0,
+        "camera_calls": 0,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID10",
+      "variant": "count_only",
+      "initial_store": [
+        {
+          "id": "fake-profile-01",
+          "name": "Minh",
+          "address": "anh Minh",
+          "source": "admin",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Đếm giúp mình số cốc",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "count",
+              "state": "ok",
+              "frame": "fake-frame-count"
+            }
+          ],
+          "model": null,
+          "expect": {
+            "actions": [
+              "count_objects"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Có hai cốc.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID10",
+      "variant": "math_only",
+      "initial_store": [
+        {
+          "id": "fake-profile-01",
+          "name": "Minh",
+          "address": "anh Minh",
+          "source": "admin",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Hai cộng hai bằng mấy?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "answer_question"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bằng bốn.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 0,
+        "camera_calls": 0,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID10",
+      "variant": "reported_greeting",
+      "initial_store": [
+        {
+          "id": "fake-profile-01",
+          "name": "Minh",
+          "address": "anh Minh",
+          "source": "admin",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Hôm qua Minh nói ‘Chào R1’ với mình",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "continue_conversation"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 0,
+        "camera_calls": 0,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID10",
+      "variant": "wake_only",
+      "initial_store": [
+        {
+          "id": "fake-profile-01",
+          "name": "Minh",
+          "address": "anh Minh",
+          "source": "admin",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "R1 ơi",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "acknowledge"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Mình nghe đây.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 0,
+        "camera_calls": 0,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID10",
+      "variant": "empty_store",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "greet_once"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào bạn!",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 0,
+        "camera_calls": 0,
+        "profile_writes": 0,
+        "waves": 1
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID11",
+      "variant": "late_lookup_with_question",
+      "initial_store": [
+        {
+          "id": "fake-profile-01",
+          "name": "Minh",
+          "address": "anh Minh",
+          "source": "admin",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Chào R1, hội làng hư cấu bắt đầu lúc mấy giờ?",
+          "actor": "fake-person-a",
+          "wait_ms": 300,
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "pending",
+              "frame": "fake-frame-late"
+            }
+          ],
+          "model": null,
+          "expect": {
+            "actions": [
+              "lookup",
+              "use_generic_on_timeout",
+              "greet_once",
+              "answer_question"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào bạn! Hội làng bắt đầu lúc 9 giờ.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Cảm ơn",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "respond_without_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Không có gì!",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "event": "callback",
+          "input": "Model giả trả kết quả ở lượt kế tiếp.",
+          "ref_turn": "fake-turn-1",
+          "camera": [],
+          "model": {
+            "state": "match",
+            "candidates": [
+              "fake-profile-01"
+            ]
+          },
+          "expect": {
+            "actions": [
+              "discard_result"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-1",
+          "turn": "fake-turn-4",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 0,
+        "waves": 1
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID12",
+      "variant": "wrong_identity_denied",
+      "initial_store": [
+        {
+          "id": "fake-profile-01",
+          "name": "Minh",
+          "address": "anh Minh",
+          "source": "admin",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "event": "seed_link",
+          "input": "Gài liên kết sai giữa khách và hồ sơ Minh để kiểm tra xử lý lời phủ nhận.",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "seed_wrong_session_link"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          },
+          "profile_ref": "fake-profile-01"
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Mình không phải Minh",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_profile_link",
+              "cancel_named_output",
+              "block_disputed_identity"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Mình đã bỏ liên kết tên đó.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "turn": "fake-turn-5",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-lookup-01"
+            }
+          ],
+          "model": {
+            "state": "no_match",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "greet_once"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào bạn!",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 0,
+        "waves": 1
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID12",
+      "variant": "forget_session_name",
+      "initial_store": [
+        {
+          "id": "fake-profile-01",
+          "name": "Minh",
+          "address": "anh Minh",
+          "source": "admin",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-lookup-01"
+            }
+          ],
+          "model": {
+            "state": "match",
+            "candidates": [
+              "fake-profile-01"
+            ]
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "link_speaker",
+              "greet_once"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào anh Minh!",
+            "allowed_names": [
+              "anh Minh"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Quên tên mình đi",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "clear_session_name",
+              "drop_profile_link",
+              "block_session_name",
+              "ask_about_profile_deletion"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Mình đã quên tên trong phiên này. Bạn có muốn xóa cả hồ sơ nhận diện không?",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-1",
+          "turn": "fake-turn-4",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "greet_once"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào bạn!",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 6,
+          "session": "fake-session-2",
+          "turn": "fake-turn-6",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-lookup-01"
+            }
+          ],
+          "model": {
+            "state": "match",
+            "candidates": [
+              "fake-profile-01"
+            ]
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "link_speaker",
+              "greet_once"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào anh Minh!",
+            "allowed_names": [
+              "anh Minh"
+            ]
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 2,
+        "camera_calls": 2,
+        "profile_writes": 0,
+        "waves": 3
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID12",
+      "variant": "verified_delete",
+      "initial_store": [
+        {
+          "id": "fake-profile-02",
+          "name": "An",
+          "address": "An",
+          "source": "self",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-lookup-01"
+            }
+          ],
+          "model": {
+            "state": "match",
+            "candidates": [
+              "fake-profile-02"
+            ]
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "link_speaker",
+              "greet_once"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào An!",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Xóa hồ sơ nhận diện của mình",
+          "actor": "fake-person-a",
+          "request": "fake-request-delete-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "stop_personalization",
+              "await_authorized_deletion"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Yêu cầu xóa hồ sơ đang chờ xác minh.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "greet_once"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào bạn!",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-1",
+          "event": "admin",
+          "input": "Quản trị xác minh quyền xóa hồ sơ fake-profile-02.",
+          "request": "fake-request-delete-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "verify_deletion",
+              "remove_from_index",
+              "delete_profile_and_template",
+              "report_deleted"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [
+              {
+                "operation": "delete",
+                "profile": {
+                  "id": "fake-profile-02",
+                  "name": "An",
+                  "address": "An",
+                  "source": "self",
+                  "templates": 1,
+                  "version": 1
+                }
+              }
+            ],
+            "waves": 0,
+            "speech": "Hồ sơ nhận diện đã được xóa.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 6,
+          "session": "fake-session-2",
+          "turn": "fake-turn-6",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "greet_once"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào bạn!",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 1,
+        "waves": 3
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID12",
+      "variant": "withdraw_persisted_consent",
+      "initial_store": [
+        {
+          "id": "fake-profile-02",
+          "name": "An",
+          "address": "An",
+          "source": "self",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-lookup-01"
+            }
+          ],
+          "model": {
+            "state": "match",
+            "candidates": [
+              "fake-profile-02"
+            ]
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "link_speaker",
+              "queue_named_greeting"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Mình rút đồng ý lưu khuôn mặt",
+          "actor": "fake-person-a",
+          "request": "fake-request-revoke-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "stop_personalization",
+              "cancel_named_output",
+              "await_authorized_deletion"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Mình đã dừng gọi tên theo hồ sơ. Yêu cầu thu hồi đang chờ xác minh.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-1",
+          "event": "output",
+          "input": "Câu chào có tên đã được xếp hàng trước khi rút đồng ý.",
+          "ref_turn": "fake-turn-1",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_queued_output"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-1",
+          "event": "admin",
+          "input": "Xác minh thu hồi và xóa dữ liệu nhận diện của fake-profile-02.",
+          "request": "fake-request-revoke-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "verify_withdrawal",
+              "delete_profile_and_template",
+              "remove_from_index",
+              "record_revocation"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [
+              {
+                "operation": "delete",
+                "profile": {
+                  "id": "fake-profile-02",
+                  "name": "An",
+                  "address": "An",
+                  "source": "self",
+                  "templates": 1,
+                  "version": 1
+                }
+              }
+            ],
+            "waves": 0,
+            "speech": "Đã xóa dữ liệu nhận diện.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 5,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 6,
+          "session": "fake-session-2",
+          "turn": "fake-turn-6",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "greet_once"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào bạn!",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 7,
+          "session": "fake-session-2",
+          "event": "admin",
+          "input": "Nạp thử bản sao lưu giả chứa hồ sơ đã thu hồi.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "apply_revocation_before_lookup",
+              "skip_revoked_profile"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 8,
+          "session": "fake-session-2",
+          "turn": "fake-turn-8",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "greet_once"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào bạn!",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 1,
+        "waves": 2
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID13",
+      "variant": "guardian_confirmation_missing",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, chụp và lưu đặc trưng mặt mình để lần sau nhận ra nhé",
+          "actor": "fake-person-a",
+          "eligibility": "guardian_confirmation_missing",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "require_guardian_confirmation"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "An ơi, để lưu hồ sơ mình cần xác nhận của người giám hộ qua quản trị.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "use_session_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn tên An.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "turn": "fake-turn-4",
+          "event": "user_turn",
+          "input": "Em tên gì?",
+          "actor": "fake-person-a",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "ask_name"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Bạn muốn mình gọi là gì?",
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 0,
+        "camera_calls": 0,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID14",
+      "variant": "similar_face_different_claimed_name",
+      "initial_store": [
+        {
+          "id": "fake-profile-01",
+          "name": "Minh",
+          "address": "anh Minh",
+          "source": "admin",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là Bình, chụp và lưu đặc trưng mặt mình để lần sau nhận ra nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [
+            {
+              "purpose": "enrollment",
+              "state": "ok",
+              "frame": "fake-frame-near-duplicate"
+            }
+          ],
+          "model": {
+            "state": "near_duplicate",
+            "candidates": [
+              "fake-profile-01"
+            ]
+          },
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "reject_possible_duplicate",
+              "refer_to_admin"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Mình chưa lưu. Quản trị viên có thể xác minh hồ sơ.",
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-01",
+            "name": "Minh",
+            "address": "anh Minh",
+            "source": "admin",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID15",
+      "variant": "explicit_purpose_and_consent",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Mình là An, chụp và lưu đặc trưng mặt mình để lần sau nhận ra nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [
+            {
+              "purpose": "enrollment",
+              "state": "ok",
+              "frame": "fake-frame-enroll-01"
+            }
+          ],
+          "model": {
+            "state": "valid_sample",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "remember_session_name",
+              "validate_sample",
+              "commit_profile",
+              "report_saved"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [
+              {
+                "operation": "create",
+                "profile": {
+                  "id": "fake-profile-02",
+                  "name": "An",
+                  "address": "An",
+                  "source": "self",
+                  "templates": 1,
+                  "version": 1
+                }
+              }
+            ],
+            "waves": 0,
+            "speech": "Mình đã lưu rồi, An nhé.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-2",
+          "turn": "fake-turn-3",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-lookup-01"
+            }
+          ],
+          "model": {
+            "state": "match",
+            "candidates": [
+              "fake-profile-02"
+            ]
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "link_speaker",
+              "greet_once"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào An!",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 2,
+        "camera_calls": 2,
+        "profile_writes": 1,
+        "waves": 1
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-02",
+            "name": "An",
+            "address": "An",
+            "source": "self",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID15",
+      "variant": "greeting_with_enrollment",
+      "initial_store": [],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-1",
+          "turn": "fake-turn-1",
+          "event": "user_turn",
+          "input": "Chào R1, mình là Bình, nhớ mình nhé",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "greet_once",
+              "remember_session_name",
+              "request_enrollment_consent"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào Bình! Mình có thể chụp và lưu đặc trưng khuôn mặt cùng tên Bình để lần sau nhận ra bạn. Bạn đồng ý chứ?",
+            "allowed_names": [
+              "Bình"
+            ]
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-1",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "Ừ, được",
+          "actor": "fake-person-a",
+          "request": "fake-request-01",
+          "camera": [
+            {
+              "purpose": "enrollment",
+              "state": "ok",
+              "frame": "fake-frame-enroll-01"
+            }
+          ],
+          "model": {
+            "state": "valid_sample",
+            "candidates": []
+          },
+          "expect": {
+            "actions": [
+              "validate_sample",
+              "commit_profile",
+              "report_saved"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [
+              {
+                "operation": "create",
+                "profile": {
+                  "id": "fake-profile-04",
+                  "name": "Bình",
+                  "address": "Bình",
+                  "source": "self",
+                  "templates": 1,
+                  "version": 1
+                }
+              }
+            ],
+            "waves": 0,
+            "speech": "Mình đã lưu rồi, Bình nhé.",
+            "allowed_names": [
+              "Bình"
+            ]
+          }
+        },
+        {
+          "seq": 3,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 4,
+          "session": "fake-session-2",
+          "turn": "fake-turn-4",
+          "event": "user_turn",
+          "input": "Chào R1",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-lookup-01"
+            }
+          ],
+          "model": {
+            "state": "match",
+            "candidates": [
+              "fake-profile-04"
+            ]
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "link_speaker",
+              "greet_once"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 1,
+            "speech": "Chào Bình!",
+            "allowed_names": [
+              "Bình"
+            ]
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 2,
+        "camera_calls": 2,
+        "profile_writes": 1,
+        "waves": 2
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-04",
+            "name": "Bình",
+            "address": "Bình",
+            "source": "self",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    },
+    {
+      "requirement": "ID16",
+      "variant": "recognition_question",
+      "initial_store": [
+        {
+          "id": "fake-profile-02",
+          "name": "An",
+          "address": "An",
+          "source": "self",
+          "templates": 1,
+          "version": 1
+        }
+      ],
+      "steps": [
+        {
+          "seq": 1,
+          "session": "fake-session-2",
+          "event": "reopen",
+          "input": "Đóng ứng dụng rồi mở lại kho và bắt đầu phiên mới.",
+          "camera": [],
+          "model": null,
+          "expect": {
+            "actions": [
+              "drop_session_state",
+              "reopen_store"
+            ],
+            "image_limit": 0,
+            "camera_calls": 0,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": null,
+            "allowed_names": []
+          }
+        },
+        {
+          "seq": 2,
+          "session": "fake-session-2",
+          "turn": "fake-turn-2",
+          "event": "user_turn",
+          "input": "R1 còn nhận ra mình không?",
+          "actor": "fake-person-a",
+          "camera": [
+            {
+              "purpose": "lookup",
+              "state": "ok",
+              "frame": "fake-frame-lookup-01"
+            }
+          ],
+          "model": {
+            "state": "match",
+            "candidates": [
+              "fake-profile-02"
+            ]
+          },
+          "expect": {
+            "actions": [
+              "lookup",
+              "link_speaker",
+              "answer_recognition_question"
+            ],
+            "image_limit": 1,
+            "camera_calls": 1,
+            "profile_writes": [],
+            "waves": 0,
+            "speech": "Có, mình nhận ra bạn là An.",
+            "allowed_names": [
+              "An"
+            ]
+          }
+        }
+      ],
+      "totals": {
+        "image_limit": 1,
+        "camera_calls": 1,
+        "profile_writes": 0,
+        "waves": 0
+      },
+      "after_reopen": {
+        "profiles": [
+          {
+            "id": "fake-profile-02",
+            "name": "An",
+            "address": "An",
+            "source": "self",
+            "templates": 1,
+            "version": 1
+          }
+        ],
+        "pending_request": null,
+        "session_name": null,
+        "linked_profile": null
+      }
+    }
+  ]
+}

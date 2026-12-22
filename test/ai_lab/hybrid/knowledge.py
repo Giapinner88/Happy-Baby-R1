@@ -647,6 +647,9 @@ class Library:
         self._names = fresh._names
         self._exact = fresh._exact
         self._bare = fresh._bare
+        self._events_dirs = fresh._events_dirs
+        self._general_path = fresh._general_path
+        self._system_path = fresh._system_path
         self.rag_index = fresh.rag_index
         return self
 

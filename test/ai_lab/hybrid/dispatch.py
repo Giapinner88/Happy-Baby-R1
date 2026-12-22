@@ -805,11 +805,19 @@ class Dispatcher:
         return list(told)
 
     def report_tool_status(self, request_id, status):
-        """Track gate/runtime execution lifecycle for a tool request_id."""
+        """Track monotonic gate/runtime execution lifecycle for a known tool request_id."""
         allowed = ("admitted", "running", "completed", "failed", "cancelled")
         if status not in allowed:
             raise ValueError(f"invalid tool status: {status}")
+        cur = self._tool_status.get(request_id)
+        if cur is None:
+            return False  # unknown request_id cannot be forged by late callback
+        if cur in ("completed", "failed", "cancelled"):
+            return False  # terminal state cannot regress or flip
+        if cur == "running" and status == "admitted":
+            return False
         self._tool_status[request_id] = status
+        return True
 
     def tool_status(self, request_id):
         return self._tool_status.get(request_id)
@@ -856,11 +864,10 @@ class Dispatcher:
         reply.trace["face_purpose"] = purpose
         tmo = self.face_lookup_timeout_s if timeout_s is None else timeout_s
         try:
-            res = self.face_capture(purpose)
-            if asyncio.iscoroutine(res) or asyncio.isfuture(res):
-                sample = await asyncio.wait_for(res, tmo)
+            if asyncio.iscoroutinefunction(self.face_capture):
+                sample = await asyncio.wait_for(self.face_capture(purpose), tmo)
             else:
-                sample = await asyncio.wait_for(asyncio.to_thread(lambda: res), tmo)
+                sample = await asyncio.wait_for(asyncio.to_thread(self.face_capture, purpose), tmo)
             self._alive(reply)
             return sample
         except asyncio.TimeoutError:
@@ -922,7 +929,10 @@ class Dispatcher:
         pe = self.v3_state.pending_enrollment
         intent, info = person_identity.classify_identity_intent(question)
 
-        # 1. Handle active pending enrollment state
+        # 1. Handle active pending enrollment state (must be immediately preceding turn — no stale consent!)
+        if pe is not None and (self.ledger.turn - pe.get("turn", -999)) != 1:
+            self.v3_state.pending_enrollment = None
+            pe = None
         if pe is not None:
             if intent == "deny_identity" or intent == "delete_profile":
                 self.v3_state.pending_enrollment = None
@@ -938,6 +948,7 @@ class Dispatcher:
                 new_nm = info["name"]
                 self.memory.hear(f"mình tên là {new_nm}", self.memory.version)
                 pe["name"] = new_nm
+                pe["turn"] = self.ledger.turn
                 reply.why = "identity_confirm_rename"
                 return await self._rule(reply, f"Mình sửa lại là {new_nm} nhé. Để lần sau nhận ra bạn, mình chụp một tấm và lưu đặc trưng khuôn mặt cùng tên {new_nm}, bạn đồng ý chứ?")
             elif pe["step"] == "await_name":
@@ -953,6 +964,7 @@ class Dispatcher:
                         return await self._rule(reply, f"Mình nhớ tên {nm} trong lúc trò chuyện nhé. Lưu khuôn mặt lâu dài cần người giám hộ xác nhận qua quản trị.")
                     pe["name"] = nm
                     pe["step"] = "await_consent"
+                    pe["turn"] = self.ledger.turn
                     reply.why = "identity_ask_consent"
                     return await self._rule(reply, f"Chào {nm}! Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên {nm}. Bạn đồng ý chứ?")
                 # Topic switch -> cancel pending
@@ -1059,6 +1071,8 @@ class Dispatcher:
 
         # Active support/safety situation persists until explicit resolution or new_person().
         if self.v3_state.support_situation is not None:
+            self.v3_state.pending_enrollment = None
+        if self.v3_state.support_situation is not None:
             sit = self.v3_state.support_situation
             if v3.is_support_resolved(question):
                 self.v3_state.support_situation = None
@@ -1099,20 +1113,25 @@ class Dispatcher:
         if greet_pfx and greet_rest:
             rest_low = router.normal(greet_rest)
             # "Chào R1, đếm người rồi vẫy tay" -> greet (inline), count, then wave ONCE after count!
-            m_cnt_then_wave = re.match(r"^(.+?)\s+(?:rồi|xong|sau đó)\s+(vẫy(?:\s+tay)?|thả\s+tim|bắt\s+tay).*$", greet_rest, re.I)
+            m_cnt_then_wave = re.match(r"^(.+?)\s+(?:rồi|xong|sau đó)\s+(vẫy(?:\s+tay)?|thả\s+tim|bắt\s+tay)(.*)$", greet_rest, re.I)
             if m_cnt_then_wave and re.search(r"\b(?:đếm|mấy|bao nhiêu)\b", rest_low):
                 count_part = m_cnt_then_wave.group(1).strip()
-                gest_part = m_cnt_then_wave.group(2).strip()
-                unit = "ngón" if "ngón" in router.normal(count_part) else "người"
-                await self._say(reply, f"Chào {call}!")
-                told_c = await self._count(reply, unit, router.normal(count_part))
-                gid_after = v3.fast_gesture_id(gest_part)
-                if gid_after and "perform_gesture" in self.tools:
-                    await self._wait(reply)
-                    if self._tool(reply, "rules", "perform_gesture", {"gesture_id": gid_after}, words=gest_part):
-                        self.v3_state.last_action = {"kind": "gesture", "id": gid_after}
-                        self.v3_state.last_speech_act = "gesture"
-                return told_c
+                gest_core = m_cnt_then_wave.group(2).strip()
+                gest_tail = m_cnt_then_wave.group(3).strip()
+                full_gest = (gest_core + " " + gest_tail).strip()
+                tail_is_q = bool(re.search(r"\?|\b(?:nghĩa là|là gì|không|hông|chưa|sao|thế nào|đừng|khỏi|chớ)\b", router.normal(gest_tail)))
+                count_is_neg = bool(re.search(r"\b(?:đừng|không|chớ|khỏi)\b", router.normal(count_part)))
+                if not tail_is_q and not count_is_neg:
+                    unit = "ngón" if "ngón" in router.normal(count_part) else "người"
+                    await self._say(reply, f"Chào {call}!")
+                    told_c = await self._count(reply, unit, router.normal(count_part))
+                    gid_after = v3.fast_gesture_id(full_gest)
+                    if gid_after and "perform_gesture" in self.tools:
+                        await self._wait(reply)
+                        if self._tool(reply, "rules", "perform_gesture", {"gesture_id": gid_after}, words=full_gest):
+                            self.v3_state.last_action = {"kind": "gesture", "id": gid_after}
+                            self.v3_state.last_speech_act = "gesture"
+                    return told_c
             # "Chào R1, giá vé Gió Lụa bao nhiêu?" -> greet + answer event query
             if active_ids and not re.search(r"\b(?:buồn|vui|mệt|chán|sợ|khóc|nhớ nhà)\b", rest_low):
                 topics_r, spec_r = rag_v4.detect_requested_topics(greet_rest)
@@ -1172,6 +1191,7 @@ class Dispatcher:
                     if heard.kind == "forgot" and not self.memory.facts():
                         self.v3_state.active_event_id = None
                         self.v3_state.last_topic = None
+                        self.v3_state.pending_query = None
                 self._prune()
                 reply.why = "memory"
                 reply.trace["handler"] = f"memory_{heard.kind}"
@@ -1558,6 +1578,8 @@ class Dispatcher:
             return await self._rule(reply, self.knowledge.say(marker), [marker] if marker else [])
 
         if res.status == "not_event":
+            if verify_mode or res.matched_explicit or re.search(r"\b(?:vé|giá|mở cửa|đóng cửa|địa điểm|bán gì|wifi|vệ sinh|gửi xe|đậu xe|hotline|gửi đồ)\b", question.lower()):
+                return await self._missing_fact(reply)
             reply.why = "chat"
             return await self._answer_v3_chat(reply, question)
 
@@ -1618,6 +1640,13 @@ class Dispatcher:
                 except Exception as error:
                     reply.problems.append(("v3_verify", type(error).__name__))
                     out_text = f"Theo thông tin mình có thì: {raw_text}"
+                # Re-verify source version/validity after await (prevents speaking stale data after mid-turn reload/disable!)
+                _reid = fid.split('/', 1)[0]
+                cur_ev = self.knowledge.library.events.get(_reid)
+                cur_src = f"kb:{fid}@{cur_ev.version}" if cur_ev else None
+                if cur_ev is None or cur_ev.status != "approved" or cur_src != fact_ev.link.source or not self.knowledge.has_active_event():
+                    self.ledger.drop(fact_ev)
+                    return await self._missing_fact(reply)
                 return await self._rule(reply, out_text, [fact_ev])
             return await self._rule(reply, raw_text, [fact_ev])
 

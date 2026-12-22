@@ -183,8 +183,11 @@ _SUPPORT_FOLLOWUP_RE = re.compile(
 
 
 def is_support_resolved(text: str) -> bool:
-    """True when the speaker explicitly confirms the safety/support situation is resolved."""
-    return bool(_SUPPORT_RESOLVED_RE.search(_nfc_low(text)))
+    """True ONLY when speaker affirmatively confirms resolution (never on negated 'chưa tìm thấy' or follow-up distress)."""
+    low = _nfc_low(text)
+    if re.search(r"\b(?:chưa|không|hông|chẳng|vẫn chưa|vẫn sợ|vẫn còn|phải làm sao|làm gì bây giờ|giờ sao)\b", low):
+        return False
+    return bool(_SUPPORT_RESOLVED_RE.search(low))
 
 
 def is_support_followup(text: str) -> bool:
@@ -422,8 +425,8 @@ def fast_gesture_id(text: str) -> str | None:
     if not text or stage2.asks_gesture_capability(text) or is_single_clause_deferral(text):
         return None
     low_full = _nfc_low(text)
-    # Never trigger gesture on reported speech ("chị kể là em vẫy tay")
-    if re.search(r"\b(?:kể là|bảo là|nói là|dặn là)\b", low_full) and "," not in text:
+    # Never trigger gesture on reported speech even with commas ("chị dặn là, vẫy tay thôi")
+    if re.search(r"\b(?:kể là|bảo là|nói là|dặn là|nhắn là|kêu là)\b", low_full):
         return None
     tail = re.split(r"[,;]+", text)[-1].strip() or text
     # Strip polite trailing "thôi" ONLY for veto checking so "vẫy tay thôi" is accepted while "thôi khỏi" stays vetoed
