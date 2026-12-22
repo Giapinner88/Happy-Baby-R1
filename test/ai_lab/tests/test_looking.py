@@ -61,3 +61,8 @@ def test_the_first_and_the_last_number_and_what_to_count():
 
 def test_please_be_quiet_stops():
     assert router.stops("được rồi ngưng nói đi") and not router.stops("Bạn nói chuyện với mình đi")
+
+
+def test_still_shown_fingers_asks_to_look_without_matching_remaining_math():
+    assert read(router.normal("Nhìn thử xem mình giơ còn mấy ngón tay?"), "ngón") == ("now", "ngón")
+    assert read(router.normal("Còn mấy người?"), "người") is None

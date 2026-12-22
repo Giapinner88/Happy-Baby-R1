@@ -60,3 +60,13 @@ Kết quả đo định tuyến và câu kín của T046, T050 đến T052 nằm
 - Worktree KB002B (nền `c2684c4`): `tests/` đạt 1827 và bỏ qua 7, `vision/tests` đạt 101, `rag002/test_rag.py` đạt 31, `sense002/test_sense.py` đạt 21 ở môi trường sense002.
 - Cũng ở KB002B, `voice/tests` đạt 74 và trượt 3 vì môi trường thiếu `OPENAI_API_KEY`.
 - KB002B (nền `7ed8bbb`), môi trường voice: hai tệp mới đạt 52 và xfail 40. `router/tests` cùng `tests/test_evidence_dispatch.py` đạt 204 và xfail 28.
+
+## Cập nhật hoàn thiện lab KB002 (`local/hb-KB002-codex`, 2026-12-22)
+
+- Đã bổ sung `gestures.py` (6 cử chỉ offline, lời đáp tự nhiên đa biến thể qua `after_say()`, câu hỏi khả năng, chặn thành ngữ/mạng xã hội/phủ định/trích dẫn).
+- Đã nối `dispatch.py`: chọn mã dữ kiện lai theo đề xuất Astra (`_select_fact` + `knowledge.selectable()` + `supervision()` + fallback `local`), lọc đầu ra CJK/Markdown/emoji/ký hiệu toán học trước TTS (`_speakable()`), chặn an toàn câu chạy ra ngoài cổng và chế độ mù ảnh offline, đố mẹo cười trừ tự nhiên, cổng `describe` gắn `vlm.py` (chỉ stdlib, cấp `grant` theo lượt) và hợp đồng hủy lượt `TurnToken` cho HF2.
+- Đã nâng cấp hội thoại tự nhiên xoay vòng ở `dialogue.py`, `arithmetic.py` (`turn`), `memory.py` (`forgot`/`stopped`), `knowledge.py` (`_UNKNOWN`).
+- Đã sửa hai vết phân tuyến cuối: câu sở thích robot (`Bạn thích trò chơi gì nhất vậy?`) đi vào `chat` kể cả khi bật sự kiện, và `Nhìn thử xem mình giơ còn mấy ngón tay?` đi vào `looking.read` (`("now", "ngón")`).
+- Đã đo 14 ảnh đơn thực tế của `kb002-vision/dev` với Qwen3-VL-4B + `mmproj` (`image_max_tokens=512`: TTFT P50 `71,6 ms`, tổng P50 `506,3 ms`, VRAM `5.979 MiB`). Đo số ngón tay chính xác vẫn giữ ở `perception.py`.
+- Đã kiểm thử 1.451 ca (hybrid, `test_vlm.py`, `test_gestures.py`, `test_standalone.py`, `router/tests`).
+- Chưa đo trên OpenAI Realtime, mic/loa thật (chờ nối HF2), Jetson, dữ liệu sự kiện thật hay robot thật.

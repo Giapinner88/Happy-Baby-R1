@@ -54,6 +54,7 @@ _BRAND = re.compile(r"\bdai su\b")
 _CLOCK_CALC = re.compile(r"\b\d{1,2}\s*gio\s*\d{1,2}\b|\b(?:gia su|them|bot|tru|cong)\b.*\b(?:phut|gio)\b")
 _SCENE_ASK = re.compile(r"\b(?:tren ban|truoc mat|dang cam|dang gio|cam tren tay|mac ao|tren tay)\b")
 _RIDDLE_MATH = re.compile(r"\b(?:do ban|do vui|chia deu|con may cai|bang may)\b")
+_ROBOT_PREF = re.compile(r"\b(?:ban|robot|r1|cau|em) (?:thich|ghet|yeu thich|me)\b")
 _GENERIC_KNOWN = frozenset(("mat", "so", "nha", "an", "cai", "mau", "ban", "con", "tay", "nguoi"))
 
 
@@ -1018,14 +1019,14 @@ class Knowledge:
         topics.update(t for t in ("place", "promotion", "products") if "about " + t in marks)
         if supervision(question):
             topics.add("rules")
-        chat = "chat" in marks and "organizers" not in topics  # "bạn là đại sứ của hãng nào" does ask for a fact
+        bare = " ".join(w.bare for w in words)
+        chat = ("chat" in marks or bool(_ROBOT_PREF.search(bare))) and "organizers" not in topics
         if not reference and (chat or marks.keys() & {"clock", "counting"} or _is_order(words, plain) and not topics):
             return []  # about the robot, the time of day, what the camera sees, or a request to act
         # "kể chuyện khủng long đi" asks for a story, "có giờ kể chuyện không" asks about the programme
         told = [i for i, w in enumerate(words) if _find((w,), _TELL, plain, 0)]
         if not reference and not topics and told and (told[0] == 0 or words[-1].bare == "di"):
             return []
-        bare = " ".join(w.bare for w in words)
         if topics == {"time"} and not reference and _CLOCK_CALC.search(bare):
             return []
         asks = "?" in question or "cue" in marks

@@ -824,3 +824,11 @@ def test_natural_reply_pools_have_multiple_distinct_phrasings():
     assert len({gestures.after_say("wave", i) for i in range(3)}) == 3
     assert len(dialogue.ASK_STAFF) >= 6
     assert len(dialogue.RIDDLE_LAUGH) >= 5
+
+
+def test_robot_preference_about_games_routes_to_chat_even_during_event():
+    w = event_world("sen-hong", ["Mình thích chơi nối chữ lắm."])
+    reply = w.ask("Bạn thích trò chơi gì nhất vậy?")
+    assert reply.why == "chat" and reply.said == ["Mình thích chơi nối chữ lắm."]
+    rag = w.ask("Ngày hội có trò chơi gì?")
+    assert rag.why in ("fact", "fact_selected", "fact_unknown")

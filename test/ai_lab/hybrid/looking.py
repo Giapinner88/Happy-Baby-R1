@@ -40,6 +40,7 @@ _ELSE = re.compile(r"\bđếm (?:số|từ|đến|tới|ngược|cừu|sao|tiề
                    r"|\bngười bạn\b|\bmấy bạn\b(?= (?:học|chơi|đi|làm|muốn|có))")
 _OWN = re.compile(r"(?<!mặt )(?<!quanh )(?<!cạnh )\b(?:bạn|robot|mình|tôi|tui|em|con) có " + _HOW_MANY + r"\b")  # friends, fingers one owns
 _SHOWN = re.compile(r"\b(?:giơ|xòe|xoè|duỗi|đưa|thấy|đếm|coi|xem|nhìn|đang|đây|nè|này)\b")
+_STILL_SHOWN = re.compile(r"\b(giơ|xòe|xoè|duỗi) còn\b|\bcòn (?=giơ|xòe|xoè|duỗi\b)")
 _HERE = re.compile(r"\b(?:ở đây|đây|đứng|trước mặt|xung quanh|quanh đây|trong khung|khung hình|trong phòng|thấy|coi|xem|nhìn|đếm|đó|này|nè|hiện tại|bây giờ|giờ|hết thảy"
                    r"|tất cả|tổng cộng)\b")
 _ANYONE = re.compile(r"\bcó (?:ai|người nào|người)(?: (?:ở đây|đây|đó|ở đó|trước mặt|trước mặt bạn|xung quanh|nào|khác))* ?(?:không|hông|hong|chưa|hả)?$")
@@ -76,7 +77,7 @@ def read(said, last=None):
     unit = _unit(said)
     if not counts and find(said):  # "28 bạn nghỉ 3 bạn còn mấy bạn" is a sum
         return None
-    if unit and _plain(_numbers_out(said) if counts else said):
+    if unit and _plain(_STILL_SHOWN.sub(lambda m: m.group(1) or " ", _numbers_out(said) if counts else said)):
         if counts:
             return Ask("now", unit)
         if many and not _OWN.search(said):
