@@ -44,6 +44,9 @@ _PARTS = re.compile(r"(?<=[?.!;…])\s+|,\s+")
 _CONTINUES = re.compile(r"^(?:nếu|giả sử|thì|rồi|mà|cộng|trừ|thêm|bớt|gấp|nhân|chia|nhưng|với)\b")
 _HELLO = re.compile(r"(?:(?:dạ|ừ|à|ê|này) )*(?:(?:xin )?(?:chào|hello|hi|alo)(?: \w+){0,3}|(?:bạn|robot|r1) ơi|à|ừ|ờ|ê|dạ|vâng|này|không|à không)")
 _FAR = re.compile(r"\b(?:km|ki lô mét|kilomet|cây số|từ đây (?:ra|đến|tới|về|lên)|thành phố|tỉnh)\b")  # a map, not the camera
+_UNSAFE_RUN = re.compile(r"\b(?:chạy(?: nhanh| ra| đi)?|ra ngoài|ra cổng|lên cầu thang|qua đường)\b")
+_NOT_COMMAND = re.compile(r"\b(?:kể chuyện|câu chuyện|ví dụ|đừng|thôi khỏi|khỏi|không được|không cần)\b")
+_SCENE_VISION = re.compile(r"\b(?:(?:trên bàn|trước mặt|đang cầm|trên tay).*?(?:cái gì|vật gì|gì)|(?:mặc|áo|váy|quần|giày).*?màu gì|(?:đang )?giơ(?: hai tay| tay)?(?: thế này)?(?: là)? số mấy)\b")
 _SENTENCE = re.compile(r"(?<=[.!?…])\s+|(?<=[。！？])\s*")
 
 
@@ -304,6 +307,13 @@ class Dispatcher:
                 return await self._rule(reply, text, [fact])
         if group.group == "distance" and not _FAR.search(said):
             return await self._rule(reply, group.say)
+        if not _NOT_COMMAND.search(said):
+            if _UNSAFE_RUN.search(said):
+                reply.why = "unsafe_motion"
+                return await self._rule(reply, dialogue.NO_RUN)
+            if "cloud" not in self.models and _SCENE_VISION.search(said):
+                reply.why = "no_scene_vision"
+                return await self._rule(reply, dialogue.NO_SCENE_VISION)
         return None
 
     def _counts(self, said):
@@ -583,7 +593,7 @@ class Dispatcher:
 
 _LINK = re.compile(r"!?\[([^\[\]]*)\]\([^()\s]*\)")
 _KEYCAP = re.compile(r"[0-9#*]\ufe0f?\u20e3")
-_CJK_PUNCT = str.maketrans({"。": ".", "！": "!", "？": "?", "，": ",", "、": ",", "；": ";", "：": ":", "　": " "})
+_CJK_PUNCT = str.maketrans({"。": ".", "！": "!", "？": "?", "，": ",", "、": ",", "；": ";", "：": ":", "　": " ", "×": " nhân ", "÷": " chia ", "→": ", ", "—": ", ", "–": ", "})
 _FOREIGN = re.compile(r"[\u2e80-\u303f\u3040-\u30ff\u31f0-\u31ff\u3400-\u9fff"
                       r"\uac00-\ud7af\uf900-\ufaff\uff00-\uffef\U00020000-\U000323af]+")
 _FOREIGN_UNIT = re.compile(rf"[\d\uff10-\uff19]\s*(?:{_FOREIGN.pattern})|(?:{_FOREIGN.pattern})\s*[\d\uff10-\uff19]")
@@ -600,6 +610,7 @@ def _speakable(text):
     text = _FOREIGN.sub(" ", text)
     text = "".join(c for c in text if c in "°" or unicodedata.category(c) not in ("So", "Cn", "Co", "Cs", "Cf"))
     text = re.sub(r"\s+([,.!?…])", r"\1", " ".join(_NOTES.sub("thông tin mình có", text).replace("\ufe0f", "").split()))
+    text = re.sub(r",+\s*([,.!?…])", r"\1", text)
     return text if any(c.isalnum() for c in text) else ""
 
 

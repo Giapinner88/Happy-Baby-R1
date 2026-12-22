@@ -254,3 +254,15 @@ def test_natural_greeting_photo_pose_and_gift_requests():
     ]
     for text, expected in cases:
         assert read(text) == expected, text
+
+
+def test_additional_everyday_gesture_phrasings():
+    cases = [
+        ("chào các bé đi bạn ơi!", "wave"),
+        ("một hai ba chụp ảnh nào, làm dáng ngầu đi!", "cool_pose"),
+        ("thôi đừng thả tim nữa, vẫy tay đi!", "wave"),
+        ("thôi đừng thả tim nữa", None),
+        ("một hai ba chụp ảnh nào", None),
+    ]
+    for text, expected in cases:
+        assert read(text) == expected, text

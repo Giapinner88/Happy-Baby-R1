@@ -21,6 +21,8 @@ ASK_STAFF = (
 )
 GESTURE_READY = "Mình làm được động tác đó. Nếu muốn xem, bạn cứ nhờ mình làm nhé."
 NO_GESTURE = "Mình biết làm động tác, nhưng lúc này chưa làm được. Lát nữa bạn rủ mình lại nhé."
+NO_RUN = "Mình không chạy ra ngoài được đâu, để an toàn mình chỉ ở quanh đây chơi cùng bạn thôi nhé."
+NO_SCENE_VISION = "Lúc này mình chưa nhìn rõ vật hay màu sắc đó qua camera được, bạn kể cho mình nghe hoặc lát nữa có mạng mình xem giúp bạn nhé."
 REPEAT = "Mình chưa nghe rõ, bạn nói lại giúp mình nhé."
 
 

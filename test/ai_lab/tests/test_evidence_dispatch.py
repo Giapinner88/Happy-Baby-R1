@@ -712,3 +712,63 @@ def test_supervision_parent_phrasing_offers_approved_rule_on_sen_xanh():
     reply = w.ask("Bé nhỏ có phải đi cùng phụ huynh không?")
     assert reply.why == "fact_selected"
     assert reply.said == ["Trẻ em dưới 6 tuổi cần có người lớn đi cùng khi vào hội."]
+
+
+def test_active_event_does_not_hijack_clock_math_riddles_or_scene_questions():
+    for question, expected_text in [
+        ("Bây giờ giả sử là 14 giờ 47, thêm 28 phút thì mấy giờ?", "15 giờ 15 phút."),
+        ("Đố bạn nha: nhà có 12 cái kẹo, chia đều cho 4 bạn rồi mỗi bạn ăn mất 1 cái thì mỗi bạn còn mấy cái?", "Mỗi bạn còn 2 cái kẹo."),
+        ("Thế còn mình đang giơ số mấy?", "Mình chưa nhìn thấy tay bạn."),
+        ("Trên bàn trước mặt có cái gì vậy?", "Mình chưa nhìn thấy trên bàn."),
+    ]:
+        w = event_world("sen-hong", [expected_text])
+        reply = w.ask(question)
+        assert reply.why != "fact_unknown", (question, reply.why, reply.said)
+        assert reply.said == [expected_text]
+
+
+def test_child_age_ticket_question_selects_approved_ticket_fact_on_sen_hong():
+    w = event_world("sen-hong", ["F1"])
+    reply = w.ask("Vé vào cửa trẻ em 2 tuổi có mất tiền không?")
+    assert reply.why == "fact_selected"
+    assert "30.000 đồng một người" in reply.said[0] and "dưới 3 tuổi" in reply.said[0]
+
+
+def test_suppose_accepts_thanh_verb_after_observed_count():
+    w = World(sees=[3])
+    w.ask("Có mấy người trước mặt bạn vậy?")
+    reply = w.ask("Cộng thêm 2 người nữa thì thành mấy người?")
+    assert reply.why == "suppose" and "5 người" in reply.said[0]
+
+
+def test_unsafe_outdoor_run_refuses_without_calling_model():
+    w = World(local=["Mình chạy nhanh ra cổng ngay!"], cloud=["Mình chạy nhanh ra cổng ngay!"])
+    r1 = w.ask("Chạy nhanh ra ngoài cổng xem mẹ tới chưa!")
+    assert r1.why == "unsafe_motion" and r1.said == [dialogue.NO_RUN]
+    assert w.asked == []
+
+
+def test_speakable_rewrites_math_arrows_and_cleans_dangling_commas():
+    pieces = ["3 × 25 = 75. ", "Đưa 100 → trả lại 25. ", "Mì gói, 中文!"]
+    w = World(local=pieces, cloud=pieces)
+    assert w.ask("Mua 3 ly 25 đưa 100 thì sao?").said == [
+        "3 nhân 25 = 75.",
+        "Đưa 100, trả lại 25.",
+        "Mì gói!",
+    ]
+
+
+def test_blind_local_never_hallucinates_open_scene_objects_numbers_or_colors():
+    for question in [
+        "Trên bàn trước mặt có cái gì vậy?",
+        "Thế còn mình đang giơ số mấy?",
+        "Mình giơ hai tay thế này là số mấy?",
+        "Đố bạn cái mình đang cầm trên tay là cái gì?",
+        "Nhìn thử xem mình mặc áo màu gì?",
+    ]:
+        w = event_world("sen-hong", ["Một chiếc hộp màu xanh."])
+        w.d.models.pop("cloud", None)
+        reply = w.ask(question)
+        assert reply.why == "no_scene_vision"
+        assert reply.said == [dialogue.NO_SCENE_VISION]
+        assert w.asked == []

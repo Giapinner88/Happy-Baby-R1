@@ -53,16 +53,16 @@ _VETO = re.compile(
 )
 _VOICE = re.compile(
     rf"(?:cười|reo vui|chúc mừng|(?:rất )?vui (?:khi )?được gặp (?:bạn|em|con|cả nhà|mọi người)"
-    rf"|chụp (?:tấm |một tấm )?(?:ảnh|hình)(?: cùng (?:nhau|mình|con|bé|cả nhà))?)(?: {_END})?"
+    rf"|(?:(?:một hai ba|1 2 3) )?chụp (?:tấm |một tấm )?(?:ảnh|hình)(?: cùng (?:nhau|mình|con|bé|cả nhà))?)(?: {_END})?"
 )
 _PHRASES = "|".join(_GESTURES.values())
 _NEXT = rf"{_PREFIX}(?:{_PHRASES}|{_REFUSAL})|cười|reo vui|chúc mừng"
 _SPLIT = re.compile(rf" *(?:(?:,+ *)?\b(và|với|hoặc|hay|rồi|sau đó) +|,+ *)(?=(?:{_NEXT})\b)")
 _CORRECTION = re.compile(r"\bà *,? *không\b|,+ *(?:thôi|không) *,+")
-_GREETING = re.compile(rf"(?:{_PREFIX})chào (?:em bé|các bé|cả nhà|mọi người|bé|bạn) (?:đi(?: con)?|{_POLITE})")
+_GREETING = re.compile(rf"(?:{_PREFIX})chào (?:em bé|các bé|cả nhà|mọi người|bé|bạn) (?:đi(?: (?:con|em|cháu|{_ADDRESS}|nha|nhé|nào|nè))*|{_POLITE})")
 _ACTION_START = re.compile(rf"\b(?:{_PHRASES})\b")
 _TRAILING_CUE = re.compile(rf"\b{_END}$")
-_DECLINE = re.compile(rf"{_PREFIX}(?:{_REFUSAL}) ")
+_DECLINE = re.compile(rf"{_PREFIX}(?:thôi )?(?:{_REFUSAL}) ")
 
 
 def _gesture(clause: str) -> str | None:
@@ -124,7 +124,7 @@ def read(text: str) -> str | None:
             clause = clause.strip(" ,")
             refusal = _DECLINE.match(clause)
             if refusal and not declined:
-                refused = clause[refusal.end():]
+                refused = re.sub(r" nữa$", "", clause[refusal.end():])
                 # ASR may omit the pause before the replacement request.
                 if not _gesture(refused):
                     for action in _ACTION_START.finditer(refused, 1):

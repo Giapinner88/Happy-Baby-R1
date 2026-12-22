@@ -51,6 +51,10 @@ _ACCOMPANIED = re.compile(
     rf"mot minh|tu (?:di|vao|vo)|di rieng|khong co {_GUARDIAN})\b"
 )
 _BRAND = re.compile(r"\bdai su\b")
+_CLOCK_CALC = re.compile(r"\b\d{1,2}\s*gio\s*\d{1,2}\b|\b(?:gia su|them|bot|tru|cong)\b.*\b(?:phut|gio)\b")
+_SCENE_ASK = re.compile(r"\b(?:tren ban|truoc mat|dang cam|dang gio|cam tren tay|mac ao|tren tay)\b")
+_RIDDLE_MATH = re.compile(r"\b(?:do ban|do vui|chia deu|con may cai|bang may)\b")
+_GENERIC_KNOWN = frozenset(("mat", "so", "nha", "an", "cai", "mau", "ban", "con", "tay", "nguoi"))
 
 
 def supervision(text):
@@ -1021,9 +1025,15 @@ class Knowledge:
         told = [i for i, w in enumerate(words) if _find((w,), _TELL, plain, 0)]
         if not reference and not topics and told and (told[0] == 0 or words[-1].bare == "di"):
             return []
+        bare = " ".join(w.bare for w in words)
+        if topics == {"time"} and not reference and _CLOCK_CALC.search(bare):
+            return []
         asks = "?" in question or "cue" in marks
         content = self._content(words, marks, None, plain)
-        known = any(self.library.knows(w, plain) for w in _specific(content, plain))
+        known = any(
+            not w.bare.isdigit() and w.bare not in _GENERIC_KNOWN and self.library.knows(w, plain)
+            for w in _specific(content, plain)
+        )
         follow = last_topic is not None and len(words) <= SHORT
         goes_on = (any(s == 0 for s, _ in _FOLLOW_STARTS.scan(words, plain).get("", ()))
                    or any(e == len(words) for _, e in _FOLLOW_ENDS.scan(words, plain).get("", ())))
@@ -1031,6 +1041,10 @@ class Knowledge:
         in_facts = not content or any(self.library.knows(w, plain) for w in content)
         talks_on = follow and (goes_on or named or asks and in_facts)
         buys = any(_find((w,), _BUY, plain, 0) for w in words)  # "mua nhiều thì được gì" asks about an offer
+        if not reference and not topics and "strong" not in marks and not buys and not talks_on and (
+            _SCENE_ASK.search(bare) or _RIDDLE_MATH.search(bare)
+        ):
+            return []
         if not (topics or "strong" in marks or (reference or known or buys) and asks or talks_on):
             return []
         scope = [e for e in running if e.id in named] if named else self._narrow(running, words, marks, plain)
@@ -1069,9 +1083,14 @@ class Knowledge:
             rest = self._content(words, marks, topic, plain)
             pairs = self._candidates(scope, topic, rest, plain, tools, _moment(words, plain, now),
                                      _topics_named(words, marks, plain), _asked_when(words, plain))
+            bare_words = {w.bare for w in words}
             if _BRAND.search(" ".join(w.bare for w in words)):
                 pairs = [(event, [f for f in facts if _BRAND.search(" ".join(w.bare for w in split(f.text)))])
                          for event, facts in pairs]
+            if not any(facts for _, facts in pairs) and topic == "price" and "tuoi" in bare_words and "vip" not in bare_words and len(scope) == 1:
+                when = _moment(words, plain, now)
+                pairs = [(event, [f for f in event.facts if f.topic == "price" and self._live(event, f, frozenset(tools), when)
+                                  and any(w.bare == "tuoi" for w in split(f.text))]) for event in scope]
         else:
             return []
         sources = {f"kb:{event.id}/{fact.key}@{event.version}" for event, facts in pairs for fact in facts}

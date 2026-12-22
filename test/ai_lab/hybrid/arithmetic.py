@@ -1490,7 +1490,7 @@ _TIMES = _phrases({"chia đôi": Fraction(1, 2), "nhân đôi": 2, "gấp đôi"
 _OTHER_HAND = re.compile(r"(?:bàn )?tay (?:kia|còn lại|bên kia)(?P<also> cũng)?(?: (?:giơ|xòe|xoè|làm))?"
                          r"(?P<like>(?: (?:y chang|y như|giống|như|y))?(?: (?:vậy|thế))?)(?: (?:luôn|nữa))?(?= |$)")
 # what may follow the change: the question, never another verb
-_QUESTION = {"thì", "là", "còn", "lại", "được", "tổng", "cộng", "tất", "cả", "số", "mấy", "bao", "nhiêu", "sao",
+_QUESTION = {"thì", "là", "còn", "lại", "được", "thành", "tổng", "cộng", "tất", "cả", "số", "mấy", "bao", "nhiêu", "sao",
              "thế", "nào", "ra", "có", "sẽ", "bằng", "nữa", "vậy", "nhỉ", "nhé", "nha", "ạ", "đó", "đấy", "hả", "hở",
              "ta", "nè", "ơi", "với", "?", ".", "!", ",", "="}
 _ASKS = {"mấy", "nhiêu", "sao", "nào"}
