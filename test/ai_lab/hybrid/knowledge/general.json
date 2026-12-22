@@ -9,7 +9,9 @@
         "Bạn biết làm những động tác gì?",
         "Bạn có những cử chỉ, điệu bộ nào?",
         "Bạn có biết vẫy tay, bắt tay, tạo trái tim không?",
-        "Bạn tạo dáng được không?"
+        "Bạn tạo dáng được không?",
+        "Bạn vẫy tay chào được không?",
+        "Bạn tạo dáng chụp ảnh, chụp hình được không?"
       ],
       "text": "Các cử chỉ có trong chế độ này gồm vẫy tay, tạo trái tim, bắt tay, tạo dáng ngầu, thể hiện quyết tâm và tặng quà.",
       "source": "voice/hb_voice/gesture_tools.py"
@@ -21,7 +23,8 @@
       "questions": [
         "Bạn có biết tìm đồ không?",
         "Bạn tìm vật và chỉ vật giúp mình được không?",
-        "Bạn có khả năng tìm và chỉ đồ vật không?"
+        "Bạn có khả năng tìm và chỉ đồ vật không?",
+        "Bạn tìm đồ đạc bị mất giúp được không?"
       ],
       "text": "Khi được yêu cầu rõ và có quyền, R1 có thể tìm và chỉ một vật theo tên cùng đặc điểm được cung cấp.",
       "source": "assistant/runtime/r1_assistant/voice.py"

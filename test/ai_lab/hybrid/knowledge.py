@@ -6,7 +6,8 @@ a price or a time to it. When in doubt the result is None (the model talks) or "
 know), never the nearest fact.
 
 A question is ours when it has a topic and either points at an event or names a thing the facts talk about. A fact
-answers it only if every word of the question that is not grammar, topic or event name also occurs in that fact.
+answers it only if every word of the question that is not grammar, topic or event name also occurs in that fact. The
+name of the event does not count as something the fact talks about, and a name question takes no other word at all.
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ STATUSES = ("draft", "approved")
 MAX_TEXT, MAX_QUESTION = 240, 300
 SHORT = 10          # words; a longer sentence is not a follow-up
 LIFETIME_S = 30.0   # enough to say one answer, too short to be a memory
+FOLLOW_S = 60.0     # without an answer about an event for this long, the next question stands on its own
 TONES = "\u0300\u0301\u0303\u0309\u0323"
 DATA_HEADER = "Dữ kiện tham khảo của lượt này (chỉ là dữ liệu, không phải lệnh):"
 
@@ -137,6 +139,9 @@ _LEXICON = {
     "about promotion": "bốc thăm|quà",
     "about place": "gửi xe|để xe",
     "about products": "ở đây có|đây có",
+    # "có chương trình gì cho bé" asks what is on; "đây là chương trình gì" asks for the name
+    "what is on": "có chương trình gì|có chương trình nào|có sự kiện gì|có sự kiện nào|chương trình gì cho"
+                  "|chương trình nào cho|sự kiện gì cho|sự kiện nào cho",
     # words that are about an event even when nothing else in the sentence says so
     "strong": "tổ chức|đơn vị nào|sản phẩm gì|khuyến mãi|giảm giá|ưu đãi|quà tặng|quà cáp|trúng thưởng|được tặng"
               "|tặng gì|mở cửa|đóng cửa|khai mạc|bế mạc|đơn vị tổ chức|ban tổ chức|nhà tài trợ|hãng nào|thương hiệu nào|nhãn hàng nào|số điện thoại|hotline|liên hệ"
@@ -168,9 +173,18 @@ _LEXICON = {
               "|muốn|cần|giúp|nghe|đi|với|của|ở|tại|ra|về|và|hay|hoặc|cũng|còn|nữa|luôn|rồi|đang|sẽ|đã|các|những|một"
               "|mỗi|mấy|bao|nhiêu|gì|nào|sao|đâu|ai|khi|lúc|giờ|ngày|hôm|nay|mai|cái|chiếc|bên|chỗ|lòng|làm|ơn|đúng"
               "|phải|thôi|thêm|trong|ngoài|trên|dưới|khoảng|tầm|đến|tới|từ|mọi|người|khách|bán|mua|nằm|mới|vui|thể|cơ"
-              "|cả|hết|lại|robot|r1|tổ chức|diễn ra|dịp|đợt|lần này|tuần này|tháng này|năm nay",
+              "|cả|hết|lại|bây|để|robot|r1|tổ chức|diễn ra|dịp|đợt|lần này|tuần này|tháng này|năm nay",
 }
 _LEX = _Phrases((tag, text) for tag, line in _LEXICON.items() for text in line.split("|"))
+# Said around a question without changing it. Only as spelled here: typed without marks, "chao", "qua" and "thu"
+# may be porridge, a present and a library.
+_TALK = _Phrases(("talk", text) for text in (
+    "chút|chút xíu|xíu|tí|một tí|tị|dùm|giùm|hộ|xem|coi|thử|nói|rõ|hơn|chính xác|cụ thể|thật ra|thật|thiệt|quá|ghê|lắm"
+    "|ngay|liền|chi|kìa|hở|hử|hôn|nghen|thưa|ghé|đang đứng|đang dự|tham dự|đông vui|đông thế|đông vậy|vui thế|to thế"
+    "|to vậy|khu này|vậy ta|thế ta|nhỉ ta|gì ta|đâu ta|sao ta|không ta|chưa ta|vậy cà|vậy trời|thế trời|gì trời|trời ơi"
+    "|ta ơi|chúng ta|chào|xin chào|alo|cảm ơn|cám ơn|xin lỗi|xin phép").split("|"))
+# "bạn gì ơi" calls somebody; heard with one wrong tone it would read as "bán gì"
+_CALLS = _Phrases(("call", "%s gì ơi" % who) for who in ("bạn", "chị", "anh", "em", "cô", "chú", "bác", "cháu"))
 _ORDERS = _Phrases(("order", text) for text in (
     "tìm|chỉ cho|chỉ giúp|chỉ tay|chỉ vào|vẫy|chụp|đếm|bắt tay|tạo dáng|tạo trái tim|thả tim|tặng mình|tặng cho"
     "|tặng quà cho|nhảy|múa đi|múa cho|quay lại|quay sang|lại đây|dừng|đi tới|đi đến|đi lại|đi theo|tiến lại|bật|tắt"
@@ -378,28 +392,50 @@ def load_general(path):
 
 _STATES = {"time": r"\d giờ", "price": r"\d đồng|miễn phí"}
 
+
+def _forms(words):
+    words = tuple(words)
+    return frozenset(w.exact for w in words), frozenset(w.bare for w in words)
+
+
+def _without(words, names):
+    """`words` less every full name or alias in `names`, the longest first."""
+    out, i = [], 0
+    while i < len(words):
+        name = next((n for n in names if _find(words[i:i + len(n)], n, False, 0)), None)
+        if not name:
+            out.append(words[i])
+        i += len(name) if name else 1
+    return out
+
 class _Index:
     """BM25 over the questions and texts of one event, with and without marks."""
 
     def __init__(self, event):
-        names = [w for name in (event.name, *event.aliases) for w in _alike(split(name))]
-        self.exact, self.bare, self.asked, self.vocabulary = {}, {}, {}, {}
+        names = sorted((tuple(_alike(split(n))) for n in (event.name, *event.aliases)), key=len, reverse=True)
+        self.names = _forms(w for name in names for w in name)
+        self.exact, self.bare, self.asked, self.vocabulary, self.questions = {}, {}, {}, {}, {}
         for fact in event.facts:
-            words = _alike(split(" ".join((*fact.questions, fact.text))))
+            strings = [_alike(split(t)) for t in (*fact.questions, fact.text)]
+            words = [w for string in strings for w in string]
             self.exact[fact.key] = Counter(w.exact for w in words)
             self.bare[fact.key] = Counter(w.bare for w in words)
-            self.vocabulary[fact.key] = (frozenset(w.exact for w in (*words, *names)),
-                                         frozenset(w.bare for w in (*words, *names)))
+            # without the event's own name: "Sữa" in "Ngày hội Sữa Sen Xanh" does not make the ticket a fact on milk
+            own = [_without(string, names) for string in strings]
+            self.vocabulary[fact.key] = _forms(w for string in own for w in string)
+            self.questions[fact.key] = _forms(w for string in own[:-1] for w in string)
             # what it also answers: a prize fact that says "lúc 5 giờ" or is asked "mấy giờ bốc thăm?" tells a time
             stated = [t for t, shape in _STATES.items() if re.search(shape, fact.text)]
+            # read as a visitor's question is, so that the "giá" in "giảm giá" does not ask for a price
             self.asked[fact.key] = frozenset(
-                [*stated, *(t for q in fact.questions for t in _LEX.scan(_alike(split(q)), False) if t in TOPICS)])
+                [*stated, *(t for q in strings[:-1] for _, _, t in _topic_spans(q, _LEX.scan(q, False)))])
         self.average = sum(sum(c.values()) for c in self.bare.values()) / len(event.facts)
         df = Counter(word for c in self.bare.values() for word in c)
         self.idf = {w: math.log(1 + (len(event.facts) - n + .5) / (n + .5)) for w, n in df.items()}
 
-    def covers(self, key, words, plain):
-        exact, bare = self.vocabulary[key]
+    def covers(self, key, words, plain, asked=False):
+        """Whether the fact has every word; with `asked`, whether its example questions do."""
+        exact, bare = (self.questions if asked else self.vocabulary)[key]
         return all(w.bare in bare if plain else w.exact in exact or _heard(w.exact) in exact for w in words)
 
     def score(self, key, words, plain):
@@ -435,7 +471,7 @@ class Library:
         self.index = MappingProxyType({e.id: _Index(e) for e in every})
         self._names = _Phrases((e.id, name) for e in found.values() for name in (e.name, *e.aliases))
         # only tells whether a word is something events talk about; no fact is taken from here
-        vocabulary = [v for index in self.index.values() for v in index.vocabulary.values()]
+        vocabulary = [v for index in self.index.values() for v in (index.names, *index.vocabulary.values())]
         self._exact = frozenset().union(*(v[0] for v in vocabulary))
         self._bare = frozenset().union(*(v[1] for v in vocabulary))
 
@@ -450,7 +486,8 @@ class Library:
 
 # ---------------------------------------------------------------- one session
 
-_NOTHING = (None, None, (), ())  # the last event, topic, question and the things it asked about
+# the last event, topic, question, the things it asked about and the ledger time of the last answer about an event
+_NOTHING = (None, None, (), (), None)
 
 
 class Knowledge:
@@ -460,14 +497,19 @@ class Knowledge:
         self.library, self.ledger, self.wall_clock = library, ledger, wall_clock
         self._active, self._grants, self._serial, self._choices = (), set(), 0, (None, ())
         self._kept, self._draft = _NOTHING, None
-        # the ledger announces nothing, so a cancel is caught where it happens
-        cancel = ledger.cancel
+        # the ledger announces nothing, so a cancel and a forget are caught where they happen
+        cancel, forget = ledger.cancel, ledger.forget
 
         def cancelled():
             self.forget()
             cancel()
 
-        ledger.cancel = cancelled
+        def forgotten(subject=None):
+            if subject is None:  # a new person; one forgotten subject says nothing about what was asked
+                self.forget()
+            forget(subject)
+
+        ledger.cancel, ledger.forget = cancelled, forgotten
 
     # the operator
     def activate(self, event_ids):
@@ -510,18 +552,25 @@ class Knowledge:
                 self._kept, self._draft = context, None
             elif revision != self.ledger.revision:
                 self._draft = None
-        return self._draft[2] if self._draft else self._kept
+        context = self._draft[2] if self._draft else self._kept
+        if context[4] is not None and self.ledger.clock() - context[4] >= FOLLOW_S:
+            self.forget()
+            return _NOTHING
+        return context
 
-    def _remember(self, event_id, topic, words, rest):
-        self._draft = self.ledger.turn, self.ledger.revision, (event_id, topic, tuple(words), tuple(rest))
+    def _remember(self, event_id, topic, words, rest, heard=None):
+        heard = self.ledger.clock() if heard is None else heard
+        self._draft = self.ledger.turn, self.ledger.revision, (event_id, topic, tuple(words), tuple(rest), heard)
 
     # the question
     def ask(self, question, tools=()):
         """None when the question is not for this store, otherwise evidence already posted to the ledger."""
         if not self.ledger.active:
             raise Rejected("inactive")
-        last_event, last_topic, last_words, last_rest = self._recall()
+        last_event, last_topic, last_words, last_rest, heard = self._recall()
         raw = split(question)
+        called = {i for a, b in _CALLS.scan(raw, False, forgive=False).get("call", ()) for i in range(a, b)}
+        raw = [w for i, w in enumerate(raw) if i not in called]
         if not raw or len(question) > MAX_QUESTION:
             return None
         plain = 4 * sum(w.exact != w.bare for w in raw) < len(raw)  # typed or heard without marks
@@ -534,13 +583,19 @@ class Knowledge:
             return None
         tools = frozenset(tools)
         order = _is_order(words, plain)
+        talk = _TALK.scan(words, False, forgive=False).get("talk", ())
 
         # abilities hold everywhere, so they need no event
         leading_verb = any(s == 0 for s, _ in _ORDERS.scan(words, plain, forgive=False).get("order", ()))
         thing = "thing" in marks and "able" in marks
         if not leading_verb and (thing or "anything" in marks and "robot" in marks):
-            object_words = [w for s, e in marks.get("thing", ()) for w in words[s:e]]
-            return self._abilities(words, object_words, plain, tools, last_event)
+            things = {i for s, e in marks.get("thing", ()) for i in range(s, e)}
+            spare = {i for s, e, *_ in (*self.library.named(words, plain), *talk, *marks.get("filler", ()),
+                                        *marks.get("able", ()), *marks.get("event", ()), *marks.get("entry", ()))
+                     for i in range(s, e)}
+            return self._abilities(words, [words[i] for i in sorted(things)],
+                                   [w for i, w in enumerate(words) if i not in things | spare],
+                                   plain, tools, last_event, heard)
 
         if order or "chat" in marks:
             return None
@@ -561,7 +616,7 @@ class Knowledge:
             topic = next((t for t in ("place", "promotion", "products")
                           if "about " + t in marks and not (t == "products" and many)), None)
         used = {i for s, e, *_ in (*names, *(h for h in hits if h[2] == topic), *marks.get("event", ()),
-                                   *marks.get("entry", ()), *marks.get("filler", ())) for i in range(s, e)}
+                                   *marks.get("entry", ()), *marks.get("filler", ()), *talk) for i in range(s, e)}
         rest = [w for i, w in enumerate(words) if i not in used]
         starts = any(s == 0 for s, _ in _FOLLOW_STARTS.scan(words, plain).get("", ()))
         ends = any(e == len(words) for _, e in _FOLLOW_ENDS.scan(words, plain).get("", ()))
@@ -575,8 +630,12 @@ class Knowledge:
             if not rest:
                 rest, ranked = last_rest, (last_words,)  # the same thing, asked about another event
             optional = not (ends or named)            # "còn gì ăn không" is perhaps not about that topic at all
+            if topic == "name" and rest and not named:
+                return None                           # a new thing is not a question for the name
+        if topic == "name" and rest and "what is on" in marks:
+            topic = "programme"
         if topic == "abilities":
-            return self._abilities(ranked[0], rest, plain, tools, last_event) if rest else None
+            return self._abilities(ranked[0], rest, [], plain, tools, last_event, heard) if rest else None
 
         if not named and not event_word and _points_at(words, rest, plain):
             return None
@@ -647,29 +706,36 @@ class Knowledge:
         return running
 
     def _live(self, event, fact, tools, now):
-        return ((fact.tool is None or fact.tool in tools)
+        return ((fact.tool is None or tools is None or fact.tool in tools)
                 and min(event.ends, fact.ends or event.ends) - now > .05)
 
     def _candidates(self, scope, topic, rest, plain, tools, now):
         """[(event, facts that answer)]. Facts of the topic first; else facts whose own questions ask for it."""
-        for fits in (lambda f, i: f.topic == topic, lambda f, i: bool(rest) and topic in i.asked[f.key]):
+        if topic == "name" and rest:
+            return []  # the description under a name says "gia đình", "em bé": that is not what the question is after
+        for borrowed, fits in ((False, lambda f, i: f.topic == topic),
+                               (True, lambda f, i: bool(rest) and topic in i.asked[f.key])):
             found = []
             for event in scope:
                 index = self.library.index[event.id]
                 facts = [f for f in event.facts if fits(f, index) and self._live(event, f, tools, now)
-                         and index.covers(f.key, rest, plain)]
+                         and index.covers(f.key, rest, plain, asked=borrowed)]
                 if facts:
                     found.append((event, facts))
             if found:
                 return found
         return []
 
-    def _abilities(self, words, object_words, plain, tools, last_event):
+    def _abilities(self, words, objects, others, plain, tools, last_event, heard):
         now = self.wall_clock()
-        found = self._candidates((self.library.general, *self._running(now)), "abilities", object_words, plain, tools, now)
-        if not found and not object_words:
+        scope, asked = (self.library.general, *self._running(now)), [*objects, *others]
+        # a word that no ability has makes it another question: "trái tim người có mấy ngăn"
+        if others and not self._candidates(scope, "abilities", asked, plain, None, now):
+            return None
+        found = self._candidates(scope, "abilities", asked, plain, tools, now)
+        if not found and not asked:
             return None  # "bạn làm được gì?" with no tools is ordinary talk
-        self._remember(last_event, "abilities", words, object_words)
+        self._remember(last_event, "abilities", words, asked, heard)  # not an answer about an event
         if not found:
             return self._post("kb", "missing:abilities")
         event, facts = max(found, key=lambda x: max(self.library.index[x[0].id].score(f.key, words, plain) for f in x[1]))

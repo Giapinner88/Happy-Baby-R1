@@ -1,7 +1,10 @@
 """Accuracy and lookup time of knowledge.py on question files, with the RAG002 pilot as the baseline (KB002A).
 
     python knowledge_bench.py                                     # the development set
-    python knowledge_bench.py knowledge/questions_check.json
+    python knowledge_bench.py knowledge/questions_check.json      # dev2
+
+dev2 was the check set until it was run and read once. It is a second development set now and shows nothing about
+unseen questions.
 
 The sample events are fictional. The pilot's demo event is a draft, so it is approved in a temporary copy here only,
 to compare the two stores on the same questions. Times are lookups on this host, not the time to any sound.
@@ -29,6 +32,7 @@ START, NOW, END = ("2030-06-01T00:00:00+07:00", "2030-06-15T10:00:00+07:00", "20
 TOOLS = ("perform_gesture", "find_and_point")
 VERDICTS = ("right", "wrong_fact", "false_trigger", "missed")
 REPEATS, WARM_UP = 200, 5
+SET_NAMES = {"questions_dev.json": "dev", "questions_check.json": "dev2"}  # dev2 has been read: not unseen
 
 
 def library():
@@ -122,8 +126,9 @@ def main(path):
     groups, failures = judge(items, lambda i: ask(store, i))
     # the pilot knows one event: the questions with that event alone, or with none switched on
     subset = [i for i in items if i["active"] in ([DEMO], [])]
-    report = {"file": Path(path).name, "python": platform.python_version(), "items": len(items), "groups": groups,
-              "lookup_ms": timing(items, lambda i: ask(store, i)), "failures": failures}
+    name = SET_NAMES.get(Path(path).name, Path(path).name)
+    report = {"set": name, "file": Path(path).name, "python": platform.python_version(), "items": len(items),
+              "groups": groups, "lookup_ms": timing(items, lambda i: ask(store, i)), "failures": failures}
     if subset:
         report["baseline"] = {
             "subset": len(subset), "expected_null": sum(i["expected"] is None for i in subset),
@@ -132,11 +137,11 @@ def main(path):
             "pilot_lookup_ms": timing(subset, lambda i: ask_pilot(pilot, i)),
             "this_store_lookup_ms": timing(subset, lambda i: ask(store, i))}
     print(json.dumps(report, ensure_ascii=False, indent=1))
-    table("%s, %d questions" % (report["file"], len(items)), groups)
+    table("%s, %d questions" % (name, len(items)), groups)
     print("lookup ms: %s" % report["lookup_ms"])
     if subset:
         base = report["baseline"]
-        table("baseline on the %d questions of the pilot's event" % base["subset"],
+        table("%s baseline on the %d questions of the pilot's event" % (name, base["subset"]),
               {"pilot": base["pilot"], "this store": base["this_store"]})
 
 

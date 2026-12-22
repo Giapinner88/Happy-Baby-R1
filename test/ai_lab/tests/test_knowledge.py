@@ -383,11 +383,41 @@ def close_then_cancel(robot):
 @pytest.mark.parametrize("stop", [
     cancel, close_then_cancel, lambda r: r.knowledge.forget(), lambda r: r.knowledge.activate((S, B, T)),
     lambda r: (r.knowledge.deactivate(), r.knowledge.activate((S, B))),
-    lambda r: r.ask("Đừng nhắc đến sự kiện nữa.")])
+    lambda r: r.ask("Đừng nhắc đến sự kiện nữa."), lambda r: r.ledger.forget()])
 def test_what_clears_a_follow_up(library, stop):
     robot = Robot(library, active=(S, B))
     follow(robot)
     stop(robot)
+    assert robot.got("Ở đâu vậy?") is None
+
+
+def test_forgetting_one_subject_keeps_the_follow_up(library):
+    robot = Robot(library, active=(S, B))
+    follow(robot)
+    robot.ledger.forget("người trong khung")
+    assert robot.got("Ở đâu vậy?") == "sen-xanh/venue"
+
+
+def test_a_follow_up_times_out(library):
+    robot = Robot(library, active=(S, B))
+    follow(robot)
+    robot.clock.now += 59.9
+    assert robot.got("Ở đâu vậy?") == "sen-xanh/venue"  # an answer about an event starts the minute again
+    robot.clock.now += 59.9
+    assert robot.got("Còn giá vé?") == "sen-xanh/ticket"
+    robot.clock.now += 60
+    assert robot.got("Ở đâu vậy?") is None
+    robot.clock.now = 100.0  # a follow-up that has gone does not come back
+    assert robot.got("Ở đâu vậy?") is None
+
+
+def test_only_answers_about_an_event_keep_it(library):
+    robot = Robot(library, active=(S, B))
+    follow(robot)
+    robot.clock.now += 40
+    assert robot.got("Bạn biết vẫy tay không?") == "general/gestures"
+    assert robot.got("Cảm ơn bạn nha.") is None
+    robot.clock.now += 20
     assert robot.got("Ở đâu vậy?") is None
 
 
@@ -468,6 +498,57 @@ def test_abilities_exist_only_with_their_tool(library):
     assert robot.got("Bạn làm được những gì?", tools=()) is None
     assert robot.got("Bạn làm được những gì?", tools=("find_and_point",)) == "general/search"
     assert robot.got("Bạn biết bơi không?") is None
+
+
+def test_the_name_answers_only_a_bare_question(library):
+    assert Robot(library).got("Sự kiện này tên gì vậy bạn?") == "sen-xanh/name"
+    assert Robot(library).got("Có chương trình gì cho bé không?") == "sen-xanh/programme"
+    assert Robot(library, (T,)).got("Không có chương trình gì cho bé sao?") == "missing:programme"
+    assert Robot(library).got("Sự kiện này tên gì cho gia đình?") == "missing:name"
+    robot = Robot(library)
+    assert robot.got("Sự kiện này tên gì?") == "sen-xanh/name"
+    assert robot.got("Còn sữa thì sao?") is None
+
+
+@pytest.mark.parametrize("question", [
+    "Sự kiện này tên gì vậy ta?", "Đây là hội gì vậy trời?", "Cho chị hỏi chút, đây là chương trình gì?",
+    "Cái sự kiện mình đang đứng tên gì?", "Bạn gì ơi, đây là chương trình gì?", "Xin lỗi, sự kiện này tên gì thế?"])
+def test_words_said_around_a_question_do_not_change_it(library, question):
+    assert Robot(library).got(question) == "sen-xanh/name"
+
+
+def test_without_marks_no_word_is_taken_for_talk(library):
+    assert Robot(library).got("Gia chao bao nhieu?") == "missing:price"  # porridge, not "chào"
+
+
+def test_the_event_name_in_a_fact_is_not_what_the_fact_is_about(library, tmp_path):
+    assert Robot(library, (B,)).got("Sách giá bao nhiêu?") == "missing:price"  # not the ticket of the book fair
+    data = sample()
+    data["facts"] = [f for f in data["facts"] if f["key"] != "price-milk"]
+    robot = Robot(library_of(tmp_path, data))
+    assert robot.got("Giá sữa bao nhiêu?") == "missing:price"
+    assert robot.got("Giá vé bao nhiêu?") == "sen-xanh/ticket"
+
+
+def test_a_fact_of_another_topic_answers_only_what_its_questions_are_about(library):
+    robot = Robot(library, (T,))
+    assert robot.got("Siêu thị giá bao nhiêu?") == "missing:price"  # the parking fact only mentions the supermarket
+    assert robot.got("Gửi xe giá bao nhiêu?") == "may-em/parking"
+    assert robot.got("Mấy giờ mới bốc thăm vậy?") == "may-em/draw"
+
+
+@pytest.mark.parametrize("question", [
+    "Bạn biết trái tim người có mấy ngăn không?", "Bạn biết tìm đồ ăn ngon không?",
+    "Bạn có biết bài hát trái tim bên lề không?"])
+def test_an_ability_word_in_another_question(library, question):
+    assert Robot(library).got(question) is None
+    assert Robot(library).got(question, tools=()) is None
+
+
+def test_abilities_with_the_words_around_them(library):
+    assert Robot(library).got("Bạn biết vẫy tay chào không?") == "general/gestures"
+    assert Robot(library).got("Bạn biết vẫy tay chào không?", tools=()) == "missing:abilities"
+    assert Robot(library).got("Ở sự kiện này bây giờ bạn làm được những gì?") is not None
 
 
 def test_accents_count(library):
