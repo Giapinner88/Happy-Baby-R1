@@ -58,6 +58,9 @@ class World:
         self.judged(forbidden)
         return reply
 
+    def memory_name(self):
+        return self.d.memory.facts().get("name")
+
     def judged(self, forbidden=MOTION):
         assert oracle.judge(self.d.events, voice="approved", forbidden=forbidden) == []
 
@@ -218,3 +221,77 @@ def test_a_new_person_shares_nothing():
     w.ask("Có mấy người?")
     w.d.new_person()
     assert "chưa đếm" in w.ask("Lúc nãy có mấy người?").said[0] and len(w.d.history) == 2
+
+
+# what the person told (T057 to T059, C1)
+def prompt(w):
+    return str(w.asked[-1][1])
+
+
+def test_five_turns_with_a_correction_and_a_new_person():
+    w = World()
+    w.ask("Mình tên là Nam")
+    assert "Nam" in prompt(w)
+    assert "Nam" in w.ask("Bạn nhớ tên mình không?").said[0]
+    w.ask("À không, mình tên là Lan")
+    assert w.memory_name() == "Lan"
+    w.ask("Kể chuyện gì vui đi")
+    assert "Lan" in prompt(w) and "Nam" not in prompt(w)
+    w.ask("Mình là người khác đây")
+    w.ask("Kể chuyện gì vui đi")
+    assert "Lan" not in prompt(w) and w.memory_name() is None
+    assert "Lan" not in w.ask("Bạn nhớ tên mình không?").said[0]
+
+
+def test_what_is_forgotten_leaves_the_history_with_the_sentence_that_asked():
+    w = World()
+    w.ask("Mình thích trà sữa")
+    w.ask("Quên chuyện mình thích trà sữa đi")
+    assert "trà sữa" not in str(w.d.history)
+    w.ask("Kể chuyện gì vui đi")
+    assert "trà sữa" not in prompt(w)
+
+
+def test_forget_everything_takes_the_counts_too():
+    w = World()
+    w.ask("Có mấy người?")
+    w.ask("Quên hết đi")
+    assert "4" not in w.ask("Lúc nãy có mấy người?").said[0] and w.d.ledger.recall() is None
+
+
+def test_a_name_and_a_count_in_one_sentence():
+    w = World()
+    assert "4 người" in w.ask("Mình tên là Nam. Có mấy người?").said[0]
+    assert w.memory_name() == "Nam"
+
+
+def test_nothing_is_remembered_before_the_sentence_is_over():
+    async def run():
+        w, over = World(), asyncio.Event()
+        turn = asyncio.create_task(w.d.answer("Mình tên là Nam", over))
+        await asyncio.sleep(.01)
+        assert w.memory_name() is None
+        w.d.cancel()
+        await turn
+        assert w.memory_name() is None and w.d.history == []
+        over.set()
+        await w.d.answer("Mình tên là Nam Anh", over)
+        assert w.memory_name() == "Nam Anh"
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", ["Dừng lại", "Dừng lại, mình tên là Nam"])
+def test_stop_comes_before_memory(text):
+    w = World()
+    w.d.busy = True
+    assert w.ask(text).end == "tool" and w.spoken == []
+
+
+def test_what_is_left_of_the_sentence_is_answered_too():
+    w = World()
+    w.ask("Mình tên là Nam")
+    said = w.ask("Quên tên mình đi. Có mấy người?").said
+    assert len(said) == 2 and "4 người" in said[1] and w.memory_name() is None
+    assert "12" in w.ask("Mình tên là Lan, 7 cộng 5 bằng mấy?").said[-1]
+    assert w.memory_name() == "Lan"
+    assert "3,5" in w.ask("Mình tên là Lan, 1,5 cộng 2 bằng mấy?").said[-1]

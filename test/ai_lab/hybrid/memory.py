@@ -156,6 +156,14 @@ class Memory:
         self._changed()
         return Heard("new_person", tuple(LABELS), None, True, self.version)
 
+    @staticmethod
+    def rest(text):
+        """What `hear` has no use for, or None when it has no use for any of it. Changes nothing, so it may be asked before the
+        sentence is over."""
+        parts = list(_clauses(text))
+        left = [whole for whole, clause, asks in parts if not (clause and any(_clause(clause, asks)))]
+        return None if len(left) == len(parts) else "".join(left).strip()
+
     def hear(self, text, version):
         """Read one finished sentence of the person. `version` is the one that was current when they said it."""
         actions = list(_read(text))
@@ -298,13 +306,20 @@ class Memory:
 
 def _read(text):
     """(kind, what) for every clause that says something to the memory."""
-    text = " ".join(unicodedata.normalize("NFC", text or "").split())
-    parts = SPLIT.split(text)
-    for i in range(0, len(parts), 2):
-        clause, mark = parts[i], (parts[i + 1] if i + 1 < len(parts) else "") or ""
-        clause = LEAD.sub("", clause.strip()).strip()
+    for _, clause, asks in _clauses(text):
         if clause:
-            yield from _clause(clause, "?" in mark)
+            yield from _clause(clause, asks)
+
+
+def _clauses(text):
+    """(as it was said, without what stands before it, is it a question)"""
+    text = " ".join(unicodedata.normalize("NFC", text or "").split())
+    start = 0
+    for cut in (*SPLIT.finditer(text), None):
+        end, after = cut.span() if cut else (len(text), len(text))
+        if clause := text[start:end].strip():
+            yield text[start:after], LEAD.sub("", clause).strip(), "?" in text[end:after]
+        start = after
 
 
 def _clause(clause, question):

@@ -13,7 +13,7 @@ Danh sách ca lấy từ `specs/002-r1-hybrid-intelligence/contracts/verificatio
 | B2 trạng thái chứa từ dừng, ACK trễ | Ca `STOP02_UNCONFIRMED`, `STOP03_CANCEL_TIMEOUT`, `TASK01` đến `TASK04`, `BUSY01`, `tests/test_speed_s4a.py` | Nhiều tác vụ cùng lúc trên robot. |
 | B3 bài giờ 13 phút | `router/tests/test_arithmetic.py` (có bài mẫu, qua đêm, hôm sau, thiếu đơn vị), `tests/test_evidence_dispatch.py` | Chỉ kiểm trên chữ, chưa qua thoại. Chưa thấy ca ghi riêng cho "số sát nhau". |
 | B4 local treo, cloud rớt | `router/tests/test_router.py`, ca `PIC03_LATE_TRANSCRIPT`, `tests/test_evidence_dispatch.py` (đổi model một lần, chỉ trước từ đầu tiên) | Rớt mạng thật với bản 002. |
-| C1 năm lượt, sửa, quên, khác người | `tests/test_memory_scope.py`, `tests/test_knowledge.py`, `tests/test_evidence_contract.py`, `rag002/test_rag.py` | Hai giọng thật. Chưa nối `Memory` vào bộ điều phối. |
+| C1 năm lượt, sửa, quên, khác người | `tests/test_memory_scope.py`, `tests/test_knowledge.py`, `tests/test_evidence_contract.py`, `rag002/test_rag.py` | Hai giọng thật. Bộ nhớ đã nối vào bộ điều phối, kiểm trong `tests/test_evidence_dispatch.py`. |
 | C2 cảm xúc, từ chối chia sẻ | `tests/test_memory_scope.py` chỉ kiểm việc không lưu câu nói về cảm xúc | Chất lượng câu đáp và người nghe chấm. Chưa có `tests/test_vietnamese_dialogue.py` (T056). |
 | C3 lời đệm | `tests/test_filler_timing.py`, `tests/test_hybrid_oracle.py` | Đo âm học và nghe thử. Độ dài câu đệm đang là giả định. |
 | D1 rút quyền, worker chết | `voice/tests/test_hb_vision_consent.py`, `voice/tests/test_hb_vision_capture.py`, `voice/tests/test_vision_tools.py`, `tests/test_speed_s2a.py`, `tests/test_evidence_contract.py`, `sense002/test_sense.py` | Camera thật. `sense002/test_sense.py` cần môi trường có `cv2`. |

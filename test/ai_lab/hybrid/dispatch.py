@@ -1,12 +1,14 @@
 """One turn from the final words to one spoken answer (T047, T048). Lab only: cameras, models, tools and the speaker are injected.
 
-    words -> what is missing? -> stop | sum | supposition | earlier count | look | curated fact | a model
+    words -> what is missing? -> stop | what the person told about themselves | sum | supposition | earlier count | look | curated fact | a model
           -> evidence in the ledger -> a prepared sentence, or a model whose sentences are checked one by one
 
 - Evidence that settles the answer is spoken without any model. That is faster, and no model can change the number.
 - A turn has one owner. It moves once at most, and only before the first word and before any tool was admitted.
 - With `confirmed`, work without side effects may start while the person might still go on. Looking, acting, speaking and
   remembering wait for it. If they do go on, call `cancel()` and answer the whole sentence again.
+- What the person told is heard before anything is chosen. Forgetting also reaches the chat history, the sentence that asked
+  for it included. Who starts a session with a provider that keeps its own history has to start a clean one on `new_person`.
 - `events` is the log that `oracle.judge` reads.
 """
 import asyncio
@@ -22,6 +24,7 @@ import router  # noqa: E402  the lab router of L06: groups, stop words, the tool
 
 from . import arithmetic, dialogue, knowledge as kb  # noqa: E402
 from .claim_check import check  # noqa: E402
+from .memory import Memory  # noqa: E402
 
 PEOPLE, FINGERS = "người trong khung", "ngón đang duỗi"
 _COUNT = re.compile(r"\b(?:mấy|bao nhiêu)\s+(người|bạn|ngón(?:\s+tay)?)\b|\bđếm\s+(?:\w+\s+){0,3}?(người|ngón(?:\s+tay)?)\b")
@@ -62,6 +65,7 @@ class Dispatcher:
         self.look_s, self.first_piece_s, self.piece_s = look_s, first_piece_s, piece_s
         self.system = (kb.DATA / "system.txt").read_text(encoding="utf-8").strip()
         self.history, self.events, self.busy = [], [], False
+        self.memory = Memory(ledger.session)
         self._offer = None  # the count that the last answer offered to repeat
         self._task = self._confirmed = None
 
@@ -78,15 +82,13 @@ class Dispatcher:
             told = await self._answer(question, offer, reply)
             self._alive(turn)
             self.ledger.close(told=[e.link.request for e in told])
-            self.history += [{"role": "user", "content": question}] + (
-                [{"role": "assistant", "content": " ".join(reply.said)}] if reply.said else [])
-            self.history = self.history[-12:]
+            self._keep(question, reply)
         except (Stale, asyncio.CancelledError):
             reply.end = "cancelled"
             if self.ledger.turn == turn and self.ledger.active:
                 self.cancel(running=False)
             if reply.said:  # what was heard was heard
-                self.history += [{"role": "user", "content": question}, {"role": "assistant", "content": " ".join(reply.said)}]
+                self._keep(question, reply)
         finally:
             if self._task is asyncio.current_task():  # the same task may bring the next turn; it must not cancel itself then
                 self._task = None
@@ -103,9 +105,17 @@ class Dispatcher:
 
     def new_person(self):
         self.cancel()
+        self.memory.new_person()
+        self._clean()
+
+    def _clean(self):
         self.ledger.forget()
         self.knowledge.forget()
         self.history, self._offer = [], None
+
+    def _keep(self, question, reply):
+        said = [{"role": "assistant", "content": " ".join(reply.said)}] if reply.said else []
+        self.history = self.memory.prune([*self.history, {"role": "user", "content": question}, *said])[-12:]
 
     def _alive(self, turn=None):
         if not self.ledger.active or turn not in (None, self.ledger.turn):
@@ -121,6 +131,10 @@ class Dispatcher:
     async def _answer(self, question, offer, reply):
         said = router.normal(question)
         group = router.route(question, router.State(busy=self.busy), "hybrid")
+        asked, rest, version = question, self.memory.rest(question), self.memory.version
+        if group.path != "rule" and rest and re.search(r"\w", rest):  # "mình tên là Nam. Có mấy người?" also asks something
+            asked, said = rest, router.normal(rest)
+            group = router.route(rest, router.State(busy=self.busy), "hybrid")
         reply.why = group.group
         if group.path == "rule":
             await self._wait()
@@ -128,6 +142,19 @@ class Dispatcher:
             return []
         if group.group == "empty":
             return await self._rule(reply, dialogue.REPEAT)
+
+        if rest is not None:
+            await self._wait()
+            heard = self.memory.hear(question, version)
+            if heard.clear_history:
+                self._clean()
+                offer = None
+            self.history = self.memory.prune(self.history)
+            if heard.say:
+                reply.why = "memory"
+                if asked == question:
+                    return await self._rule(reply, heard.say)
+                await self._say(reply, heard.say)
 
         unit = self._counts(said)
         if _BEFORE.search(said) and unit:
@@ -145,7 +172,7 @@ class Dispatcher:
         if group.group != "refusal":
             if unit:
                 return await self._count(reply, unit, said)
-            result = arithmetic.solve(question)
+            result = arithmetic.solve(asked)
             if result:
                 reply.why = "sum"
                 evidence = arithmetic.to_evidence(self.ledger, result)
@@ -154,7 +181,7 @@ class Dispatcher:
             if told:
                 reply.why = "suppose"
                 return await self._rule(reply, told[1], [told[0]])
-            fact = self.knowledge.ask(question, tools=self.tools)
+            fact = self.knowledge.ask(asked, tools=self.tools)
             if fact:
                 reply.why = "fact"
                 return await self._rule(reply, self.knowledge.say(fact), [fact])
@@ -229,7 +256,7 @@ class Dispatcher:
         order = [first] if group == "action" else [first, "local" if first == "cloud" else "cloud"]
         for name in [n for n in order if n in self.models]:
             reply.owner = name
-            messages = kb.messages(self.system, self.history, question, self.ledger.for_model(name))
+            messages = kb.messages(self.system, self.history, question, [*self.memory.context(), *self.ledger.for_model(name)])
             outcome = await self._stream(reply, name, messages, question)
             if outcome != "nothing":
                 reply.end = outcome
@@ -237,7 +264,7 @@ class Dispatcher:
         return await self._rule(reply, router.SAY["no_action" if group == "action" else "no_answer"])
 
     async def _stream(self, reply, name, messages, question):
-        stream, text, tried = self.models[name](messages, self.tools), "", False
+        stream, text, tried, before = self.models[name](messages, self.tools), "", False, len(reply.said)
         try:
             while True:
                 limit = self.piece_s if tried else self.first_piece_s
@@ -268,7 +295,7 @@ class Dispatcher:
                 await self._checked(reply, text.strip(), question)
         finally:
             await stream.aclose()
-        return "answered" if reply.said else "nothing"
+        return "answered" if len(reply.said) > before else "nothing"
 
     async def _checked(self, reply, sentence, question):
         """Speak it, or stop the answer here: what follows a wrong statement rests on it."""
