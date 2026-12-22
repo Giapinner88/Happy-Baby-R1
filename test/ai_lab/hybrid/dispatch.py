@@ -87,6 +87,9 @@ class Dispatcher:
                 self.cancel(running=False)
             if reply.said:  # what was heard was heard
                 self.history += [{"role": "user", "content": question}, {"role": "assistant", "content": " ".join(reply.said)}]
+        finally:
+            if self._task is asyncio.current_task():  # the same task may bring the next turn; it must not cancel itself then
+                self._task = None
         self.events.append({"type": "end"})
         return reply
 
@@ -301,6 +304,8 @@ class Dispatcher:
     def _evidence(self, e):
         for x in (*e.inputs, e):
             if not any(o.get("id") == x.link.request for o in self.events):
+                if x.link.grant and not any(o["type"] == "grant" and o["grant"] == x.link.grant for o in self.events):
+                    self.events.append({"type": "grant", "grant": x.link.grant, "destinations": []})  # the store's own, no picture
                 self.events.append({"type": "evidence", "id": x.link.request, "kind": x.kind, "state": x.state,
                                     "unit": x.value.unit if x.value else "", "inputs": [i.link.request for i in x.inputs],
                                     "revision": x.link.revision, "grant": x.link.grant, "expires": x.expires})

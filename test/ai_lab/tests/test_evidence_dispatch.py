@@ -196,6 +196,23 @@ def test_stop_needs_no_model():
     assert reply.owner == "rules" and [a["name"] for a in w.d.gate.admitted] == ["cancel_task"] and w.asked == []
 
 
+def test_many_turns_in_one_task():
+    async def go(w):
+        return [(await w.d.answer(q)).said for q in ("Có mấy người?", "Thêm 3 người nữa thì sao?", "Hôm nay mình hơi buồn", "Kể chuyện đi")]
+    said = asyncio.run(go(World()))
+    assert all(said) and said[2] == ["Mình nghe đây."]
+
+
+def test_a_curated_fact():
+    w = World()
+    w.d.knowledge = kb.Knowledge(kb.Library(events=(kb.DATA / "samples",)), w.ledger, lambda: 1_907_000_000.0)  # June 2030
+    w.d.knowledge.activate(["may-em"])
+    reply = w.ask("Sự kiện này gửi xe ở đâu vậy?")
+    assert reply.why == "fact" and "tầng hầm" in reply.said[0] and w.asked == []
+    w.d.knowledge.deactivate()
+    assert "tầng hầm" not in w.ask("Sự kiện này gửi xe ở đâu vậy?").said[0]
+
+
 def test_a_new_person_shares_nothing():
     w = World()
     w.ask("Có mấy người?")
