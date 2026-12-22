@@ -129,15 +129,18 @@ class Agent:
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);self.seq=0
         self.goal=None;self.body_goal=None;self.last_rpc=time.monotonic();self.last_error=None
         self.enabled_at=None;self.abort=threading.Event();self.thread=threading.Thread(target=self.loop,daemon=True);self.thread.start()
-    def set_joints(self,joints,limits_cfg=None):
+    def set_joints(self,joints,head_scan=False):
         require_walk_search_mode()
         validate_target(joints,self.bounds);s=self.reader.require_safe_waist(self.reader.latest());self.abort.clear()
         with self.lock:
             start=s['q'];validate_target(dict(zip(JOINTS,start)),self.bounds)
             end=[joints.get(n,q) for n,q in zip(JOINTS,start)]
             validate_target(dict(zip(JOINTS,end)),self.bounds)
-            if self.enabled_at is None:self.enabled_at=time.monotonic()+.4
-            self.goal=(start,end,time.monotonic(),ramp_duration(start,end,limits_cfg or self.cfg))
+            now=time.monotonic()
+            if self.enabled_at is None:self.enabled_at=now+.4
+            # A head search turn starts at once, but never before this sender has upper-body authority.
+            begin=max(now,self.enabled_at) if head_scan else now+.4
+            self.goal=(start,end,begin,ramp_duration(start,end,head_scan_limits(self.cfg) if head_scan else self.cfg))
             self.last_error=None
         return end
     def yaw(self,rate):
@@ -165,8 +168,8 @@ class Agent:
                         self.yaw(yaw_rate(target,state['body_heading_deg'],2.,45.,1.))
                     if now-self.last_rpc>35:raise TimeoutError('search RPC lease expired')
                     if self.goal:
-                        start,end,t0,duration=self.goal
-                        values=interpolate(start,end,max(0,now-t0-.4),duration)
+                        start,end,begin,duration=self.goal
+                        values=interpolate(start,end,max(0,now-begin),duration)
                         self.sock.sendto(packet(self.seq,values,now>=self.enabled_at),('127.0.0.1',self.cfg['udp_port']));self.seq+=1
             except Exception as exc:
                 with self.lock:
@@ -214,7 +217,7 @@ class Agent:
                 time.sleep(.03)
             return {'status':'rest_commanded_without_tracking_gate'}
         if method=='move_head':
-            self.set_joints({'head_yaw_joint':math.radians(params['yaw_deg'])},head_scan_limits(self.cfg));return None
+            self.set_joints({'head_yaw_joint':math.radians(params['yaw_deg'])},head_scan=True);return None
         if method=='move_body':
             require_walk_search_mode()
             target=float(params['heading_deg']);s=self.reader.latest()

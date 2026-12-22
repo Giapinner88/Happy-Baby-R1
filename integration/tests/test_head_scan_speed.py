@@ -45,8 +45,36 @@ def test_only_move_head_uses_the_scan_limits():
 
     class Stub(agent.Agent):
         def __init__(self): self.cfg, self.last_error = CONFIG, None
-        def set_joints(self, joints, limits_cfg=None): calls.append((joints, limits_cfg))
+        def set_joints(self, joints, head_scan=False): calls.append((joints, head_scan))
     Stub().request("move_head", {"yaw_deg": 25})
-    assert calls == [({"head_yaw_joint": math.radians(25)}, agent.head_scan_limits(CONFIG))]
-    source = (ROOT / AGENT).read_text()
-    assert source.count("head_scan_limits(self.cfg)") == 1
+    assert calls == [({"head_yaw_joint": math.radians(25)}, True)]
+    assert (ROOT / AGENT).read_text().count("head_scan=True") == 1
+
+
+def goal_after(monkeypatch, enabled_at, head_scan):
+    agent = load_agent(AGENT)
+    monkeypatch.setattr(agent, "require_walk_search_mode", lambda *a, **k: None)
+    monkeypatch.setattr(agent, "validate_target", lambda *a: None)
+    monkeypatch.setattr(agent.time, "monotonic", lambda: 100.)
+
+    class Reader:
+        def latest(self): return {"q": [0.] * 12}
+        def require_safe_waist(self, state): return state
+
+    class Stub(agent.Agent):
+        def __init__(self):
+            self.cfg, self.bounds, self.reader, self.enabled_at = CONFIG, None, Reader(), enabled_at
+            self.abort, self.lock = agent.threading.Event(), agent.threading.RLock()
+    robot = Stub()
+    robot.set_joints({"head_yaw_joint": .4}, head_scan=head_scan)
+    return robot.goal[2], robot.enabled_at
+
+
+def test_a_head_turn_starts_at_once_but_never_before_authority(monkeypatch):
+    assert goal_after(monkeypatch, 90., True) == (100., 90.)
+    assert goal_after(monkeypatch, 100.25, True) == (100.25, 100.25)   # handoff still running
+    assert goal_after(monkeypatch, None, True) == (100.4, 100.4)       # first command of this sender
+
+
+def test_arm_motion_keeps_its_wait(monkeypatch):
+    assert goal_after(monkeypatch, 90., False) == (100.4, 90.)
