@@ -501,12 +501,12 @@ class TurnWire:
                 if ask.dead:  # given up on: a cancel sent before now met nothing
                     ask.done = ask.cancelled = False
             return ask
-        for ask in self._asks:
-            if (response and ask.response_id == response) or (item_id and item_id in ask.items):
-                owner = ask
-                break
+        if response:
+            owner = next((a for a in self._asks if a.response_id == response), None)
         else:
-            owner = next((c for c in self._commits if item_id and c.item_id == item_id), None)
+            owner = next((a for a in self._asks if item_id and item_id in a.items), None)
+            if owner is None:
+                owner = next((c for c in self._commits if item_id and c.item_id == item_id), None)
             if owner is None and kind == "conversation.item.added" and (
                 item.get("type") == "function_call" or item.get("role") == "assistant"
             ):

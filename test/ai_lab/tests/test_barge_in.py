@@ -129,6 +129,15 @@ class DetectorTest(unittest.TestCase):
         self.assertEqual(barge.hear(bytes(2 * BLOCK), 2000.0), "none")
         self.assertLessEqual(len(barge.take_audio()), 2 * BLOCK + 512)  # at most a hop of silence in front
 
+    def test_gap_during_speech_marks_buffer_incomplete(self):
+        barge = BargeIn("external", LoudnessVad())
+        self.assertEqual(barge.hear(voice(0.5, 3).tobytes(), 1.0), "person")
+        self.assertFalse(barge.incomplete)
+        barge.hear(voice(0.1, 4).tobytes(), 1.7)
+        self.assertTrue(barge.incomplete)
+        barge.reset()
+        self.assertFalse(barge.incomplete)
+
     def test_body_microphone_and_broken_detector_are_unavailable(self):
         self.assertFalse(BargeIn("robot").available)
 

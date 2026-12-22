@@ -27,7 +27,8 @@ def test_nothing_said_distinguishes_backchannel_from_stop_and_answer():
     for cmd in ("dừng", "dừng lại", "thôi", "thôi đừng", "khoan", "không phải"):
         assert not nothing_said(cmd, "Tôi đang đi tới cái ly.", "Tôi đang đi")
     # Echo of 3+ consecutive words from the robot's own sentence is ignored.
-    assert nothing_said("đang đi tới", "Tôi đang đi tới cái ly ở kia.", "Tôi đang đi")
+    assert not nothing_said("đang đi tới", "Tôi đang đi tới cái ly ở kia.", "Tôi đang đi")
+    assert nothing_said("đang đi tới", "Tôi đang đi tới cái ly ở kia.", "Tôi đang đi tới")
     # Short genuine words not echoing the robot stay.
     assert not nothing_said("cái ly", "Tôi đang đi tới bàn.", "Tôi đang")
 

@@ -626,6 +626,9 @@ class TurnTaker:
                 self.wire.current.spoken = True
         else:
             self._cut = None
+            current = self.wire.current
+            if current is not None:
+                current.refused, current.final = True, False
         if turn is None:
             if self._recent:
                 self._forget_audio()
