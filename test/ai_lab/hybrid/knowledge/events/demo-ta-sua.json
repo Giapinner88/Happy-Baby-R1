@@ -1,6 +1,6 @@
 {
   "id": "demo-ta-sua",
-  "version": 1,
+  "version": 2,
   "status": "draft",
   "name": "Tuần lễ tã sữa chuẩn Nhật",
   "aliases": ["tuần lễ tã sữa", "tã sữa chuẩn Nhật", "tuần lễ tã sữa Nhật"],
@@ -17,7 +17,7 @@
         "Giới thiệu chương trình này đi."
       ],
       "text": "Tên sự kiện là Tuần lễ tã sữa chuẩn Nhật.",
-      "source": "voice/config/prompt.txt (unconfirmed: nobody has checked that the event still runs, dates are placeholders)"
+      "source": "origin/develop@b1780e5:voice/config/prompt.txt line 5 (last changed 2a6b366, 2026-10-23); not confirmed by the event organizers, dates in this file are placeholders"
     },
     {
       "key": "organizers",
@@ -29,7 +29,28 @@
         "Có những thương hiệu nào, đối tác nào?"
       ],
       "text": "Bibione phối hợp với Magicwave, Meiji và Merries tổ chức Tuần lễ tã sữa chuẩn Nhật.",
-      "source": "voice/config/prompt.txt (unconfirmed: nobody has checked that the event still runs, dates are placeholders)"
+      "source": "origin/develop@b1780e5:voice/config/prompt.txt line 5 (last changed 2a6b366, 2026-10-23); not confirmed by the event organizers, dates in this file are placeholders"
+    },
+    {
+      "key": "brands",
+      "topic": "products",
+      "questions": [
+        "Meiji bán gì?",
+        "Merries là sản phẩm gì?",
+        "Meiji với Merries là loại gì?"
+      ],
+      "text": "Meiji là nhãn hàng sữa bột, còn Merries là nhãn hàng tã.",
+      "source": "origin/develop@b1780e5:voice_openai_standardization_20261015/source/HB/voice_r1/config/prompt.txt line 4 (older prompt, a8d0394, 2026-10-16; the wording is not in the current prompt); not confirmed by the event organizers, dates in this file are placeholders"
+    },
+    {
+      "key": "robot",
+      "topic": "organizers",
+      "questions": [
+        "Robot này của ai?",
+        "Robot Hạnh Phúc R1 của công ty nào?"
+      ],
+      "text": "Robot Hạnh Phúc R1 là robot của Magicwave.",
+      "source": "origin/develop@b1780e5:voice/config/prompt.txt line 1 (last changed 2a6b366, 2026-10-23); not confirmed by the event organizers, dates in this file are placeholders"
     }
   ]
 }
