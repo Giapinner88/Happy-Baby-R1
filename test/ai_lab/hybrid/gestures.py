@@ -54,12 +54,12 @@ def after_say(gesture_id: str, turn: int = 0) -> str:
 CHOOSE = "Bạn muốn mình vẫy tay, thả tim hay bắt tay nào?"
 
 _GESTURES = {
-    "wave": r"v[ẫẩ]y (?:(?:cái )?tay|chào)",
-    "heart": r"(?:thả|bắn|làm) tim|(?:làm|tạo) (?:(?:một|hình) )?trái tim",
+    "wave": r"v[ẫẩ]y (?:(?:cái )?tay|chào)|vay tay(?: chao (?:tui minh|minh|ca nha|moi nguoi|ban|be|em|con|co chu)(?: (?:di|nha|nhe|nao|ne)(?: (?:ban|em|con|nha|nhe))?)?)?(?=$| (?:chao|chào|di|đi|nha|nhe|nhé|nào|nao|nè|ne)\b)",
+    "heart": r"(?:thả|bắn|làm) tim|(?:làm|tạo) (?:(?:một|hình|dấu) )?trái tim",
     "handshake": r"bắt tay",
-    "cool_pose": r"(?:khoanh tay )?(?:tạo|làm) dáng(?: ngầu)?",
+    "cool_pose": r"(?:khoanh tay )?(?:tạo|làm) dáng(?: (?:thật |cực |siêu )?ngầu)?",
     "determined": r"giơ nắm (?:tay|đấm)(?: lên)?(?: quyết tâm)?|(?:thể hiện|làm động tác) quyết tâm|quyết tâm lên|quyết tâm(?= (?:cùng|(?:để )?chụp (?:ảnh|hình))\b)",
-    "give_gift": r"(?:tặng|đưa|trao) (?:(?:một )?(?:món|hộp|phần) )?quà",
+    "give_gift": r"(?:gửi tặng|tặng|đưa|trao) (?:(?:một )?(?:món|hộp|phần) )?quà",
     "choose": r"giơ tay(?: lên)?|đọ tay|làm (?:một )?động tác gì(?: đó)?(?= đi\b)",
 }
 _ACTION = "|".join(f"(?P<{name}>{pattern})" for name, pattern in _GESTURES.items())
@@ -73,7 +73,7 @@ _HEAD = re.compile(rf"{_PREFIX}(?:{_ACTION})\b")
 _POLITE = r"được (?:không|hông|hong|hem|chứ|khum)"
 _PARTICLE = r"đi|nào|nha|nhé|nhe|nghe|nghen|nè|coi|cái|mô|với"
 _END = rf"(?:{_PARTICLE}|{_POLITE})(?: (?:con|em|cháu|ạ|{_ROBOT}|{_PARTICLE}))*"
-_RECIPIENT = re.compile(r"\b(?:cho|với|cùng) \w|\b(?:giúp|giùm|dùm|hộ)\b")
+_RECIPIENT = re.compile(r"\b(?:cho|với|cùng|gửi tặng|tặng|gửi) \w|\b(?:giúp|giùm|dùm|hộ)\b")
 _GROUP_RECIPIENT = re.compile(r"\b(cho|với|cùng) mấy (?=(?:đứa|bé|bạn|em|cháu|người|anh|chị|cô|chú)\b)")
 _ONLINE = re.compile(r"\b(?:(?:trên|lên|qua) (?:mạng|facebook|tiktok|instagram|zalo)|"
                      r"(?:vào|cho|dưới) (?:(?:cái|một) )?(?:bài (?:viết|đăng)|bình luận|story))\b")

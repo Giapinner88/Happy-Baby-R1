@@ -313,6 +313,13 @@ class Dispatcher:
                 return await self._describe(reply, asked)
             fact = self.knowledge.ask(asked, tools=self.tools)
             if fact and fact.state == "ready":
+                if self.rag_select is not None and stage2.is_ambiguous_ready_fact(
+                    asked, fact.link.source, self.knowledge.active_event_ids(), self.knowledge.library
+                ):
+                    self.ledger.drop(fact)
+                    marker = self.knowledge.post_which_event()
+                    reply.why = "fact"
+                    return await self._rule(reply, self.knowledge.say(marker), [marker] if marker else [])
                 text = self.knowledge.say(fact)
                 if kb.supervision(asked) and not kb.supervision(text or ""):
                     self.ledger.drop(fact)

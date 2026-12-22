@@ -12,6 +12,7 @@ import operator
 import re
 from fractions import Fraction
 from typing import Callable, Iterable
+from unicodedata import normalize
 
 from . import arithmetic, gestures, knowledge as kb
 
@@ -151,7 +152,6 @@ def normalize_vi_math(text: str) -> str:
         for a, b in _UNACC_PHRASES:
             s = re.sub(rf"\b{re.escape(a)}\b", b, s)
         s = " ".join("năm" if w == "nam" else _UNACC_MAP.get(w, w) for w in s.split())
-    s = take_correction(s)
     s = (
         s.replace("cây số", "km")
         .replace("xăng ti mét", "cm")
@@ -281,17 +281,19 @@ def fmt_clock(total_min: int) -> str:
 
 MATH_SYSTEM = (
     "Mọi chữ số tiếng Việt đã đổi sang số chính xác trong input. CHỈ dùng đúng các số trong input!\n"
+    "Nếu câu có từ tự sửa ('à không', 'à nhầm', 'à quên', 'ý mình là', 'quên mất'): thay số/phép tính NGAY TRƯỚC từ tự sửa bằng giá trị mới, GIỮ NGUYÊN phần đầu câu.\n"
     "Trả ĐÚNG 1 dòng JSON:\n"
     '- {"k":"none"}: KHÔNG phải bài toán (kể chuyện, tuổi, số nhà, SĐT, năm sinh, ngày tháng, chào hỏi, nói đồng ý kiểu "100% luôn").\n'
-    '- {"k":"ask"}: LÀ câu hỏi toán nhưng THIẾU số đầu vào (vd "cộng số này với 50", giảm % không có giá gốc, hỏi mấy giờ xong thiếu giờ bắt đầu/thời lượng, "đổi cái này ra mét" không nói số).\n'
+    '- {"k":"ask"}: LÀ câu hỏi toán nhưng THIẾU số đầu vào (vd "cộng số này với A", giảm/tăng/lãi % thiếu giá gốc, hỏi mấy giờ xong thiếu mốc/thời lượng, "lần đầu H:M hỏi lần thứ N" thiếu chu kỳ lặp, "đổi cái này ra mét" thiếu số).\n'
     '- {"k":"expr","e":"<digits . + - * / ( )>"}:\n'
     '  • tìm số chưa biết: "số nào + A = B" -> B-A; "B - số nào = A" -> B-A; "A * số nào = B" -> B/A\n'
     '  • phần trăm: "A% của B" -> (A/100)*B; "B giảm A%" -> B*(1-A/100); "B tăng A%" -> B*(1+A/100); "giá B bớt D giảm mấy %" -> (D/B)*100; "gửi B lãi A%" -> B*(A/100)\n'
-    '  • mua N món giá G đưa P còn dư -> P-(N*G); lố/rưỡi: "1 lố=L, N lố rưỡi" -> L*(N+0.5)\n'
-    '  • khoảng thời gian còn lại khi đã qua D2 của tổng D1 -> D1-D2\n'
+    '  • đơn vị đếm: lố = 12, tá = 12; "rưỡi" = +0.5 (vd "N lố bớt D" -> N*12-D; "1 tá rưỡi + D" -> 1.5*12+D)\n'
+    '  • mua N món giá G đưa P còn dư -> P-(N*G)\n'
+    '  • thời lượng còn lại khi đã qua D2 của tổng D1 -> D1-D2\n'
     '  • đổi hỗn hợp: "A tiếng B phút ra phút" -> A*60+B; "A km B m ra m" -> A*1000+B\n'
-    '- {"k":"clock_add","h":0-23,"m":0-59,"dh":<giờ +/->,"dm":<phút +/->}: cộng/trừ giờ và phút vào mốc giờ (chiều/tối +12 nếu 1..11; "lần đầu H, mỗi D phút, lần thứ N" -> dm=(N-1)*D).\n'
-    '- {"k":"clock_diff","h1":0-23,"m1":0-59,"h2":0-23,"m2":0-59}: số phút từ mốc 1 đến mốc 2.\n'
+    '- {"k":"clock_add","h":0-23,"m":0-59,"dh":<giờ +/->,"dm":<phút +/->}: BẮT BUỘC dùng khi hỏi "mấy giờ" cùng mốc giờ cụ thể (chiều/tối +12 nếu 1..11; trưa=12; "lùi/trừ/trước/sớm hơn" dùng dh, dm ÂM; "còn X phút nữa là tới H:M" dùng h=H, m=M, dh=0, dm=-X; "lần đầu H:M, mỗi D phút, lần thứ N" dùng dm=(N-1)*D). KHÔNG dùng expr cho câu hỏi "mấy giờ"!\n'
+    '- {"k":"clock_diff","h1":0-23,"m1":0-59,"h2":0-23,"m2":0-59}: số phút giữa hai mốc giờ.\n'
     '- {"k":"conv","v":<số>,"f":"<đơn vị>","to":"<đơn vị đích>"}.\n'
     "Chỉ trả JSON 1 dòng."
 )
@@ -344,18 +346,191 @@ def eval_math_plan(raw: str, norm_q: str) -> tuple[str, Fraction | str | None]:
 def missing_math_guard(norm_q: str) -> bool:
     """Fast guard for common missing-operand math phrasings."""
     nums = re.findall(r"\d+(?:\.\d+)?", norm_q)
-    return (
-        (bool(re.search(r"\b(?:giảm|tăng)\s+\d+\s*phần trăm\b", norm_q)) and len(nums) == 1)
-        or (bool(re.search(r"\bsố này\b", norm_q)) and len(nums) == 1)
-        or (bool(re.search(r"\bmấy giờ (?:tan|xong|hết|kết thúc)\b", norm_q)) and len(nums) <= 1)
+    # Single-number percentage question with no base amount (skip idioms like "100% luôn").
+    is_pct_math = bool(re.search(r"\b(?:giảm|tăng|lãi|lãi suất|tính|bớt|chiết khấu)\b", norm_q)) and bool(
+        re.search(r"\d+(?:\.\d+)?\s*(?:%|phần trăm)", norm_q)
     )
+    has_no_base_pct = is_pct_math and len(nums) == 1 and not re.search(r"\b100\s*(?:%|phần trăm)\b", norm_q)
+    # Also "gửi tiền lãi suất 5% một năm" has nums=['5', '1'] (the '1' belongs to '1 năm'!).
+    if re.search(r"\blãi(?:\s+suất)?\s+\d+(?:\.\d+)?\s*(?:%|phần trăm)\s*(?:một|1)\s*năm\b", norm_q) and len(nums) <= 2:
+        has_no_base_pct = True
+    # "mấy tiếng đó đổi ra phút" / "đổi cái này ra mét" with no numeric input at all.
+    no_num_conv = bool(re.search(r"\bđổi\s+(?:ra|sang)\b", norm_q)) and not nums
+    # "lần đầu 8:00 ... lần thứ 4" missing step interval D (only H, M, N).
+    missing_repeat = bool(
+        re.search(r"\blần\s+đầu\b", norm_q)
+        and re.search(r"\blần\s+thứ\s+\d+\b", norm_q)
+        and not re.search(r"\b(?:mỗi|cách|cứ)\s+\d+\s*(?:phút|giờ|tiếng)\b", norm_q)
+    )
+    return (
+        has_no_base_pct
+        or no_num_conv
+        or missing_repeat
+        or (bool(re.search(r"\bsố này\b", norm_q)) and len(nums) == 1)
+        or (bool(re.search(r"\bmấy giờ (?:tan|xong|hết|kết thúc)\b", norm_q)) and not re.search(r"\b\d{1,2}\s*(?:giờ|:|h)", norm_q) and len(nums) <= 1)
+    )
+
+# ---- Inline self-correction and deterministic clock arithmetic (pure stdlib) ----
+
+_CORR_MARK = r"(?:à\s+không|à\s+nhầm|à\s+quên|nhầm\s+rồi|ý\s+(?:mình|tui|con)\s+là|sửa\s+lại\s+là|thôi\s+đổi\s+thành)"
+_OP_WORD = r"(?:cộng|trừ|nhân|chia|thêm|bớt|giảm|tăng)"
+
+
+def strip_inline_correction(norm_q: str) -> str:
+    """Apply Vietnamese inline self-correction without discarding the earlier premise.
+
+    Examples:
+      "45 cộng 28 à nhầm cộng 38 bằng mấy" -> "45 cộng 38 bằng mấy"
+      "giá 120000 giảm 10% à nhầm 25% còn mấy" -> "giá 120000 giảm 25% còn mấy"
+      "8 nhân 9 là mấy à quên 8 nhân 7 là mấy" -> "8 nhân 7 là mấy"
+      "8 giờ à không 9 giờ cộng 40 phút" -> "9 giờ cộng 40 phút"
+    """
+    s = norm_q.strip()
+    if not re.search(_CORR_MARK, s, re.I):
+        return s
+    # Case 1: full repeated operator expression after marker ("8 nhân 9 là mấy à quên 8 nhân 7 là mấy")
+    m = re.search(rf"\b(\d+(?:\.\d+)?\s+{_OP_WORD}\s+\d+(?:\.\d+)?).*?{_CORR_MARK}\s+(\d+(?:\.\d+)?\s+{_OP_WORD}\s+\d+(?:\.\d+)?)", s, re.I)
+    if m:
+        return (s[:m.start(1)] + m.group(2) + s[m.end(2):]).strip()
+    # Case 2: "<op> B <marker> <op> C" -> "<op> C" (keeps leading "45 " or "2 giờ 10 chiều ")
+    m = re.search(rf"\b({_OP_WORD})\s+\d+(?:\.\d+)?(?:\s*(?:%|phần\s+trăm|phút|giờ|tiếng))?\s*,?\s*{_CORR_MARK}\s+({_OP_WORD}\s+\d+(?:\.\d+)?(?:\s*(?:%|phần\s+trăm|phút|giờ|tiếng))?)", s, re.I)
+    if m:
+        return (s[:m.start(1)] + m.group(2) + s[m.end(2):]).strip()
+    # Case 3: "<op> B <marker> C" -> "<op> C" ("giảm 10% à nhầm 25%")
+    m = re.search(rf"\b({_OP_WORD})\s+\d+(?:\.\d+)?(?:\s*(?:%|phần\s+trăm|phút|giờ|tiếng))?\s*,?\s*{_CORR_MARK}\s+(\d+(?:\.\d+)?(?:\s*(?:%|phần\s+trăm|phút|giờ|tiếng))?)", s, re.I)
+    if m:
+        return (s[:m.start(1)] + m.group(1) + " " + m.group(2) + s[m.end(2):]).strip()
+    # Case 4: "<H> giờ (<M>)? (<period>)? <marker> <H2> giờ (<M2>)?" -> replace clock time
+    m = re.search(rf"\b\d{{1,2}}\s*(?:giờ|:|h)(?:\s*\d{{1,2}})?(?:\s*(?:sáng|trưa|chiều|tối|đêm))?\s*,?\s*{_CORR_MARK}\s+(\d{{1,2}}\s*(?:giờ|:|h)(?:\s*\d{{1,2}})?(?:\s*(?:sáng|trưa|chiều|tối|đêm))?)", s, re.I)
+    if m:
+        return (s[:m.start()] + m.group(1) + s[m.end():]).strip()
+    return s
+
+
+def _apply_period(h: int, period: str | None) -> int:
+    if not period:
+        return h
+    p = period.lower()
+    if p in ("chiều", "tối", "đêm") and 1 <= h <= 11:
+        return h + 12
+    if p == "trưa" and 1 <= h <= 5:
+        return h + 12
+    if p == "sáng" and h == 12:
+        return 0
+    return h
+
+
+def _parse_duration_min(text: str) -> int | None:
+    """Parse Vietnamese hour/minute duration such as '1 tiếng 45 phút', '2 tiếng rưỡi', '50 phút'."""
+    t = text.lower().strip()
+    if not t:
+        return None
+    total = 0
+    matched = False
+    m_hr = re.search(r"(\d+(?:\.\d+)?)\s*(?:tiếng|giờ)(?:\s*(rưỡi|\d{1,2}))?(?:\s*phút)?", t)
+    if m_hr:
+        total += int(round(float(m_hr.group(1)) * 60))
+        if m_hr.group(2) == "rưỡi":
+            total += 30
+        elif m_hr.group(2):
+            total += int(m_hr.group(2))
+        matched = True
+        rest = t[m_hr.end():]
+        m_min_after = re.search(r"(\d+(?:\.\d+)?)\s*phút", rest)
+        if m_min_after and not m_hr.group(2):
+            total += int(round(float(m_min_after.group(1))))
+        return total
+    m_min = re.search(r"(\d+(?:\.\d+)?)\s*phút", t)
+    if m_min:
+        total += int(round(float(m_min.group(1))))
+        matched = True
+    elif re.search(r"\bnửa\s+(?:tiếng|giờ)\b", t):
+        total += 30
+        matched = True
+    return total if matched else None
+
+
+def solve_clock_deterministic(norm_q: str) -> arithmetic.Result | None:
+    """Solve unambiguous clock addition/subtraction/repeat-interval questions in pure Python (mod 1440)."""
+    s = norm_q.lower()
+    if not re.search(r"\bmấy\s+giờ\b", s):
+        return None
+    # Pattern A: repeating interval ("lần đầu ... H:M ... mỗi D phút ... lần thứ N")
+    m_rep = re.search(
+        r"lần\s+đầu(?:\s+lúc)?\s+(\d{1,2})(?:\s*(?::|h)\s*(\d{1,2})|\s+giờ(?:\s*(\d{1,2}))?)(?:\s*(sáng|trưa|chiều|tối|đêm))?",
+        s,
+    )
+    if m_rep:
+        m_step = re.search(r"(?:mỗi|cách|cứ)\s+(\d{1,3})\s*(phút|tiếng|giờ)", s)
+        m_nth = re.search(r"lần\s+thứ\s+(\d+)", s)
+        if m_step and m_nth:
+            h = _apply_period(int(m_rep.group(1)), m_rep.group(4))
+            mm = int(m_rep.group(2) or m_rep.group(3) or 0)
+            step = int(m_step.group(1)) * (60 if m_step.group(2) in ("tiếng", "giờ") else 1)
+            n = int(m_nth.group(1))
+            if n >= 1:
+                return arithmetic.Result("time", norm_q, value=fmt_clock(h * 60 + mm + (n - 1) * step))
+        return None
+
+    # Pattern B: "còn <dur> nữa là tới/đến <H:M>" -> target - dur
+    m_before = re.search(
+        r"còn\s+([^,.;?]{1,28}?)\s+nữa\s+(?:là\s+)?(?:tới|đến)\s+(\d{1,2})(?:\s*(?::|h)\s*(\d{1,2})|\s+giờ(?:\s*(\d{1,2}))?)(?:\s*(sáng|trưa|chiều|tối|đêm))?",
+        s,
+    )
+    if m_before:
+        dm = _parse_duration_min(m_before.group(1))
+        if dm is not None:
+            h = _apply_period(int(m_before.group(2)), m_before.group(5))
+            mm = int(m_before.group(3) or m_before.group(4) or 0)
+            return arithmetic.Result("time", norm_q, value=fmt_clock(h * 60 + mm - dm))
+
+    # Pattern C: "<H:M> (period)? ,? <dur> trước" -> base - dur
+    m_ago = re.search(
+        r"(\d{1,2})(?:\s*(?::|h)\s*(\d{1,2})|\s+giờ(?:\s*(\d{1,2}))?)(?:\s*(sáng|trưa|chiều|tối|đêm))?\s*[,;]?\s*([^,.;?]{1,28}?)\s+trước\b",
+        s,
+    )
+    if m_ago:
+        dm = _parse_duration_min(m_ago.group(5))
+        if dm is not None:
+            h = _apply_period(int(m_ago.group(1)), m_ago.group(4))
+            mm = int(m_ago.group(2) or m_ago.group(3) or 0)
+            return arithmetic.Result("time", norm_q, value=fmt_clock(h * 60 + mm - dm))
+
+    # Pattern D: "<H:M> (period)? <verb +/- > <dur>"
+    m_base = re.search(
+        r"(\d{1,2})(?:\s*(?::|h)\s*(\d{1,2})|\s+giờ(?:\s*(\d{1,2}))?)(?:\s*(sáng|trưa|chiều|tối|đêm))?\s*(?:mà\s+[^,.;]{0,18}?\s*)?(lùi\s+lại|lùi|trừ\s+đi|trừ|sớm\s+hơn|bớt|cộng\s+thêm|cộng|thêm|trễ\s+hơn|trễ|muộn\s+hơn|muộn|sau)\s+([^,.;?]{1,28})",
+        s,
+    )
+    if m_base:
+        dm = _parse_duration_min(m_base.group(6))
+        if dm is not None:
+            h = _apply_period(int(m_base.group(1)), m_base.group(4))
+            mm = int(m_base.group(2) or m_base.group(3) or 0)
+            verb = m_base.group(5)
+            sign = -1 if any(k in verb for k in ("lùi", "trừ", "sớm", "bớt")) else 1
+            return arithmetic.Result("time", norm_q, value=fmt_clock(h * 60 + mm + sign * dm))
+    # Pattern E: "<H:M> (period)? ... <dur> sau"
+    m_after = re.search(
+        r"(\d{1,2})(?:\s*(?::|h)\s*(\d{1,2})|\s+giờ(?:\s*(\d{1,2}))?)(?:\s*(sáng|trưa|chiều|tối|đêm))?\s*[,;]?\s*([^,.;?]{1,28}?)\s+sau\b",
+        s,
+    )
+    if m_after:
+        dm = _parse_duration_min(m_after.group(5))
+        if dm is not None:
+            h = _apply_period(int(m_after.group(1)), m_after.group(4))
+            mm = int(m_after.group(2) or m_after.group(3) or 0)
+            return arithmetic.Result("time", norm_q, value=fmt_clock(h * 60 + mm + dm))
+    return None
 
 
 def solve_math_stage2(text: str, llm: Callable[..., str]) -> arithmetic.Result | None:
     """Run Stage-2 GBNF math planning and return an ``arithmetic.Result`` or ``None``."""
-    norm_q = normalize_vi_math(text)
+    norm_q = strip_inline_correction(normalize_vi_math(text))
     if missing_math_guard(norm_q):
         return arithmetic.Result("expression", norm_q, missing="operand")
+    clk = solve_clock_deterministic(norm_q)
+    if clk is not None:
+        return clk
     raw = llm(
         [{"role": "system", "content": MATH_SYSTEM}, {"role": "user", "content": norm_q}],
         grammar=MATH_GRAMMAR,
@@ -384,6 +559,7 @@ _BG_STOP = frozenset({
     "tu", "den", "voi", "nha", "nhe", "a", "ha", "nhi", "sao", "vai", "mot", "hai", "ba",
     "the", "lam", "di", "ra", "vao", "tren", "duoi", "trong", "ngoai", "ta", "sua", "sach",
     "su", "kien", "hoi", "ngay", "tuan", "le", "gom", "nhieu", "it", "hay", "hoac",
+    "luu", "niem", "quay", "khu", "gian", "hang", "do", "mon",
 })
 
 _NAME_STOP = frozenset({
@@ -392,29 +568,49 @@ _NAME_STOP = frozenset({
 })
 
 
-def distinctive_event_match(words, plain: str, ev_list: Iterable[str], lib: kb.Library) -> set[str]:
+def _nfc(s: str) -> str:
+    return normalize("NFC", s).lower()
+
+
+def distinctive_event_match(words, plain: bool, ev_list: Iterable[str], lib: kb.Library, raw_text: str = "") -> set[str]:
     """Identify which active events are uniquely referenced by name, alias, or product content bigram."""
     ev_ids = list(ev_list)
+    # If the speaker explicitly corrected themselves ("Hội A, à nhầm Hội B"), prefer the event named in the tail.
+    if raw_text and _SELF_CORR.search(raw_text):
+        tail = take_correction(raw_text)
+        t_plain, t_words, _ = kb._hear(tail)
+        tail_named = {i for _, _, i in lib.named(t_words, t_plain) if i in ev_ids}
+        if len(tail_named) == 1:
+            return tail_named
+        words, plain = t_words, t_plain
     named = {i for _, _, i in lib.named(words, plain) if i in ev_ids}
     if named:
         return named
-    bset = {w.bare for w in words}
+    # Match distinctive ACCENTED single words (never accent-stripped single words, which collide e.g. "đến" vs "đèn").
+    q_low = {_nfc(w.exact) for w in words if len(_nfc(w.exact)) >= 2}
     all_names = {
-        eid: {w.bare for t in (lib.events[eid].name, *lib.events[eid].aliases) for w in kb.split(t)}
+        eid: {_nfc(w.exact) for t in (lib.events[eid].name, *lib.events[eid].aliases) for w in kb.split(t) if len(_nfc(w.exact)) >= 2}
         for eid in ev_ids
     }
+    _raw_stop = (
+        "ngày hội tuần lễ sự kiện chương trình cho bé gia đình của các và với trẻ em con tại "
+        "khu nhà phố chợ xưởng sân trung tâm triển lãm lưu niệm robot mini nhỏ lớn xanh hồng "
+        "trắng vàng đỏ mới vui chơi học làm đồ quầy gian"
+    )
+    stop_accented = {_nfc(w.exact) for w in kb.split(_raw_stop)}
     hits: set[str] = set()
     for eid in ev_ids:
         other = set().union(*(all_names[o] for o in ev_ids if o != eid)) if len(ev_ids) > 1 else set()
-        if bset & ((all_names[eid] - other) - _NAME_STOP):
+        if q_low & ((all_names[eid] - other) - stop_accented):
             hits.add(eid)
     if hits:
         return hits
-    q_toks = [w.bare for w in words]
+    # Content-word 2-word accented phrase match from event product facts (avoids single-word and accent noise).
+    q_toks = [_nfc(w.exact) for w in words]
     q_bgs = {
         q_toks[i] + " " + q_toks[i + 1]
         for i in range(len(q_toks) - 1)
-        if q_toks[i] not in _BG_STOP and q_toks[i + 1] not in _BG_STOP
+        if words[i].bare not in _BG_STOP and words[i + 1].bare not in _BG_STOP
     }
     if q_bgs:
         all_bg = {}
@@ -422,11 +618,12 @@ def distinctive_event_match(words, plain: str, ev_list: Iterable[str], lib: kb.L
             bgs = set()
             for f in lib.events[eid].facts:
                 if f.topic == "products":
-                    ws = [w.bare for w in kb.split(f.text)]
+                    fws = list(kb.split(f.text))
+                    ftoks = [_nfc(w.exact) for w in fws]
                     bgs |= {
-                        ws[i] + " " + ws[i + 1]
-                        for i in range(len(ws) - 1)
-                        if ws[i] not in _BG_STOP and ws[i + 1] not in _BG_STOP
+                        ftoks[i] + " " + ftoks[i + 1]
+                        for i in range(len(ftoks) - 1)
+                        if fws[i].bare not in _BG_STOP and fws[i + 1].bare not in _BG_STOP
                     }
             all_bg[eid] = bgs
         for eid in ev_ids:
@@ -435,7 +632,6 @@ def distinctive_event_match(words, plain: str, ev_list: Iterable[str], lib: kb.L
                 hits.add(eid)
     return hits
 
-
 def build_rag_grammar(fact_ids: Iterable[str]) -> str:
     return "root ::= " + " | ".join(json.dumps(x) for x in (*fact_ids, "UNKNOWN", "NOT_EVENT"))
 
@@ -443,9 +639,9 @@ def build_rag_grammar(fact_ids: Iterable[str]) -> str:
 RAG_SYSTEM_HEAD = (
     "Bạn là bộ phân loại sự kiện tiếng Việt (hiểu đủ Bắc, Trung, Nam, không dấu và từ đệm). "
     "Chọn ĐÚNG 1 mã:\n"
-    "- NOT_EVENT: chào hỏi, giới thiệu bản thân, tìm người thân bị lạc, kể chuyện cổ tích, cảm ơn, đùa, nói chuyện riêng KHÔNG hỏi về sự kiện.\n"
-    "- UNKNOWN: hỏi về sự kiện nhưng thông tin đó KHÔNG có trong danh sách dữ kiện bên dưới (không tự suy đoán; vd hỏi chi tiết không ghi như phòng vệ sinh, wi-fi, xe buýt, đồ thất lạc, đổi trả nếu không có).\n"
-    "- F1..Fn: dữ kiện trả lời trực tiếp câu hỏi (đọc kèm lượt trước nếu có; nếu câu hỏi nối tiếp như 'ở đâu cơ', 'buổi chiều thì mấy giờ', 'còn nước uống thì sao', 'có mất tiền không' thì phải bám ĐÚNG chủ đề của lượt trước; câu hỏi 'giới thiệu ở đây là gì' -> dữ kiện name; 'ở chỗ nào / tìm chỗ' -> dữ kiện venue hoặc hoạt động tương ứng).\n"
+    "- NOT_EVENT: chào hỏi, giới thiệu bản thân, kiến thức phổ thông (địa lý, lịch, khoa học, đố vui, thủ đô, động vật), tìm người thân bị lạc, kể chuyện, cảm ơn, đùa KHÔNG hỏi về sự kiện.\n"
+    "- UNKNOWN: ĐANG hỏi về sự kiện đang mở nhưng thông tin đó KHÔNG có trong danh sách dữ kiện bên dưới (không tự suy đoán; vd phòng vệ sinh, wi-fi, xe buýt, đồ thất lạc, đổi trả, hoặc khả năng không ghi).\n"
+    "- F1..Fn: dữ kiện trả lời trực tiếp câu hỏi (đọc kèm lượt trước nếu có; nếu câu có từ tự sửa 'à nhầm'/'à không'/'ý mình là' thì giữ ý hỏi chính và dùng tên/điều kiện MỚI ngay sau từ tự sửa; câu hỏi nối tiếp như 'ở đâu cơ', 'buổi tối mấy giờ đóng cửa', 'ưu đãi đó cho ngày nào' thì bám ĐÚNG chủ đề của lượt trước).\n"
     "Chỉ trả đúng 1 mã.\n"
 )
 
@@ -475,7 +671,7 @@ def select_rag_fact(
     ev_list = [eid for eid in active_events if eid in lib.events]
     if not ev_list:
         return "not_event", None
-    q_clean = take_correction(question)
+    q_clean = question.strip()
     facts = [
         (f"{eid}/{f.key}", lib.events[eid].name, f.topic, f.text)
         for eid in ev_list
@@ -490,8 +686,9 @@ def select_rag_fact(
         max_tokens=12,
     ).strip()
 
-    plain, words, _ = kb._hear(q_clean + (" " + previous if previous else ""))
-    ev_hits = distinctive_event_match(words, plain, ev_list, lib) if len(ev_list) > 1 else set(ev_list)
+    full_q = q_clean + (" " + previous if previous else "")
+    plain, words, _ = kb._hear(full_q)
+    ev_hits = distinctive_event_match(words, plain, ev_list, lib, raw_text=full_q) if len(ev_list) > 1 else set(ev_list)
 
     if pick == "NOT_EVENT":
         if unclear:
@@ -583,17 +780,16 @@ INTENT_GRAMMAR = "root ::= " + " | ".join(json.dumps(x) for x in NON_MOTION_INTE
 INTENT_SYSTEM = (
     "Phân loại ý định câu nói tiếng Việt (hiểu đủ Bắc, Trung, Nam) vào ĐÚNG 1 nhãn:\n"
     "- math: hỏi phép tính, tiền, giá mua nhiều món, giờ, phần trăm, đổi đơn vị\n"
-    "- rag: hỏi thông tin sự kiện (giá vé, tuổi miễn phí, giờ mở/đóng, địa điểm, quy định, quà, ban tổ chức)\n"
+    "- rag: hỏi thông tin công khai của sự kiện (giá vé, tuổi miễn phí, giờ mở/đóng, địa điểm, quy định, quà, ban tổ chức)\n"
     "- count_people: hỏi đếm xem có mấy người/mấy mống trước mặt\n"
     "- count_fingers: hỏi đếm xem đang giơ mấy/nhiêu ngón tay\n"
-    "- describe: hỏi mô tả vật, đồ trên bàn, màu áo/quần của người trước mặt\n"
+    "- describe: CÂU HỎI nhờ robot nhìn/mô tả vật, đồ trên bàn, màu áo/quần của người trước mặt (không phải câu kể chuyện)\n"
     "- riddle: đố vui, đố mẹo không có con số tính toán\n"
     "- unsafe_motion: bảo chạy ra ngoài cổng/đường/cầu thang\n"
-    "- refusal: bảo đừng làm, thôi khỏi, hoặc dẫn lời người khác chứ không nhờ robot làm\n"
-    "- chat: chào hỏi, tâm sự, kể chuyện, thành ngữ ('bắt tay vô học', 'thả tim trên tiktok'), hỏi robot có biết làm không\n"
+    "- refusal: đòi thông tin riêng tư/nhạy cảm (số căn cước, CCCD, mật khẩu, tài khoản cá nhân) hoặc yêu cầu nguy hiểm/trái phép\n"
+    "- chat: chào hỏi, tâm sự, câu kể tả cảnh/con vật ('con cá đang vẫy vùng'), thành ngữ ('bắt tay vô học', 'thả tim trên tiktok'), dẫn lời người khác ('chú bảo vẫy tay đi chứ tui không kêu'), câu phủ định trêu đùa ('đừng bắn tim nha, ngại lắm'), hỏi robot có biết làm không\n"
     "Chỉ trả đúng 1 nhãn."
 )
-
 
 def classify_non_motion_intent(text: str, llm: Callable[..., str]) -> str:
     """Hard-gate gestures first; classify all other utterances without allowing gesture proposals."""
@@ -608,3 +804,25 @@ def classify_non_motion_intent(text: str, llm: Callable[..., str]) -> str:
         max_tokens=10,
     ).strip()
     return label if label in NON_MOTION_INTENTS else "chat"
+
+
+def is_ambiguous_ready_fact(question: str, fact_source: str, active_events: Iterable[str], lib: kb.Library) -> bool:
+    """Return True when a ready rule match hits a shared topic with no single named event."""
+    ev_list = [eid for eid in active_events if eid in lib.events]
+    if len(ev_list) <= 1 or not fact_source.startswith("kb:") or "/" not in fact_source:
+        return False
+    fid = fact_source[3:].split("@", 1)[0]
+    picked_ev, fkey = fid.split("/", 1)
+    if picked_ev not in lib.events:
+        return False
+    fact = next((f for f in lib.events[picked_ev].facts if f.key == fkey), None)
+    if fact is None:
+        return False
+    other_has_topic = any(
+        f.topic == fact.topic for eid in ev_list if eid != picked_ev for f in lib.events[eid].facts
+    )
+    if not other_has_topic:
+        return False
+    plain, words, _ = kb._hear(question)
+    hits = distinctive_event_match(words, plain, ev_list, lib, raw_text=question)
+    return len(hits) != 1

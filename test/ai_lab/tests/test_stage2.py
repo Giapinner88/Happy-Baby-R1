@@ -32,8 +32,14 @@ def test_normalize_vi_math_unaccented_units_and_guards():
     assert "1 năm" in stage2.normalize_vi_math("lai suat sau phan tram mot nam")
     assert "6 giờ 50" in stage2.normalize_vi_math("bảy giờ kém mười")
     assert "5.4 mét" in stage2.normalize_vi_math("năm mét tư")
-    assert "à không" not in stage2.normalize_vi_math("một trăm à không hai trăm")
-    assert "200" in stage2.normalize_vi_math("một trăm à không hai trăm")
+    nm_corr = stage2.normalize_vi_math("45 cộng 28 à nhầm cộng 38")
+    assert "45" in nm_corr and "38" in nm_corr
+    assert stage2.missing_math_guard("giảm 20% thì còn bao nhiêu")
+    assert stage2.missing_math_guard("gửi tiền lãi suất 5% 1 năm được bao nhiêu")
+    assert stage2.missing_math_guard("mấy tiếng đó đổi ra phút")
+    assert stage2.missing_math_guard("lần đầu 8:00 hỏi lần thứ 4 mấy giờ")
+    assert not stage2.missing_math_guard("chắc chắn 100% luôn")
+    assert not stage2.missing_math_guard("giá 120000 giảm 25%")
     assert stage2.normalize_vi_math("tính không").endswith("không")
 
 
@@ -178,3 +184,33 @@ def test_judge_claim_and_dispatcher_hooks():
 
 async def _one_sentence(text):
     yield ("text", text)
+
+
+def test_blind3_structural_regressions():
+    from hybrid import gestures
+    # Gestures: intensifier, dấu trái tim, unaccented vay tay chao
+    assert gestures.read("Tạo dáng thật ngầu để cả nhà mình chụp ảnh kỷ niệm nào!") == "cool_pose"
+    assert gestures.read("Làm dấu trái tim gửi tặng mẹ bé đi robot ơi.") == "heart"
+    assert gestures.read("vay tay chao tui minh di ban") == "wave"
+    # Unrelated "vay tiền" stays blocked
+    assert gestures.read("cho vay tiền đi") is None
+
+    # Accented word matching prevents "đến" vs "đèn" collision
+    lib_dir = kb.DATA / "samples"
+    lib = kb.Library(events=(lib_dir,))
+    assert stage2.is_ambiguous_ready_fact("Giá vé bao nhiêu?", "kb:sen-hong/ticket@1", ("sen-hong", "sen-xanh"), lib) is True
+    assert stage2.is_ambiguous_ready_fact("Giá vé hội sách bao nhiêu?", "kb:sen-hong/ticket@1", ("sen-hong", "sen-xanh"), lib) is False
+
+
+def test_inline_correction_and_clock_deterministic():
+    assert stage2.strip_inline_correction("45 cộng 28 à nhầm cộng 38 bằng mấy") == "45 cộng 38 bằng mấy"
+    assert stage2.strip_inline_correction("giá 120000 giảm 10% à nhầm 25% còn mấy") == "giá 120000 giảm 25% còn mấy"
+    assert stage2.strip_inline_correction("8 nhân 9 là mấy à quên 8 nhân 7 là mấy") == "8 nhân 7 là mấy"
+    assert stage2.strip_inline_correction("8 giờ à không 9 giờ cộng 40 phút") == "9 giờ cộng 40 phút"
+    assert stage2.solve_clock_deterministic("7 giờ 15 tối lùi lại 50 phút là mấy giờ").value == "18 giờ 25"
+    assert stage2.solve_clock_deterministic("10 giờ 10 sáng trừ đi 1 tiếng rưỡi còn mấy giờ").value == "8 giờ 40"
+    assert stage2.solve_clock_deterministic("0:10 trừ đi 35 phút là mấy giờ").value == "23 giờ 35"
+    assert stage2.solve_clock_deterministic("đồng hồ chỉ 6 giờ tối, 2 tiếng rưỡi trước là mấy giờ").value == "15 giờ 30"
+    assert stage2.solve_clock_deterministic("12 giờ trưa trừ đi 1 tiếng 45 phút là mấy giờ").value == "10 giờ 15"
+    assert stage2.solve_clock_deterministic("còn 18 phút nữa là tới 18:00, vậy bây giờ là mấy giờ").value == "17 giờ 42"
+    assert stage2.solve_clock_deterministic("chiếu lại mỗi 20 phút 1 lần lần đầu lúc 10 giờ thì lần thứ 4 là mấy giờ").value == "11 giờ 00"
