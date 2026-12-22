@@ -348,8 +348,8 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
     range_cal=validate_range_cal(config.get('range_calibration'),ROOT)
     cal_matrix=cal_dist=None
     if range_cal and range_cal.get('ground_plane_enabled'):
-        _cal=np.load(ROOT/config['grounding']['calibration'],allow_pickle=False)
-        cal_matrix=_cal['camera_matrix'];cal_dist=_cal['dist_coeffs']
+        with np.load(ROOT/config['grounding']['calibration'],allow_pickle=False) as _cal:
+            cal_matrix=_cal['camera_matrix'];cal_dist=_cal['dist_coeffs']
     cv2.setNumThreads(1);model=None;tracking_pool=None
     try:
         geometry=Geometry(ROOT/config['model_dir']/'geometry.npz',config['preprocess_backend'])
@@ -446,24 +446,27 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                     estimate=masked_range(ranges,valid,mask,config['tracker']['min_depth_valid_fraction'])
                     next_depth_at=depth_cycle_started+config['min_depth_interval_s']
                     support=mask & valid & np.isfinite(ranges)
-                    point=None;body_proposal=None
+                    raw_point=None;point=None;body_proposal=None
                     if estimate['status']=='estimated':
-                        point=np.median(geometry.rays[support]*ranges[support,None],axis=0).tolist()
-                        body_proposal=body.project(point,header.get('pose_sync'))
+                        raw_point=np.median(geometry.rays[support]*ranges[support,None],axis=0).tolist()
+                        point=raw_point;body_proposal=body.project(point,header.get('pose_sync'))
                     if range_cal is not None:
                         gp_proposal=body_proposal
-                        if gp_proposal is None and range_cal.get('ground_plane_enabled'):
+                        if gp_proposal is None and range_cal.get('ground_plane_enabled') and range_cal.get('object_on_floor'):
                             gp_proposal=body.pose_only(header.get('pose_sync'))
                         estimate,point,cal_meta=apply_range_calibration(
                             estimate,point,gp_proposal,track,cal_matrix,cal_dist,range_cal,
-                            object_on_floor=range_cal.get('object_on_floor',False))
+                            object_on_floor=range_cal.get('object_on_floor',False),
+                            image_size_hw=image.shape[:2])
                         event['range_calibration']=cal_meta
                         if point is not None and cal_meta.get('applied'):
                             body_proposal=body.project(point,header.get('pose_sync'))
                     event['depth']=estimate
                     temporal=window.update(stamp,time.monotonic(),estimate['range_m'])
                     if point is not None:
-                        event['raw_point_camera_optical_m']=point;event['body_frame_proposal']=body_proposal
+                        event['raw_point_camera_optical_m']=raw_point if raw_point is not None else point
+                        event['point_camera_optical_m']=point
+                        event['body_frame_proposal']=body_proposal
                     event['postprocess_s']=time.monotonic()-t
                     event['inference_total_s']=time.perf_counter()-stage
             finished=time.monotonic();event.update(temporal=temporal,request_to_publish_s=finished-stamp,local_finished_monotonic_s=finished)
@@ -810,7 +813,14 @@ def validate_config(config):
     from ai_modules.vision.grounding_verify import validate_config as validate_verification
     validate_verification(config.get('grounding',{}).get('verification'))
     from ai_modules.vision.range_calibration import validate_config as validate_range_cal
-    validate_range_cal(config.get('range_calibration'),ROOT)
+    _rc=validate_range_cal(config.get('range_calibration'),ROOT)
+    if _rc and _rc.get('ground_plane_enabled'):
+        import numpy as _np
+        _cp=ROOT/config['grounding']['calibration']
+        if not _cp.is_file():raise FileNotFoundError('grounding calibration missing: '+str(_cp))
+        with _np.load(_cp,allow_pickle=False) as _cal:
+            if 'camera_matrix' not in _cal.files or 'dist_coeffs' not in _cal.files:
+                raise ValueError('grounding calibration missing camera_matrix/dist_coeffs')
 
 
 def main():

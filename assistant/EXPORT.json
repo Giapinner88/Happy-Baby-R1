@@ -78,7 +78,7 @@
     "app/experiments/r1_object_grounding/p6_robot_local/preflight.py": "e16daeb8c3c1be8588cdcc095149fe0be27b2575bc1a63220a63f62351b021ef",
     "app/experiments/r1_object_grounding/p6_robot_local/prepare_voice.py": "3f49cb2fe973d0dfbffe032b9f5ac7d59b89e2ffe21160abe7cd41b1322e24b7",
     "app/experiments/r1_object_grounding/p6_robot_local/replay_recovery.py": "a003c7e44e3c8f40e28fb3ec30f670096a0465b6c9c650464bc7ced744fbb8f2",
-    "app/experiments/r1_object_grounding/p6_robot_local/runtime.py": "b05e2391f14bd44fe5d34eed0ad200773f11c206bd2c775330ae83f64559b3a2",
+    "app/experiments/r1_object_grounding/p6_robot_local/runtime.py": "e10e9f3946d4a0995f85ea21cce176bd44f7a01039bacf8f4ea94536178152bb",
     "app/experiments/r1_object_grounding/p6_robot_local/simulate_gait_approach.py": "3cf8a8cf69bd6367b8a34778e2b6e64847ecb3881c7324f5a0e2ab77961197c4",
     "app/experiments/r1_object_grounding/p6_robot_local/simulate_turn_approach.py": "99694ef090255d14293954542ae2abec8807bde6315869040f80ccdaf3a1ff38",
     "app/experiments/r1_object_grounding/p6_robot_local/upload_model.py": "6d335119f84e2f8f76575eaec9088256094ce13b44a74d18381449358b6dc690",
