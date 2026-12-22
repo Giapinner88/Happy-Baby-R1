@@ -88,6 +88,10 @@ def test_data_names_no_development_machine(path):
 def test_runtime_modules_need_the_standard_library_and_the_router_only(name):
     names = imported(HYBRID / name)
     assert names - sys.stdlib_module_names <= {"router"} | ({"cv2", "mediapipe", "numpy", "onnxruntime"} if name == "perception.py" else set())
+    if name == "perception.py":  # a child process on a socket pair, never an address
+        text = (HYBRID / name).read_text(encoding="utf-8")
+        assert "socketpair()" in text and ".connect(" not in text and ".bind(" not in text
+        names -= {"socket", "subprocess"}
     assert not names & NEEDS_A_PEER
 
 
