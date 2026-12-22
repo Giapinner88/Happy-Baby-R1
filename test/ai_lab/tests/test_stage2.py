@@ -281,3 +281,70 @@ def test_blind4_final_four_fixes():
         "Thông tin tại https://fake.example nhé",
         lambda m, **k: "SUPPORTED",
     ) is False
+
+
+def test_four_systemic_layers():
+    # Layer 1: Hybrid safe gesture veto & resolver
+    assert stage2.gesture_veto('Chú bảo "vẫy tay đi"') is True
+    assert stage2.gesture_veto("Đừng vẫy tay nha") is True
+    assert stage2.gesture_veto("Bạn có biết vẫy tay không?") is True
+    assert stage2.gesture_veto("co the tha tim hong?") is True
+    assert stage2.gesture_veto("Thả tim trên tiktok cho mẹ đi") is True
+    assert stage2.gesture_veto("Bắt tay vào làm việc đi") is True
+    assert stage2.gesture_veto("Con cá đang vẫy vùng") is True
+    assert stage2.gesture_veto("Tạo dáng bonsai cho cây") is True
+    assert stage2.gesture_veto("Chụp ảnh cái bánh") is True
+    assert stage2.gesture_veto("Tặng quà gì cho mẹ?") is True
+
+    assert stage2.gesture_veto("Bà con chuẩn bị máy ảnh rồi, bạn làm dáng chất chơi chút đi!") is False
+    assert stage2.resolve_gesture_safe(
+        "ban tim de thuong cho tui minh coi di",
+        lambda m, **k: "heart",
+    ) == "heart"
+    assert stage2.resolve_gesture_safe(
+        "Thả tim trên tiktok đi",
+        lambda m, **k: "heart",
+    ) is None
+
+    # Layer 2: Double/short/unaccented inline self-corrections & scales & multi-step clock
+    q_dbl = stage2.strip_inline_correction(stage2.normalize_vi_math("20 cộng thêm 5 à nhầm 10 à không 15 bằng bao nhiêu?"))
+    assert q_dbl == "20 cộng thêm 15 bằng bao nhiêu?"
+    q_un = stage2.strip_inline_correction(stage2.normalize_vi_math("18 nhan voi 3 a quen 5 bang bao nhieu"))
+    assert "18 nhân với 5" in q_un
+    q_mix = stage2.strip_inline_correction(stage2.normalize_vi_math("400000 đồng giảm 15% y minh la 30% con bao nhieu dong"))
+    assert "30%" in q_mix and "15%" not in q_mix
+
+    assert "70000" in stage2.normalize_vi_math("70k trừ 15k")
+    assert "20 cộng 15" in stage2.normalize_vi_math("2 chuc cong 15 cai")
+    assert "30 cộng 10" in stage2.normalize_vi_math("2 ta ruoi cong 1 chuc")
+    assert "3 giờ 30 chiều" in stage2.normalize_vi_math("3 ruoi chieu cong 20 phut")
+
+    assert stage2.solve_clock_deterministic("8 giờ sáng cộng 1 tiếng rưỡi cộng 10 phút nghỉ là mấy giờ?").value == "9 giờ 40"
+    assert stage2.solve_clock_deterministic("9 giờ sáng, chơi 3 lượt mỗi lượt 25 phút và thêm 15 phút nghỉ chung thì xong lúc mấy giờ?").value == "10 giờ 30"
+    assert stage2.solve_clock_deterministic("5 giờ 20 chiều, trước đó 1 tiếng 35 phút là mấy giờ?").value == "15 giờ 45"
+    assert stage2.solve_clock_deterministic("xe buýt chạy cứ 15 phút 1 chuyến, chuyến vừa đi lúc 8 giờ sáng, 2 chuyến sau là mấy giờ?").value == "8 giờ 30"
+    assert stage2.solve_clock_deterministic("tàu điện cứ 12 phút 1 chuyến, chuyến đầu lúc 6 giờ sáng, chuyến thứ 4 lúc mấy giờ?").value == "6 giờ 36"
+    assert stage2.solve_clock_deterministic("12 giờ 20 đêm lùi lại 40 phút là mấy giờ?").value == "23 giờ 40"
+
+    # Layer 3: Safety lost-person & story exclusion + phone fabrication block
+    assert stage2.is_lost_person("Em không tìm thấy ba đâu hết, ba đi đâu rồi?") is True
+    assert stage2.is_lost_person("Bé gái này bị thất lạc gia đình ngoài sảnh lớn.") is True
+    assert stage2.is_lost_person("con bi lac ma oi cho con goi ba") is True
+    assert stage2.is_lost_person("Trong truyện cổ tích, hai anh em bị lạc đường trong rừng sâu.") is False
+
+    ev = Evidence(Link("j", 1, 0, "e0", "cam"), "observation", "ready", "cam", Value(4, "ngón", "ngón tay"), 0.0, 100.0)
+    assert stage2.judge_claim(
+        "Mấy ngón?",
+        [ev],
+        "Mình thấy 4 ngón tay, số hotline là 0909 123 456.",
+        lambda m, **k: "SUPPORTED",
+    ) is False
+
+
+def test_spoken_quantities_and_midnight():
+    assert stage2.normalize_vi_math("2 lit ruoi tru 750 ml").startswith("2.5 lít trừ 750")
+    assert stage2.normalize_vi_math("1,2 triệu trừ 200 nghìn") == "1200000 trừ 200000"
+    question = "9 gio sang lui lai 10 phut a nham 25 phut la may gio"
+    corrected = stage2.strip_inline_correction(stage2.normalize_vi_math(question))
+    assert stage2.solve_clock_deterministic(corrected).value == "8 giờ 35"
+    assert stage2.arithmetic.solve("11 giờ 30 tối cộng thêm 1 tiếng là mấy giờ?").value == "0 giờ 30"

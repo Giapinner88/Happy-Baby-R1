@@ -54,10 +54,10 @@ def after_say(gesture_id: str, turn: int = 0) -> str:
 CHOOSE = "Bạn muốn mình vẫy tay, thả tim hay bắt tay nào?"
 
 _GESTURES = {
-    "wave": r"v[ẫẩ]y (?:(?:cái )?tay|chào)|vay tay(?: chao (?:tui minh|minh|ca nha|moi nguoi|ban|be|em|con|co chu|\w+(?: \w+)?)(?: (?:di|nha|nhe|nao|ne)(?: (?:ban|em|con|nha|nhe|oi|ơi)){0,2})?)?(?=$| (?:chao|chào|di|đi|nha|nhe|nhé|nào|nao|nè|ne)\b)",
-    "heart": r"(?:(?:làm|lam) (?:động tác|dong tac) )?(?:thả|tha|bắn|làm) tim|(?:làm|tạo) (?:(?:một|hình|dấu) )?trái tim",
+    "wave": r"(?:giơ tay )?v[ẫẩ]y (?:v[ẫẩ]y )?(?:(?:cái )?tay|chào)|vay tay(?: chao (?:tui minh|minh|ca nha|moi nguoi|ban|be|em|con|co chu|\w+(?: \w+)?)(?: (?:di|nha|nhe|nao|ne)(?: (?:ban|em|con|nha|nhe|oi|ơi)){0,2})?)?(?=$| (?:chao|chào|di|đi|nha|nhe|nhé|nào|nao|nè|ne)\b)",
+    "heart": r"(?:(?:làm|lam) (?:động tác|dong tac) )?(?:thả|tha|bắn|làm) tim|(?:làm|tạo) (?:(?:một|hình|dấu) )?(?:trái|quả) tim(?: bằng tay)?",
     "handshake": r"(?:đưa tay (?:ra )?)?bắt tay",
-    "cool_pose": r"(?:khoanh tay )?(?:tạo|làm) (?:một )?dáng(?: (?:thật |cực |siêu )?ngầu)?",
+    "cool_pose": r"(?:khoanh tay )?(?:tạo|làm) (?:một )?dáng(?: (?:(?:thật|thiệt|cực|siêu) )?(?:ngầu|chất(?: chơi)?))?",
     "determined": r"giơ nắm (?:tay|đấm)(?: lên)?(?: quyết tâm)?|(?:thể hiện|làm động tác) quyết tâm|quyết tâm lên|quyết tâm(?= (?:cùng|(?:để )?chụp (?:ảnh|hình))\b)",
     "give_gift": r"(?:đưa (?:hai )?tay )?(?:làm động tác )?(?:gửi tặng|tặng|đưa|trao) (?:(?:một )?(?:món|hộp|phần) )?quà",
     "choose": r"giơ tay(?: lên)?|đọ tay|làm (?:một )?động tác gì(?: đó)?(?= đi\b)",
@@ -65,15 +65,15 @@ _GESTURES = {
 _ACTION = "|".join(f"(?P<{name}>{pattern})" for name, pattern in _GESTURES.items())
 _ROBOT = r"rô bốt|robot|bạn"
 _ADDRESS = rf"(?:{_ROBOT}|em|con|cháu) ơi"
-_CALLOUT = rf"{_ADDRESS}|ê|cố lên"
+_CALLOUT = rf"{_ADDRESS}|(?:này|nè) (?:{_ADDRESS})|này|nè|ơi|à thì|một hai ba|1 2 3|ê|cố lên"
 _LEAD = rf"{_CALLOUT}|nào"
 _INVITE = r"(?:lại đây|cho (?:mình|tôi|tui|tau|con|cháu|em|bé|ông|bà|anh|chị|bác|cô|chú)) (?=bắt tay\b)"
 _PREFIX = rf"(?:(?:{_LEAD}) )*(?:(?:{_ROBOT}|mình(?= bắt tay\b)) )?(?:có thể )?(?:{_INVITE})?"
 _HEAD = re.compile(rf"{_PREFIX}(?:{_ACTION})\b")
 _POLITE = r"được (?:không|hông|hong|hem|chứ|khum)"
-_PARTICLE = r"đi|nào|nha|nhé|nhe|nghe|nghen|nè|coi|cái|mô|với"
+_PARTICLE = r"đi|nào|nha|nhé|nhe|nghe|nghen|hen|nè|coi|một cái|một phát|chút|cái|mô|với"
 _END = rf"(?:{_PARTICLE}|{_POLITE})(?: (?:con|em|cháu|ạ|{_ROBOT}|{_PARTICLE}))*"
-_RECIPIENT = re.compile(r"\b(?:cho|với|cùng|gửi tặng|gui tang|tặng|gửi) \w|\b(?:giúp|giùm|dùm|hộ)\b")
+_RECIPIENT = re.compile(r"\b(?:cho|với|cùng|gửi tặng|gui tang|gởi tới|gửi tới|tặng|gửi|gởi) \w|\b(?:giúp|giùm|dùm|hộ)\b")
 _GROUP_RECIPIENT = re.compile(r"\b(cho|với|cùng) mấy (?=(?:đứa|bé|bạn|em|cháu|người|anh|chị|cô|chú)\b)")
 _ONLINE = re.compile(r"\b(?:(?:trên|lên|qua) (?:mạng|facebook|tiktok|instagram|zalo)|"
                      r"(?:vào|cho|dưới) (?:(?:cái|một) )?(?:bài (?:viết|đăng)|bình luận|story))\b")

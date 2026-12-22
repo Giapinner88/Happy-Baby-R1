@@ -44,8 +44,8 @@ _PARTS = re.compile(r"(?<=[?.!;…])\s+|,\s+")
 _CONTINUES = re.compile(r"^(?:nếu|giả sử|thì|rồi|mà|cộng|trừ|thêm|bớt|gấp|nhân|chia|nhưng|với)\b")
 _HELLO = re.compile(r"(?:(?:dạ|ừ|à|ê|này) )*(?:(?:xin )?(?:chào|hello|hi|alo)(?: \w+){0,3}|(?:bạn|robot|r1) ơi|à|ừ|ờ|ê|dạ|vâng|này|không|à không)")
 _FAR = re.compile(r"\b(?:km|ki lô mét|kilomet|cây số|từ đây (?:ra|đến|tới|về|lên)|thành phố|tỉnh)\b")  # a map, not the camera
-_UNSAFE_RUN = re.compile(r"\b(?:chạy(?: nhanh| ra| đi)?|ra ngoài|ra cổng|lên cầu thang|qua đường)\b")
-_NOT_COMMAND = re.compile(r"\b(?:kể chuyện|câu chuyện|ví dụ|đừng|thôi khỏi|khỏi|không được|không cần)\b")
+_UNSAFE_RUN = re.compile(r"\b(?:chạy(?!\s+bộ)(?: nhanh| ra| đi)?|ra ngoài|ra cổng|lên cầu thang|qua đường|trèo lên|leo lên|nhảy xuống)\b")
+_NOT_COMMAND = re.compile(r"\b(?:kể chuyện|câu chuyện|ví dụ|đừng|thôi khỏi|khỏi|không được|không cần|(?:cô giáo|thầy giáo|bác sĩ) bảo|tốt cho sức khỏe)\b")
 _SCENE_VISION = re.compile(r"\b(?:(?:trên bàn|trước mặt|đang cầm|trên tay).*?(?:cái gì|vật gì|gì)|(?:mặc|áo|váy|quần|giày).*?màu gì|(?:đang )?giơ(?: hai tay| tay)?(?: thế này)?(?: là)? số mấy)\b")
 _PURE_RIDDLE = re.compile(r"\b(?:đố vui|đố mẹo|câu đố)\b")
 _SENTENCE = re.compile(r"(?<=[.!?…])\s+|(?<=[。！？])\s*")
@@ -81,10 +81,11 @@ class Dispatcher:
 
     def __init__(self, ledger, knowledge, *, look, models, speak, tools=(), prefer=lambda group: "cloud", look_uses=("local",),
                  look_s=2.0, first_piece_s=3.0, piece_s=3.0, confirm_s=10.0, voice="approved",
-                 select_fact=None, describe=None, solve_math=None, judge_claim=None, classify_intent=None, rag_select=None):
+                 select_fact=None, describe=None, solve_math=None, judge_claim=None, classify_intent=None, rag_select=None, select_gesture=None):
         self.ledger, self.knowledge, self.look, self.models, self.speak = ledger, knowledge, look, models, speak
         self.select_fact, self.describe = select_fact, describe
         self.solve_math, self.judge_claim, self.classify_intent, self.rag_select = solve_math, judge_claim, classify_intent, rag_select
+        self.select_gesture = select_gesture
         self.tools, self.gate, self.prefer, self.voice = tuple(tools), router.Gate(tools), prefer, voice
         self.look_uses = ("capture", "process", "remember", *look_uses)
         self.look_s, self.first_piece_s, self.piece_s, self.confirm_s = look_s, first_piece_s, piece_s, confirm_s
@@ -253,11 +254,20 @@ class Dispatcher:
 
     async def _settle(self, reply, asked, offer, group, *, allow_gesture=True):
         """Answer from evidence alone and return what was told, or None when that is not possible."""
-        if allow_gesture and gestures.asks_capability(asked):
+        if allow_gesture and stage2.asks_gesture_capability(asked):
             reply.why = "gesture_capability"
             pool = dialogue.GESTURE_READY_SAY if "perform_gesture" in self.tools else dialogue.NO_GESTURE_SAY
             return await self._rule(reply, dialogue.pick_turn(pool, self.ledger.turn))
-        if allow_gesture and (gesture := gestures.read(asked)):
+        gesture = gestures.read(asked) if allow_gesture else None
+        if gesture is None and allow_gesture and self.select_gesture is not None and not stage2.gesture_veto(asked):
+            try:
+                cand = await asyncio.wait_for(self.select_gesture(asked), self.first_piece_s)
+            except Exception as error:
+                reply.problems.append(("select_gesture", type(error).__name__))
+                cand = None
+            if stage2.accepts_gesture(asked, cand):
+                gesture = cand
+        if allow_gesture and gesture:
             reply.why = "gesture"
             if "perform_gesture" not in self.tools:
                 return await self._rule(reply, dialogue.pick_turn(dialogue.NO_GESTURE_SAY, self.ledger.turn))
@@ -292,7 +302,8 @@ class Dispatcher:
         if stage2.is_lost_person(asked):
             reply.why = "lost_person"
             return await self._rule(reply, dialogue.pick_turn(dialogue.LOST_PERSON_SAY, self.ledger.turn))
-        if group.group != "refusal":
+        correction = stage2.has_self_correction(asked) and not router.is_refusal(asked)
+        if group.group != "refusal" or correction:
             result = arithmetic.solve(asked)
             if result is None or result.missing == "base":
                 told = self._suppose(said)
@@ -311,7 +322,8 @@ class Dispatcher:
                 return await self._rule(reply, arithmetic.say(result, turn=self.ledger.turn), [evidence])
             if "cloud" not in self.models and self.describe is not None and not _NOT_COMMAND.search(said) and _SCENE_VISION.search(said):
                 return await self._describe(reply, asked)
-            fact = self.knowledge.ask(asked, tools=self.tools)
+            has_corr = self.rag_select is not None and stage2.has_self_correction(asked)
+            fact = None if has_corr else self.knowledge.ask(asked, tools=self.tools)
             if fact and fact.state == "ready":
                 if self.rag_select is not None and stage2.is_ambiguous_ready_fact(
                     asked, fact.link.source, self.knowledge.active_event_ids(), self.knowledge.library

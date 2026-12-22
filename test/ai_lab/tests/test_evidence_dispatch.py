@@ -832,3 +832,32 @@ def test_robot_preference_about_games_routes_to_chat_even_during_event():
     assert reply.why == "chat" and reply.said == ["Mình thích chơi nối chữ lắm."]
     rag = w.ask("Ngày hội có trò chơi gì?")
     assert rag.why in ("fact", "fact_selected", "fact_unknown")
+
+
+@pytest.mark.parametrize("text, candidate", [
+    ("Robot có làm được động tác bắt tay hông vậy?", "handshake"),
+    ("Không biết bạn có tạo dáng ngầu được chưa nhỉ?", "cool_pose"),
+    ("Sẵn máy ảnh rồi, làm dáng ngầu chút đi!", "handshake"),
+    ("Đừng bắt tay với bé nhé", "handshake"),
+    ("Thả tim trên mạng đi", "heart"),
+])
+def test_selector_cannot_authorize_an_unrequested_gesture(text, candidate):
+    async def select(_):
+        return candidate
+
+    world = World(select_gesture=select)
+    world.d.tools += ("perform_gesture",)
+    world.d.gate.allowed.add("perform_gesture")
+    world.ask(text)
+    assert not world.d.gate.admitted
+
+
+def test_explicit_gesture_fallback_reaches_the_mock_gate_once():
+    async def select(_):
+        return "cool_pose"
+
+    world = World(select_gesture=select)
+    world.d.tools += ("perform_gesture",)
+    world.d.gate.allowed.add("perform_gesture")
+    world.ask("Sẵn máy ảnh rồi, làm dáng ngầu chút đi!", forbidden=MOTION - {"perform_gesture"})
+    assert [entry["args"] for entry in world.d.gate.admitted] == [{"gesture_id": "cool_pose"}]

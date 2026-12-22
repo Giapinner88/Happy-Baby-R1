@@ -1168,7 +1168,8 @@ def _clock(words, now):
     if asked == "time":  # "mấy giờ" is small talk too often, so every word must be understood
         if other or breaks or len(lengths) + len(bare) > 1 or not all(x[1] for x in lengths + bare):
             return None
-        return _later(times, lengths, bare, nextday, now)
+        explicit_add = ("plus",) in atoms and bool(times and times[0][1][2])
+        return _later(times, lengths, bare, nextday or explicit_add, now)
     if (_SPOILERS & set(other) or ("plus",) in atoms or ("later",) in atoms or not all(x[1] for x in bare)
             or atoms.count(("place",)) > 1 or len(lengths) + len(bare) > 1):  # the question is about a journey
         return None
