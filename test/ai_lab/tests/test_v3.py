@@ -48,7 +48,7 @@ def _fake_hier_llm(*, domain="social", vision="count_now", social="chat", safety
             return social
         if "cảnh báo an toàn" in sys_txt:
             return safety
-        if "phân loại sự kiện" in sys_txt:
+        if "phân loại sự kiện" in sys_txt or "KIỂM CHỨNG" in sys_txt:
             return rag_pick
         if "MATCHES" in sys_txt:
             return verify
@@ -123,7 +123,7 @@ def test_v3_fact_verify_contradicts_and_never_falls_back_to_chat(tmp_path):
         sys_txt = messages[0]["content"]
         if "Chọn đúng 1 miền" in sys_txt:
             return "event"
-        if "phân loại sự kiện" in sys_txt:
+        if "phân loại sự kiện" in sys_txt or "KIỂM CHỨNG" in sys_txt:
             return "NOT_EVENT"
         chat_called.append(sys_txt)
         return "Vé 99 nghìn nhé!"

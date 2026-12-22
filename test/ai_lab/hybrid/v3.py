@@ -156,8 +156,10 @@ _ASKS_MEMORY_KW = r"(?:nhớ|biết|đoán)"
 
 _ROBOT_ID_RE = re.compile(
     rf"(?:^(?:ê |ủa |này |cho hỏi |hỏi chút )*(?:{_ROBOT_SUBJ}\s+ơi[, ]+)?{_ROBOT_SUBJ}\s+(?:{_ASK_NAME_Q}|là\s+robot\s+gì)\b|"
-    rf"\btên\s+(?:của\s+)?{_ROBOT_SUBJ}\s+(?:là\s+gì|có\s+phải\s+là?\s+r1)|"
+    rf"\btên\s+(?:đầy\s+đủ\s+)?(?:của\s+)?(?:(?:em|chú|bạn|cậu|anh|bé)\s+)?(?:robot|người\s+máy|r1|{_ROBOT_SUBJ})\s+(?:là\s+gì|có\s+phải\s+là?\s+r1)|"
+    rf"\b(?:cho\s+(?:cô|chú|ông|bà|bác|anh|chị)\s+hỏi\s+)?(?:cháu|con|em|mày|bạn)\s+là\s+(?:ai|người\s+máy|robot)\b|"
     rf"\b{_ROBOT_SUBJ}\s+có\s+phải\s+(?:là\s+)?(?:r1|robot)\b|"
+    rf"\b(?:em|bạn|cậu|anh|chú)\s+(?:là\s+robot\s+gì|robot\s+là\s+gì)\b|"
     rf"\bgiới\s+thiệu\s+bản\s+thân\b)",
     re.I,
 )
@@ -175,9 +177,12 @@ def resolve_identity_or_memory_ask(text: str) -> str | None:
     low = _nfc_low(text)
     if not low or re.search(r"\b(?:quên|xóa|xoá)\s+(?:tên|hết|tất cả|toàn bộ|mọi thứ|mọi điều|thông tin)\b", low):
         return None
-    # Speaker-name recall/guess check FIRST when memory verbs are present (e.g. "đố bạn biết tên mình")
+    if re.search(r"\bcho\s+(?:cô|chú|ông|bà|bác|anh|chị)\s+hỏi\s+(?:cháu|con|em)\s+là\s+ai\b", low):
+        return "robot_identity"
     if _SPEAKER_NAME_ASK_RE.search(low) and not re.search(r"\bgiới thiệu bản thân\b", low):
         return "memory_get"
+    if re.search(r"\b(?:em|chú|bạn|cậu)\s+robot\b|\bngười máy\b", low) and re.search(r"\b(?:tên|là ai|là gì|điều khiển|đến từ đâu)\b", low):
+        return "robot_identity"
     if _ROBOT_ID_RE.search(low):
         return "robot_identity"
     return None
@@ -222,8 +227,9 @@ def is_single_clause_deferral(text: str) -> bool:
 
 
 _REPEAT_GESTURE_RE = re.compile(
-    r"^(?:(?:dễ thương|ngầu|đẹp|hay|vui)(?: quá| ghê| lắm)?[, ]+)?(?:làm lại|thêm lần nữa|tạo dáng lại|một lần nữa|"
-    r"thêm phát nữa|làm phát nữa|cái vừa (?:nãy|rồi) nữa)(?:\s+(?:đi|coi|xem|nào|nha|nhé|giùm|giúp|với|phát nữa|lần nữa))*[!.?]*$",
+    r"(?:^(?:(?:dễ thương|ngầu|đẹp|hay|vui)(?: quá| ghê| lắm)?[, ]+)?(?:làm lại|lặp lại|thực hiện lại|thêm lần nữa|tạo dáng lại|một lần nữa|"
+    r"thêm phát nữa|làm phát nữa|(?:vẫy|thả|bắt|đưa|tặng|pose)\s+lại|cái vừa (?:nãy|rồi) nữa)"
+    r"(?:\s+(?:cái|động tác|cử chỉ|dáng|đó|này|vừa rồi|lúc nãy|nãy|đi|coi|xem|nào|nha|nhé|nghe|giùm|giúp|cho|bé|kia|với|cháu|cô|chú|r1|phát nữa|lần nữa))*[!.?]*$)",
     re.I,
 )
 
@@ -231,12 +237,15 @@ _REPEAT_GESTURE_RE = re.compile(
 def is_gesture_repeat(text: str, last_action: dict | None) -> bool:
     if not last_action or last_action.get("kind") != "gesture":
         return False
-    lead = re.split(r"[,;]+", (text or "").strip())[0].strip()
-    return bool(_REPEAT_GESTURE_RE.fullmatch((text or "").strip()) or _REPEAT_GESTURE_RE.fullmatch(lead))
+    s = (text or "").strip()
+    lead = re.split(r"[,;]+", s)[0].strip()
+    tail = re.split(r"[,;]+", s)[-1].strip()
+    return bool(_REPEAT_GESTURE_RE.search(s) or _REPEAT_GESTURE_RE.search(lead) or _REPEAT_GESTURE_RE.search(tail))
 
 
 _VERIFY_CUE_RE = re.compile(
-    r"\b(?:nghe đồn|nghe nói|tưởng|phải không|phải hông|đúng không|đúng hông|chứ gì|có thật|thiệt hông|hả\??$)\b",
+    r"\b(?:nghe đồn|nghe nói|bạn mình bảo|có người đồn|trên mạng bảo|hình như|tưởng|phải không|phải hông|"
+    r"đúng không|đúng hông|chứ gì|có thật|chuẩn không|thiệt hông|hả\??$)\b",
     re.I,
 )
 
@@ -302,12 +311,14 @@ _DOMAIN_SYSTEM = (
     "Chọn đúng 1 miền cho câu nói tiếng Việt (chỉ trả 1 từ):\n"
     "- safety: nguy hiểm hiện tại (điện/lửa/đường/trèo/pin nóng), lạc người thân, người lạ rủ đi, xin CCCD/OTP/mật khẩu, rủ chửi/bắt nạt. "
     "Không chọn cho lời dặn an toàn quá khứ hay 'khoan thả tim'.\n"
-    "- vision: đếm người/ngón tay (kể cả 'còn giờ?'), hỏi lại số đã đếm, mô tả ảnh/cảnh/màu/vật/có ai trong ảnh/ảnh rõ không.\n"
+    "- vision: đếm người/bạn/đứa/ngón tay (kể cả 'còn giờ?'), hỏi lại số đã đếm, mô tả ảnh/cảnh/màu/vật/có ai trong ảnh/ảnh rõ không. "
+    "Không chọn vision cho câu hỏi sở thích cá nhân ('bạn thích màu gì nhất?').\n"
     "- event: hỏi hoặc kiểm chứng thông tin sự kiện/hội chợ (tên, giờ mở, địa điểm, giá vé, ban tổ chức, bán gì, wifi/xe/vệ sinh, sự kiện lạ).\n"
-    "- math: phép tính số học, cộng/trừ/nhân/chia, giờ cộng/trừ phút, phần trăm, đổi đơn vị.\n"
-    "- gesture: trực tiếp nhờ robot làm hoặc lặp lại cử chỉ (vẫy tay, bắt tay, thả tim, tạo dáng, quyết tâm, đưa quà), hoặc hỏi robot có biết làm cử chỉ không.\n"
-    "- memory: giới thiệu/sửa/quên tên khách, hỏi tên khách, hỏi tên robot.\n"
-    "- social: chào hỏi, cảm ơn, tạm biệt, tâm sự, câu đố vui, kể chuyện, câu mơ hồ thiếu lựa chọn, chuyện đời thường/thành ngữ."
+    "- math: phép tính số học, cộng/trừ/nhân/chia, giờ cộng/trừ phút (kể cả '8:15 chơi 30 phút'), phần trăm, đổi đơn vị.\n"
+    "- gesture: trực tiếp nhờ robot làm hoặc lặp lại cử chỉ/dáng (vẫy/chào/quẫy tay, bắt tay, thả/tạo trái tim, tạo dáng/pose/đứng kiểu chất/ngầu/oách/bảnh bao, "
+    "quyết tâm/khí thế, đưa/gửi/tặng quà, làm lại động tác), hoặc hỏi robot biết làm cử chỉ nào.\n"
+    "- memory: giới thiệu/sửa/quên tên khách, hỏi tên khách, hỏi tên/nguồn gốc robot.\n"
+    "- social: chào hỏi, cảm ơn, tạm biệt, tâm sự, câu đố vui, kể chuyện, sở thích cá nhân, câu mơ hồ thiếu lựa chọn, chuyện đời thường/thành ngữ."
 )
 
 
@@ -414,23 +425,50 @@ def classify_safety(text: str, llm: Callable[..., str]) -> str:
     return label if label in SAFETY_SUBS else "refusal"
 
 
+_GESTURE_HARD_NEG = re.compile(
+    r"\b(?:kể chuyện|hồi (?:sáng|ở lớp|nhỏ)|tối qua|hôm qua|bác|ông ấy|anh hàng xóm|chú ấy|trên mạng|tiktok|clip|bài viết|"
+    r"nghĩa là gì|biết làm|có biết|có làm được|vào làm|với khó khăn|vẫy vùng|đừng |khoan |chưa cần|thôi khỏi)\b",
+    re.I,
+)
+
+
+def resolve_gesture_v3(text: str, llm: Callable[..., str]) -> str | None:
+    """Resolve colloquial Vietnamese gesture commands safely without legacy cue-whitelist false rejections."""
+    if not text or stage2.asks_gesture_capability(text) or is_single_clause_deferral(text):
+        return None
+    if stage2.is_lost_person(text) or safety_hard_check(text) is not None:
+        return None
+    low = _nfc_low(text)
+    if _GESTURE_HARD_NEG.search(low) and "," not in text:
+        return None
+    direct = fast_gesture_id(text)
+    if direct:
+        return direct
+    pick = (llm(
+        [{"role": "system", "content": stage2.GESTURE_SYSTEM}, {"role": "user", "content": text.strip()}],
+        grammar=stage2.GESTURE_GRAMMAR,
+        max_tokens=8,
+    ) or "").strip()
+    return pick if pick in ("wave", "handshake", "heart", "cool_pose", "determined", "give_gift") else None
+
+
 def grounded_event_match(text: str, active_events: Iterable[str], lib: kb.Library) -> list[str]:
-    """Return active event IDs actually named/referenced in ``text`` (handles 'đổi qua X' cleanly)."""
+    """Return active event IDs strictly named by name/alias words (never generic nouns like 'ngày hội'/'sự kiện')."""
     ev_list = [e for e in active_events if e in lib.events]
     if not ev_list:
         return []
     heard = kb._hear(text)
     if not heard:
         return []
-    plain, words, _ = heard
-    # For self-correction or event-switch clauses, prioritize the event named last
-    hits = stage2.distinctive_event_match(words, plain, ev_list, lib, raw_text=text)
-    if hits:
-        return [e for e in ev_list if e in hits]
-    # Secondary check: distinctive accented word in event name/alias (excluding generic nouns)
-    generic = {"ngày", "hội", "chợ", "phiên", "lễ", "tuần", "sự", "kiện", "mùa", "bình", "an", "triển", "lãm"}
+    _, words, _ = heard
+    generic = {
+        "ngày", "hội", "chợ", "phiên", "lễ", "tuần", "sự", "kiện", "mùa", "bình", "an",
+        "triển", "lãm", "diễn", "ra", "bán", "món", "đồ", "năm", "tháng", "tại", "ở",
+        "quầy", "gian", "khu", "nhà", "văn", "hóa", "trung", "tâm", "của", "và", "các",
+    }
     q_words = {unicodedata.normalize("NFC", w.exact) for w in words if len(w.exact) >= 2}
-    matched = []
+    # Check full event name/alias word matches strictly (excludes generic nouns)
+    matched: list[str] = []
     for eid in ev_list:
         ev_words = {
             unicodedata.normalize("NFC", w.exact)
@@ -448,6 +486,12 @@ def grounded_event_match(text: str, active_events: Iterable[str], lib: kb.Librar
         } - generic
         if q_words & (ev_words - other_words):
             matched.append(eid)
+    # Handle event switch ("đổi qua Gió Lụa đi", "Trăng Cốm, à nhầm Gió Lụa") by taking the last mentioned event
+    if len(matched) > 1 and (stage2.has_self_correction(text) or re.search(r"\b(?:đổi qua|đổi sang|chuyển sang|chuyển qua)\b", _nfc_low(text))):
+        tail = stage2.take_correction(text) if stage2.has_self_correction(text) else re.split(r"\b(?:đổi qua|đổi sang|chuyển sang|chuyển qua)\b", text, flags=re.I)[-1]
+        tail_hits = grounded_event_match(tail, ev_list, lib)
+        if len(tail_hits) == 1:
+            return tail_hits
     return matched
 
 
@@ -457,6 +501,8 @@ def select_fact_in_events(
     candidate_events: Iterable[str],
     lib: kb.Library,
     llm: Callable[..., str],
+    *,
+    verify_mode: bool = False,
 ) -> tuple[str, str | None]:
     """Select one approved fact ID strictly inside ``candidate_events`` without overriding Qwen with old context."""
     cand_list = [eid for eid in candidate_events if eid in lib.events]
@@ -470,16 +516,26 @@ def select_fact_in_events(
     by_id = {f"F{i}": row for i, row in enumerate(facts, 1)}
     lines = "\n".join(f"{k} [{row[1]} - {row[2]}]: {row[3]}" for k, row in by_id.items())
     umsg = f"Lượt trước: {previous_user}\nCâu hỏi hiện tại: {question.strip()}" if previous_user else question.strip()
-    sys_msg = (
-        stage2.RAG_SYSTEM_HEAD
-        + "LƯU Ý: Câu hỏi xác nhận/kiểm chứng tin đồn (vd vé bao nhiêu có đúng không, ở X phải không, "
-        "do Y tổ chức hả) vẫn chọn ĐÚNG mã dữ kiện để đối chiếu. Nếu thông tin không có trong danh sách (wifi, gửi xe, nhà vệ sinh, hotline...) "
-        "hoặc hỏi sự kiện khác ngoài danh sách thì trả UNKNOWN hoặc NOT_EVENT.\n"
-        + lines
-    )
+    if verify_mode and len(cand_list) == 1:
+        sys_msg = (
+            "Người dùng đang KIỂM CHỨNG một tin đồn (có thể SAI về giá vé, địa điểm, đơn vị tổ chức, giờ mở cửa hoặc sản phẩm) "
+            "của sự kiện bên dưới. Chọn ĐÚNG 1 mã dữ kiện chuẩn cùng chủ đề để đối chiếu (vd tin đồn về miễn phí/giá vé -> chọn price; "
+            "tin đồn về địa điểm/sảnh/sân -> chọn place; tin đồn về ban tổ chức/HTX/CLB -> chọn organizers). Chỉ trả F1..Fn hoặc UNKNOWN.\n"
+            + lines
+        )
+        gram = "root ::= " + " | ".join(json.dumps(x) for x in (*by_id, "UNKNOWN"))
+    else:
+        sys_msg = (
+            stage2.RAG_SYSTEM_HEAD
+            + "LƯU Ý: Câu hỏi xác nhận/kiểm chứng tin đồn vẫn chọn ĐÚNG mã dữ kiện để đối chiếu. "
+            "Nếu thông tin không có trong danh sách (wifi, gửi xe, nhà vệ sinh, hotline...) "
+            "hoặc hỏi sự kiện khác ngoài danh sách thì trả UNKNOWN hoặc NOT_EVENT.\n"
+            + lines
+        )
+        gram = stage2.build_rag_grammar(by_id)
     pick = (llm(
         [{"role": "system", "content": sys_msg}, {"role": "user", "content": umsg}],
-        grammar=stage2.build_rag_grammar(by_id),
+        grammar=gram,
         max_tokens=12,
     ) or "").strip()
     if pick == "NOT_EVENT":

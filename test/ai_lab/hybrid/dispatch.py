@@ -943,8 +943,9 @@ class Dispatcher:
 
         # Direct pure arithmetic fast path (when NOT an event question or refusal).
         if group.group != "refusal" and not self.knowledge.asks_event(question) and not v3.grounded_event_match(question, active_ids, self.knowledge.library):
-            follow = stage2.follow_calculation(question, self.ledger.recall(kind="calculation"))
-            direct = follow or arithmetic.solve(question)
+            q_math = re.sub(r"\b(\d{1,2}):(\d{2})\b", r"\1 giờ \2", question)
+            follow = stage2.follow_calculation(q_math, self.ledger.recall(kind="calculation"))
+            direct = follow or arithmetic.solve(q_math)
             if direct is not None:
                 self.v3_state.last_speech_act = "math"
                 evidence = arithmetic.to_evidence(self.ledger, direct)
@@ -1034,7 +1035,7 @@ class Dispatcher:
                     self.v3_state.last_speech_act = "gesture"
                     return []
             try:
-                gid = await asyncio.wait_for(asyncio.to_thread(stage2.resolve_gesture_safe, question, self.v3_llm), self.first_piece_s)
+                gid = await asyncio.wait_for(asyncio.to_thread(v3.resolve_gesture_v3, question, self.v3_llm), self.first_piece_s)
             except Exception as error:
                 reply.problems.append(("v3_gesture", type(error).__name__))
                 gid = None
@@ -1057,7 +1058,7 @@ class Dispatcher:
                     return await self._describe(reply, question)
                 reply.why = "no_scene_vision"
                 return await self._rule(reply, dialogue.pick_turn(dialogue.NO_SCENE_VISION_SAY, self.ledger.turn))
-            unit = "ngón" if re.search(r"\bngón\b", said) else "người" if re.search(r"\b(?:người|khách|ai|bạn nhỏ)\b", said) else ""
+            unit = "ngón" if re.search(r"\bngón\b", said) else "người" if re.search(r"\b(?:người|khách|ai|bạn nhỏ|mống)\b|\b(?:mấy|bao nhiêu|nhiêu)\s+(?:bạn|đứa|bé|em nhỏ|anh chị|người lớn)\b", said) else ""
             if sub == "count_past":
                 self.v3_state.last_speech_act = "count_past"
                 reply.why = "past"
@@ -1082,7 +1083,8 @@ class Dispatcher:
 
         if domain == "math":
             self.v3_state.last_speech_act = "math"
-            result = stage2.follow_calculation(question, self.ledger.recall(kind="calculation")) or arithmetic.solve(question)
+            q_m = re.sub(r"\b(\d{1,2}):(\d{2})\b", r"\1 giờ \2", question)
+            result = stage2.follow_calculation(q_m, self.ledger.recall(kind="calculation")) or arithmetic.solve(q_m)
             if result is None or result.missing == "base":
                 told = self._suppose(said)
                 if told:
@@ -1137,7 +1139,7 @@ class Dispatcher:
 
         try:
             kind, fid = await asyncio.wait_for(
-                asyncio.to_thread(v3.select_fact_in_events, question, prev_user, cand_events, self.knowledge.library, self.v3_llm),
+                asyncio.to_thread(v3.select_fact_in_events, question, prev_user, cand_events, self.knowledge.library, self.v3_llm, verify_mode=verify_mode),
                 self.first_piece_s,
             )
         except Exception as error:
