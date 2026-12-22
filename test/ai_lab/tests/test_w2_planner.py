@@ -755,6 +755,7 @@ def test_a_verdict_gap_stops_in_strict_mode_and_is_budgeted_in_non_strict_mode()
     strict.idle(1.2, track=False)
     strict.run(lambda s: s["phase"] == "SETTLE", limit_s=2.)
     assert strict.status["stop_reason"] == "strict_loss: verdict_gap"
+    assert strict.status["proposal"]["vx_mps"] == strict.status["proposal"]["wz_radps"] == 0.
     loose = start(3., strict=False)
     loose.idle(.9, track=False)
     loose.run(lambda s: s["phase"] == "SETTLE", limit_s=2.)

@@ -435,3 +435,14 @@ def test_the_loop_wakes_at_the_due_time_not_after_it():
     assert wake_time("ADVANCE", 9.9, 10.05, 10.1, 10.06) == pytest.approx(10.075)
     assert wake_time("ADVANCE", 10., 10.0, 10.35, 10.3) == 10.3                    # already due: now
     assert wake_time("ADVANCE", None, None, 10.2, 10.1) == 10.2                    # nothing acknowledged yet: the grid
+
+
+def test_a_verdict_gap_dispatches_zero_with_a_healthy_camera_and_worker():
+    sim = Sim(latency=.05, t_limit=8.)
+    frame = sim._frame
+    sim._frame = lambda now: None if sim.rx.velocity(int(now * 1e6)) > 0. or sim.walked else frame(now)
+    sim.run()
+    stop = next(row for row in sim.log if row[1] == "SETTLE")
+    assert stop[2:] == (0., True)
+    assert any(dispatch == stop[0] and vx == 0. for dispatch, _, vx in sim.sent)
+    assert sim.rejected is None

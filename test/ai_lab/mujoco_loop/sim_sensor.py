@@ -350,6 +350,9 @@ class StampedSensor:
         self.error, self.cancel, self.lock = None, cancel, threading.Lock()
         self.camera_capture_s = self.last_camera_receive_s = self.last_camera_sequence = None
         self.camera_timeouts = 0
+        rolling = capture_now is not None and (config.get("rolling") or {}).get("enabled")
+        if rolling:
+            from runtime import PRIORITY_CAPTURE_PERIOD_S, wait_capture
         jpeg = black_jpeg()
         scenario = json.loads(os.environ["HB_SIM_SCENARIO"])
         w2 = scenario["w2"]
@@ -359,7 +362,13 @@ class StampedSensor:
         def loop():
             try:
                 truth, sequence, marked = Truth(), 0, False
+                background_at = priority_at = 0.
+                first_capture = None
                 while not cancel.is_set():
+                    if rolling:
+                        priority = wait_capture(cancel, capture_now, background_at, priority_at)
+                        if cancel.is_set():
+                            break
                     capture_s = time.monotonic()
                     state = truth.read()
                     if silence.blocks(forward_progress(state["qpos"], scenario["start"]), capture_s, self.camera_capture_s):
@@ -370,11 +379,24 @@ class StampedSensor:
                         cancel.wait(.01)
                         continue
                     sequence += 1
-                    slot.publish(pack(frame_header(sequence, capture_s, state), jpeg))
+                    header = frame_header(sequence, capture_s, state)
+                    slot.publish(pack(header, jpeg))
+                    if rolling:
+                        if priority:
+                            priority_at = capture_s + PRIORITY_CAPTURE_PERIOD_S
+                        background_at = capture_s + 1 / config["camera_hz"]
+                        if first_capture is None:
+                            first_capture = capture_s
+                        if log is not None:
+                            log.write(json.dumps(dict(camera_rpc_count=sequence, camera_first_request_s=first_capture,
+                                                      camera_requested_s=capture_s, camera_received_s=header["local_received_monotonic_s"],
+                                                      priority=priority)) + "\n")
+                            log.flush()
                     with self.lock:
                         self.camera_capture_s, self.last_camera_receive_s, self.last_camera_sequence = capture_s, time.monotonic(), sequence
                     self.last_pelvis = state["qpos"][:2]
-                    cancel.wait(max(0., 1 / config["camera_hz"] - (time.monotonic() - capture_s)))
+                    if not rolling:
+                        cancel.wait(max(0., 1 / config["camera_hz"] - (time.monotonic() - capture_s)))
             except Exception as exc:
                 self.error = repr(exc)
         self.last_pelvis = None
@@ -386,7 +408,7 @@ class StampedSensor:
         self.thread.join(1)
 
 
-def perception_stamped(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None, heartbeat=None, reseed=None):
+def perception_stamped(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None, heartbeat=None, reseed=None, capture_now=None):
     """Worker stand-in. It consumes the frames `StampedSensor` published, so every verdict carries its frame's capture time and pose;
     the processing delay is added afterwards. Loss, verdict gap and worker death or hang start at true forward progress.
     `heartbeat` (shared double) is the time of the last pass of the loop, which a hang stops; `reseed` is set while a latched tracker may reseed."""
@@ -396,6 +418,9 @@ def perception_stamped(config, frames, poses, observations, cancel, seed_path, s
     script = TrackerScript("none" if any(kind.startswith("loss:") for kind in fired) else w2["loss_mode"], w2["loss_after_m"])
     silence, still = Silence(0. if "verdict_gap" in fired else w2["verdict_gap_s"], w2["verdict_gap_after_m"]), Stillness()
     fault = "none" if fired & {"worker_death", "worker_hang"} else w2["worker_fault"]
+    if capture_now is not None:
+        from runtime import PRIORITY_CAPTURE_PERIOD_S, after_capture_fence, stale_input
+    fence, next_request_at, last_admitted = None, 0., 0
     previous, last_published, last_good, marked, gap_marked = 0, None, {}, False, False
     good = lambda: dict(last_good_capture_s=last_good.get("capture_s"), last_good_pelvis=last_good.get("pelvis"))
     beat = lambda: setattr(heartbeat, "value", time.monotonic()) if heartbeat is not None else None
@@ -404,12 +429,31 @@ def perception_stamped(config, frames, poses, observations, cancel, seed_path, s
         pass
     while not cancel.is_set():
         beat()
+        if capture_now is not None and fence is None:
+            now = time.monotonic()
+            if now < next_request_at:
+                cancel.wait(next_request_at - now)
+                continue
+            fence = now
+            next_request_at = now + PRIORITY_CAPTURE_PERIOD_S
+            capture_now.set()
         value = frames.read(previous, .1)
         if value is None:
             continue
         sequence, payload = value
         header, _ = unpack(payload)
-        dropped, previous = max(0, sequence - previous - 1), sequence
+        previous = sequence
+        stamp = header["local_requested_monotonic_s"]
+        if capture_now is not None:
+            if cancel.is_set():
+                break
+            if not after_capture_fence(stamp, fence):
+                continue
+            requested, fence = fence, None
+            admitted = time.monotonic()
+            if stale_input(stamp, admitted, config["max_input_age_s"]):
+                continue
+        dropped, last_admitted = max(0, sequence - last_admitted - 1), sequence
         snapshot = header["sim_snapshot"]
         progress = forward_progress(snapshot["qpos"], scenario["start"])
         if fault != "none" and progress >= w2["worker_fault_after_m"]:
@@ -426,8 +470,15 @@ def perception_stamped(config, frames, poses, observations, cancel, seed_path, s
         if track["status"] != "tracked":
             track["evidence"] = script.probe(header["local_requested_monotonic_s"], seen)
         event = frame_event(header, sequence, dropped, track, point, task_id)
-        cancel.wait(scenario["delay_s"])
+        if capture_now is not None:
+            event.update(worker_requested_monotonic_s=requested, worker_admitted_monotonic_s=admitted,
+                         camera_received_monotonic_s=header["local_received_monotonic_s"],
+                         camera_rpc_s=header["local_received_monotonic_s"] - stamp)
+        if cancel.wait(scenario["delay_s"]) and capture_now is not None:
+            break
         now = time.monotonic()
+        if capture_now is not None:
+            event["inference_total_s"] = now - admitted
         if silence.blocks(progress, now, last_published):
             if not gap_marked:
                 gap_marked = True

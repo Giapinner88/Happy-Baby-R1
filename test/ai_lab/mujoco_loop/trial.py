@@ -825,14 +825,28 @@ def w2_metrics(folder, trace, marks, result, scenario=None):
     """Per-trial numbers for the rolling approach: commands as acknowledged, travel after the last zero, fault timing, ACK failures."""
     import numpy as np
     statuses, events = [], []
-    looks = []
+    looks, timing = [], []
     for run in sorted((folder / "approach").glob("*/control.jsonl")):
         ran, seen = [json.loads(line) for line in run.read_text().splitlines() if line.strip()], []
+        peak_age = None
         path = run.parent / "observations.jsonl"
         for line in path.read_text().splitlines() if path.exists() else []:
             event = json.loads(line) if line.strip() else {}
+            age = event.get("capture_to_next_verdict_age_s")
+            if age is not None:
+                peak_age = age if peak_age is None else max(peak_age, age)
             if (event.get("tracker") or {}).get("status") == "tracked" and (event["tracker"].get("target_id") == "sim_object") and "local_finished_monotonic_s" in event:
                 seen.append((event["local_finished_monotonic_s"], event["local_requested_monotonic_s"]))
+        camera_log = run.parent / "sensor.log"
+        last_rpc = None
+        for line in camera_log.read_text().splitlines() if camera_log.exists() else []:
+            if line.startswith('{"camera_rpc_count":'):
+                last_rpc = json.loads(line)
+        if last_rpc is not None or peak_age is not None:
+            span = last_rpc["camera_requested_s"] - last_rpc["camera_first_request_s"] if last_rpc else 0.
+            timing.append(dict(round=run.parent.name, max_capture_to_next_verdict_age_s=peak_age,
+                               camera_rpc_count=last_rpc["camera_rpc_count"] if last_rpc else None,
+                               camera_rpc_hz=(last_rpc["camera_rpc_count"] - 1) / span if span > 0 else None))
         statuses, events, looks = statuses + ran, events + seen, looks + look_stages(ran, seen)
     looks.sort(key=lambda look: look["decision_s"] or 0.)
     stats, acks = command_stats(statuses)
@@ -841,6 +855,8 @@ def w2_metrics(folder, trace, marks, result, scenario=None):
     text = str(result.get("reason")) + str(result.get("approach_error"))
     out = dict(stats, ack_16_count=text.count("status=16"), ack_rejection_count=text.count("owner ACK rejected"), ack_timeout_count=text.count("timed out"),
                max_forward_tracked_age_s=tracked_age_at_commands(acks, events), **fault_metrics(rows, slow, sorted(acks + stop_acks(folder)), marks))
+    if timing:
+        out['perception_timing'] = timing
     zero = stats.get("last_zero_monotonic_s")
     stop = stop_index(rows, slow, zero) if zero else None
     if stop is not None:

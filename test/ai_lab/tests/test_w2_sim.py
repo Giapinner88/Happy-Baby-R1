@@ -753,3 +753,123 @@ def test_an_abort_stop_ack_counts_as_the_zero_command(w2, tmp_path):
     run.mkdir(parents=True)
     (run / "result.json").write_text(json.dumps({"stop": {"ack": {"kind": 3, "vx_mps": 0.0, "received_monotonic_s": 5.04}}}))
     assert w2.trial.stop_acks(tmp_path) == [(5.04, 0., 0.)]
+
+
+def phase_schedule(phase, delay, slip, pulled, after_fence, limit):
+    """Virtual serial camera and worker. Times are in thirds of a microsecond."""
+    period, service, end = 500_000, 750_000, 60_000_000
+    never = end + 2 * period
+    background, receive, finish = phase, never, never
+    ready, fence = period, None
+    request = latest = admitted = previous_verdict = None
+    priority_at = 0
+    peaks, stops = 0, 0
+    while True:
+        pending = fence is not None and (request is None or not after_fence(request, fence))
+        camera_at = max(priority_at, fence) if pending else never
+        if receive != never:
+            camera_at = never
+        else:
+            camera_at = min(camera_at, background)
+        now = min(camera_at, receive, finish, ready, slip)
+        if now >= end:
+            break
+        if now == slip:
+            background += 9_000
+            slip = never
+        if now == finish:
+            if previous_verdict is not None:
+                age = now - previous_verdict
+                peaks = max(peaks, age)
+                stops += age > limit
+            previous_verdict = admitted
+            finish = never
+            if pulled:
+                fence = now
+        if now == ready:
+            ready = never
+            if pulled:
+                fence = now
+        if now == receive:
+            latest, receive = request, never
+        if receive == never and (background <= now or
+                                 (pulled and fence is not None and now >= priority_at and
+                                  (request is None or not after_fence(request, fence)))):
+            if pulled and fence is not None and now >= priority_at:
+                priority_at = now + period
+            request, receive, background = now, now + delay, now + period
+            if delay == 0:
+                latest, receive = request, never
+        if ready == never and finish == never:
+            if latest is not None and latest != admitted and after_fence(latest, fence):
+                admitted, fence, finish = latest, None, now + service
+    return stops, peaks
+
+
+def test_deterministic_phase_replay(monkeypatch):
+    from ai_modules.navigation.rolling_approach import MEASUREMENT_MAX_AGE_S
+
+    monkeypatch.syspath_prepend(str(ROOT / "assistant/app/experiments/r1_object_grounding/p6_robot_local"))
+    from runtime import after_capture_fence
+
+    limit = round(MEASUREMENT_MAX_AGE_S * 3_000_000)
+    print("slip_ms delay_ms baseline_stops baseline_phases baseline_max_ms fix_stops fix_phases fix_max_ms")
+    for slip_ms in (0, 3):
+        for delay_ms in (0, 10, 25, 40):
+            results = []
+            for pulled in (False, True):
+                runs = [phase_schedule(phase * 500, delay_ms * 3000, 3_990_000 if slip_ms else 61_000_000,
+                                       pulled, after_capture_fence, limit) for phase in range(1000)]
+                results.extend((sum(stops for stops, _ in runs), sum(stops > 0 for stops, _ in runs),
+                                round(max(age for _, age in runs) / 3000, 3)))
+            print(slip_ms, delay_ms, *results)
+            assert results[0] > 0
+            assert results[3] == 0
+            if delay_ms == 0:
+                assert results[5] <= 550
+
+
+def test_pulled_worker_rejects_in_flight_capture_and_keeps_fresh_snapshot(w2, monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(ROOT / "assistant/app/experiments/r1_object_grounding/p6_robot_local"))
+    sim = w2.sim_sensor
+    monkeypatch.setenv("HB_SIM_SCENARIO", json.dumps(dict(scenario(tmp_path), delay_s=.25)))
+    clock = types.SimpleNamespace(now=10.)
+    monkeypatch.setattr(sim, "time", types.SimpleNamespace(monotonic=lambda: clock.now))
+    wake, cancel, ready = threading.Event(), threading.Event(), threading.Event()
+
+    def wait(delay):
+        clock.now += delay
+        return cancel.is_set()
+
+    monkeypatch.setattr(cancel, "wait", wait)
+    seeds = types.SimpleNamespace(read=lambda timeout: b"seed")
+
+    def read(previous, timeout):
+        assert wake.is_set()
+        if previous == 0:
+            # The older RPC completes after the worker requested a capture.
+            stamp, x, sequence = 9.99, 1., 1
+        else:
+            assert previous == 1
+            stamp, x, sequence = 10.01, 2., 2
+        clock.now = stamp + .04
+        header = sim.frame_header(sequence, stamp, {"time": stamp, "qpos": pose(x)})
+        return sequence, sim.pack(header, b"jpg")
+
+    recorded = []
+
+    def publish(payload):
+        recorded.append(json.loads(payload))
+        cancel.set()
+
+    sim.perception_stamped({"max_input_age_s": .20}, types.SimpleNamespace(read=read), None,
+                           types.SimpleNamespace(publish=publish), cancel, "seed.jpg", seeds, ready, "task",
+                           capture_now=wake)
+    event, = recorded
+    assert event["sequence"] == event["capture"]["sequence"] == 2
+    assert event["dropped_input_frames"] == 1
+    assert event["local_requested_monotonic_s"] == 10.01
+    assert event["worker_requested_monotonic_s"] == 10.
+    assert event["camera_rpc_s"] == pytest.approx(.04)
+    assert event["inference_total_s"] == pytest.approx(.25)
+    assert event["temporal"]["range_m"] == pytest.approx(2.94)

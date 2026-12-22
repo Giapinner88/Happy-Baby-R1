@@ -111,7 +111,7 @@ def install(world, scene):
                 self.stop.wait(.01)
 
     def perception(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None,
-                   heartbeat=None, reseed=None):
+                   heartbeat=None, reseed=None, capture_now=None):
         scene.passed = (heartbeat is not None, reseed is not None)
         ready.set()
         while not cancel.is_set() and seed_box.read(timeout=.02) is None:
@@ -252,11 +252,11 @@ def test_the_disabled_block_changes_nothing_for_the_legacy_planner(world):
 def test_the_manager_and_the_worker_agree_on_the_rolling_arguments(world):
     import inspect
     signature = inspect.signature(world.runtime.perception)
-    assert list(signature.parameters)[-3:] == ["target_ready", "heartbeat", "reseed"]
+    assert list(signature.parameters)[-4:] == ["target_ready", "heartbeat", "reseed", "capture_now"]
     assert signature.parameters["heartbeat"].default is None and signature.parameters["reseed"].default is None
     source = inspect.getsource(world.runtime.perception)
     assert "RollingTracker(config['tracker'],seed_image,box,reseed.is_set" in source and "heartbeat is None" in source
-    assert "Process(target=perception" in inspect.getsource(world.runtime.Manager.run) and "(heartbeat,reseed) if rolling else ()" in inspect.getsource(world.runtime.Manager.run)
+    assert "Process(target=perception" in inspect.getsource(world.runtime.Manager.run) and "(heartbeat,reseed,capture_now) if rolling else ()" in inspect.getsource(world.runtime.Manager.run)
 
 
 def test_the_legacy_planner_does_not_know_the_supervision_inputs():
@@ -717,3 +717,21 @@ def test_a_loss_during_the_leg_is_budgeted_only_with_fresh_local_evidence(world,
         assert stop["stop_reason"] == "weak_budget" and .08 < committed <= .30, "the continuation walked %.3f m" % committed
     ends_with(run, "target_lost: forward_flow_failed")
     stopped_and_released(run)
+
+
+def test_priority_capture_coalesces_and_preserves_background_and_cancel(world, monkeypatch):
+    runtime = world.runtime
+    clock = SimpleNamespace(now=1.)
+    pending, cancel = threading.Event(), threading.Event()
+    monkeypatch.setattr(runtime, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(cancel, "wait", lambda duration: setattr(clock, "now", clock.now + duration))
+    pending.set()
+    pending.set()
+    assert runtime.wait_capture(cancel, pending, 1.1, 1.2) is False
+    assert pending.is_set() and clock.now == pytest.approx(1.1)
+    assert runtime.wait_capture(cancel, pending, 1.3, 1.2) is True
+    assert not pending.is_set() and clock.now == pytest.approx(1.2)
+    pending.set()
+    cancel.set()
+    assert runtime.wait_capture(cancel, pending, 2., 1.2) is False
+    assert pending.is_set()

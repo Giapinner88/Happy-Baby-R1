@@ -60,9 +60,33 @@ def handoff_zero(command,controller):
     return dict(command,vx_mps=0.,wz_radps=0.)
 
 
+PRIORITY_CAPTURE_PERIOD_S = 1 / 6
+
+
+def wait_capture(cancel, capture_now, background_at, priority_at):
+    while not cancel.is_set():
+        now = time.monotonic()
+        pending = capture_now.is_set()
+        if pending and now >= priority_at:
+            capture_now.clear()
+            return True
+        if now >= background_at:
+            return False
+        remaining = min(background_at, priority_at) - now if pending else background_at - now
+        if pending:
+            cancel.wait(min(.01, remaining))
+        else:
+            capture_now.wait(min(.01, remaining))
+    return False
+
+
+def after_capture_fence(stamp, fence):
+    return fence is None or stamp >= fence
+
+
 class Sensor:
     def __init__(self,config,slot,poses,cancel,log,target_ready=None,capture_now=None):
-        self.capture_now=capture_now
+        self.capture_now=capture_now;self.log=log
         self.target_ready=target_ready
         self.config=config;self.slot=slot;self.poses=poses;self.cancel=cancel;self.error=None;self.history=[]
         self.camera_capture_s=None;self.camera_timeouts=0   # newest valid image and RPC timeout streak, read by the rolling planner
@@ -80,14 +104,26 @@ class Sensor:
 
     def loop(self):
         timeout_streak=0;timeouts_total=0;previous_image_received=None
+        rolling=bool((self.config.get('rolling') or {}).get('enabled') and getattr(self,'capture_now',None) is not None)
+        background_at=priority_at=0.;rpc_count=0;first_rpc=None
         try:
             while not self.cancel.is_set():
                 priority=bool(getattr(self,'capture_now',None) is not None and self.capture_now.is_set())
-                if priority:self.capture_now.clear()
+                if rolling:
+                    priority=wait_capture(self.cancel,self.capture_now,background_at,priority_at)
+                    if self.cancel.is_set():break
+                elif priority:self.capture_now.clear()
                 odom_only=bool(self.config.get('approach_mode')=='initial_target_then_odom' and self.target_ready is not None and self.target_ready.is_set())
                 started=time.monotonic();self.child.stdin.write(b'odom\n' if odom_only else b'capture\n');self.child.stdin.flush()
                 header,jpeg=read_packet(self.child.stdout.fileno(),1.)
                 received=time.monotonic()
+                if rolling:
+                    if priority:priority_at=started+PRIORITY_CAPTURE_PERIOD_S
+                    if first_rpc is None:first_rpc=started
+                    rpc_count+=1
+                    self.log.write(json.dumps(dict(camera_rpc_count=rpc_count, camera_first_request_s=first_rpc,
+                                                   camera_requested_s=started, camera_received_s=received, priority=priority))+'\n')
+                    self.log.flush()
                 header['local_requested_monotonic_s']=started
                 header['transition_priority_capture']=priority
                 timeout=not odom_only and header.get('ok') is False and header.get('code')==3104
@@ -113,7 +149,8 @@ class Sensor:
                 # Requests remain serial; persistent failure returns to normal cadence.
                 retry=timeout_streak==1 and self.config.get('capture_retry_on_timeout',True)
                 delay=0 if retry else max(0,1/hz-(time.monotonic()-started))
-                if getattr(self,'capture_now',None) is None:self.cancel.wait(delay)
+                if rolling:background_at=started if retry else started+1/hz
+                elif getattr(self,'capture_now',None) is None:self.cancel.wait(delay)
                 else:
                     deadline=time.monotonic()+delay
                     while not self.cancel.is_set() and not self.capture_now.is_set():
@@ -303,7 +340,7 @@ def check_inputs(config,cancel):
     if cancel.is_set():raise ValueError('cancelled during input check')
 
 
-def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,task_id,target_ready=None,heartbeat=None,reseed=None):
+def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,task_id,target_ready=None,heartbeat=None,reseed=None,capture_now=None):
     # Dedicated process: GPU work and Python image processing cannot block control.
     os.environ['OPENBLAS_NUM_THREADS']='1';os.environ['OMP_NUM_THREADS']='1'
     import cv2
@@ -334,17 +371,29 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
             tracker=RollingTracker(config['tracker'],seed_image,box,reseed.is_set if reseed is not None else None)
         if config['parallel_tracking']:tracking_pool=ThreadPoolExecutor(max_workers=1)
         window=RangeWindow(config['temporal']);body=CameraFrames(config['body'],ROOT);odom=TargetOdom(config['odom'])
-        previous=0;next_depth_at=0.
+        previous=last_reported=0;next_depth_at=next_request_at=0.;fence=None
         recent=collections.deque(maxlen=8);lost_dumped=False   # last JPEGs, saved once if the tracker is lost (diagnosis)
         while not cancel.is_set():
             if heartbeat is not None:heartbeat.value=time.monotonic()   # progress of this loop, not of the verdicts
             if time.monotonic()<next_depth_at:
                 cancel.wait(min(.1,next_depth_at-time.monotonic()));continue
+            if capture_now is not None and fence is None:
+                now=time.monotonic()
+                if now<next_request_at:
+                    cancel.wait(next_request_at-now);continue
+                fence=now;next_request_at=now+PRIORITY_CAPTURE_PERIOD_S;capture_now.set()
             value=frames.read(previous,.1)
             if value is None:continue
             sequence,payload=value;header,jpeg=unpack(payload);stamp=header['local_requested_monotonic_s']
-            event={'task_id':task_id,'sequence':sequence,'dropped_input_frames':max(0,sequence-previous-1),'local_requested_monotonic_s':stamp,'capture':header,'tracker':None,'depth':None,'body_frame_proposal':None}
-            previous=sequence
+            if capture_now is not None:
+                if cancel.is_set():break
+                if not after_capture_fence(stamp,fence):
+                    previous=sequence;continue
+            event={'task_id':task_id,'sequence':sequence,'dropped_input_frames':max(0,sequence-last_reported-1),'local_requested_monotonic_s':stamp,'capture':header,'tracker':None,'depth':None,'body_frame_proposal':None}
+            previous=last_reported=sequence
+            if capture_now is not None:
+                event.update(worker_requested_monotonic_s=fence,worker_admitted_monotonic_s=time.monotonic())
+                fence=None
             if config.get('approach_mode')=='initial_target_then_odom' and odom.pinned is not None and header.get('event')!='odom':
                 continue  # Discard a final image already in flight when pin completed.
             if header.get('event')=='odom':
@@ -533,7 +582,7 @@ class Manager:
             out.mkdir();atomic(out/'resolved_config.json',self.config);atomic(out/'request.json',{'task_id':task_id,'query':query})
             log=(out/'sensor.log').open('w')
             seed=out/'seed.jpg';startup=time.monotonic()
-            worker=ctx.Process(target=perception,args=(self.config,frames,poses,observations,self.cancel,str(seed),seed_box,ready,task_id,target_ready)+((heartbeat,reseed) if rolling else ()));worker.start()
+            worker=ctx.Process(target=perception,args=(self.config,frames,poses,observations,self.cancel,str(seed),seed_box,ready,task_id,target_ready)+((heartbeat,reseed,capture_now) if rolling else ()));worker.start()
             wait_model_ready(worker,ready,self.cancel,self.config['gpu_ready_timeout_s'],observations)
             if rolling:heartbeat.value=time.monotonic()
             atomic(out/'gpu_ready.json',{'ready':True,'warmup_runs':self.config['gpu_warmup_runs'],'startup_s':time.monotonic()-startup,'ready_monotonic_s':time.monotonic()})
@@ -565,7 +614,7 @@ class Manager:
             orient=None if hybrid is not None else build_navigation(self.config)
             from observation_policy import ObservationPolicy
             recovery=ObservationPolicy(self.config['observation_recovery'])
-            previous=0;event=None;began=time.monotonic();next_tick=began
+            previous=0;event=None;last_verdict_capture=None;began=time.monotonic();next_tick=began
             # Look-once: perception faults hand control to dead reckoning in VisualSegments instead of ending the task.
             look_once=hybrid is not None and hybrid.look_once;perception_fault_sent=False;worker_fault=False
             owner_trace=collections.deque(maxlen=60);trace_tick=0
@@ -584,6 +633,12 @@ class Manager:
                     now=time.monotonic();value=observations.read(previous);incoming=None
                     if value is not None:
                         previous,data=value;incoming=json.loads(data)
+                        if rolling:
+                            incoming['planner_consumed_monotonic_s']=now
+                            if 'local_finished_monotonic_s' in incoming:
+                                if last_verdict_capture is not None:
+                                    incoming['capture_to_next_verdict_age_s']=incoming['local_finished_monotonic_s']-last_verdict_capture
+                                last_verdict_capture=incoming['local_requested_monotonic_s']
                         diagnostic.write(json.dumps(incoming)+'\n')
                         if incoming.get('task_id')!=task_id:raise ValueError('old task result')
                         if incoming.get('error') and not look_once:raise ValueError(incoming['error'])
