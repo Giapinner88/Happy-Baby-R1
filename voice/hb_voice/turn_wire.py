@@ -5,7 +5,8 @@ therefore never existed for TTS, the transcript log, the conversation context or
 
   message of a dropped commit or response  -> discarded, and its items are deleted on the server
   message of a turn not confirmed yet      -> held, handed on in order at confirm()
-  a finished tool call of a turn not final -> held on its own, handed on by allow_actions(); stop tools never wait
+  a finished tool call of a turn not final -> held on its own, handed on by allow_actions()
+  a stop tool                              -> handed on at once, even from an answer that was dropped
 
 One response at a time: a request made while another response is still running waits for its response.done.
 """
@@ -24,6 +25,7 @@ from pipecat.services.openai.realtime.events import (
     InputAudioBufferCommitEvent,
     ResponseCancelEvent,
     ResponseCreateEvent,
+    ResponseProperties,
 )
 
 # Stopping is safe on half a sentence and must never wait.
@@ -31,12 +33,19 @@ STOP_TOOLS = frozenset({"cancel_task", "cancel_find", "cancel_approach", "cancel
 CALL_READY = "response.function_call_arguments.done"
 BUSY = "conversation_already_has_active_response"
 DYING_RESPONSE_S = 1.5  # how long a cancelled response may take to say it is over
+MAYBE_STOP_S = 3.0  # a dropped answer to a turn this short may still become a stop call, so it is not cancelled
+PATIENCE_S = 0.3    # unless the next answer has waited this long for it
 RETRY_DELAYS_S = (1.0, 3.0)  # a confirmed question whose answer failed on the server
 QUIET_AFTER_FAILURE_S = 10.0  # no prepared answers for this long after a rate limit
 NOT_FINISHED = {
     "ok": False, "status": "not_requested",
     "answer": "Chưa nghe hết câu nên chưa làm gì. Nói đúng một câu ngắn: 'Mình chưa nghe rõ, bạn nói lại giúp mình nhé.'",
 }
+
+
+def _words_only() -> ResponseCreateEvent:
+    """After a refused call: the model may not simply call again."""
+    return ResponseCreateEvent(response=ResponseProperties(tool_choice="none"))
 
 
 @dataclass(eq=False)
@@ -50,6 +59,7 @@ class Turn:
     acted: bool = False      # a tool has run, so this turn cannot be taken back any more
     spoken: bool = False     # the robot has started to talk
     merged: bool = False     # speech went on after confirm()
+    stopped_early: bool = False  # a stop tool of a withdrawn answer ran: the new answer covers its result
     prepared: int = 0
     failures: int = 0
     held: list = field(default_factory=list)   # (message, owner) in wire order
@@ -71,6 +81,7 @@ class _Ask:
     response_id: str | None = None
     dead: bool = False
     done: bool = False
+    cancelled: bool = False
     items: dict = field(default_factory=dict)  # output item id -> call id, or None for a message
     names: dict = field(default_factory=dict)  # call id -> tool name
     ran: set = field(default_factory=set)      # call ids handed to Pipecat
@@ -82,6 +93,7 @@ class TurnWire:
         self._service = service
         self.on = False  # hands-free with local turns; push-to-talk is passed through untouched
         self.hearing = False  # the person is speaking: nobody may ask for an answer now
+        self.missed = False  # somebody did ask while the person was speaking
         self.quiet_until = 0.0
         self._ready: asyncio.Queue = asyncio.Queue()
         self._ids = 0
@@ -94,10 +106,11 @@ class TurnWire:
             task.cancel()
         self._tasks.clear()
         self.current: Turn | None = None
-        self.hearing = False
+        self.hearing = self.missed = False
         self._commits: list[_Commit] = []
         self._asks: list[_Ask] = []
         self._waiting: ResponseCreateEvent | None = None
+        self._own: ResponseCreateEvent | None = None  # asked by the turn taker, not by Pipecat after a tool result
         while not self._ready.empty():
             self._ready.get_nowait()
 
@@ -115,14 +128,17 @@ class TurnWire:
     async def ask(self, turn: Turn, *, commit: bool = True) -> None:
         """Commit what was sent and request the answer. It stays held until confirm()."""
         self.current = turn
+        self.missed = False
         if commit:
             record = _Commit(turn, self._id("commit"))
             self._commits.append(record)
             await self._send(InputAudioBufferCommitEvent(event_id=record.event_id))
-        await self._send(ResponseCreateEvent())
+        self._own = ResponseCreateEvent()
+        await self._send(self._own)
 
-    def has_answer(self, turn: Turn) -> bool:
-        return self._waiting is not None or any(a.turn is turn and not a.dead for a in self._asks)
+    def has_answer(self, turn: Turn, *, running: bool = False) -> bool:
+        return self._waiting is not None or any(
+            a.turn is turn and not a.dead and not (running and a.done) for a in self._asks)
 
     def admit(self, event) -> bool:
         """Every response.create passes here, also the ones Pipecat sends after a tool result."""
@@ -130,11 +146,17 @@ class TurnWire:
             return True
         if self.hearing or self.current is None:
             # The result is in the conversation already; the answer to what is being said now will cover it.
+            self.missed = self.hearing
             return self.current is None and not self.hearing
+        if event is not self._own and self.current.stopped_early:
+            self.current.stopped_early = False
+            if not any(ask.turn is self.current and not ask.dead and ask.ran for ask in self._asks):
+                return False
         if any(not ask.done for ask in self._asks):
             self._waiting = event
             if all(ask.dead for ask in self._asks if not ask.done):
-                self._later(DYING_RESPONSE_S, self._ask_anyway)
+                self._later(PATIENCE_S, self._cancel_dead)
+                self._later(PATIENCE_S + DYING_RESPONSE_S, self._ask_anyway)
             return False
         event.event_id = self._id("ask")
         self._asks = [*self._asks[-15:], _Ask(self.current, event.event_id)]
@@ -150,6 +172,27 @@ class TurnWire:
             for ask in self._asks:
                 ask.done = ask.done or ask.dead
             await self._next()
+
+    async def _cancel_dead(self) -> None:
+        if self._waiting is not None:
+            await self._cancel([ask for ask in self._asks if ask.dead and not ask.done])
+
+    async def _cancel(self, asks) -> None:
+        for ask in asks:
+            if not ask.cancelled:  # one response at a time, so there is at most one to cancel
+                ask.cancelled = True
+                await self._send(ResponseCancelEvent(event_id=self._id("cancel")))
+
+    async def answer_missed(self) -> None:
+        """The person's turn came to nothing: give the answer that it had put off."""
+        if self.missed and not self.hearing:
+            self.missed = False
+            await self._send(ResponseCreateEvent())
+
+    def silent(self) -> None:
+        """Hands-free ends: a request that still waits belongs to a turn that is over."""
+        self.on = self.missed = False
+        self._waiting = None
 
     def _later(self, delay: float, action) -> None:
         async def run():
@@ -169,6 +212,11 @@ class TurnWire:
     async def allow_actions(self, turn: Turn) -> None:
         turn.final = not turn.refused
         calls, turn.calls = turn.calls, []
+        if turn.refused and calls:
+            for message, ask in calls:
+                await self._refuse(ask, json.loads(message)["call_id"])
+            await self._send(_words_only())
+            return
         for message, ask in calls:
             await self._call(message, ask, json.loads(message)["call_id"])
 
@@ -183,7 +231,7 @@ class TurnWire:
                     record.dead = True
                     if record.item_id:  # otherwise deleted when its commit is reported
                         gone.append(record.item_id)
-        cancel = False
+        running = []
         for ask in self._asks:
             if ask.dead:
                 continue
@@ -191,13 +239,16 @@ class TurnWire:
                 gone += self._forget(ask, calls_only=True)  # heard, so it stays, but not a call that never ran
                 continue
             ask.dead = True
+            turn.stopped_early = turn.stopped_early or (bool(ask.ran) and not turn.acted)
             if ask.done:
                 gone += self._forget(ask)
             else:
-                cancel = True  # its items are deleted when the server says it is over
+                running.append(ask)  # its items are deleted when the server says it is over
         self._waiting = None
-        if cancel:
-            await self._send(ResponseCancelEvent(event_id=self._id("cancel")))
+        if len(turn.audio) / 48000 > MAYBE_STOP_S:
+            # Until its first item shows what it is going to be, even this one may be a stop call.
+            running = [ask for ask in running if ask.items and not STOP_TOOLS.intersection(ask.names.values())]
+            await self._cancel(running)
         await self._delete(gone)
 
     def _forget(self, ask: _Ask, *, calls_only: bool = False) -> list[str]:
@@ -254,7 +305,8 @@ class TurnWire:
         item = event.get("item") or {}
         item_id = event.get("item_id") or item.get("id")
         if kind == "response.created":
-            ask = next((a for a in self._asks if a.response_id is None and not a.done), None)
+            # In the order asked. One that was given up on (_ask_anyway) can still come late.
+            ask = next((a for a in self._asks if a.response_id is None), None)
             if ask is not None:
                 ask.response_id = response
             return ask
@@ -301,14 +353,20 @@ class TurnWire:
             self._pass(message)
         elif isinstance(owner, _Ask) and kind == "response.done":
             await self._done(message, owner, event["response"])
+        elif isinstance(owner, _Ask) and kind == "conversation.item.added" and event["item"].get("name") in STOP_TOOLS:
+            self._pass(message)
+        elif isinstance(owner, _Ask) and kind == CALL_READY and owner.names.get(event.get("call_id")) in STOP_TOOLS:
+            owner.ran.add(event["call_id"])
+            if owner.dead and not owner.turn.acted:
+                owner.turn.stopped_early = True
+            self._pass(message)
         elif owner.dead:
-            pass
+            if isinstance(owner, _Ask) and owner.items and not STOP_TOOLS.intersection(owner.names.values()) and (
+                len(owner.turn.audio) / 48000 > MAYBE_STOP_S
+            ):
+                await self._cancel([owner] if not owner.done else [])
         elif isinstance(owner, _Ask) and kind == CALL_READY:
             await self._call(message, owner, event.get("call_id"))
-        elif isinstance(owner, _Ask) and kind == "conversation.item.added" and (
-            (event["item"].get("name") in STOP_TOOLS)
-        ):
-            self._pass(message, owner)
         else:
             self._hand_on(message, owner)
 
@@ -321,19 +379,22 @@ class TurnWire:
     async def _call(self, message, ask: _Ask, call_id: str) -> None:
         """A tool call is complete: run it, keep it, or tell the model that it may not run."""
         turn = ask.turn
-        if ask.names.get(call_id) in STOP_TOOLS or (turn.final and not self.hearing):
+        if turn.final and not self.hearing:
             ask.ran.add(call_id)
-            turn.acted = turn.acted or ask.names.get(call_id) not in STOP_TOOLS
+            turn.acted = True
             self._pass(message, ask)
         elif turn.refused:
-            logger.info("Tool call {} refused: the end of the sentence was not heard", ask.names.get(call_id))
-            ask.ran.add(call_id)
-            self._service._pending_function_calls.pop(call_id, None)
-            self._service.claim_tool_output(call_id)
-            await self._service.send_tool_output(call_id, NOT_FINISHED)
-            await self._send(ResponseCreateEvent())
+            await self._refuse(ask, call_id)
+            await self._send(_words_only())
         else:
             turn.calls.append((message, ask))
+
+    async def _refuse(self, ask: _Ask, call_id: str) -> None:
+        logger.info("Tool call {} refused: the end of the sentence was not heard", ask.names.get(call_id))
+        ask.ran.add(call_id)
+        self._service._pending_function_calls.pop(call_id, None)
+        self._service.claim_tool_output(call_id)
+        await self._service.send_tool_output(call_id, NOT_FINISHED)
 
     async def _done(self, message, ask: _Ask, response: dict) -> None:
         ask.done = True
@@ -378,6 +439,8 @@ class TurnWire:
                 self._waiting = self._waiting or ResponseCreateEvent()
             self._later(0.3, self._ask_anyway)
         elif ask is not None and code == "rate_limit_exceeded":
+            if ask.response_id is None:
+                self._asks.remove(ask)  # there will be no response.created for it
             if ask.dead:
                 ask.done = True
             else:

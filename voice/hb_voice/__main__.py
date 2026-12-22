@@ -14,6 +14,7 @@ from pipecat.transports.base_transport import BaseTransport, TransportParams
 from .app import run_bot
 from .config import VoiceConfig
 from .resilience import VoiceRuntimeStatus
+from .turn_taking import experiment_from_env
 
 
 class _HeadlessInput(BaseInputTransport):
@@ -74,6 +75,7 @@ async def supervise() -> None:
         loop.add_signal_handler(sig, stopping.set)
 
     config = VoiceConfig.load()
+    experiment_from_env()  # a wrong name stops the service here instead of failing in every session
     runtime_status = VoiceRuntimeStatus()
     delay = config.reconnect_initial_s
     attempt = 0

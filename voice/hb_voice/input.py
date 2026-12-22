@@ -234,12 +234,14 @@ class UnitreeMicBridge(FrameProcessor):
 
     async def set_conversation_mode(self, enabled: bool) -> None:
         """Allow the hands-free input path after its Realtime VAD update succeeds."""
+        if self._turns and enabled:
+            await self._turns.listen(True)  # may load models; until then the microphone path stays closed
         self._conversation_mode_ready = enabled
         self._mode_transition_pending = False
         await self._discard_active_turn()
         self._reset_hands_free_gate()
-        if self._turns:
-            await self._turns.listen(enabled)
+        if self._turns and not enabled:
+            await self._turns.listen(False)
         logger.info("Conversation microphone path is now {}", "ready" if enabled else "PTT")
         if self._pipeline_ready and self._gate:
             # Re-evaluate without manufacturing another raw mode edge; that

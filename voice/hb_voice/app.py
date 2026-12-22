@@ -65,7 +65,7 @@ from .resilience import (
     realtime_service_state,
 )
 from .tts import ResilientElevenLabsTTSService
-from .turn_taking import TurnTaker, experiment_from_env
+from .turn_taking import FirstSoundGuard, TurnTaker, experiment_from_env
 from .vision_reply import VisionReplyCoordinator
 from .vision_tools import VISION_TOOL_INSTRUCTIONS, VisionToolController
 
@@ -315,6 +315,26 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         await super()._handle_context(context)
 
 
+def connect_transcripts(llm, user_aggregator, consent, tracker, *, local_turns: bool) -> None:
+    """Tell the tracker, and through it the consent gate of the assistant overlay, what the person said.
+
+    Exactly once per utterance, because each transcript unlocks one action. With local turns it comes straight from
+    the wire, where only confirmed turns pass: Pipecat writes the user message when the answer starts to speak, so
+    an answer that is only a tool call would wait for it in vain.
+    """
+    if local_turns:
+        def observe(text: str, item_id: str) -> None:
+            consent.observe(text, item_id)
+            tracker.set_transcript(text)
+
+        llm.set_transcript_observer(observe)
+        return
+
+    @user_aggregator.event_handler("on_user_turn_message_added")
+    async def set_transcript(aggregator, message: UserTurnMessageAddedMessage):
+        tracker.set_transcript(message.content)
+
+
 class ToolResultSafeAssistantAggregator(LLMAssistantAggregator):
     """Keep deferred Realtime tool results queued across transcript updates.
 
@@ -467,12 +487,7 @@ async def run_bot(
         )
         llm.set_turn_taker(turns)
         logger.info("Hands-free turns are decided on the robot: {} model={}", turn_rules, turn_model or "bundled")
-
-        def on_transcript(text: str, item_id: str) -> None:
-            consent.observe(text, item_id)
-            latency_tracker.set_transcript(text)  # a held tool call may run before the aggregator writes the text
-
-        llm.set_transcript_observer(on_transcript)
+    connect_transcripts(llm, user_aggregator, consent, latency_tracker, local_turns=turns is not None)
 
     if config.mic_source == "r1_multicast":
         mic_processor = UnitreeMicBridge(
@@ -771,6 +786,8 @@ async def run_bot(
     ]
     if external_tts:
         pipeline_steps.append(external_tts)
+    if turns is not None:
+        pipeline_steps.append(FirstSoundGuard(turns, gate))
     pipeline_steps.extend(
         [
             speaker_processor,
@@ -929,7 +946,6 @@ async def run_bot(
         aggregator,
         message: UserTurnMessageAddedMessage,
     ):
-        latency_tracker.set_transcript(message.content)
         guard_this_turn = llm.turn_gesture_guard_enabled
         logger.info(
             "Tool response guard for current turn={} transcript_hint={}",
