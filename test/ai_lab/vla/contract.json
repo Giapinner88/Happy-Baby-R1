@@ -17,7 +17,7 @@
   "assistant/app/data/calibration/r1_camera.npz": "b3ae04a2748858a4fcd848aa39bea01c2ff050b4b59202b023599b0ace1e919a",
   "object_search/data/calibration/r1_camera.npz": "b3ae04a2748858a4fcd848aa39bea01c2ff050b4b59202b023599b0ace1e919a",
   "assistant/app/experiments/r1_target_control/vision_config.json": "1571cec47f50edfedfa42026a6b9db786984a5c9bb06527d5c0b614e19d58e7c",
-  "assistant/app/experiments/r1_target_control/config.json": "49e42ac1e790085d272f25ec808c06fb2c30d372d7e0ace6b405638a60072a6d"
+  "assistant/app/experiments/r1_target_control/config.json": "6ae986b2f8a9fd6f0fabf0d3b444ef6500d9b95ea2a708d3dd438c9f924d467f"
  },
  "items": [
   {
@@ -864,7 +864,7 @@
    "sources": [
     {
      "path": "assistant/app/agent/robot_agent.py",
-     "line": 238,
+     "line": 244,
      "contains": "capture waist yaw outside +/-10deg search assumption"
     },
     {
@@ -1353,7 +1353,7 @@
     },
     {
      "path": "assistant/app/agent/robot_agent.py",
-     "line": 252,
+     "line": 258,
      "contains": "'encoder_tracking_verified':False"
     }
    ],

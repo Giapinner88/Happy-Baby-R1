@@ -114,6 +114,12 @@ class RobotState:
         return s
 
 
+def head_scan_limits(cfg):
+    """Ramp limits of a head-only search turn. Arm motion and pointing keep the shared limits."""
+    return dict(cfg,max_velocity_rad_s=cfg.get('head_scan_max_velocity_rad_s',cfg['max_velocity_rad_s']),
+                max_acceleration_rad_s2=cfg.get('head_scan_max_acceleration_rad_s2',cfg['max_acceleration_rad_s2']))
+
+
 class Agent:
     def __init__(self,a):
         self.a=a;self.cfg=json.loads((HERE/'target_control/config.json').read_text())
@@ -123,7 +129,7 @@ class Agent:
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);self.seq=0
         self.goal=None;self.body_goal=None;self.last_rpc=time.monotonic();self.last_error=None
         self.enabled_at=None;self.abort=threading.Event();self.thread=threading.Thread(target=self.loop,daemon=True);self.thread.start()
-    def set_joints(self,joints):
+    def set_joints(self,joints,limits_cfg=None):
         require_walk_search_mode()
         validate_target(joints,self.bounds);s=self.reader.require_safe_waist(self.reader.latest());self.abort.clear()
         with self.lock:
@@ -131,7 +137,7 @@ class Agent:
             end=[joints.get(n,q) for n,q in zip(JOINTS,start)]
             validate_target(dict(zip(JOINTS,end)),self.bounds)
             if self.enabled_at is None:self.enabled_at=time.monotonic()+.4
-            self.goal=(start,end,time.monotonic(),ramp_duration(start,end,self.cfg))
+            self.goal=(start,end,time.monotonic(),ramp_duration(start,end,limits_cfg or self.cfg))
             self.last_error=None
         return end
     def yaw(self,rate):
@@ -208,7 +214,7 @@ class Agent:
                 time.sleep(.03)
             return {'status':'rest_commanded_without_tracking_gate'}
         if method=='move_head':
-            self.set_joints({'head_yaw_joint':math.radians(params['yaw_deg'])});return None
+            self.set_joints({'head_yaw_joint':math.radians(params['yaw_deg'])},head_scan_limits(self.cfg));return None
         if method=='move_body':
             require_walk_search_mode()
             target=float(params['heading_deg']);s=self.reader.latest()
