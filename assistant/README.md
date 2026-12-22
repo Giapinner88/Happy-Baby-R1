@@ -154,59 +154,23 @@ luôn là đường dừng phần cứng theo SOP, không bị thay bởi voice.
 
 ## Tiếp cận: hành vi và giới hạn hiện tại
 
-Preset assistant hiện bật `visual_segments` trong `config/approach.patch.json`.
-Luồng này dùng điểm vật đo trực tiếp trong `pelvis_link`, không dùng vendor
-odometry để xác định còn cách vật bao xa. Runtime phát lệnh qua APV1 hiện có:
-`ACQUIRE → ADVANCE → BRAKE → RECHECK → ADVANCE`.
-Khi bắt đầu BRAKE, control báo sensor chụp ngay ở cơ hội RPC kế tiếp,
-không đợi lệnh về 0 hoặc đợi hết chu kỳ thu ảnh. Request đang chạy được hoàn
-thành trước, luôn chỉ có một RPC. Sensor vẫn thu liên tục; bộ đệm giữ ảnh mới
-nhất, tracking và depth chạy song song trên cùng frame như trước.
-Luồng này bỏ subscriber/ghép vendor odometry không cần thiết; giữ LowState
-để biến đổi từ camera sang thân. Phép đo depth và hiệu chuẩn không thay đổi.
+Robot đi bằng `RollingApproach` (`navigation/rolling_approach.py`), khối `rolling` trong `config/approach.json`
+(`max_v_mps` 0,40, `max_accel_mps2` 0,30, `max_total_commanded_m` 3, `max_duration_s` 95). Đây là cách đi duy nhất
+có dùng ảnh, không có công tắc tắt. Config cũ còn khối `visual_segments` bị từ chối.
 
-Ảnh đầu tiên có capture bắt đầu sau BRAKE được giữ thành
-`transition_measurement` với timestamp/sequence gốc và xử lý khi đang giảm tốc.
-Một phép đo mới sau khi lệnh về 0 cho phép đi đoạn tiếp theo. Ảnh chụp trong
-lúc giảm tốc không được coi là vị trí cuối; chưa có bộ đo chuyển động chân
-tin cậy để bù quãng còn đi. `stationary_verified=false`: lệnh 0 không chứng
-minh thân đã đứng yên. Nếu camera quá hạn khi đi, lệnh về 0 ngay và chuyển
-RECHECK; chỉ trạng thái chờ tại lệnh 0 được phép đợi tối đa 2 giây. Không
-gia hạn tuổi ảnh 600 ms để tiếp tục bước. Mất identity, cancel, quá ngân sách
-hoặc quá hạn đo lại đều kết thúc tác vụ, đường đóng APV vẫn gửi STOP/release.
+- **Nhìn (LOOK).** Đứng yên 1,5 s sau lệnh 0 được ACK, lấy trung vị 5 khung mới. Lệch trên 0,30 rad thì quay tại chỗ
+  (ALIGN) rồi nhìn lại. Lệch ít hơn thì vừa đi vừa quay nhẹ.
+- **Đi (ADVANCE).** Mỗi khung tracked chụp khi đang đi sửa lại khoảng cách và hướng, nên một chặng thường tới đích.
+  Khoảng cách và hướng giữa hai khung lấy theo tích phân lệnh đã được ACK. Khung lệch quá 0,30 m so với dự đoán bị bỏ qua.
+- **Rớt khung.** Robot đi tiếp tối đa 1,0 s (`WALK_TRACK_AGE_S`) kể từ lúc chụp khung tracked cuối, dù do rớt khung,
+  camera trễ, RPC quá hạn hay worker chậm. Quá 1,0 s thì về 0, đứng yên rồi nhìn lại. Trong lúc đó khoảng cách vẫn trừ dần
+  theo lệnh đã ACK. Khi khung đó cũ hơn 0,60 s thì không tăng tốc. Mỗi phép đo chỉ được nhận khi chưa quá 0,60 s.
+- **Dừng ngay.** Tracker báo mất, đổi `target_id`, tiến trình camera hoặc worker chết, dữ liệu sai, cancel, E-stop, tay cầm hoặc ACK sai.
+  Mất dấu mềm thì robot nhìn lại từ đầu. Camera hay worker chết, vật ra khỏi ảnh hoặc sai danh tính thì kết thúc lượt.
+- **Tới nơi (DONE).** Chỉ khi nhìn lúc đứng yên thấy khoảng cách trên 0,75 m tới 1,08 m và lệch không quá 8 độ.
+  Kết quả là `estimated_visual_goal`, `physical_arrival_verified=false`. Từ 0,75 m trở xuống là `too_close`.
 
-Tham số `segment_commanded_m=0.2` là tích phân vận tốc lệnh để kích hoạt
-BRAKE, **không phải robot đã đi đúng 20 cm hoặc số bước đo được**. Quãng giảm
-tốc còn nằm sau mốc đó. `max_drive_s=4` chặn một pha phát lệnh kéo dài;
-`max_total_commanded_m=3` và `max_duration_s=95` chặn toàn tác vụ. Bộ điều khiển
-giữ giới hạn vận tốc/gia tốc từ gait config; mỗi đoạn tăng tốc lại từ 0.
-Điều kiện đích dùng range trực tiếp và standoff/tolerance đang cấu hình,
-chỉ trả `estimated_visual_goal`, `physical_arrival_verified=false`.
-Đây là triển khai segment theo lệnh + đo lại bằng ảnh, chưa phải leg odometry.
-
-`segment_basis` (tùy chọn, mặc định `all_commands`) chọn phần tích phân lệnh
-dùng để kết thúc đoạn: `all_commands` cộng cả ramp dưới ngưỡng gait;
-`above_gait_threshold` chỉ cộng phần lệnh có `vx > gait_threshold_mps`
-(mặc định 0.15). Status mỗi tick có `segment_command_profile` tách
-ramp / trên ngưỡng gait / BRAKE (thời gian và tích phân lệnh). Replay xác định
-với preset hiện tại cho 0.55 s (11 tick) trên ngưỡng, khớp lượt thật
-`4e1b0dc0…` (~0.55 s, 12 tick); với `above_gait_threshold` là 1.30 s. Cả hai vẫn
-là tích phân lệnh, không phải quãng đo được.
-Preset từ v10 bật `look_once`: đứng yên lấy trung vị `look_once_frames` (5) khung,
-nếu |bearing| > `look_once_align_tolerance_rad` (0.08) thì quay tại chỗ (pha
-`ALIGN`, tối đa 3 lần) rồi nhìn lại; sau đó đi mù một đoạn
-`plan = min(look_once_max_m, khoảng cách − standoff − look_once_overhead_m)`, dừng,
-nhìn lại, lặp tới standoff (tối đa `max_segments`, tổng `max_total_commanded_m`).
-Trong `ALIGN/ADVANCE/BRAKE` không xét ảnh, tracker hay đích. Bằng chứng (E003):
-quãng thước/tích phân lệnh 0.875–1.01 ở 5 đoạn thẳng 0.25–0.55 m; độ sâu gần như
-phẳng 1.3–1.4 m khi thước 1.5–2.0 m nên từ xa robot đi từng đoạn ngắn. Góc quay
-`ALIGN` chưa được đo trên phần cứng.
-Từ T5 (nhánh cá nhân), mất mục tiêu khi đang đi thì robot dừng ngay, không đi tiếp theo quãng ước lượng: tracker
-`lost_latched`, lỗi perception/sensor, worker chết, đổi `target_id`, quá `observation_expiry_s` (mặc định 2,0 s) không
-có khung `tracked`, hoặc hết `recheck_timeout_s`. Lượt đó kết thúc `ABORTED` với lý do bắt đầu bằng `target_lost`.
-Chưa có khung mới thì chưa tính là mất. Vẫn dừng bởi cancel/E-stop, ACK owner, ngân sách quãng/thời gian và giới hạn
-tốc độ/gia tốc. Khảo sát log phần cứng cũ: 8/8 lượt có đi đều bị tracker báo mất khi đang đi, nên trên robot thật
-chế độ này có thể dừng và tìm lại nhiều lần.
+Mỗi tác vụ tối đa 4 chặng, chung ngân sách quãng và thời gian ở trên. Cách đi này mới chạy trong mô phỏng, chưa chạy trên robot.
 Giọng nói (v22): công cụ chỉ trả cho mô hình `status`, `answer`, `task_id` (chi tiết vẫn ở log dịch vụ), câu
 `answer` ngắn tự nhiên ("Tới nơi rồi nè.", "Mình tới gần rồi.", "Mình không thấy nó nữa…"), và lời dặn cấm giải thích
 kỹ thuật khi kết thúc. ElevenLabs: `pack --isolated-hb --tts-provider elevenlabs` đặt `tts.provider` trong bản sao HB;
@@ -236,7 +200,7 @@ sự kiện ngắt âm thanh mà không có lời yêu cầu nào được ghi.
 `approach_object` (v11, chế độ execute, `search.approach_search: true`): chạy P4
 `--face-only` (quét đầu/quay thân như tìm vật; khi thấy thì thu tay, đầu về 0°, quay
 thân tới `target_heading_deg` bằng vòng yaw đo được, không chỉ tay), release agent,
-rồi chạy approach look-once ở trên. Không thấy vật thì dừng ở bước tìm. P4 gọi agent
+rồi chạy luồng đi tới ở trên. Không thấy vật thì dừng ở bước tìm. P4 gọi agent
 qua socket trong cùng tiến trình (`AgentBackend`) thay cho một tiến trình
 `local_bridge.py` mỗi RPC. Preset nhìn lại dùng 3 khung. Chuỗi tìm → quay → đi chưa chạy
 trên robot; bàn giao owner giữa cổng yaw P4 và APV approach chưa được kiểm chứng.
@@ -244,19 +208,14 @@ Chưa có cảm nhận chướng ngại vật trong luồng này; chạy thực 
 `clear_corridor_confirmed`, `planner.corridor.operator_confirmed` và
 `gait_approach.execute_enabled` cùng quyền owner hiện có. Preset không tự bật execute.
 
-Để quay về controller cũ đặt `visual_segments.enabled=false`.
-Preset `approach.initial_odom.patch.json` tắt rõ tính năng này để không ghép
-hai chế độ không tương thích. Đóng gói bằng workflow `pack` hiện có; bản nạp
-cũ trên robot không tự cập nhật khi sửa preset workstation.
-Kiểm thử replay không motor, gồm nhiều đoạn và một lần camera mất 0.9 giây:
-`PYTHONPATH=experiments/r1_object_grounding/p6_robot_local:. python3 -m unittest test_visual_segments test_sensor_latency -v`.
-Replay dùng mô hình động học lý tưởng, không chứng minh khoảng cách bước thật.
+Bản dự phòng của cách đi cũ là nhánh `develop`. Đóng gói bằng workflow `pack` hiện có. Bản nạp cũ trên robot không tự
+cập nhật khi sửa preset workstation: chạy lại `install_assistant.sh enable` để thay `/etc/hb/assistant/approach.json`.
 
 Tracker có `recovery_max_frames=3`, `recovery_max_s=0.6` trong preset.
 Các lỗi flow/thiếu feature được thử lại từ ảnh và hình học tốt cuối cùng;
 frame lỗi không cập nhật reference, corners hoặc feature points. Trạng thái
-`recovering` không có depth mask hợp lệ và buộc visual_segments đưa lệnh về 0,
-chuyển RECHECK. Chỉ ảnh mới vượt lại tất cả kiểm tra LK, RANSAC và mẫu cố định
+`recovering` không có depth mask hợp lệ và buộc bộ điều khiển đưa lệnh về 0,
+rồi nhìn lại. Chỉ ảnh mới vượt lại tất cả kiểm tra LK, RANSAC và mẫu cố định
 mới được đo depth và tiếp tục. Quá ngân sách/gap hoặc sai appearance/geometry,
 timestamp, identity vẫn mất bám và dừng; không tự chọn vật khác.
 Giá trị mặc định khi không cấu hình recovery là 0 để các luồng cũ giữ hành vi.

@@ -91,7 +91,7 @@ class Sensor:
         self.config=config;self.slot=slot;self.poses=poses;self.cancel=cancel;self.error=None;self.history=[]
         self.camera_capture_s=None;self.camera_timeouts=0   # newest valid image and RPC timeout streak, read by the rolling planner
         cmd=['/usr/bin/python3','-u',str(ROOT/config['sensor_worker']),'--interface',config['interface'],'--rpc-timeout-s',str(config['capture_rpc_timeout_s']),'--split-pose','--state-enabled']
-        if not config.get('visual_segments',{}).get('enabled'):
+        if 'rolling' not in config:
             cmd+=['--odom-enabled','--odom-topic','rt/lf/odommodestate']
         self.child=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log)
         try:
@@ -104,15 +104,14 @@ class Sensor:
 
     def loop(self):
         timeout_streak=0;timeouts_total=0;previous_image_received=None
-        rolling=bool((self.config.get('rolling') or {}).get('enabled') and getattr(self,'capture_now',None) is not None)
+        rolling=getattr(self,'capture_now',None) is not None   # the walk asks for frames; without it the camera runs on its own clock
         background_at=priority_at=0.;rpc_count=0;first_rpc=None
         try:
             while not self.cancel.is_set():
-                priority=bool(getattr(self,'capture_now',None) is not None and self.capture_now.is_set())
+                priority=False
                 if rolling:
                     priority=wait_capture(self.cancel,self.capture_now,background_at,priority_at)
                     if self.cancel.is_set():break
-                elif priority:self.capture_now.clear()
                 odom_only=bool(self.config.get('approach_mode')=='initial_target_then_odom' and self.target_ready is not None and self.target_ready.is_set())
                 started=time.monotonic();self.child.stdin.write(b'odom\n' if odom_only else b'capture\n');self.child.stdin.flush()
                 header,jpeg=read_packet(self.child.stdout.fileno(),1.)
@@ -150,13 +149,7 @@ class Sensor:
                 retry=timeout_streak==1 and self.config.get('capture_retry_on_timeout',True)
                 delay=0 if retry else max(0,1/hz-(time.monotonic()-started))
                 if rolling:background_at=started if retry else started+1/hz
-                elif getattr(self,'capture_now',None) is None:self.cancel.wait(delay)
-                else:
-                    deadline=time.monotonic()+delay
-                    while not self.cancel.is_set() and not self.capture_now.is_set():
-                        remaining=deadline-time.monotonic()
-                        if remaining<=0:break
-                        self.cancel.wait(min(.01,remaining))
+                else:self.cancel.wait(delay)
         except Exception as exc:self.error=repr(exc)
 
     def close(self):
@@ -455,7 +448,7 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                     event['inference_total_s']=time.perf_counter()-stage
             finished=time.monotonic();event.update(temporal=temporal,request_to_publish_s=finished-stamp,local_finished_monotonic_s=finished)
             if finished-stamp>config['temporal']['max_age_s']:event['temporal']=window.clear('processing_deadline')
-            if header.get('event')!='odom' and not config.get('visual_segments',{}).get('enabled'):
+            if header.get('event')!='odom' and 'rolling' not in config:
                 event['target_odom_proposal']=odom.register(event,(header.get('odom_sync') or {}).get('poses',[]))
             if target_ready is not None and odom.pinned is not None:target_ready.set()
             event.update(local_finished_monotonic_s=time.monotonic(),request_to_publish_s=time.monotonic()-stamp)
@@ -573,10 +566,11 @@ class Manager:
         from ai_modules.navigation.execution_gate import ExecutionGate
         from ai_modules.navigation.turn_approach import TurnThenApproach
         from ai_modules.vision.openai_grounding import build_request,query_openai,extract_proposal,pixel_box
-        ctx=mp.get_context('spawn');frames=LatestSlot(5*1024*1024,ctx);poses=LatestSlot(65536,ctx);observations=LatestSlot(65536,ctx);seed_box=LatestSlot(4096,ctx);ready=ctx.Event();target_ready=ctx.Event();capture_now=ctx.Event()
-        capture_epoch=0;hybrid=build_visual_navigation(self.config);rolling=getattr(hybrid,'rolling',False)
-        if rolling:from ai_modules.navigation.rolling_approach import DISPATCH_SLACK_S,wake_time
-        heartbeat=ctx.Value('d',0.,lock=False) if rolling else None;reseed=ctx.Event() if rolling else None;last_ack=evidence=None
+        ctx=mp.get_context('spawn');frames=LatestSlot(5*1024*1024,ctx);poses=LatestSlot(65536,ctx);observations=LatestSlot(65536,ctx);seed_box=LatestSlot(4096,ctx);ready=ctx.Event();target_ready=ctx.Event()
+        rolling=build_visual_navigation(self.config);heartbeat=reseed=capture_now=last_ack=None
+        if rolling:
+            from ai_modules.navigation.rolling_approach import DISPATCH_SLACK_S,MEASUREMENT_MAX_AGE_S,wake_time
+            heartbeat=ctx.Value('d',0.,lock=False);reseed=ctx.Event();capture_now=ctx.Event()
         out=self.root/task_id;sensor=None;worker=None;apv=None;commands=0;reason='task_timeout';stop_result=None;log=None;result_state='STOPPED';answer=None
         try:
             out.mkdir();atomic(out/'resolved_config.json',self.config);atomic(out/'request.json',{'task_id':task_id,'query':query})
@@ -611,17 +605,16 @@ class Manager:
             if self.cancel.is_set():raise ValueError('cancelled')
             seed_box.publish(json.dumps(box).encode())
             engine=ApproachShadow(self.config['planner']);gate=ExecutionGate(self.config['execution'])
-            orient=None if hybrid is not None else build_navigation(self.config)
+            orient=None if rolling else build_navigation(self.config)
             from observation_policy import ObservationPolicy
             recovery=ObservationPolicy(self.config['observation_recovery'])
             previous=0;event=None;last_verdict_capture=None;began=time.monotonic();next_tick=began
-            # Look-once: perception faults hand control to dead reckoning in VisualSegments instead of ending the task.
-            look_once=hybrid is not None and hybrid.look_once;perception_fault_sent=False;worker_fault=False
+            perception_fault_sent=False;worker_fault=False   # the rolling planner ends the task on a perception fault, so that it is reported once
             owner_trace=collections.deque(maxlen=60);trace_tick=0
             def accept_once(status,now):
                 if self.accepted:return
-                if hybrid is not None:
-                    measured=hybrid.measurement or {};stamp,point,limit=measured.get('stamp'),measured.get('point'),hybrid.max_age
+                if rolling:
+                    measured=rolling.measurement or {};stamp,point,limit=measured.get('stamp'),measured.get('point'),MEASUREMENT_MAX_AGE_S
                 else:
                     stamp,limit=(event or {}).get('local_requested_monotonic_s'),self.config['temporal']['max_age_s']
                     point=status.get('target_xy_m') or ((event or {}).get('body_frame_proposal') or {}).get('estimated_point_body_m')
@@ -642,23 +635,19 @@ class Manager:
                                 last_verdict_capture=incoming['local_requested_monotonic_s']
                         diagnostic.write(json.dumps(incoming)+'\n')
                         if incoming.get('task_id')!=task_id:raise ValueError('old task result')
-                        if incoming.get('error') and not look_once:raise ValueError(incoming['error'])
+                        if incoming.get('error') and not rolling:raise ValueError(incoming['error'])
                     if sensor.error:
-                        if not look_once:raise ValueError(sensor.error)
+                        if not rolling:raise ValueError(sensor.error)
                         if not perception_fault_sent:incoming={'error':'sensor: '+str(sensor.error)};perception_fault_sent=True
                     if worker_fault and not perception_fault_sent:incoming={'error':'inference worker stopped'};perception_fault_sent=True
                     event=None if (incoming or {}).get('error') else recovery.update(incoming,now)   # a fault report has no frame to age; the controller alone reads it
                     computed=time.perf_counter()
                     if rolling:
-                        evidence=((incoming or {}).get('tracker') or {}).get('evidence') or evidence
                         computed_at=time.monotonic()   # the planner's clock is the dispatch clock: nothing slow runs between this update and the send
-                        status=hybrid.update(incoming,computed_at,self.cancel.is_set(),camera_capture_s=getattr(sensor,'camera_capture_s',None),camera_timeouts=getattr(sensor,'camera_timeouts',0),
-                                             worker_progress_s=heartbeat.value or None,ack=last_ack,evidence=evidence)
+                        status=rolling.update(incoming,computed_at,self.cancel.is_set(),camera_capture_s=getattr(sensor,'camera_capture_s',None),camera_timeouts=getattr(sensor,'camera_timeouts',0),
+                                             worker_progress_s=heartbeat.value or None,ack=last_ack)
                         reseed.set() if status['phase']=='LOOK' else reseed.clear()   # a latched tracker may reseed only while the robot stands still
-                    else:status=hybrid.update(incoming,now,self.cancel.is_set()) if hybrid is not None else recovery.limit(engine.update(event,now,self.cancel.is_set()))
-                    if hybrid is not None and status['capture_epoch']!=capture_epoch:
-                        capture_epoch=status['capture_epoch']
-                        if not rolling:capture_now.set()
+                    else:status=recovery.limit(engine.update(event,now,self.cancel.is_set()))
                     status.update(task_id=task_id,mode='execute' if self.config['execute'] else 'shadow',ack=None,
                                   control_compute_s=time.perf_counter()-computed,
                                   measurement_stamp_monotonic_s=status.get('measurement_stamp_monotonic_s',(event or {}).get('local_requested_monotonic_s')),
@@ -670,9 +659,9 @@ class Manager:
                                   observation_recovery=(event or {}).get('observation_recovery'),
                                   observation_status=((event or {}).get('temporal') or {}).get('status'))
                     command=None
-                    if hybrid is not None:
+                    if rolling:
                         command=dict(status['proposal'],phase=status['phase'])
-                        status.update(visual_segments=True,navigation_strategy='rolling_approach' if rolling else 'visual_segments',orientation=command)
+                        status.update(navigation_strategy='rolling_approach',orientation=command)
                     if orient is not None and status['state'] in ('APPROACH','ALIGN'):
                         command=orient.command(status,time.monotonic())
                         status['orientation']=command
@@ -680,17 +669,17 @@ class Manager:
                         if command['phase']=='ALIGNED':
                             reason='orientation_only_complete';result_state='ORIENTATION_COMPLETE'
                             trace.write(json.dumps(status)+'\n');break
-                    if self.config['execute'] and (status['state'] in ('APPROACH','ALIGN') or (hybrid is not None and apv is not None and status['state']=='WAITING')):
+                    if self.config['execute'] and (status['state'] in ('APPROACH','ALIGN') or (rolling and apv is not None and status['state']=='WAITING')):
                         if not self.config['clear_corridor_confirmed']:raise ValueError('operator corridor confirmation missing')
-                        if hybrid is not None and self.config['planner']['corridor']['operator_confirmed'] is not True:raise ValueError('visual segments corridor not confirmed')
+                        if rolling and self.config['planner']['corridor']['operator_confirmed'] is not True:raise ValueError('rolling approach corridor not confirmed')
                         if command is None:command=gate.command(status,time.monotonic())
                         permission=self.config['gait_approach'] if self.config.get('navigation_strategy')=='gait_aware_arc' else self.config['orientation']
-                        if hybrid is not None and not self.config['gait_approach']['execute_enabled']:raise ValueError('visual segments execution disabled')
+                        if rolling and not self.config['gait_approach']['execute_enabled']:raise ValueError('rolling approach execution disabled')
                         if orient is not None and not permission['execute_enabled']:raise ValueError('navigation execution disabled pending hardware validation')
                         accept_once(status,now)
                         if apv is None:
                             apv=APV(release_after_stop=True) if self.config.get('release_owner_after_stop',False) else APV()
-                            command=handoff_zero(command,hybrid if hybrid is not None else (orient if orient is not None else gate))
+                            command=handoff_zero(command,rolling or orient or gate)
                             status['owner_handoff_zero']=True
                         # One command outstanding. The planner holds a walking or turning command until it is due (ACK + 25 ms, 50 ms after the last send);
                         # a stop goes out at once. A walking command whose safety inputs are older than the dispatch slack is not sent either.
@@ -710,7 +699,7 @@ class Manager:
                     trace.write(json.dumps(status)+'\n')
                     if status['state'] in ('ABORTED','DONE'):reason=status['reason'];break
                     if not worker.is_alive():
-                        if not look_once:raise ValueError('inference worker stopped')
+                        if not rolling:raise ValueError('inference worker stopped')
                         worker_fault=True
                     if rolling:
                         # The 20 Hz grid never runs ahead of the clock and a slow send is not made up in a burst; while the robot walks or turns the loop
@@ -748,17 +737,12 @@ class Manager:
 
 
 def build_visual_navigation(config):
-    """The planner of the visual approach: None without visual segments, the rolling planner when config['rolling'] is
-    enabled, else VisualSegments. rolling_legs_used (set by the caller from earlier rounds) is shared with the leg limit."""
-    segments=config.get('visual_segments',{})
-    if not segments.get('enabled'):return None
-    rolling=config.get('rolling')
-    if rolling is not None:
-        from ai_modules.navigation.rolling_approach import RollingApproach
-        planner=RollingApproach(rolling,config['planner']['controller'],segments,config.get('rolling_legs_used',0))   # a block is validated even when disabled
-        if rolling['enabled']:return planner
-    from ai_modules.navigation.visual_segments import VisualSegments
-    return VisualSegments(segments,config['planner']['controller'],config['gait_approach'])
+    """The planner of the visual approach, None for a configuration without a 'rolling' block (odometry presets).
+    rolling_legs_used (set by the caller from earlier rounds) is shared with the leg limit."""
+    if 'visual_segments' in config:raise ValueError('visual_segments was replaced by rolling: start from assistant/config/approach.json')   # never fall back to odometry
+    if 'rolling' not in config:return None
+    from ai_modules.navigation.rolling_approach import RollingApproach
+    return RollingApproach(config['rolling'],config['planner']['controller'],config.get('rolling_legs_used',0))
 
 
 def build_navigation(config):
@@ -781,17 +765,11 @@ def validate_config(config):
     if type(config.get('tracking_only_after_pin',False)) is not bool:raise ValueError('invalid tracking-only flag')
     if type(config.get('release_owner_after_stop',False)) is not bool:raise ValueError('invalid ownership release flag')
     if type(config.get('capture_retry_on_timeout',True)) is not bool:raise ValueError('invalid camera retry flag')
-    segments=config.get('visual_segments',{})
-    if type(segments.get('enabled',False)) is not bool:raise ValueError('invalid visual segments flag')
-    if (config.get('rolling') or {}).get('enabled') is True and not segments.get('enabled'):raise ValueError('rolling approach requires visual segments')
-    if segments.get('enabled'):
+    if build_visual_navigation(config):
         if config.get('approach_mode','visual_tracking')!='visual_tracking' or config.get('tracking_only_after_pin',False) or config['odom'].get('depth_usage')!='continuous_validation':
-            raise ValueError('visual segments requires continuous visual measurements')
-        build_visual_navigation(config)
-        if (config.get('rolling') or {}).get('enabled') and (config['tracker'].get('backend')!='features' or config.get('release_owner_after_stop') is not True):
+            raise ValueError('rolling approach requires continuous visual measurements')
+        if config['tracker'].get('backend')!='features' or config.get('release_owner_after_stop') is not True:
             raise ValueError('rolling approach requires the feature tracker and release after stop')
-        from ai_modules.navigation.visual_segments import VisualSegments
-        VisualSegments(segments,config['planner']['controller'],config['gait_approach'])
     if not 1<=config.get('tracking_camera_hz',config['camera_hz'])<=config['camera_hz']:raise ValueError('invalid tracking camera cadence')
     if config.get('tracking_only_after_pin') and config['odom'].get('depth_usage')!='initial_median_then_diagnostic':raise ValueError('tracking-only requires initial median mode')
     if config.get('approach_mode','visual_tracking') not in ('visual_tracking','initial_target_then_odom'):raise ValueError('invalid approach mode')

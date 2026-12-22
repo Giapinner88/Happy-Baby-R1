@@ -1,6 +1,6 @@
 """T4: an approach is "checking" until calibration, camera, depth and the target have really been measured.
 
-The first tests replay the S04 world. The rest run the real Coordinator, Manager.run, VisualSegments and InputProbe;
+The first tests replay the S04 world. The rest run the real Coordinator, Manager.run, RollingApproach and InputProbe;
 only the camera, the GPU stage and the owner socket are replaced.
 """
 import asyncio
@@ -232,14 +232,19 @@ class FakeSensor:
 
     def __init__(self, config, slot, poses, cancel, log, target_ready=None, capture_now=None):
         self.error, self.stop, self.closed = None, threading.Event(), False
+        self.camera_capture_s, self.camera_timeouts = None, 0
         FakeSensor.last = self
 
         def loop():
             while not self.stop.is_set() and not self.stuck:
                 slot.publish(sys.modules["runtime"].pack({"ok": True, "local_requested_monotonic_s": time.monotonic()}, b"jpeg"))
+                self.camera_seen()
                 self.stop.wait(.02)
         self.thread = threading.Thread(target=loop, daemon=True)
         self.thread.start()
+
+    def camera_seen(self):
+        self.camera_capture_s = time.monotonic()
 
     def close(self):
         self.stop.set()
@@ -254,13 +259,15 @@ class World(SimpleNamespace):
         config["planner"]["corridor"]["operator_confirmed"] = config["gait_approach"]["execute_enabled"] = execute
         events, runtime = self.events, self.runtime
 
-        def perception(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None):
+        def perception(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None,
+                       heartbeat=None, reseed=None, capture_now=None):
             ready.set()
             while not cancel.is_set() and seed_box.read(timeout=.02) is None:
                 pass
             sequence = 0
             while not cancel.is_set():
                 sequence += 1
+                heartbeat.value = time.monotonic()
                 observations.publish(json.dumps({
                     "task_id": task_id, "sequence": sequence, "local_requested_monotonic_s": time.monotonic() - observation.get("age_s", 0),
                     "capture": {"ok": True, "event": "image"}, "tracker": {"status": "tracked", "target_id": "t"},
@@ -352,7 +359,7 @@ def test_a_refusal_at_the_last_moment_never_opens_the_owner_socket(world):
 
 
 def test_cancel_while_the_target_is_measured(world):
-    state = world.run(world.manager(depth=False), until=lambda manager: manager.snapshot().get("phase") == "ACQUIRE")
+    state = world.run(world.manager(depth=False), until=lambda manager: manager.snapshot().get("phase") == "LOOK")
     assert world.events == [] and state["accepted"] is False and state["answer"] == "Mình dừng rồi."
 
 

@@ -1,16 +1,15 @@
-"""Local evidence for the rolling approach, around an unchanged FeatureTarget.
+"""A reseed step for the rolling approach, around an unchanged FeatureTarget.
 
 FeatureTarget still latches on a loss. This wrapper only adds what the planner needs on top of it: the first loss
-reason (a latch carries none), frame-order diagnostics, and one bounded local template matcher used twice. After a
-loss it is a probe (positive evidence that the same object is still where it was, which never renews tracking), and
-while the robot stands still it is the first step of a reseed. No cloud call: a reseed that fails leaves the latch in
-place and the round ends through the existing recovery.
+reason (a latch carries none), frame-order diagnostics, and a bounded local template match that starts a reseed while
+the robot stands still. No cloud call: a reseed that fails leaves the latch in place and the round ends through the
+existing recovery.
 """
 import math
 
 SCALES = (.9, 1., 1.1, 1.2, 1.3)
 ROI_EXPAND = .5        # of the box size, on each side
-MIN_SCORE, RESEED_SCORE = .65, .75
+RESEED_SCORE = .75
 MIN_SEED, MIN_STD, MIN_MARGIN = .30, 2., .10
 RESEED_FRAMES = 2      # tracked frames by the new tracker before it replaces the latched one
 MIN_SIDE_PX = 8
@@ -25,16 +24,14 @@ def iou(a, b):
     return inter / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter)
 
 
-def judge(match, reseed=False):
-    """(ok, ambiguous) for one match. All four must hold: score, seed score, texture, a distinct runner-up 0.10 behind."""
+def judge(match):
+    """Whether one match may start a reseed. All four must hold: score, seed score, texture, a distinct runner-up 0.10 behind."""
     if not match:
-        return False, False
+        return False
     second = match['second']
     margin = match['score'] - (-1. if second is None else second)
-    ambiguous = margin < MIN_MARGIN - 1e-9   # 0.90 - 0.80 is 0.0999999999999999 in floating point
-    ok = (match['score'] >= (RESEED_SCORE if reseed else MIN_SCORE) and match['seed_score'] is not None
-          and match['seed_score'] >= MIN_SEED and match['std'] >= MIN_STD and not ambiguous)
-    return ok, ambiguous
+    return (match['score'] >= RESEED_SCORE and match['seed_score'] is not None and match['seed_score'] >= MIN_SEED
+            and match['std'] >= MIN_STD and margin >= MIN_MARGIN - 1e-9)   # 0.90 - 0.80 is 0.0999999999999999 in floating point
 
 
 def match_template(gray, template, box, seed):
@@ -72,8 +69,7 @@ def match_template(gray, template, box, seed):
 
 
 class RollingTracker:
-    """observe() has FeatureTarget's signature and result; non-tracked results gain first_loss_reason, order_valid, gap_s
-    and an `evidence` record {'ok', 'capture_s', 'target_id', 'score', 'seed_score', 'second', 'ambiguous'}."""
+    """observe() has FeatureTarget's signature and result; non-tracked results gain first_loss_reason, order_valid and gap_s."""
 
     def __init__(self, config, reference, box, allow_reseed=None, make=None):
         if make is None:
@@ -105,25 +101,18 @@ class RollingTracker:
         if reason and self.first_loss is None:
             self.first_loss = reason
         track = dict(track, first_loss_reason=self.first_loss, order_valid=order_valid, gap_s=gap)
-        if self.verified is None or not (order_valid and math.isfinite(stamp)):
+        if track['status'] == 'recovering' or self.verified is None or not (order_valid and math.isfinite(stamp)):
             return track, None
-        found = match_template(self.gray(image), self.verified[0], self.verified[1], self.seed)
-        ok, ambiguous = judge(found)
-        track['evidence'] = {'ok': ok, 'capture_s': stamp, 'target_id': self.config['target_id'], 'ambiguous': ambiguous,
-                             'score': None if not found else found['score'], 'seed_score': None if not found else found['seed_score'],
-                             'second': None if not found else found['second']}
-        if track['status'] != 'recovering':
-            return self._reseed(track, found, image, stamp, now, quality_ok)
-        return track, None
+        return self._reseed(track, image, stamp, now, quality_ok)
 
     def verify(self, image, track):
         """The last verified appearance, taken while the tracker says 'tracked': a crop of this frame, nothing mutable."""
         x0, y0, x1, y1 = track['bbox_xyxy_pixels']
         self.verified = (self.gray(image)[y0:y1, x0:x1].copy(), (x0, y0, x1, y1))
 
-    def _reseed(self, track, found, image, stamp, now, quality_ok):
+    def _reseed(self, track, image, stamp, now, quality_ok):
         """Latched: while the robot stands still, a match of at least 0.75 starts a new tracker, which must track two
-        more frames before it replaces the latched one. The probe itself never renews tracking."""
+        more frames before it replaces the latched one. The match itself never renews tracking."""
         if self.candidate is not None:
             result, mask = self.candidate.observe(image, stamp, now, quality_ok)
             if result['status'] != 'tracked':
@@ -135,9 +124,11 @@ class RollingTracker:
             self.tracker, self.candidate, self.confirmed, self.first_loss = self.candidate, None, 0, None
             self.verify(image, result)
             return dict(result, reseeded=True), mask
-        if self.allow_reseed is not None and self.allow_reseed() and judge(found, reseed=True)[0]:
-            try:
-                self.candidate, self.confirmed = self.make(self.config, image, found['box']), 0
-            except ValueError:
-                self.candidate = None   # nothing to track at that place
+        if self.allow_reseed is not None and self.allow_reseed():
+            found = match_template(self.gray(image), self.verified[0], self.verified[1], self.seed)
+            if judge(found):
+                try:
+                    self.candidate, self.confirmed = self.make(self.config, image, found['box']), 0
+                except ValueError:
+                    self.candidate = None   # nothing to track at that place
         return track, None

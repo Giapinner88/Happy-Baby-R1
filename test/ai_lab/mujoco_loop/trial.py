@@ -103,31 +103,25 @@ def parser():
     p.add_argument("--height", type=float, default=.3, help="object centre above the floor")
     p.add_argument("--distance", type=float, default=2.)
     p.add_argument("--bearing-deg", type=float, default=0.)
-    p.add_argument("--standoff", type=float, help="override the configured standoff")
     p.add_argument("--range-noise", type=float, default=.03)
     p.add_argument("--range-bias", type=float, default=1.)
     p.add_argument("--delay-s", type=float, default=.25)
     p.add_argument("--friction", type=float, default=.9)
     p.add_argument("--motor-delay-ms", type=int, default=0)
     p.add_argument("--seed", type=int, default=1)
-    p.add_argument("--fault", default="none", choices=["none", "cancel", "stick", "estop", "vision_lost", "runtime_killed",
-                                                       "lost_align", "lost_advance", "lost_recheck"])
+    p.add_argument("--fault", default="none", choices=["none", "cancel", "stick", "estop", "runtime_killed"])
     p.add_argument("--fault-after-s", type=float, default=8., help="after the first motion command")
-    p.add_argument("--steer", default="none", help="experiment while walking straight: bias:RAD_S or imu:GAIN")
     p.add_argument("--loop", action="store_true", help="run the assistant's own approach loop (rounds, budgets, search again) instead of one round")
     p.add_argument("--rounds", type=int, default=2, help="with --loop: how many times it may search again")
     p.add_argument("--search-s", type=float, default=3., help="with --loop: how long the stand-in head scan takes")
-    p.add_argument("--gate", type=float, default=0., help="tracker loses the target once its range falls below this fraction of the range at its seed (0 = never)")
-    p.add_argument("--rolling", action="store_true", help="use the rolling planner (W2); implies --capture-stamps")
-    p.add_argument("--strict-loss-stop", action=argparse.BooleanOptionalAction, help="with --rolling: stop on the first explicit loss (unset keeps the profile)")
-    p.add_argument("--speed-mps", type=float, help="with --rolling: cruise speed limit")
-    p.add_argument("--accel-mps2", type=float, help="with --rolling: acceleration limit")
-    p.add_argument("--capture-stamps", action="store_true", help="simulated camera stamps every frame with its capture time and pose; the options below need it")
+    p.add_argument("--drop-frames", type=int, default=0, choices=[0, 1, 2], help="in every twelve captures, this many in a row give no verdict")
+    p.add_argument("--speed-mps", type=float, help="cruise speed limit (unset keeps the profile)")
+    p.add_argument("--accel-mps2", type=float, help="acceleration limit (unset keeps the profile)")
     p.add_argument("--loss-mode", default="none", choices=sim_sensor.LOSS_MODES, help="tracker loss: weak_recover and weak_latched are soft (geometry), appearance_mismatch, gone and identity_change are hard")
     p.add_argument("--loss-after-m", type=float, default=.2, help="true forward progress at which the loss starts")
     p.add_argument("--verdict-gap-s", type=float, default=0., help="no tracker verdict for this long (frames and worker heartbeat go on)")
     p.add_argument("--verdict-gap-after-m", type=float, default=.3)
-    p.add_argument("--camera-gap-s", type=float, default=0., help="no camera frame until the last one is this old")
+    p.add_argument("--camera-gap-s", type=float, default=0., help="no camera frame until the last one is this old; inf: the camera process dies")
     p.add_argument("--camera-gap-after-m", type=float, default=.3)
     p.add_argument("--worker-fault", default="none", choices=sim_sensor.WORKER_FAULTS, help="perception process dies, or hangs for --worker-hang-s")
     p.add_argument("--worker-fault-after-m", type=float, default=.3)
@@ -138,20 +132,8 @@ def parser():
     return p
 
 
-def parse(argv=None):
-    """(options, whether the capture-stamped simulated camera is used)."""
-    a = parser().parse_args(argv)
-    stamped = a.rolling or a.capture_stamps
-    sim_flags = (a.loss_mode != "none", a.verdict_gap_s, a.camera_gap_s, a.worker_fault != "none", a.depth_map != "linear")
-    if any(sim_flags) and not stamped:
-        raise SystemExit("--loss-mode, --verdict-gap-s, --camera-gap-s, --worker-fault and --depth-map need --capture-stamps or --rolling")
-    if stamped and (a.fault in ("vision_lost", "lost_align", "lost_advance", "lost_recheck") or a.gate):
-        raise SystemExit("--fault vision_lost/lost_* and --gate belong to the legacy sensor; use --loss-mode with --capture-stamps")
-    return a, stamped
-
-
 def main():
-    a, stamped = parse()
+    a = parser().parse_args()
     a.out = a.out.resolve()
     a.out.mkdir(parents=True)
     if sorted(os.listdir("/sys/class/net")) != ["lo"] and "HB_SIM_NETNS" not in os.environ:
@@ -181,7 +163,7 @@ def main():
     run = a.out / "run/build"
     run.mkdir(parents=True)
     (run.parent / "config.yaml").write_text(config)
-    children, result = [], {"name": a.out.name, "standoff_override": a.standoff}
+    children, result = [], {"name": a.out.name}
     sys.path[:0] = [str(HERE), str(P6), str(REPO / "assistant/app")]
     from sim_sensor import Truth, visible_point
     trace, stop = [], threading.Event()
@@ -223,9 +205,9 @@ def main():
         centre = x + (a.distance + radius) * math.cos(heading), y + (a.distance + radius) * math.sin(heading)
         place(*centre, a.height)
         scenario = {"object": [*centre, .5 if a.task == "approach" else a.height], "radius": radius, "range_noise": a.range_noise, "range_bias": a.range_bias,
-                    "delay_s": a.delay_s, "seed": a.seed, "fault": a.fault, "gate": a.gate, "marks": str(a.out / "marks.jsonl")}
-        if stamped:
-            scenario.update(start=[x, y], w2=dict(
+                    "delay_s": a.delay_s, "seed": a.seed, "marks": str(a.out / "marks.jsonl")}
+        if a.task == "approach":
+            scenario.update(start=[x, y], w2=dict(drop_frames=a.drop_frames,
                 loss_mode=a.loss_mode, loss_after_m=a.loss_after_m, verdict_gap_s=a.verdict_gap_s, verdict_gap_after_m=a.verdict_gap_after_m,
                 camera_gap_s=a.camera_gap_s, camera_gap_after_m=a.camera_gap_after_m, depth_map=a.depth_map,
                 worker_fault=a.worker_fault, worker_fault_after_m=a.worker_fault_after_m, worker_hang_s=a.worker_hang_s))
@@ -248,17 +230,16 @@ def main():
             return
         import runtime
         import sim_sensor
-        runtime.perception, runtime.Sensor = (sim_sensor.perception_stamped, sim_sensor.StampedSensor) if stamped else (sim_sensor.perception, sim_sensor.Sensor)
+        runtime.perception, runtime.Sensor = sim_sensor.perception_stamped, sim_sensor.StampedSensor
         profile = json.loads((REPO / "assistant/config/approach.json").read_text())
         # Same four switches install_assistant.sh turns on for a run with an operator.
         profile["execute"] = profile["clear_corridor_confirmed"] = True
         profile["planner"]["corridor"]["operator_confirmed"] = True
         profile["gait_approach"]["execute_enabled"] = True
         profile.update(runs_dir=str(a.out / "approach"), active_marker="/run/hb-approach/active", camera_lock="/run/hb-approach/camera.lock")
-        if a.standoff:
-            profile["planner"]["controller"]["standoff_m"] = a.standoff
-        if a.rolling:
-            profile = rolling_profile(profile, a)
+        for key, value in (("max_v_mps", a.speed_mps), ("max_accel_mps2", a.accel_mps2)):
+            if value is not None:
+                profile["rolling"][key] = value
         runtime.validate_config(profile)
         result["standoff_m"] = profile["planner"]["controller"]["standoff_m"]
         jitter = sim_sensor.Jitter(a.control_jitter_ms, a.seed) if a.control_jitter_ms else None
@@ -270,8 +251,6 @@ def main():
                     time.sleep(jitter.next_s())
                 return send(self, kind, vx, wz)
             runtime.APV.send = late
-        if a.steer != "none":
-            steer(a.steer, truth)
         if a.loop:
             robot, cancel, outcome = backend(runtime, profile, a)
             running, current, limit = outcome["thread"].is_alive, lambda: robot.approach, a.limit_s or 200
@@ -308,8 +287,7 @@ def main():
             remote()
         time.sleep(3)
         sensor_marks = sim_sensor.marks(scenario["marks"])
-        fault_at = fault_at or next((m["monotonic_s"] for m in sensor_marks if m["kind"] == a.fault), None)  # the sensor knows when
-        if stamped and not fault_at and sensor_marks:
+        if not fault_at and sensor_marks:   # the sensor knows when
             fault_at = min(m["monotonic_s"] for m in sensor_marks)
         if a.loop:
             result.update(outcome.get("state", {}), approach_error=outcome.get("error"), searches=robot.searches)
@@ -320,9 +298,8 @@ def main():
         recorder.join()
         result.update(measure(trace, scenario, scene, moving, fault_at, ended), **hold_stats(a.out / "controller.log"))
         result.update(arrival_check(result))
-        if stamped:
-            result.update(w2_metrics(a.out, trace, sensor_marks or ([{"kind": a.fault, "monotonic_s": fault_at}] if fault_at else []), result, scenario),
-                          jitter_max_s=round(jitter.max_s, 3) if jitter else 0.)
+        result.update(w2_metrics(a.out, trace, sensor_marks or ([{"kind": a.fault, "monotonic_s": fault_at}] if fault_at else []), result, scenario),
+                      jitter_max_s=round(jitter.max_s, 3) if jitter else 0.)
     except Exception as exc:
         result["harness_error"] = repr(exc)
     finally:
@@ -514,27 +491,6 @@ def yaw_of(qpos):
     return math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
 
 
-def steer(mode, truth):
-    """Add a small yaw command to straight segments; the exported planner itself is not changed."""
-    from ai_modules.navigation.visual_segments import VisualSegments
-    kind, value = mode.split(":")
-    original, held = VisualSegments.update, {"yaw": None}
-
-    def update(self, event, now, cancelled=False):
-        status = original(self, event, now, cancelled)
-        walking = self.phase in ("ADVANCE", "BRAKE") and self.vx > 0
-        if not walking:
-            held["yaw"] = None
-            return status
-        yaw = yaw_of(truth.read()["qpos"])
-        held["yaw"] = yaw if held["yaw"] is None else held["yaw"]
-        error = math.remainder(held["yaw"] - yaw, 2 * math.pi)
-        command = float(value) if kind == "bias" else max(-.2, min(.2, float(value) * error))
-        status["proposal"] = dict(status["proposal"], wz_radps=command)
-        return status
-    VisualSegments.update = update
-
-
 def drift(rows, scenario, begin, end):
     """Sideways offset from the start-to-object line, heading error and yaw-rate reversals while commanded to move."""
     import numpy as np
@@ -566,7 +522,7 @@ def hold_stats(log):
     return totals
 
 
-ARRIVAL_RANGE_M = (.8, 1.2)
+ARRIVAL_RANGE_M, ARRIVAL_BEARING_DEG = (.75, 1.2), 8.
 TICK_S = .05
 
 
@@ -633,20 +589,12 @@ def yaw_reversals_gt_1deg(time_s, yaw, speed):
 
 
 def arrival_check(result):
-    """Did the runtime report an arrival, and is the robot really 0.80 to 1.20 m from the object surface (the simulator's own state)?"""
+    """Did the runtime report an arrival, and does the robot really stand 0.75 to 1.20 m from the object surface and face it within
+    8 degrees (the simulator's own state)?"""
     reported = result.get("reason") == "estimated_visual_goal"
-    near = result.get("stop_pelvis_to_surface_m")
-    real = near is not None and ARRIVAL_RANGE_M[0] <= near <= ARRIVAL_RANGE_M[1]
+    near, bearing = result.get("settled_range_m"), result.get("settled_bearing_deg")
+    real = near is not None and bearing is not None and ARRIVAL_RANGE_M[0] <= near <= ARRIVAL_RANGE_M[1] and abs(bearing) <= ARRIVAL_BEARING_DEG
     return {"arrival_reported": reported, "arrival_ground_truth": real, "false_arrival": reported and not real}
-
-
-def rolling_profile(profile, a):
-    """The shipped profile with the rolling planner switched on; options left unset keep the shipped values."""
-    block = dict(profile.get("rolling", {}), enabled=True)
-    for key, value in (("strict_loss_stop", a.strict_loss_stop), ("max_v_mps", a.speed_mps), ("max_accel_mps2", a.accel_mps2)):
-        if value is not None:
-            block[key] = value
-    return dict(profile, rolling=block)
 
 
 def command_stats(statuses=(), *later_rounds):
@@ -702,6 +650,21 @@ def tracked_age_at_commands(acks, events):
         if v > 0 and newest is not None:
             worst = max(worst, t - newest)
     return round(worst, 3)
+
+
+def restarts_without_look(acks, looks, when):
+    """Motions started after the zero at `when` that no completed LOOK, all five captures taken standing after that zero, had planned."""
+    count, moving, stood = 0, False, when
+    for t, v, w in acks:
+        if t < when:
+            continue
+        if (v or w) and not moving:
+            count += not any(look["outcome"] in ("ADVANCE", "ALIGN") and len(look["accepted_capture_s"]) == 5
+                             and stood < min(look["accepted_capture_s"]) and look["decision_s"] <= t for look in looks)
+        elif moving and not (v or w):
+            stood = t
+        moving = bool(v or w)
+    return count
 
 
 def stop_index(rows, slow, when):
@@ -841,8 +804,7 @@ def stage_times(result, looks, stops):
 def w2_metrics(folder, trace, marks, result, scenario=None):
     """Per-trial numbers for the rolling approach: commands as acknowledged, travel after the last zero, fault timing, ACK failures."""
     import numpy as np
-    rounds, events = [], []
-    looks, timing = [], []
+    rounds, events, looks, timing, stop_reasons = [], [], [], [], []
     for run in sorted((folder / "approach").glob("*/control.jsonl")):
         ran, seen = [json.loads(line) for line in run.read_text().splitlines() if line.strip()], []
         peak_age = None
@@ -865,6 +827,7 @@ def w2_metrics(folder, trace, marks, result, scenario=None):
                                camera_rpc_count=last_rpc["camera_rpc_count"] if last_rpc else None,
                                camera_rpc_hz=(last_rpc["camera_rpc_count"] - 1) / span if span > 0 else None))
         rounds.append(ran)
+        stop_reasons += [b.get("stop_reason") for a, b in zip(ran, ran[1:]) if a.get("phase") in ("ADVANCE", "ALIGN") and b.get("phase") not in ("ADVANCE", "ALIGN")]
         events.extend(seen)
         looks.extend(look_stages(ran, seen))
     looks.sort(key=lambda look: look["decision_s"] or 0.)
@@ -872,11 +835,17 @@ def w2_metrics(folder, trace, marks, result, scenario=None):
     rows = np.array(trace)
     slow = slow_speed(rows)
     text = str(result.get("reason")) + str(result.get("approach_error"))
-    out = dict(stats, ack_16_count=text.count("status=16"), ack_rejection_count=text.count("owner ACK rejected"), ack_timeout_count=text.count("timed out"),
+    out = dict(stats, stop_reasons=stop_reasons, ack_16_count=text.count("status=16"), ack_rejection_count=text.count("owner ACK rejected"), ack_timeout_count=text.count("timed out"),
                max_forward_tracked_age_s=tracked_age_at_commands(acks, events), **fault_metrics(rows, slow, sorted(acks + stop_acks(folder)), marks))
     if timing:
         out['perception_timing'] = timing
+    if out.get("fault_to_zero_s") is not None:
+        zero = first_zero_after(sorted(acks + stop_acks(folder)), min(m["monotonic_s"] for m in marks))
+        out["restarts_without_look"] = restarts_without_look(acks, looks, zero)
     zero = stats.get("last_zero_monotonic_s")
+    last = max((t for t, v, w in acks if v or w), default=None)
+    if zero is None and last is not None and first_zero_after(acks, last) is None:   # a direct abort: the acknowledged STOP is the zero
+        zero = first_zero_after(sorted(stop_acks(folder)), last)
     stop = stop_index(rows, slow, zero) if zero else None
     if stop is not None:
         index = int(np.searchsorted(rows[:, 0], zero))
@@ -912,7 +881,11 @@ def measure(trace, scenario, scene, moving, fault_at, ended):
            "min_pelvis_height_m": height, "real_time_factor": round(float((rows[-1, 1] - rows[0, 1]) / (rows[-1, 0] - rows[0, 0])), 3),
            "path_m": round(float(np.linalg.norm(rows[-1, 2:4] - rows[0, 2:4])), 3)}
     x, y = visible_point(rows[-1, 2:33], scenario)[:2]
-    out["stop_bearing_deg"] = round(math.degrees(math.atan2(y, x)), 1)
+    bearing = math.degrees(math.atan2(y, x))
+    out["stop_bearing_deg"] = round(bearing, 1)
+    if "w2" in scenario:
+        out.update(settled_range_m=float(planar[-1]), settled_bearing_deg=bearing,
+                   closest_true_range_m=float(planar.min()))
     out["yaw_change_deg"] = round(math.degrees(math.remainder(yaw_of(rows[-1, 2:33]) - yaw_of(rows[0, 2:33]), 2 * math.pi)), 1)
     if moving:
         out.update(drift(rows, scenario, moving, ended))

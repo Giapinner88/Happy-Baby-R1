@@ -13,11 +13,8 @@
 
 namespace approach_owner {
 constexpr uint32_t kMagic=0x31565041;
-// Receiver ceilings, not validated walking speeds or stride bounds. Legacy is the default;
-// the high-speed profile is opt-in (approach_high_speed_enabled) and nothing goes above 0.40 m/s.
-struct Limits { float max_forward_mps,max_forward_accel_mps2; };
-constexpr Limits kLegacyLimits{.20f,.20f};
-constexpr Limits kHighSpeedLimits{.40f,.30f};
+// Receiver ceilings, not validated walking speeds or stride bounds: 0.40 m/s, 0.30 m/s^2.
+constexpr float kMaxForwardMps=.40f,kMaxForwardAccelMps2=.30f;
 enum Kind:uint16_t { Hello=1, Command=2, Stop=3, Ping=4, Release=5 };
 enum Status:uint16_t { Ready=1, Stored=2, Stopped=3, Pong=4, Released=5, Invalid=10, Gate=11, Session=12, Sequence=13, Expired=14, ZeroOnly=15, Slew=16 };
 struct Packet { uint32_t magic; uint16_t version,kind; uint64_t session,sequence,deadline_us; float vx,wz; };
@@ -27,17 +24,11 @@ inline uint64_t Now(){return std::chrono::duration_cast<std::chrono::microsecond
 
 class Lease {
 public:
-    explicit Lease(bool high_speed=false):high_speed_(high_speed){}
-    // Changing profile drops the session: no speed granted under other limits survives.
-    void SetHighSpeed(bool high_speed){
-        if(high_speed==high_speed_)return;
-        high_speed_=high_speed;armed_=false;vx_=wz_=0;
-    }
     Ack Receive(const Packet& p,uint64_t now,bool eligible,bool manual,bool emergency,bool allow_nonzero) {
         Tick(now,eligible,manual,emergency);
         Ack a{kMagic,1,Invalid,p.session,p.sequence,now,0,0};
         if(p.magic!=kMagic || p.version!=1 || !p.session || !std::isfinite(p.vx) || !std::isfinite(p.wz) ||
-           p.vx<0 || p.vx>Profile().max_forward_mps || std::abs(p.wz)>.5f)return a;
+           p.vx<0 || p.vx>kMaxForwardMps || std::abs(p.wz)>.5f)return a;
         if(p.deadline_us<=now || p.deadline_us-now>150000){a.status=Expired;return a;}
         if(p.kind==Ping){if(p.vx==0 && p.wz==0)a.status=Pong;return a;}
         if(p.kind==Stop){
@@ -65,7 +56,7 @@ public:
         if(p.sequence<=sequence_){a.status=Sequence;return a;}
         if(!allow_nonzero && (p.vx!=0 || p.wz!=0)){a.status=ZeroOnly;return a;}
         const float dt=now>velocity_time_?static_cast<float>(now-velocity_time_)*1e-6f:0.f;
-        if((p.vx!=0 || p.wz!=0) && (p.vx>vx_+Profile().max_forward_accel_mps2*dt+1e-6f || std::abs(p.wz-wz_)>dt+1e-6f)){
+        if((p.vx!=0 || p.wz!=0) && (p.vx>vx_+kMaxForwardAccelMps2*dt+1e-6f || std::abs(p.wz-wz_)>dt+1e-6f)){
             a.status=Slew;return a;
         }
         sequence_=p.sequence;deadline_=p.deadline_us;vx_=p.vx;wz_=p.wz;
@@ -81,8 +72,7 @@ public:
     float vx()const{return armed_?vx_:0.f;}
     float wz()const{return armed_?wz_:0.f;}
 private:
-    const Limits& Profile()const{return high_speed_?kHighSpeedLimits:kLegacyLimits;}
-    bool high_speed_=false,armed_=false,owned_=false;
+    bool armed_=false,owned_=false;
     uint64_t session_=0,sequence_=0,deadline_=0,velocity_time_=0;
     float vx_=0,wz_=0;
 };
@@ -90,7 +80,7 @@ private:
 class Receiver {
 public:
     ~Receiver(){if(fd_>=0)::close(fd_);}
-    bool Apply(float& vx,float& vy,float& wz,bool manual,bool eligible,bool emergency,bool high_speed=false){
+    bool Apply(float& vx,float& vy,float& wz,bool manual,bool eligible,bool emergency){
         if(!initialized_){
             initialized_=true;const char* value=std::getenv("R1_APPROACH_PORT");
             std::string file_port;bool file_zero_only=false;
@@ -111,7 +101,6 @@ public:
             if(fd_<0 || ::bind(fd_,reinterpret_cast<sockaddr*>(&address),sizeof(address))<0)throw std::runtime_error("approach bind failed");
         }
         if(fd_<0)return false;
-        lease_.SetHighSpeed(high_speed);
         auto now=Now();
         for(int i=0;i<16;++i){
             Packet p{};sockaddr_in peer{};socklen_t size=sizeof(peer);
@@ -121,9 +110,8 @@ public:
             // Pin command peer as well as nonce; Ping/Stop do not acquire ownership.
             if(peer_set_ && p.kind!=Ping && p.kind!=Stop && p.kind!=Hello &&
                (peer.sin_port!=peer_.sin_port || peer.sin_addr.s_addr!=peer_.sin_addr.s_addr))continue;
-            // Legacy stamps the whole drain with one time. High speed stamps each packet after
-            // recvfrom, so the sender's time since its last ACK never exceeds this dt.
-            if(high_speed)now=Now();
+            // Stamp each packet after recvfrom: the sender's time since its last ACK never exceeds this dt.
+            now=Now();
             auto ack=lease_.Receive(p,now,eligible,manual,emergency,allow_nonzero_);
             if(ack.status==Ready){peer_=peer;peer_set_=true;}
             ::sendto(fd_,&ack,sizeof(ack),MSG_DONTWAIT,reinterpret_cast<sockaddr*>(&peer),size);

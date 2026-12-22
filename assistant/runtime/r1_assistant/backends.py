@@ -79,10 +79,9 @@ class RobotBackends:
             return self._approach(task, cancel, progress, admit)
         raise ValueError("unknown action")
 
-    # Reasons a look-once round can end with; see VisualSegments / runtime. Any reason starting with "target_lost" is a loss too.
+    # Reasons a round can end with; see RollingApproach. Any reason starting with "target_lost" is a loss too.
     CAMERA_GOAL = ("estimated_visual_goal", "goal_reached_kinematic")
-    LOST_TARGET = ("look_once alignment not converged", "initial visual measurement timeout", "target_lost_latched",
-                   "visual recheck timeout")
+    LOST_TARGET = ("alignment not converged", "initial visual measurement timeout", "visual recheck timeout")
     MIN_ROUND_S = 15.  # a new round needs this much of the shared time budget to be worth starting
     # Ends of a rolling round that are neither arrival nor loss. Anything else, a fault included, gets the generic failure.
     ROLLING_ENDS = {
@@ -141,7 +140,7 @@ class RobotBackends:
                 if not (state.get("reason") in self.CAMERA_GOAL or state.get("state") in ("NOT_FOUND", "NEEDS_CLARIFICATION")
                         or (cancel.is_set() and state.get("accepted"))):
                     module.DEPTH_OK.clear()
-                return (dict(state, legs_used=legs) if legs and config.get("rolling", {}).get("enabled") else state), used
+                return dict(state, legs_used=legs), used
             time.sleep(self.config["poll_s"])
 
     def _approach(self, task, cancel, progress, admit=None):
@@ -165,17 +164,15 @@ class RobotBackends:
             if cancel.is_set():
                 return {"status": "cancelled", "answer": "Mình dừng rồi."}
         relocations = settings.get("relocate_rounds", 0) if search else 0
-        budget = config.get("visual_segments", {}).get("max_total_commanded_m", 3.)
+        budget = config["rolling"]["max_total_commanded_m"]
         began = time.monotonic();used_total = 0.;moved = False;rounds = [];legs_total = 0
         time_budget = settings.get("relocate_time_s", 150.)
         while True:
             round_config = json.loads(json.dumps(config))
-            if "visual_segments" in round_config:  # one distance and one time budget shared by all rounds
-                segments = round_config["visual_segments"]
-                segments["max_total_commanded_m"] = budget - used_total
-                segments["max_duration_s"] = min(segments["max_duration_s"], max(time_budget - (time.monotonic() - began), 1.))
-            if config.get("rolling", {}).get("enabled"):  # one leg limit for all rounds, like the distance and time budgets
-                round_config["rolling_legs_used"] = legs_total
+            rolling = round_config["rolling"]  # one distance, one time and one leg budget shared by all rounds
+            rolling["max_total_commanded_m"] = budget - used_total
+            rolling["max_duration_s"] = min(rolling["max_duration_s"], max(time_budget - (time.monotonic() - began), 1.))
+            round_config["rolling_legs_used"] = legs_total
             state, used = self._approach_round(task, cancel, progress, round_config, admit)
             used_total += used
             legs_total = max(legs_total, state.get("legs_used", 0))

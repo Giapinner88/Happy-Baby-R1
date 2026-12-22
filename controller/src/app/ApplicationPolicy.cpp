@@ -64,7 +64,7 @@ void Application::ApplyHeadingHold(const RobotState& rs) {
     p.relatch_gyro = t.heading_hold_relatch_gyro;
     if (heading_hold_.approach_owns()) {
         // Giữ từ 0.05 m/s, chỉ chốt lại khi bị xô mạnh hoặc IMU nhảy; dừng < 2.5 s chỉ tạm dừng hold.
-        p = heading_hold::ApproachParams(t.heading_hold_max_yaw, t.approach_high_speed_enabled);
+        p = heading_hold::ApproachParams(t.heading_hold_max_yaw);
         approach_hold_s_ += spec::kLoopDt;
     }
     heading_hold_.current().Apply(p, cmd_vx_, cmd_vy_, YawFromQuat(rs.quat), rs.gyro.z(), spec::kLoopDt, cmd_yaw_);
@@ -366,8 +366,8 @@ void Application::UpdateBaseCommand(const InputCommand& cmd, const PolicyOverlay
         state_fresh_ && armed_.load() && cmd.is_active &&
             state_ == AppState::kLocomotion && loco_mode_ == LocoMode::kWalk &&
             !holding && !teleop_locks_base && !history_gesture_holds_base,
-        cmd.want_emergency_stop, tuning_.approach_high_speed_enabled);
-    if (heading_hold_.SetOwner(tuning_.approach_heading_hold_enabled, approach_walking))
+        cmd.want_emergency_stop);
+    if (heading_hold_.SetOwner(approach_walking))
         OnWalkOwnerChange();
     if (state_ == AppState::kLocomotion && !holding && !teleop_locks_base &&
         !history_gesture_holds_base) {

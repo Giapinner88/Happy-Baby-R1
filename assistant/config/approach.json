@@ -101,7 +101,7 @@
     "max_step_px": 60.0,
     "depth_inset_fraction": 0.2,
     "max_age_s": 0.3,
-    "max_gap_s": 0.8,
+    "max_gap_s": 1.0,
     "min_depth_valid_fraction": 0.95,
     "recovery_max_frames": 3,
     "recovery_max_s": 0.6,
@@ -233,28 +233,11 @@
   "tracking_only_after_pin": false,
   "approach_mode": "visual_tracking",
   "odom_hz": 20.0,
-  "visual_segments": {
-    "enabled": true,
-    "segment_commanded_m": 0.2,
-    "max_drive_s": 5.0,
-    "recheck_timeout_s": 3.0,
-    "max_total_commanded_m": 3.0,
-    "max_duration_s": 95.0,
-    "max_source_age_s": 0.8,
-    "max_segments": 20,
-    "segment_basis": "above_gait_threshold",
-    "look_once": true,
-    "look_once_frames": 3,
-    "look_once_overhead_m": 0.24,
-    "look_once_max_m": 0.5,
-    "look_once_fraction": 1.0,
-    "look_once_align_tolerance_rad": 0.15
-  },
   "rolling": {
-    "enabled": false,
-    "strict_loss_stop": true,
     "max_v_mps": 0.4,
-    "max_accel_mps2": 0.3
+    "max_accel_mps2": 0.3,
+    "max_total_commanded_m": 3.0,
+    "max_duration_s": 95.0
   },
   "release_owner_after_stop": true
 }

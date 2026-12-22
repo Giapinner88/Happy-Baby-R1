@@ -19,7 +19,6 @@ noise8 --distance 2.5 --range-noise 0.08 --seed 18
 delay0.5 --distance 2.5 --delay-s 0.5 --seed 19
 slippery --distance 2.5 --friction 0.4 --seed 20
 motor15ms --distance 2.5 --motor-delay-ms 15 --seed 21
-vision_lost --distance 2.5 --fault vision_lost --seed 22
 cancel --distance 2.5 --fault cancel --fault-after-s 3 --seed 23
 stick --distance 2.5 --fault stick --fault-after-s 3 --seed 24
 estop --distance 2.5 --fault estop --fault-after-s 3 --seed 25

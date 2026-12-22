@@ -1,12 +1,9 @@
 // Heading-hold per owner of the walking command (manual stick vs APV1). Pure logic: no robot, DDS or socket.
-#include "config/Tuning.hpp"
 #include "util/HeadingHold.hpp"
 
 #include <cassert>
 #include <cmath>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
 
 using heading_hold::Arbiter;
@@ -84,63 +81,24 @@ void PullsBackAndClamps() {
 void RelatchOnOwnerChange() {
     Arbiter hold;
     float cmd = 0.0f;
-    // Switch on: the manual hold is pulling toward 0 when APV1 takes the command at yaw 0.2.
-    assert(!hold.SetOwner(true, false));
+    // The manual hold is pulling toward 0 when APV1 takes the command at yaw 0.2.
+    assert(!hold.SetOwner(false));
     hold.current().Apply(Manual(), 0.3f, 0.0f, 0.0f, 0.0f, kDt, cmd);
     cmd = 0.0f;
     hold.current().Apply(Manual(), 0.3f, 0.0f, 0.2f, 0.0f, kDt, cmd);
     assert(cmd < 0.0f);
-    assert(hold.SetOwner(true, true) && hold.approach_owns());
+    assert(hold.SetOwner(true) && hold.approach_owns());
     // It latches where the robot is instead of pulling toward the manual heading.
     cmd = 0.0f;
     assert(hold.current().Apply(Approach(), 0.1f, 0.0f, 0.2f, 0.0f, kDt, cmd) == Reset::kLatch && cmd == 0.0f);
     assert(Tick(hold.current(), Approach(), 0.1f, 0.2f) == 0.0f);
     assert(Tick(hold.current(), Approach(), 0.1f, 0.15f) > 0.0f);
     // Back to manual: the approach reference is gone and the manual one latches afresh.
-    assert(hold.SetOwner(true, false) && !hold.approach_owns());
+    assert(hold.SetOwner(false) && !hold.approach_owns());
     assert(Tick(hold.current(), Manual(), 0.3f, 0.15f) == 0.0f);
     assert(Tick(hold.current(), Manual(), 0.3f, 0.15f) == 0.0f);
-    assert(!hold.SetOwner(true, false));
+    assert(!hold.SetOwner(false));
     assert(hold.approach().counts()[static_cast<int>(Reset::kLatch)] == 1);
-}
-
-// Switch off: APV1 never gets its own hold, and an owner change releases nothing, so the whole
-// sequence matches the previous implementation bit for bit.
-void SwitchOffIsUnchanged() {
-    uint32_t seed = 11;
-    Arbiter hold;
-    Legacy old;
-    float yaw = 0.0f;
-    for (int i = 0; i < 20000; ++i) {
-        const uint32_t r = Next(seed) >> 24;
-        const bool apv1 = (r & 4) != 0;
-        assert(!hold.SetOwner(false, apv1) && !hold.approach_owns());
-        const float vx = r < 40 ? 0.0f : r < 80 ? 0.1f : Uniform(seed, 0.15f, 0.6f);
-        float a = r % 13 == 0 ? Uniform(seed, -0.3f, 0.3f) : 0.0f;
-        float b = a;
-        yaw = heading_hold::WrapPi(yaw + Uniform(seed, -0.02f, 0.02f));
-        const float gyro = Uniform(seed, -0.6f, 0.6f);
-        hold.current().Apply(Manual(), vx, 0.0f, yaw, gyro, kDt, a);
-        old.Apply(Manual(), vx, 0.0f, yaw, gyro, b);
-        assert(a == b);
-    }
-}
-
-void SwitchInTuning() {
-    Tuning defaults;
-    assert(!defaults.approach_heading_hold_enabled);
-    // The shipped config keeps it off (the line in locomotion.yaml is a comment).
-    Tuning shipped;
-    assert(shipped.LoadFromFile(HB_TUNING_CONFIG_PATH));
-    assert(shipped.heading_hold_enabled && !shipped.approach_heading_hold_enabled);
-    const auto path = std::filesystem::temp_directory_path() / "hb_approach_heading_switch.yaml";
-    {
-        std::ofstream out(path);
-        out << "approach_heading_hold_enabled: true\n";
-    }
-    Tuning on;
-    assert(on.LoadFromFile(path.string()) && on.approach_heading_hold_enabled);
-    std::filesystem::remove(path);
 }
 
 void SteeringOverridesHold() {
@@ -260,7 +218,7 @@ void TrimDoesNotWindUp() {
 
 void TrimKeptAcrossStopsClearedOnOwnerChange() {
     Arbiter hold;
-    assert(hold.SetOwner(true, true));
+    assert(hold.SetOwner(true));
     State& a = hold.current();
     Tick(a, Trimmed(), 0.16f, 0.0f);
     for (int i = 0; i < 2500; ++i) Tick(a, Trimmed(), 0.16f, -0.05f);
@@ -279,9 +237,9 @@ void TrimKeptAcrossStopsClearedOnOwnerChange() {
     a.Apply(Trimmed(), 0.16f, 0.0f, -0.05f, 0.0f, kDt, cmd);
     assert(cmd > k * 0.16f * 0.9f);
     // Owner change, hold disabled or lost ticks: Clear().
-    assert(hold.SetOwner(true, false));
+    assert(hold.SetOwner(false));
     assert(hold.approach().trim() == 0.0f);
-    assert(hold.SetOwner(true, true));
+    assert(hold.SetOwner(true));
     Tick(hold.current(), Trimmed(), 0.16f, 0.0f);
     for (int i = 0; i < 500; ++i) Tick(hold.current(), Trimmed(), 0.16f, -0.05f);
     assert(hold.current().trim() > 0.0f);
@@ -360,36 +318,27 @@ void ImuJumpResetsReference() {
     assert(Tick(k, Manual(), 0.3f, 0.5f) < 0.0f);
 }
 
-// W4 only: steer_yaw 0 lets the tail of a yaw pulse through and latches afresh after it. Without the
-// high-speed profile the params, and so every command, are the ones from before.
-void HighSpeedPassesPulseTails() {
-    const Params legacy = heading_hold::ApproachParams(0.5f, false), w4 = heading_hold::ApproachParams(0.5f, true);
-    assert(legacy.kp == 2.0f && legacy.max_yaw == 0.5f && legacy.move_min == 0.05f && legacy.relatch_gyro == 3.0f);
-    assert(legacy.jump_step == 0.2f && legacy.steer_yaw == 0.05f && legacy.keep_ref_s == 2.5f);
-    assert(legacy.trim_ki == 0.0f && legacy.trim_max == 0.4f);
-    assert(w4.steer_yaw == 0.0f && w4.kp == legacy.kp && w4.max_yaw == legacy.max_yaw && w4.move_min == legacy.move_min);
-    assert(w4.relatch_gyro == legacy.relatch_gyro && w4.jump_step == legacy.jump_step && w4.keep_ref_s == legacy.keep_ref_s);
-    State old, now;
-    Tick(old, legacy, 0.2f, 0.0f);
-    Tick(now, w4, 0.2f, 0.0f);
-    float a = 0.03f, b = 0.03f;   // a pulse tail: below the old steering threshold the hold overwrites it
-    old.Apply(legacy, 0.2f, 0.0f, 0.02f, 0.0f, kDt, a);
-    assert(a < 0.0f);
-    assert(now.Apply(w4, 0.2f, 0.0f, 0.02f, 0.0f, kDt, b) == Reset::kSteer && b == 0.03f && !now.active());
+// steer_yaw 0 lets the tail of a yaw pulse through and latches afresh after it.
+void PulseTailsPassUntouched() {
+    const Params p = heading_hold::ApproachParams(0.5f);
+    assert(p.kp == 2.0f && p.max_yaw == 0.5f && p.move_min == 0.05f && p.relatch_gyro == 3.0f && p.jump_step == 0.2f);
+    assert(p.steer_yaw == 0.0f && p.keep_ref_s == 2.5f && p.trim_ki == 0.0f && p.trim_max == 0.4f);
+    State hold;
+    Tick(hold, p, 0.2f, 0.0f);
+    float cmd = 0.03f;   // below the 0.05 rad/s at which the manual hold would overwrite it
+    assert(hold.Apply(p, 0.2f, 0.0f, 0.02f, 0.0f, kDt, cmd) == Reset::kSteer && cmd == 0.03f && !hold.active());
     // Pulse over: latch where the robot points, then hold that heading.
-    assert(Tick(now, w4, 0.2f, 0.15f) == 0.0f);
-    assert(now.active() && Tick(now, w4, 0.2f, 0.10f) > 0.0f);
+    assert(Tick(hold, p, 0.2f, 0.15f) == 0.0f);
+    assert(hold.active() && Tick(hold, p, 0.2f, 0.10f) > 0.0f);
 }
 
 } // namespace
 
 int main() {
-    HighSpeedPassesPulseTails();
+    PulseTailsPassUntouched();
     ManualUnchanged();
     PullsBackAndClamps();
     RelatchOnOwnerChange();
-    SwitchOffIsUnchanged();
-    SwitchInTuning();
     SteeringOverridesHold();
     TrimLearnsTheDrift();
     TrimClamps();
