@@ -362,3 +362,14 @@ def test_missing_price_or_tender_is_not_an_answer(question):
 def test_mixed_unit_sum_uses_requested_unit():
     result = stage2.solve_math_stage2("2 lít cộng 0,25 lít là bao nhiêu ml", None)
     assert (result.value, result.unit) == (2250, "mi-li-lít")
+
+
+@pytest.mark.parametrize("question, phrase", [
+    ("Phim chiếu lúc 7 giờ tối, xong lúc mấy giờ?", "dài bao lâu"),
+    ("Chia 120000 cho mỗi người", "mấy người"),
+    ("Bớt 50k giảm mấy %?", "Giá ban đầu"),
+])
+def test_ask_for_the_missing_input(question, phrase):
+    result = stage2.solve_math_stage2(question, lambda *args, **kwargs: "ask")
+    assert result.missing
+    assert phrase in arithmetic.say(result)

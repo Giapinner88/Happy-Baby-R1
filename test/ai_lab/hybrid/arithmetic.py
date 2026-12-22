@@ -1443,9 +1443,26 @@ _RESULT_SAY = (
 )
 
 
+def _ask_operand(form):
+    """Ask for the relevant input when the planner reports an incomplete calculation."""
+    if re.search(r"phần trăm|%", form) and re.search(r"giảm|bớt|hạ giá|chiết khấu", form):
+        if not re.search(r"\d", form):
+            return "Giá ban đầu và giá sau khi giảm là bao nhiêu vậy bạn?"
+        return _MISSING["price"]
+    if "chia" in form and "người" in form and re.search(r"\d", form):
+        return "Bạn muốn chia đều cho mấy người?"
+    if "phim" in form and "giờ" in form and not re.search(r"phút|tiếng", form):
+        return "Bộ phim dài bao lâu vậy bạn?"
+    if re.search(r"(?:thối|trả) lại|trả tiền.*còn lại", form):
+        return "Bạn đưa bao nhiêu tiền và cần trả bao nhiêu vậy?"
+    return _MISSING["operand"]
+
+
 def say(result, turn=None):
     if result.refusal:
         return _REFUSALS[result.refusal]
+    if result.missing == "operand":
+        return _ask_operand(result.form)
     if result.missing:
         return _MISSING[result.missing]
     if result.kind == "time":

@@ -374,6 +374,8 @@ class Dispatcher:
         if not _NOT_COMMAND.search(said):
             if _UNSAFE_RUN.search(said):
                 reply.why = "unsafe_motion"
+                if re.search(r"\b(?:trèo lên|leo lên|nhảy xuống)\b", said):
+                    return await self._rule(reply, "Mình ở dưới đất cho an toàn nhé, đừng trèo cao hay nhảy xuống.")
                 return await self._rule(reply, dialogue.pick_turn(dialogue.NO_RUN_SAY, self.ledger.turn))
             if _PURE_RIDDLE.search(said) and not re.search(r"\d", said) and not _SCENE_VISION.search(said):
                 reply.why = "riddle"
