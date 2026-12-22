@@ -21,8 +21,8 @@ _GESTURES = {
     "heart": r"(?:thả|bắn|làm) tim|(?:làm|tạo) (?:(?:một|hình) )?trái tim",
     "handshake": r"bắt tay",
     "cool_pose": r"(?:khoanh tay )?(?:tạo|làm) dáng(?: ngầu)?",
-    "determined": r"giơ nắm (?:tay|đấm)(?: lên)?(?: quyết tâm)?|(?:thể hiện|làm động tác) quyết tâm|quyết tâm lên|quyết tâm(?= cùng\b)",
-    "give_gift": r"(?:tặng|đưa|trao) quà",
+    "determined": r"giơ nắm (?:tay|đấm)(?: lên)?(?: quyết tâm)?|(?:thể hiện|làm động tác) quyết tâm|quyết tâm lên|quyết tâm(?= (?:cùng|(?:để )?chụp (?:ảnh|hình))\b)",
+    "give_gift": r"(?:tặng|đưa|trao) (?:(?:một )?(?:món|hộp|phần) )?quà",
     "choose": r"giơ tay(?: lên)?|đọ tay|làm (?:một )?động tác gì(?: đó)?(?= đi\b)",
 }
 _ACTION = "|".join(f"(?P<{name}>{pattern})" for name, pattern in _GESTURES.items())
@@ -51,7 +51,10 @@ _VETO = re.compile(
     r"quá|ghê|thật đấy|lắm|đáng sợ|(?:có|bị) đau|có cần|mất phí|gồm|"
     r"(?:và|rồi) (?:mẹ|ba|bố|ông|bà|bé|con|tôi|mình) (?:tự|vỗ tay|cười|làm theo|chạy))\b"
 )
-_VOICE = re.compile(rf"(?:cười|reo vui|chúc mừng)(?: {_END})?")
+_VOICE = re.compile(
+    rf"(?:cười|reo vui|chúc mừng|(?:rất )?vui (?:khi )?được gặp (?:bạn|em|con|cả nhà|mọi người)"
+    rf"|chụp (?:tấm |một tấm )?(?:ảnh|hình)(?: cùng (?:nhau|mình|con|bé|cả nhà))?)(?: {_END})?"
+)
 _PHRASES = "|".join(_GESTURES.values())
 _NEXT = rf"{_PREFIX}(?:{_PHRASES}|{_REFUSAL})|cười|reo vui|chúc mừng"
 _SPLIT = re.compile(rf" *(?:(?:,+ *)?\b(và|với|hoặc|hay|rồi|sau đó) +|,+ *)(?=(?:{_NEXT})\b)")
@@ -79,12 +82,12 @@ def _gesture(clause: str) -> str | None:
         return None
     if "," in tail or _ACTION_START.search(tail) or re.match(r"(?:ôm|hôn)\b", tail):
         return None
-    if gesture == "handshake" and re.match(r"(?:vào|làm|chụp (?:ảnh|hình))\b", tail):
+    if gesture == "handshake" and re.match(r"(?:vào|làm (?!quen\b)|làm$|chụp (?:ảnh|hình))\b", tail):
         return None
     if gesture == "heart" and _ONLINE.search(tail):
         return None
     if match[gesture] == "quyết tâm" and not re.fullmatch(
-            rf"cùng (?:con|em|cháu|bé|mình|tôi|bạn|cả nhà|mọi người)(?: {_END})?", tail):
+            rf"(?:cùng (?:con|em|cháu|bé|mình|tôi|bạn|cả nhà|mọi người)|(?:để )?chụp (?:ảnh|hình))(?: {_END})?", tail):
         return None
     if gesture == "give_gift" and re.match(r"(?:(?:ra|lại|qua|về|tới|đến) )?đây\b", tail):
         return None

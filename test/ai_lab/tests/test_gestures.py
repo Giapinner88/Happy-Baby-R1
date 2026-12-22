@@ -232,3 +232,25 @@ class GestureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_natural_greeting_photo_pose_and_gift_requests():
+    cases = [
+        ("bắt tay làm quen đi", "handshake"),
+        ("bắt tay làm quen nha", "handshake"),
+        ("rất vui được gặp bạn, bắt tay đi", "handshake"),
+        ("chụp ảnh nào, tạo dáng đi", "cool_pose"),
+        ("chụp hình nha, thả tim đi", "heart"),
+        ("tạo dáng để chụp ảnh đi", "cool_pose"),
+        ("quyết tâm chụp ảnh đi", "determined"),
+        ("quyết tâm để chụp hình nha", "determined"),
+        ("đưa hộp quà đi", "give_gift"),
+        ("tặng món quà cho bé đi", "give_gift"),
+        ("bắt tay vào việc đi", None),
+        ("bắt tay vào học đi", None),
+        ("bắt tay làm bài đi", None),
+        ("chụp ảnh nào", None),
+        ("rất vui được gặp bạn", None),
+    ]
+    for text, expected in cases:
+        assert read(text) == expected, text
