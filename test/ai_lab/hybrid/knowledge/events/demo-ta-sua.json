@@ -1,0 +1,35 @@
+{
+  "id": "demo-ta-sua",
+  "version": 1,
+  "status": "draft",
+  "name": "Tuần lễ tã sữa chuẩn Nhật",
+  "aliases": ["tuần lễ tã sữa", "tã sữa chuẩn Nhật", "tuần lễ tã sữa Nhật"],
+  "starts": "2000-01-01T00:00:00+07:00",
+  "ends": "2000-01-02T00:00:00+07:00",
+  "facts": [
+    {
+      "key": "event",
+      "topic": "name",
+      "questions": [
+        "Sự kiện này tên gì?",
+        "Tên chương trình này là gì?",
+        "Đây là sự kiện gì vậy?",
+        "Giới thiệu chương trình này đi."
+      ],
+      "text": "Tên sự kiện là Tuần lễ tã sữa chuẩn Nhật.",
+      "source": "voice/config/prompt.txt (unconfirmed: nobody has checked that the event still runs, dates are placeholders)"
+    },
+    {
+      "key": "organizers",
+      "topic": "organizers",
+      "questions": [
+        "Ai tổ chức sự kiện này?",
+        "Những hãng nào tham gia?",
+        "Đơn vị nào phối hợp tổ chức?",
+        "Có những thương hiệu nào, đối tác nào?"
+      ],
+      "text": "Bibione phối hợp với Magicwave, Meiji và Merries tổ chức Tuần lễ tã sữa chuẩn Nhật.",
+      "source": "voice/config/prompt.txt (unconfirmed: nobody has checked that the event still runs, dates are placeholders)"
+    }
+  ]
+}
