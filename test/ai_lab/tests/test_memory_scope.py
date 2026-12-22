@@ -332,3 +332,245 @@ def test_counts_and_suppositions_are_left_to_the_ledger(text):
     memory = told("mình tên Nam")
     heard(memory, text)
     assert memory.facts() == {"name": "Nam"} and memory.version == 1
+
+
+def turns(memory, sentence):
+    """What is left of a history whose one turn is `sentence`."""
+    return memory.prune([{"role": "user", "content": sentence}, {"role": "assistant", "content": "Ừ."}])
+
+
+def unchanged(sentence, *before):
+    memory = told(*(before or BEFORE))
+    facts, version = memory.facts(), memory.version
+    got = heard(memory, sentence)
+    assert memory.facts() == facts and memory.version == version and not got.clear_history and got.say is None
+    return got
+
+
+# new person, in more ways
+@pytest.mark.parametrize("text", [
+    "Đổi người rồi nè", "Đổi người rồi á", "Đổi người rồi nghen", "Đổi người rồi nha bạn", "Đổi người rồi đó bạn ơi",
+    "Giờ đổi người nói chuyện rồi nha", "Rồi đổi người nha", "Người khác nói nè", "Đây là người khác nè bạn ơi", "Mình là người mới nè",
+])
+def test_a_new_person_said_in_everyday_words(text):
+    memory = told(*BEFORE)
+    got = heard(memory, text)
+    assert (got.kind, got.clear_history) == ("new_person", True) and memory.facts() == {}
+
+
+@pytest.mark.parametrize("text", [
+    "Người khác", "Mình là người khác bạn.", "Đổi người khác đi.", "Mình đổi người yêu rồi.", "Đổi người rồi hả?",
+    "Người khác nghĩ sao thì kệ.", "Người khác đâu rồi?", "Mình là người mới đến đây.",
+])
+def test_talk_about_other_people_is_not_a_new_person(text):
+    unchanged(text)
+
+
+# forgetting what was never stored
+@pytest.mark.parametrize("text", [
+    "Quên chuyện đó đi", "Thôi quên chuyện đó đi.", "Quên chuyện đó đi được không?", "Quên chuyện mình vừa kể đi",
+    "Quên chuyện mình bị tiểu đường đi", "Quên những gì mình vừa nói đi", "Đừng nhớ chuyện này", "Đừng lưu chuyện này lại",
+    "Chuyện này đừng nhớ nhé.", "Đừng nhắc chuyện đó nữa.", "Quên chuyện mèo nhà hàng xóm cắn mình đi",
+    "Xóa giúp mình chuyện vừa nãy đi", "Quên đi nha chuyện đó", "Đừng nhớ chuyện mình kể nha",
+])
+def test_forgetting_what_was_never_stored_clears_the_history(text):
+    memory = told("mình tên Nam", "mình thích trà")
+    version = memory.version
+    got = heard(memory, text)
+    assert (got.kind, got.clear_history) == ("forgot", True) and got.say and memory.version == version + 1
+    assert memory.facts() == {"name": "Nam", "likes": ["trà"]}  # what is stored is known, so it stays
+    assert turns(memory, text) == [] and memory.rest(text) == ""  # the request may repeat the secret
+
+
+@pytest.mark.parametrize("text", ["Xóa hết những gì mình kể đi", "Bạn quên hết những gì mình nói đi"])
+def test_forgetting_all_that_was_told_takes_the_facts_too(text):
+    memory = told(*BEFORE)
+    got = heard(memory, text)
+    assert (got.kind, got.clear_history) == ("forgot", True) and memory.facts() == {}
+
+
+@pytest.mark.parametrize("text", [
+    "Mình quên chuyện đó rồi", "Bạn quên chuyện đó rồi à?", "Bạn quên chuyện đó", "Đừng quên chuyện đó nhé.",
+    "Mình không quên được chuyện đó.", "Quên chuyện đó sao được.", "Mình muốn quên chuyện đó.", "Đừng nhớ mình quá nha.",
+    "Quên đi mà vui lên.", "Quên chuyện học rồi, đi chơi thôi.", "Bỏ qua chuyện đó đi.", "Nhớ chuyện này nhé.",
+    "Bạn nhớ chuyện này không?", "Đừng nói chuyện đó với mẹ nha.", "Chuyện này đừng kể ai nha.", "Xóa bảng đi.",
+    "Mình vừa xóa hết ảnh trong máy.", "Câu chuyện này buồn ghê.",
+])
+def test_talk_about_forgetting_is_not_a_request(text):
+    unchanged(text)
+
+
+@pytest.mark.parametrize("before,text", [
+    ("Mình là Nam", "Quên tên mình đi"), ("Mình là Nam", "Đừng nhớ tên mình nhé"), ("Mình là Nam", "Bạn đừng gọi mình là Nam nữa"),
+    ("mình tên Nam", "Quên chuyện mình thích trà sữa đi"),
+])
+def test_a_request_that_matches_nothing_stored_clears_the_history(before, text):
+    memory = told(before)
+    got = heard(memory, text)
+    assert got.kind in ("forgot", "stopped") and got.clear_history and got.say and turns(memory, text) == []
+
+
+@pytest.mark.parametrize("text", ["Quên chuyện mèo đi", "Quên chuyện con mèo đi", "Quên chuyện mình thích mèo đi"])
+def test_a_named_like_is_dropped_and_the_rest_of_the_history_stays(text):
+    memory = told("mình thích mèo", "mình thích trà")
+    got = heard(memory, text)
+    assert (got.kind, got.clear_history) == ("forgot", False) and memory.facts() == {"likes": ["trà"]}
+    assert turns(memory, "con mèo kêu") == [] and turns(memory, "trà ngon") != []
+
+
+def test_an_opening_word_is_not_a_second_request():
+    memory = told("mình tên Nam")
+    assert memory.rest("À, quên chuyện đó đi") == "" and memory.rest("Mà thôi, giờ mình không thích mèo nữa") == ""
+    assert memory.rest("Quên chuyện đó đi. Có mấy người?") == "Có mấy người?" and memory.rest("Trời đẹp quá") is None
+
+
+# a blocked value leaves the history
+@pytest.mark.parametrize("text", ["Mình tên là Nam", "Gọi mình là Nam nhé"])
+def test_a_blocked_name_leaves_the_history(text):
+    memory = told("đừng nhớ tên mình nhé")
+    assert turns(memory, text) != []
+    heard(memory, text)
+    assert memory.facts() == {} and turns(memory, text) == [] and turns(memory, "trời đẹp quá") != []
+
+
+def test_a_name_block_leaves_the_other_things_alone():
+    memory = told("đừng nhớ tên mình nhé", "gọi mình là chị", "mình thích trà")
+    assert memory.facts() == {"address": "chị", "likes": ["trà"]} and turns(memory, "mình thích trà") != []
+    assert not memory.stopped
+
+
+def test_stopped_is_only_for_stopping_everything():
+    memory = told("mình tên Nam")
+    assert not memory.stopped
+    heard(memory, "đừng nhớ gì về mình nữa")
+    assert memory.stopped
+    heard(memory, "mình thích trà")
+    assert memory.stopped and memory.facts() == {}
+    heard(memory, "đổi người rồi nè")
+    assert not memory.stopped
+    with pytest.raises(AttributeError):
+        memory.stopped = True
+
+
+# corrections
+@pytest.mark.parametrize("text", [
+    "Không phải Nam, là Lam", "Mình không phải Nam, mình là Lam.", "Tên mình không phải Nam đâu, là Lam nha",
+    "Mình tên là Nam, à nhầm, Lam", "Mình tên Nam à nhầm Lam", "Mình tên là Nam. À nhầm, tên Lam.",
+])
+def test_a_correction_of_the_name(text):
+    memory = told("mình tên Nam")
+    assert memory.rest(text) == ""
+    heard(memory, text)
+    assert memory.facts() == {"name": "Lam"} and turns(memory, "chào Nam") == []
+
+
+@pytest.mark.parametrize("text", ["Mình tên là Nam, à nhầm, Lan", "Gọi mình là Nam, à nhầm, Lan", "Mình tên là Nam, à nhầm, lan"])
+def test_a_name_taken_back_in_the_same_breath_is_not_kept(text):
+    memory = Memory("s1")
+    heard(memory, text)
+    assert memory.facts().get("name") in ("Lan", None) and turns(memory, "chào Nam") == []
+
+
+@pytest.mark.parametrize("text", [
+    "Không phải Tết, là Trung thu.", "Không phải Nam, là mẹ mình đó", "Không phải Nam, là Lam à?", "Mình tên Nam, à quên, bạn tên gì?",
+    "Mình tên Nam, không nhầm đâu.", "Mình tên là Nam, nhầm đường rồi.", "Mình tên Nam, à không phải hỏi đâu.",
+])
+def test_words_like_a_correction_keep_the_name(text):
+    memory = told("mình tên Nam")
+    heard(memory, text)
+    assert memory.facts() == {"name": "Nam"}
+
+
+@pytest.mark.parametrize("text,facts", [
+    ("Mà thôi, giờ mình không thích mèo nữa", {"dislikes": ["mèo"]}), ("Mình giờ không thích mèo nữa.", {"dislikes": ["mèo"]}),
+    ("Giờ mình hết thích mèo rồi", {}), ("Bây giờ thì mình chẳng thích mèo nữa đâu", {"dislikes": ["mèo"]}),
+])
+def test_a_change_of_mind_about_a_like(text, facts):
+    memory = told("mình thích mèo")
+    heard(memory, text)
+    assert memory.facts() == facts
+
+
+@pytest.mark.parametrize("text", ["Giờ mình thích đi ngủ thôi.", "Bây giờ mình không thích đi đâu cả.", "Giờ mình không thích đâu."])
+def test_a_wish_of_the_moment_is_not_a_like(text):
+    unchanged(text)
+
+
+# what somebody else says, and what is supposed
+@pytest.mark.parametrize("text", [
+    "Nam nói, mình tên là Hùng", "Giả sử, mình tên là Hùng", "Mình đóng vai công chúa, mình tên là Elsa nhé", "Mẹ mình nói, con thích rau",
+    "Hồi bé, mình thích búp bê", "Mình thích búp bê hồi bé.", "Chị mình bảo là, em thích học.", "Trong truyện, mình tên là Tấm.",
+    "Con thích rau, mẹ mình nói vậy đó.", "Chơi trò này nhé. Mình tên là Elsa.", "Nghe nói, mình thích mèo.", "Ngày xưa, mình thích diều.",
+    "Nếu được chọn, mình thích màu đỏ.", "Bạn ấy nói là, tên mình là Bin.",
+])
+def test_reported_and_supposed_words_store_nothing(text):
+    memory = Memory("s1")
+    heard(memory, text)
+    assert memory.facts() == {} and memory.version == 0
+
+
+@pytest.mark.parametrize("text,facts", [
+    ("Mình nói thật, mình tên là Nam.", {"name": "Nam"}), ("Để mình kể, mình thích mèo.", {"likes": ["mèo"]}),
+    ("Bạn biết không, mình thích mèo.", {"likes": ["mèo"]}), ("Mình hỏi nè, mình tên là Nam.", {"name": "Nam"}),
+    ("Hồi bé mình hay khóc. Mình tên là Nam.", {"name": "Nam"}),
+    ("Hồi bé mình sợ ma, giờ mình không thích búp bê.", {"dislikes": ["búp bê"]}),
+    ("Kể cho mình nghe một câu chuyện, mình thích mèo.", {"likes": ["mèo"]}),
+])
+def test_own_words_next_to_a_frame_word_are_stored(text, facts):
+    memory = Memory("s1")
+    heard(memory, text)
+    assert memory.facts() == facts
+
+
+def test_a_frame_does_not_cancel_a_request_to_forget():
+    memory = told("mình tên Nam")
+    heard(memory, "Hồi nãy vui ghê, quên tên mình đi")
+    assert memory.facts() == {}
+
+
+# memory across sessions
+def shared(*stored_then_said):
+    store, memory = FakeStore(), Memory("s1")
+    store.people["an"] = {"name": "An", "likes": ["trà"]}
+    for text in stored_then_said:
+        heard(memory, text)
+    memory.share_across_sessions(store, "an", "yes-1")
+    return store, memory
+
+
+def test_loading_skips_a_blocked_field():
+    store, memory = shared("đừng nhớ tên mình nhé")
+    assert memory.facts() == {"likes": ["trà"]} and store.people["an"] == {"likes": ["trà"]}
+
+
+def test_loading_adds_to_the_likes_of_this_session():
+    store, memory = shared("mình thích mèo")
+    assert memory.facts() == {"name": "An", "likes": ["mèo", "trà"]}
+
+
+@pytest.mark.parametrize("read", [
+    lambda m: m.facts(), lambda m: m.context(), lambda m: m.hear("bạn nhớ gì về mình?", m.version), lambda m: m.prune([]),
+])
+def test_what_was_loaded_is_gone_as_soon_as_consent_is(read):
+    store, memory = shared("mình thích mèo")
+    version = memory.version
+    memory.keep("summary", "Bạn ấy tên An", version)
+    store.agreed.clear()
+    read(memory)
+    assert memory.facts() == {"likes": ["mèo"]} and memory.scope == "session" and memory.version == version + 1
+    assert store.people == {} and memory.kept("summary") is None and turns(memory, "chào An") == []
+    assert "An" not in str(memory.context()) and "An" not in heard(memory, "bạn nhớ gì về mình?").say
+
+
+def test_the_sentence_that_finds_the_consent_gone_is_still_heard():
+    store, memory = shared()
+    store.agreed.clear()
+    got = heard(memory, "mình thích mèo")
+    assert got.kind == "told" and memory.facts() == {"likes": ["mèo"]}
+
+
+def test_what_was_said_again_does_not_hang_on_the_consent():
+    store, memory = shared()
+    heard(memory, "mình tên An")
+    store.agreed.clear()
+    assert memory.facts() == {"name": "An"}

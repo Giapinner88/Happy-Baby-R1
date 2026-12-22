@@ -192,14 +192,11 @@ def test_an_unclear_state_is_not_filled_in(sentence):
     assert told("none", sentence).said == [dialogue.UNSURE]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="hybrid/claim_check.py does not know these words for a finished action")
 @pytest.mark.parametrize("sentence", ["Dừng rồi nha.", "Mình ngừng rồi.", "Mình đã hủy rồi nhé.", "Xong rồi nè.", "Mình tìm xong rồi.",
                                       "Mình tới rồi.", "Tìm thấy rồi nha.", "Mình đã đưa chai nước cho bạn rồi."])
 def test_no_wording_of_done_passes_without_a_status(sentence):
     assert sentence not in told("none", sentence).said
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="hybrid/claim_check.py takes any ready task_status as proof, also one that says the task is still running")
 def test_a_running_task_is_not_told_as_finished():
     assert "Mình tới nơi rồi." not in told("ready", "Mình tới nơi rồi.", status="đang chạy").said

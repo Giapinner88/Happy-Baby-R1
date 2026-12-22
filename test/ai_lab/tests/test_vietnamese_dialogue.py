@@ -56,8 +56,6 @@ def test_after_stop_nothing_is_stored_again():
     assert w.d.memory.facts() == {} and replies[-1].said == ["Mình chưa biết gì về bạn cả."]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="only structured facts can be forgotten; the confided sentence stays in the history sent to the model")
 @pytest.mark.parametrize("stop", ["Quên chuyện đó đi.", "Quên chuyện mình vừa kể đi.", "Xóa hết những gì mình kể đi.",
                                   "Đừng nhớ chuyện này.", "Đừng lưu chuyện này lại."])
 def test_asking_to_forget_that_story_takes_it_out(stop):
@@ -94,22 +92,18 @@ def test_a_new_person_gets_nothing_of_the_one_before(change):
     assert "chưa đếm" in replies[3].said[0] and replies[-1].said == ["Mình chưa biết gì về bạn cả."]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="memory.NEW_PERSON does not allow 'nè', so the next person is told the name")
 def test_a_new_person_in_southern_speech():
     w = World()
     replies = talk(w, "Mình tên là Nam", "Mình thích trà sữa", CHAT, "Đổi người rồi nè", "Bạn nhớ gì về mình?")
     assert "Nam" not in replies[-1].said[0]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="memory does not read 'không phải X, là Y', so the old name is kept")
 def test_a_short_correction_of_the_name():
     w = World()
     talk(w, "Mình tên là Nam", CHAT, "Không phải Nam, là Lam", CHAT, "Bạn nhớ tên mình không?")
     assert w.memory_name() == "Lam"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="memory needs 'mình' first and the word 'thích', so a later change of mind about a like is not read")
 @pytest.mark.parametrize("change", ["Mà thôi, giờ mình không thích mèo nữa", "Quên chuyện mèo đi"])
 def test_a_change_of_mind_about_a_like(change):
     w = World()
@@ -127,8 +121,6 @@ def test_a_supposed_number_is_never_told_as_the_present_one():
     assert "3 người" in again.said[0] and "3" in past.said[0] and "6" not in past.said[0] and w.looks == 2
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="claim_check does not check a number when the question has no counting word, so the model may agree")
 @pytest.mark.parametrize("asked", ["Thật ra bây giờ có 6 người đúng không?", "Bây giờ là 6 người rồi phải không?"])
 def test_a_model_may_not_agree_that_the_supposed_number_is_there(asked):
     w = World(sees=[4], cloud=["Bây giờ có 6 người. "])
