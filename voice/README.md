@@ -85,11 +85,17 @@ nói cho phép và khóa camera đang được giữ. Không còn đường gọ
 Khi tiến trình camera lỗi:
 
 - chưa chạy hoặc đã chết trước khi gửi yêu cầu: khởi động lại ngay trong lượt đó;
-- lỗi SDK, quá hạn hoặc chết khi đang đọc: lượt đó trả `camera_unavailable` và không
-  đọc lại, tiến trình mới được khởi động cho lượt sau;
+- quá hạn khi đang đọc: khởi động một tiến trình mới và đọc lại đúng một lần trong lượt
+  đó, vẫn kiểm tra quyền và giữ khóa camera như lần đầu; chưa có ảnh nào được gửi trước đó;
+- lỗi SDK, chết khi đang đọc hoặc quá hạn lần thứ hai: lượt đó trả `camera_unavailable`
+  và không đọc lại, tiến trình mới được khởi động cho lượt sau;
 - ảnh hỏng hoặc quá cũ: đọc lại trong cùng lượt, tối đa `camera.attempts` lần;
 - ba lần lỗi trong 60 giây: tạm ngừng khởi động, tool trả `camera_unavailable` cho tới
   khi lần lỗi đầu đã qua 60 giây.
+
+`camera.process_timeout_s` tính từ lúc tiến trình đầu tiên sẵn sàng. Cả lượt có thêm giới
+hạn chung bằng `worker_warm_timeout_ms` cộng `process_timeout_s`; quá mốc đó không bắt đầu
+lần đọc nào nữa.
 
 Trong mọi trường hợp này voice, mic, TTS và service vẫn chạy. Kiểm tra bằng phần mềm
 chưa thay thế kiểm tra camera thật trên robot.

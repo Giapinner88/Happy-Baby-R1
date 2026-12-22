@@ -17,6 +17,7 @@ from typing import Any
 from loguru import logger
 from pipecat.services.openai.realtime import events
 
+from . import ASSISTANT_INTERFACE
 from .camera_client import CameraWorkerClient, CameraWorkerError
 
 
@@ -109,6 +110,10 @@ class VisionToolController:
     ) -> None:
         if not network_interface.strip():
             raise ValueError("network_interface must not be empty")
+        overlay = getattr(type(self), "_r1_assistant_installed", False)  # an overlay without a version leaves True here
+        if overlay is not False and overlay != ASSISTANT_INTERFACE:
+            raise RuntimeError(f"hb_voice interface {ASSISTANT_INTERFACE} but assistant interface {overlay}: "
+                               "deploy both, ./hb deploy assistant then ./hb deploy voice")
         if (
             camera_timeout_s <= 0
             or camera_attempts < 1
@@ -289,26 +294,40 @@ class VisionToolController:
         """Read one frame through the camera worker, in a thread, while lease_fd holds the camera lock.
 
         A worker that is not running is started first, which asks the camera for nothing. One that dies before the read
-        request is out is started again. Once a request is out only a bad or late frame from a healthy worker is read
-        again; any other failure is final for this turn. A revoked permit raises CaptureStopped from here or the client.
+        request is out is started again. Once a request is out, a bad or late frame from a healthy worker is read again,
+        and the first timeout gets one new worker and one last read; any other failure is final for this turn. A revoked
+        permit raises CaptureStopped from here or the client.
+
+        process_timeout_s counts from the first worker that is ready, so a slow start does not use it up. The turn also
+        has an end of its own: one full start plus process_timeout_s. No read begins after either.
         """
         started = time.monotonic()
-        limit_ns = time.monotonic_ns() + int(self.process_timeout_s * 1e9)
-        for _ in range(self.camera_attempts):
+        budget_ns = int(self.process_timeout_s * 1e9)
+        limit_ns = turn_end_ns = time.monotonic_ns() + self._camera_worker.warm_timeout_ms * 1_000_000 + budget_ns
+        reads_left, ready, timed_out, failure = self.camera_attempts, False, False, None
+        while reads_left and time.monotonic_ns() < limit_ns:
             permit.check()
             try:
                 self._camera_worker.start()
             except CameraWorkerError as error:
                 raise RuntimeError(f"camera worker did not start: {error}") from error
-            deadline_ns = min(limit_ns, time.monotonic_ns() + int((self.camera_timeout_s + 0.1) * 1e9))
+            now_ns = time.monotonic_ns()
+            if not ready:
+                ready, limit_ns = True, min(turn_end_ns, now_ns + budget_ns)
+            if now_ns >= limit_ns:
+                break
+            reads_left -= 1
+            deadline_ns = min(limit_ns, now_ns + int((self.camera_timeout_s + 0.1) * 1e9))
             try:
                 frame = self._camera_worker.read(permit, lease_fd, lease_id, permit.turn_id, deadline_ns)
             except CameraWorkerError as error:
                 again = error.code in ("invalid_jpeg", "expired") if error.sent else error.code == "not_ready"
-                if again and not error.retire:
-                    failure = error
-                    continue
-                raise RuntimeError(f"camera worker: {error}") from error
+                if error.code == "timeout" and not timed_out:
+                    timed_out, reads_left = True, 1
+                elif not again or error.retire:
+                    raise RuntimeError(f"camera worker: {error}") from error
+                failure = error
+                continue
             logger.info(
                 "Camera worker frame bytes={} rpc_ms={:.1f} worker_ipc_ms={:.1f}",
                 len(frame.jpeg), frame.rpc_ms, frame.ipc_ms,
@@ -320,7 +339,7 @@ class VisionToolController:
                 rpc_ms=frame.rpc_ms,
                 worker_ipc_ms=frame.ipc_ms,
             )
-        raise RuntimeError(f"camera worker: {failure}") from failure
+        raise RuntimeError(f"camera worker: {failure or 'not ready within the time of the turn'}") from failure
 
 
 from . import approach_tools as _approach_tools

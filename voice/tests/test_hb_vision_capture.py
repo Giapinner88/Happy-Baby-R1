@@ -43,6 +43,8 @@ class FakeReply:
 class Worker:
     """A camera worker that only takes a read through the permit, as CameraWorkerClient does."""
 
+    warm_timeout_ms = 5000
+
     def __init__(self, stop=lambda: None):
         self.opened, self.stop = 0, stop
 

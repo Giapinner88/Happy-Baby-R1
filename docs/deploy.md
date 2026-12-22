@@ -10,13 +10,14 @@ Deploy chép đúng thư mục máy trạm, kể cả thay đổi chưa commit.
 | Bất kỳ, dùng hằng ngày | `./hb deploy` | chỉ phần có thay đổi | chỉ khi controller đổi |
 | Code C++, config, policy, dance | `./hb deploy controller` | `hb_high_level` | có |
 | Voice, preset giọng, integration (PTT) | `./hb deploy voice` | voice / presets / integration | không |
+| Tác vụ giọng nói (assistant) | `./hb deploy assistant`, rồi `./hb deploy voice` từ cùng commit, rồi `enable` ([assistant.md](assistant.md) mục 4) | voice; `enable` restart cả hai | chỉ `enable` |
 | Teleop Quest | `./hb deploy teleop` | runtime teleop | không |
 | Mã tìm vật | `./hb deploy object-search` | không restart service | không |
 | Lần đầu, sửa systemd, nghi robot lệch | `./hb deploy all` | tất cả | có |
 | Chép + build + preflight, chưa chạy | thêm `--no-restart` | không | không |
 | Xem trước | `./hb diff` (= `--dry-run`) | không | không |
 | Qua Tailscale | `./hb field [đối tượng]` | như `deploy` | như `deploy` |
-| Quay về bản trước lần deploy gần nhất | `./hb rollback` | phần có trong backup | có nếu có controller |
+| Quay về bản trước lần deploy gần nhất | `./hb rollback` (không gồm `assistant/`, xem [assistant.md](assistant.md) mục 4.4) | phần có trong backup | có nếu có controller |
 | Kéo config đã sửa trên robot về | `./hb pull [--dry-run]` | không | không |
 
 Tên cũ vẫn chạy: `deploy policy|dance|high` = `deploy controller`, `deploy presets|integration` = `deploy voice`.

@@ -147,7 +147,8 @@ class World:
 
     def finish(self, *calls, status="completed", response="resp_1"):
         self.ws.serve(type="response.done", response={
-            "id": response, "object": "realtime.response", "status": status, "status_details": None,
+            "id": response, "object": "realtime.response", "status": status,
+            "status_details": {"error": {"message": "offline"}} if status == "failed" else None,
             "output": list(calls), "usage": usage()})
 
     async def settle(self, until=None, timeout=1.5, quiet=0.15):
@@ -291,7 +292,7 @@ def test_disconnect_after_output():
     assert run(body()) == ["message", "function_call_output"]
 
 
-@pytest.mark.parametrize("how", ["superseded", "cancelled_response"])
+@pytest.mark.parametrize("how", ["superseded", "cancelled", "failed"])
 def test_turn_over_before_the_image_sends_nothing(how):
     async def body():
         async with World() as world:
@@ -299,13 +300,22 @@ def test_turn_over_before_the_image_sends_nothing(how):
             await asyncio.sleep(0.1)  # the capture is done; the coordinator waits for response 1 to end
             if how == "superseded":
                 world.vision.stop_captures()
-            world.finish(tool_call("call_1"), status="cancelled" if how == "cancelled_response" else "completed")
+            world.finish(tool_call("call_1"), status="completed" if how == "superseded" else how)
             await world.settle(timeout=0.5)
             await world.push_context()
             await world.settle()
             assert world.vision.reply.stages["call_1"].value == "aborted"
             return world.ws.kinds()
     assert run(body()) == []
+
+
+def test_an_incomplete_first_response_still_gets_its_image_and_reply():
+    async def body():
+        async with World() as world:
+            world.ask(tool_call("call_1"), status="incomplete")
+            await world.settle(answered)
+            return world.ws.kinds()
+    assert run(body()) == ["message", "function_call_output", "response.create"]
 
 
 def test_turn_over_during_capture_gets_no_reply():

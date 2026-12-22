@@ -251,7 +251,7 @@ def test_no_image_after_revoke(tmp_path, how):
     scenario(tmp_path, body)
 
 
-@pytest.mark.parametrize("mode", ["timeout", "raise", "transport"])
+@pytest.mark.parametrize("mode", ["raise", "transport"])
 def test_a_sent_read_that_fails_is_final_for_its_turn_and_the_next_turn_has_a_new_worker(tmp_path, mode):
     async def body(world):
         first = world.client.pid
@@ -263,6 +263,45 @@ def test_a_sent_read_that_fails_is_final_for_its_turn_and_the_next_turn_has_a_ne
         assert world.client.generation == 2 and world.client.pid != first
         assert world.camera.counts()["VideoClient"] == 2 and world.audit()["overlapping"] == 0
     scenario(tmp_path, body)
+
+
+@pytest.mark.parametrize("mode", ["overlay", "base"])
+def test_a_timeout_gets_one_new_worker_and_one_more_read_in_its_turn(tmp_path, mode):
+    async def body(world):
+        first = world.client.pid
+        world.modes_next("timeout")
+        turn = await world.turn()
+        assert (turn.status, turn.sdk, len(turn.images), turn.shot) == (ATTACHED, 2, 1, 2)  # one image, the new frame
+        assert world.client.generation == 2 and world.client.pid != first
+        assert turn.acquires == turn.releases == (1 if mode == "overlay" else 0)  # the same lease
+        world.modes_next("timeout", "timeout")
+        turn = await world.turn()
+        assert (turn.status, turn.sdk, turn.images) == (UNAVAILABLE, 2, [])  # no third read
+        assert (await world.turn()).status == ATTACHED
+        audit = world.audit()
+        assert audit["overlapping"] == audit["unlocked"] == 0
+    scenario(tmp_path, body, mode=mode)
+
+
+def test_a_stop_during_the_timed_out_read_prevents_the_second_one(tmp_path):
+    async def body(world):
+        world.modes_next("timeout")
+
+        async def during(task):
+            await world.until(lambda: world.counts()["sdk"] == 1)
+            world.vision.stop_captures()
+        turn = await world.turn(during=during)
+        assert (turn.status, turn.sdk, turn.images) == (STOPPED, 1, [])
+        assert (await world.turn()).status == ATTACHED
+    scenario(tmp_path, body)
+
+
+def test_a_start_longer_than_the_read_budget_still_gives_an_image(tmp_path):
+    async def body(world):
+        world.vision.process_timeout_s = 0.5
+        turn = await world.turn()
+        assert (turn.status, turn.sdk) == (ATTACHED, 1)
+    scenario(tmp_path, body, warm=False, init_ms=900)
 
 
 @pytest.mark.parametrize("mode", ["overlay", "base"])
@@ -414,7 +453,10 @@ async def cycle(world, log):
 
     for fault in ("timeout", "raise"):
         world.modes_next(fault)
-        await expect(fault, await turn(), sdk=1, status=UNAVAILABLE)
+        if fault == "timeout":  # a new worker answers in the same turn
+            await expect(fault, await turn(), sdk=2, images=1)
+        else:
+            await expect(fault, await turn(), sdk=1, status=UNAVAILABLE)
         got = await turn()  # the retired worker is not asked again: a new one answers
         await expect(fault + "_next", got, sdk=1, images=1)
         if fault == "timeout":
@@ -449,6 +491,6 @@ def test_mixed_turns_200(tmp_path):
         assert len(turns) == 13 * cycles
         audit = world.audit()
         assert audit["overlapping"] == 0 and audit["unlocked"] == 0  # no RPC outside the lock, none on top of another
-        assert audit["rpcs"] == 10 * cycles == sum(t.sdk for t in turns)  # exactly the reads that were allowed
-        assert sum(len(t.images) for t in turns) == 5 * cycles  # one picture per turn that was meant to get one
+        assert audit["rpcs"] == 11 * cycles == sum(t.sdk for t in turns)  # exactly the reads that were allowed
+        assert sum(len(t.images) for t in turns) == 6 * cycles  # one picture per turn that was meant to get one
         assert world.client.generation == 1 + 2 * cycles and world.camera.counts()["VideoClient"] == 1 + 2 * cycles

@@ -135,7 +135,7 @@ PY
         PYTHONPATH="$APP/overlay:$APP/runtime:$HB_ROOT/voice" "$HB_ROOT/voice/.venv/bin/python" -c \
         "from hb_voice.vision_tools import VisionToolController; c=VisionToolController(network_interface='lo'); \
 assert {'find_and_point','approach_object','cancel_task','task_status'} <= {t.name for t in c.tools}" \
-        || die "voice extension check failed"
+        || die "voice extension check failed (on an interface mismatch: ./hb deploy assistant, then ./hb deploy voice)"
     echo "assistant check OK"
 }
 
@@ -191,7 +191,8 @@ PY
     sync
     systemctl daemon-reload
     systemctl restart hb_high_level
-    systemctl enable --now hb_assistant
+    systemctl enable hb_assistant
+    systemctl restart hb_assistant  # not enable --now: that leaves an old process running with the old code
     systemctl restart hb_voice
     sync
     echo "assistant enabled; arm with R2+A (walk) and give a voice command"

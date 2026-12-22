@@ -1,3 +1,4 @@
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -96,9 +97,9 @@ class VisionToolControllerTest(unittest.IsolatedAsyncioTestCase):
             VisionToolController(network_interface="eth10", process_timeout_s=0)
 
     async def test_which_worker_errors_are_read_again(self):
-        """Only a bad or late frame, or a worker that died before the request went out, is worth another read."""
+        """A bad or late frame or a worker that died before the request went out is read again, a timeout once."""
         cases = [("invalid_jpeg", True, False, 3), ("expired", True, False, 3), ("not_ready", False, False, 3),
-                 ("timeout", True, True, 1), ("sdk_error", True, True, 1), ("worker_died", True, True, 1),
+                 ("timeout", True, True, 2), ("sdk_error", True, True, 1), ("worker_died", True, True, 1),
                  ("protocol_error", True, False, 1), ("cancelled", False, False, 1), ("busy", False, False, 1)]
         for code, sent, retire, reads in cases:
             with self.subTest(code=code):
@@ -107,12 +108,33 @@ class VisionToolControllerTest(unittest.IsolatedAsyncioTestCase):
                 def read(*args):
                     asked.append(args)
                     raise CameraWorkerError(code, sent=sent, retire=retire)
-                controller._camera_worker = SimpleNamespace(start=lambda: None, read=read, restart_if_failed=lambda: None)
+                controller._camera_worker = SimpleNamespace(start=lambda: None, read=read, restart_if_failed=lambda: None,
+                    warm_timeout_ms=5000)
                 params = FakeParams()
                 await controller.inspect_camera(params)
                 self.assertEqual(len(asked), reads)
                 self.send.assert_not_awaited()
                 self.assertEqual(params.result_callback.await_args.args[0]["status"], "camera_unavailable")
+
+    async def test_a_timeout_is_read_again_even_with_one_attempt(self):
+        controller, asked = VisionToolController(network_interface="eth10", camera_attempts=1), []
+
+        def read(*args):
+            asked.append(args)
+            raise CameraWorkerError("timeout" if len(asked) == 1 else "invalid_jpeg", sent=True, retire=len(asked) == 1)
+        controller._camera_worker = SimpleNamespace(start=lambda: None, read=read, warm_timeout_ms=5000)
+        with self.assertRaisesRegex(RuntimeError, "invalid_jpeg"):
+            controller._capture_authorized(controller._permit, lease_fd=0, lease_id="l")
+        self.assertEqual(len(asked), 2)
+
+    async def test_the_turn_has_an_upper_bound_whatever_the_starts_take(self):
+        """Nothing is read once a start took more than one full start plus the read budget."""
+        controller, asked = VisionToolController(network_interface="eth10", process_timeout_s=0.05), []
+        controller._camera_worker = SimpleNamespace(start=lambda: time.sleep(0.2), read=lambda *a: asked.append(a),
+                                                    warm_timeout_ms=50)
+        with self.assertRaisesRegex(RuntimeError, "not ready within the time"):
+            controller._capture_authorized(controller._permit, lease_fd=0, lease_id="l")
+        self.assertEqual(asked, [])
 
     async def test_a_worker_that_does_not_start_is_asked_for_nothing(self):
         controller, asked = self.controller(), []
@@ -120,7 +142,8 @@ class VisionToolControllerTest(unittest.IsolatedAsyncioTestCase):
         def start():
             raise CameraWorkerError("locked")
         controller._camera_worker = SimpleNamespace(
-            start=start, read=lambda *a: asked.append(a), restart_if_failed=lambda: None)
+            start=start, read=lambda *a: asked.append(a), restart_if_failed=lambda: None,
+            warm_timeout_ms=5000)
         params = FakeParams()
         await controller.inspect_camera(params)
         self.assertEqual(asked, [])

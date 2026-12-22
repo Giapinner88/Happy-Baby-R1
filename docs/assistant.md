@@ -65,9 +65,17 @@ Yêu cầu: `/etc/hb/stack.env` có `OPENAI_API_KEY`; robot có Internet; `contr
 
 ```bash
 git pull --ff-only
-./hb deploy voice          # voice + integration; restart voice
 ./hb deploy assistant      # assistant/ + script; không restart gì
+./hb deploy voice          # voice + integration; restart voice
 ```
+
+Luôn deploy cả hai từ cùng một commit, theo đúng thứ tự này. Lớp assistant vá trực tiếp vào `hb_voice`, nên hai bên giữ
+chung một số phiên bản (`ASSISTANT_INTERFACE` trong `voice/hb_voice/__init__.py`, `VOICE_INTERFACE` trong
+`assistant/runtime/r1_assistant/voice.py`). Khi assistant đang bật mà hai số khác nhau, `check`, preflight của voice và
+chính voice đều từ chối và báo phải deploy cả hai. `./hb deploy` tự động không chép `assistant/`.
+
+Nếu assistant đã bật từ trước, chạy lại bước 4 của mục 4.2 sau khi deploy để `hb_assistant` nạp mã mới. Trước bước đó,
+tác vụ tìm hoặc đi tới có thể bị hủy ngay sau khi nhận.
 
 > **Không dùng `./hb deploy` (tự động) hoặc `deploy all` cho việc này.** Deploy chép đúng thư mục máy trạm, kể cả
 > thay đổi chưa commit; nếu có thay đổi ở `controller/` (policy, config đi bộ) thì chúng cũng lên robot.
@@ -96,7 +104,7 @@ sudo bash ~/HB/integration/scripts/install_assistant.sh enable --operator-ready
 
 `enable` làm các việc sau: ghim cấu hình nhìn/chỉ theo `walk_policy` robot đang chọn; ghi cấu hình chạy vào
 `/etc/hb/assistant/`; thêm `R1_APPROACH_PORT=5573`, `R1_APPROACH_ALLOW_NONZERO=1` vào `/etc/hb/stack.env` (bản sao
-`stack.env.assistant.bak`); tắt `hb_local_approach`; restart `hb_high_level`, `hb_voice`; bật `hb_assistant`.
+`stack.env.assistant.bak`); tắt `hb_local_approach`; restart lần lượt `hb_high_level`, `hb_assistant`, `hb_voice`.
 
 ### 4.3 Dùng hằng ngày
 
@@ -106,6 +114,15 @@ sudo bash ~/HB/integration/scripts/install_assistant.sh enable --operator-ready
 2. Giữ `SELECT`, nói lệnh.
 3. Dừng: nói "dừng lại", hoặc dùng tay cầm / E-stop. Chạm cần điều khiển là bộ điều khiển lấy lại quyền và tác vụ
    dừng, không tự chạy lại.
+
+### 4.4 Quay về bản trước
+
+`./hb rollback` trả lại voice nhưng **không** trả `assistant/`, vì `assistant/` không nằm trong backup. Khi assistant đang
+bật, lệnh này in cảnh báo và voice có thể từ chối khởi động do lệch phiên bản. Để đưa cả hai về cùng một bản:
+
+1. Trên máy trạm, checkout commit cũ.
+2. Chạy `./hb deploy assistant`, rồi `./hb deploy voice`.
+3. Robot được đỡ và DISARMED: chạy lại `check` và `enable --operator-ready` (bước 4 của mục 4.2).
 
 ## 5. An toàn và giới hạn
 

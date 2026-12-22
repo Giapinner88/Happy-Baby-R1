@@ -81,7 +81,7 @@ class VisionReplyCoordinator:
         try:
             # Response 1 must be over and hold this one call; otherwise Pipecat sends the outputs and asks for the reply.
             reply = await self._llm.wait_tool_response(call_id, self._timeout_s)
-            if not self._live(turn_id, permit) or (reply is not None and reply[1] != "completed"):
+            if not self._live(turn_id, permit) or (reply is not None and reply[1] in ("cancelled", "failed")):
                 raise _Aborted("turn over before the image")
             if reply is None or reply[0] != 1 or self._llm.pending_tool_calls():
                 self._set(call_id, Stage.PIPECAT)

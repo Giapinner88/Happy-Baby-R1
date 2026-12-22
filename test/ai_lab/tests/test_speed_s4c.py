@@ -144,15 +144,23 @@ def test_cancel_reaps_workers(pools):
 
 
 def test_workers_that_never_get_ready_give_a_clear_error_in_bounded_time(pools):
-    pool = pools(2, {"warm_s": 30}, ready_timeout_s=.3)
+    pool = pools(2, {"warm_s": 30}, ready_timeout_s=.3, view_timeout_s=.5)
+    first = pids(pool)
     started = time.monotonic()
     with pytest.raises(RuntimeError, match="perception workers did not start"):
         pool.process(request(1))
-    assert .55 < time.monotonic() - started < 4 and pools.log() == []  # the first two and their two replacements
-    assert pool.stats["replaced"] == 2 and alive(pool) == []
+    assert .75 < time.monotonic() - started < 4 and pools.log() == []
+    assert pool.stats["replaced"] == 0 and pids(pool) == first  # living workers are never replaced
     pool.close()
+    assert alive(pool) == []
     with pytest.raises(RuntimeError, match="perception pool is closed"):  # the second thread of the round
         pool.process(request(2))
+
+
+def test_a_start_slower_than_the_ready_time_is_waited_for(pools):
+    pool = pools(2, {"warm_s": 1.5}, ready_timeout_s=.3, view_timeout_s=20)
+    first = pids(pool)
+    assert pool.process(request(1))["ok"] and pool.stats["replaced"] == 0 and pids(pool) == first
 
 
 @pytest.mark.parametrize("deaths", [1, 2, 3, 4])
@@ -390,7 +398,8 @@ def test_a_worker_that_dies_while_warming_does_not_stop_the_search(lab):
 def test_workers_that_never_warm_fail_the_search_without_a_paid_request_or_a_gesture(lab):
     lab.sim_worker_ms = 20000
     try:
-        run = lab.search("never_warm", [(20, ground("centre"))], worker_ready_timeout_s=1)
+        run = lab.search("never_warm", [(20, ground("centre"))], worker_ready_timeout_s=1,
+                         worker_view_timeout_s=5)
     finally:
         lab.sim_worker_ms = 0
     assert run["status"] == "failed" and "perception workers did not start" in logs(run)["reason"]

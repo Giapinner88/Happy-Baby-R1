@@ -2,7 +2,7 @@
 
 A worker only turns an already captured view into bbox and target files with view_core, in this P4 run's interpreter. It has
 no camera, motor or agent access and calls no provider until it is handed a view. It never outlives the P4 process.
-A worker that fails before it holds a view is replaced, a few times per search. One that is lost while it holds a view is
+A worker that dies before it holds a view is replaced, a few times per search. One that is slow to start is left alone. One that is lost while it holds a view is
 not: the provider may have been called for that view, so the view fails and with it the search.
 """
 import json
@@ -76,7 +76,7 @@ def process_request(view_core,settings,request):
 class _Worker:
     """state: starting, idle, busy, dead (gone without a view, may be replaced) or lost (gone with a view)."""
     def __init__(self,process,connection,state='starting'):
-        self.process=process;self.connection=connection;self.state=state;self.started=time.monotonic()
+        self.process=process;self.connection=connection;self.state=state
 
 
 class ViewPool:
@@ -109,9 +109,8 @@ class ViewPool:
             return _Worker(None,None,'dead')
 
     def _replace_dead(self):
-        """Reap workers that did not get ready in time and start new ones for all that died without a view."""
+        """Start new workers for those that died without a view. A living one that is still starting is not touched."""
         for index,worker in enumerate(self.workers):
-            if worker.state=='starting' and time.monotonic()-worker.started>=self.ready_timeout_s:self._reap(worker)
             if worker.state=='dead' and self.restarts>0:
                 self._reap(worker)
                 self.restarts-=1;self.stats['replaced']+=1
@@ -147,6 +146,7 @@ class ViewPool:
                     if self.dispatched:raise RuntimeError('vision pipeline failed; inspect view log')
                     raise RuntimeError('perception workers did not start')
                 if time.monotonic()-began>self.view_timeout_s+self.ready_timeout_s:
+                    if not self.ready:raise RuntimeError('perception workers did not start')
                     raise TimeoutError('vision pipeline timeout')
             time.sleep(.01)
 

@@ -4,8 +4,12 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import sys
 import time
 from urllib import error, request
+
+# The hb_voice internals this module patches and calls. Must equal hb_voice.ASSISTANT_INTERFACE; raise both together.
+VOICE_INTERFACE = 2
 
 INSTRUCTIONS = """
 # Tác vụ thống nhất
@@ -139,6 +143,8 @@ def call(path, payload):
 SPOKEN_KEYS = ("status", "answer", "task_id")
 STATUS_WAIT_MS = 1000
 TASK_LIMIT_S = 320
+STATUS_RETRY_S = 3.0  # how long status may stay unreadable before the task is cancelled
+STATUS_RETRY_PAUSE_S = 0.25
 
 
 def spoken(result):
@@ -158,13 +164,22 @@ async def invoke(params, action):
             await params.result_callback(spoken(admitted))
             return
         task_id = admitted["task_id"]
-        began = time.monotonic()
+        began, lost_at = time.monotonic(), None
         while time.monotonic() - began < TASK_LIMIT_S:
             left_ms = int((TASK_LIMIT_S - (time.monotonic() - began)) * 1000)
-            state = await asyncio.to_thread(call, "/status/wait", {
-                "task_id": task_id, "wait_ms": max(50, min(STATUS_WAIT_MS, left_ms))})
-            if state.get("task_id") != task_id:  # an error reply says nothing about the task: it may still be moving
-                raise RuntimeError("no task status: %s" % state.get("status"))
+            try:
+                state = await asyncio.to_thread(call, "/status/wait", {
+                    "task_id": task_id, "wait_ms": max(50, min(STATUS_WAIT_MS, left_ms))})
+            except Exception as exc:
+                state = {"status": type(exc).__name__}
+            if state.get("task_id") != task_id:  # says nothing about the task, which may be fine: ask again for a while
+                now = time.monotonic()
+                lost_at = now if lost_at is None else lost_at
+                if state.get("status") == "unknown_endpoint" or now - lost_at >= STATUS_RETRY_S:  # an old service never answers
+                    raise RuntimeError("no task status: %s" % state.get("status"))
+                await asyncio.sleep(STATUS_RETRY_PAUSE_S)
+                continue
+            lost_at = None
             if not state.get("active") or state.get("status") == "fault":
                 await params.result_callback(spoken(dict(state.get("result", state), task_id=task_id)))
                 return
@@ -211,6 +226,13 @@ async def status(params):
 
 
 def install():
+    import hb_voice
+    theirs = getattr(hb_voice, "ASSISTANT_INTERFACE", None)
+    if theirs != VOICE_INTERFACE:
+        message = ("assistant interface %s but hb_voice interface %s: deploy both, ./hb deploy assistant then ./hb deploy voice"
+                   % (VOICE_INTERFACE, theirs))
+        print(message, file=sys.stderr, flush=True)  # sitecustomize only prints the type of the error
+        raise RuntimeError(message)
     from hb_voice import vision_tools, gesture_tools
     from pipecat.adapters.schemas.function_schema import FunctionSchema
     controller = vision_tools.VisionToolController
@@ -290,6 +312,6 @@ def install():
     # installing a voice stack whose camera gate has no transcript source.
     controller.tools = property(tools)
     controller._capture_serialized = capture
-    controller._r1_assistant_installed = True
+    controller._r1_assistant_installed = VOICE_INTERFACE
     gesture_tools.GestureToolController._send_owner_request = owner
     vision_tools.VISION_TOOL_INSTRUCTIONS += "\n\n" + INSTRUCTIONS

@@ -49,7 +49,7 @@
     "app/experiments/r1_object_grounding/p4_search/backends.py": "7004ee3acdc244144585395fb4b7b2b801be915fc0a8b5873faa46856a007ec4",
     "app/experiments/r1_object_grounding/p4_search/config.json": "3c94b66195b886e30310c0b6401b568877b242913e7db9d0ced57d1bca106089",
     "app/experiments/r1_object_grounding/p4_search/feedback.py": "00c33ab2d45211d81ef377f154a7880b77485499ef64920f91f46a870f5e64c3",
-    "app/experiments/r1_object_grounding/p4_search/perception_worker.py": "8bc7d00dd0c07831ce2d18366623fbfcc61d1828164ec43cd2bd58d4436f0bfb",
+    "app/experiments/r1_object_grounding/p4_search/perception_worker.py": "8b8eb09b744505d804dfa0d296c91470bc0b2ea5d138865bdf06daf7462e28ba",
     "app/experiments/r1_object_grounding/p4_search/replay_absent.json": "0ab882bf86f47015fa1ed4d4d3026dffaf7d3e0b68561fd06bc0f3c3ce77b992",
     "app/experiments/r1_object_grounding/p4_search/replay_ambiguous.json": "fd9a332cf86c8eeb30a39080257791802da1cc5be8a64e855dde93537874f6e0",
     "app/experiments/r1_object_grounding/p4_search/replay_body.json": "c5881f19dc90bf2e28f20315d0bed20e0976d356f966f40559ccb86c4472bebc",
@@ -111,6 +111,6 @@
     "runtime/r1_assistant/config.py": "96aa279918b210bfd3cd35cea05dc09acce98a345ce7f28543a1a29339a90c30",
     "runtime/r1_assistant/deploy.py": "49b51766fdac6d324d9d4525299c7ebbf3dbd110d2a364e6c23e2daec6c0f2b5",
     "runtime/r1_assistant/service.py": "4019a4a1ee59b1fa7bd3cd3086c59b23d2094a74634dec48c685cf0682a1c603",
-    "runtime/r1_assistant/voice.py": "87bec4424fa639f615a86533d5c069a4dd47588400c3d158d5c46ddb2b372be2"
+    "runtime/r1_assistant/voice.py": "7bf10a70d1f843da1c09a956d19c7a9327994a5e317a3605d4935c20151a6272"
   }
 }

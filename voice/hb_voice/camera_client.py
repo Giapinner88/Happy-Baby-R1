@@ -20,7 +20,8 @@ close yours before read() has returned or raised: when it does, no SDK call of t
 time.monotonic_ns() value. A retry is a new read() with the same permit.
 
 CameraWorkerError.sent is False when nothing reached the worker (the caller may start a worker and read) and True once the
-read request was sent (a retired worker then gets no second read in that turn). The worker process is retired after an RPC
+read request was sent (the caller may then read once more after a timeout, through a new worker, but not after other
+faults that retired the worker). The worker process is retired after an RPC
 timeout, an SDK error, a cancel that arrived while the SDK call was running, a transport fault or an answer that does not
 match its request; an invalid JPEG, an expired deadline or a cancel before the call leave it in service."""
 import hashlib
