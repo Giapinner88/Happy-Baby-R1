@@ -1,0 +1,290 @@
+"""T028: what counting must tell apart, with made-up detector outputs and landmarks. No model, no picture, no camera."""
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from hybrid import oracle  # noqa: E402
+from hybrid import perception as P  # noqa: E402
+from hybrid.evidence import Ledger, Rejected  # noqa: E402
+
+SIZE = (640, 480)
+FRAME = np.zeros((480, 640, 3), np.uint8)
+
+
+def hand(up="", side="Right", at=(200, 400), scale=1.0, turn=False, mirror=False, score=.9):
+    """An upright hand. `up` names the extended fingers: t(humb) i m r l(ittle)."""
+    knuckles = {"i": (-30, -100), "m": (0, -105), "r": (28, -100), "l": (54, -88)}
+    points = [(0, 0), (-20, -20), (-50, -50)]
+    points += [(-75, -75), (-95, -100)] if "t" in up else [(-25, -80), (0, -85)]
+    for name, (x, y) in knuckles.items():
+        points.append((x, y))
+        points += [(x, y - 40), (x, y - 70), (x, y - 95)] if name in up else [(x, y - 30), (x, y - 10), (x, y + 10)]
+    sign_x, sign_y = -1 if mirror else 1, -1 if turn else 1
+    return P.Hand(tuple((at[0] + sign_x * scale * x, at[1] + sign_y * scale * y, 0.0) for x, y in points), side, score)
+
+
+def box(score=.9, x0=100, y0=100, w=100, h=200):
+    return P.Box(score, x0, y0, x0 + w, y0 + h)
+
+
+def pose(score=.9, head=1.0, at=None):
+    at = at or box()
+    points = tuple((at.x0, at.y0, head if i < 7 else 1.0) for i in range(17))
+    return P.Pose(score, tuple(at[1:]), points)
+
+
+def fingers(*hands):
+    return P.judge_hands(list(hands), SIZE)
+
+
+@pytest.mark.parametrize("up,total", [("", 0), ("i", 1), ("im", 2), ("imr", 3), ("tim", 3), ("imrl", 4), ("timrl", 5)])
+def test_fingers_of_one_hand(up, total):
+    for mirror in (False, True):
+        reading = fingers(hand(up, at=(320, 400), mirror=mirror))
+        assert (reading.count, reading.reason, reading.state) == (total, "clear", "ready")
+
+
+def test_fist_hidden_hand_and_no_hand_are_three_things():
+    fist, none = fingers(hand("")), fingers()
+    out_of_sight = fingers(hand("imrl", at=(200, 150)))  # the fingertips are above the picture
+    assert (fist.count, fist.state) == (0, "ready")
+    assert (none.count, none.reason, none.state) == (None, "no_hand", "unclear")
+    assert (out_of_sight.count, out_of_sight.reason) == (None, "hidden")
+
+
+def test_two_hands_of_one_person_give_the_total_and_each_hand():
+    reading = fingers(hand("timrl", at=(180, 400)), hand("im", side="Left", at=(460, 400), mirror=True))
+    assert (reading.count, reading.reason) == (7, "two_hands:5+2")
+
+
+@pytest.mark.parametrize("other", [
+    hand("i", side="Right", at=(460, 400)),  # nobody has two right hands
+    hand("i", side="Left", at=(460, 400), scale=.5, mirror=True),  # one much farther away
+    hand("i", side="Left", at=(460, 250), turn=True, mirror=True),  # reaching the other way
+])
+def test_hands_that_may_be_two_peoples_are_not_added(other):
+    reading = fingers(hand("im", at=(180, 400)), other)
+    assert (reading.count, reading.reason) == (None, "maybe_two_people")
+
+
+def test_hands_too_far_apart():
+    a, b = hand("i", at=(50, 200), scale=.3), hand("i", side="Left", at=(600, 200), scale=.3, mirror=True)
+    assert fingers(a, b).reason == "maybe_two_people"
+
+
+def test_a_third_hand_is_not_dropped_and_one_hand_seen_twice_is_one():
+    three = [hand("i", at=(120, 400), scale=.5), hand("i", at=(300, 400), scale=.5), hand("i", at=(480, 400), scale=.5)]
+    assert (fingers(*three).count, fingers(*three).reason) == (None, "many_hands")
+    assert fingers(hand("im"), hand("im", at=(204, 401), score=.6)).count == 2
+
+
+def test_the_mirrored_look_must_agree():
+    seen = fingers(hand("timrl", at=(320, 400)))
+    assert P.agree_fingers(seen, fingers(hand("timrl", at=(320, 400), mirror=True))) == seen
+    for mirrored in (fingers(hand("imrl", at=(320, 400))), fingers()):
+        reading = P.agree_fingers(seen, mirrored)
+        assert (reading.count, reading.reason) == (None, "disagree")
+
+
+def test_detectors_that_disagree_give_no_number_never_the_larger():
+    two, one = [box(), box(x0=400)], [box()]
+    for boxes, poses in ((two, [pose()]), (one, [pose(), pose(at=box(x0=400))])):
+        reading = P.judge_people(boxes, poses)
+        assert (reading.count, reading.reason) == (None, "disagree")
+    assert P.judge_people(two, [pose(), pose(at=box(x0=400))]).count == 2
+    assert P.judge_people([], []).count == 0
+
+
+def test_a_person_needs_a_head_or_a_shoulder():
+    reading = P.judge_people([box()], [pose(head=.1)])
+    assert (reading.count, reading.reason) == (None, "no_head_or_shoulder")
+
+
+def test_low_scores():
+    faint = box(P.PERSON_DOUBT + .01)
+    assert P.judge_people([faint]).reason == "near_threshold"
+    assert P.doubt([box(), box(x0=400), faint], SIZE) == "near_threshold"
+    assert P.judge_people([box(P.PERSON_DOUBT - .01)]).count == 0
+    # a second witness does not rescue what only one of them sees
+    assert P.judge_people([box(), faint], [pose(), pose()]).reason == "disagree"
+    assert P.judge_people([box()], [pose(), pose(P.POSE_KEEP - .01)]).count == 1
+
+
+def test_when_the_detector_alone_is_not_enough():
+    apart = [box(), box(x0=400)]
+    assert P.doubt(apart, SIZE) is None
+    assert P.doubt([], SIZE) == "few" and P.doubt([box()], SIZE) == "few"
+    assert P.doubt([box(), box(x0=120)], SIZE) == "overlap"
+    assert P.doubt([box(w=300, h=400), box(x0=500)], SIZE) == "close_up"
+
+
+def test_a_loose_hand_is_neither_a_person_nor_an_empty_room():
+    loose = hand("timrl", at=(200, 400))
+    over_the_hand = box(x0=100, y0=200, w=190, h=210)
+    around_a_person = box(x0=50, y0=20, w=400, h=450)
+    assert P.only_a_hand([], [loose])
+    assert P.only_a_hand([over_the_hand], [loose])
+    assert not P.only_a_hand([around_a_person], [loose])
+    assert not P.only_a_hand([], [])
+
+
+class Fake(P.Perception):
+    """The real rules on made-up model outputs. `during` runs while the model would be working."""
+
+    def __init__(self, boxes=(), poses=(), hands=(), during=lambda: None):
+        super().__init__("no-model", "no-model")
+        self.found, self.seen, self.held, self.during, self.calls = boxes, poses, hands, during, []
+
+    def prepare(self, frame):
+        return None, (frame.shape[1], frame.shape[0]), None
+
+    def boxes(self, *_):
+        self.calls.append("detect")
+        self.during()
+        return list(self.found)
+
+    def poses(self, *_):
+        self.calls.append("pose")
+        return list(self.seen)
+
+    def hands(self, _):
+        self.calls.append("hands")
+        self.during()
+        return list(self.held)
+
+
+def turn(uses=("capture", "process", "local")):
+    ledger = Ledger("s1")
+    ledger.begin()
+    ledger.grant("g", uses)
+    return ledger
+
+
+def capture(ledger, frame="f1", grant="g"):
+    """Whoever captures asks first, then takes the picture."""
+    ledger.ask("camera", "observation", budget_s=5, grant=grant, frame=frame)
+    return ledger.clock()
+
+
+def test_on_doubt_only():
+    two = Fake([box(), box(x0=400)])
+    assert two.count_people(FRAME).count == 2 and two.calls == ["detect"]
+    one = Fake([box()], [pose()], [])
+    assert one.count_people(FRAME).count == 1 and one.calls == ["detect", "pose", "hands"]
+    empty = Fake([], [], [hand("i")])
+    assert empty.count_people(FRAME).reason == "only_a_hand"
+
+
+@pytest.mark.parametrize("kind,unit,subject,amount", [("people", "người", "người trong khung", 2),
+                                                      ("fingers", "ngón", "ngón đang duỗi", 2)])
+def test_one_reading_becomes_one_evidence(kind, unit, subject, amount):
+    ledger = turn()
+    taken = capture(ledger)
+    models = Fake([box(), box(x0=400)], hands=[hand("im", at=(320, 400))])
+    evidence = models.read(ledger, kind, "g", "f1", FRAME, taken)
+    assert (evidence.value.amount, evidence.value.unit, evidence.value.subject) == (amount, unit, subject)
+    assert evidence.expires == taken + P.LIFETIME_S and ledger.usable() == [evidence]
+
+
+def test_unclear_is_told_as_unclear():
+    ledger = turn()
+    evidence = Fake().read(ledger, "fingers", "g", "f1", FRAME, capture(ledger))
+    assert (evidence.state, evidence.value, evidence.reason) == ("unclear", None, "no_hand")
+
+
+@pytest.mark.parametrize("stop,code", [("cancel", "inactive"), ("revise", "stale"), ("revoke", "unknown")])
+@pytest.mark.parametrize("kind", ["people", "fingers"])
+def test_a_result_after_cancel_is_refused_and_no_further_model_runs(stop, code, kind):
+    ledger = turn()
+    taken = capture(ledger)
+    act = (lambda: ledger.revoke("g")) if stop == "revoke" else getattr(ledger, stop)
+    models = Fake([box()], [pose()], [hand("im", at=(320, 400))], during=act)
+    assert models.read(ledger, kind, "g", "f1", FRAME, taken) is None
+    assert ledger.usable() == [] and [c for _, _, c in ledger.refused] == [code]
+    assert models.calls == ["detect" if kind == "people" else "hands"]
+
+
+def test_no_model_runs_without_the_right_to():
+    ledger = turn(uses=("capture",))
+    models = Fake()
+    for grant, frame in (("g", "f1"), (None, None), ("nobody", "f1"), ("g", None)):
+        with pytest.raises(Rejected):
+            models.read(ledger, "people", grant, frame, FRAME, ledger.clock())
+    with pytest.raises(Rejected, match="kind"):
+        models.read(turn(), "cups", "g", "f1", FRAME, 1.0)
+    assert models.calls == []
+
+
+def test_one_grant_is_one_frame():
+    ledger = turn()
+    taken = capture(ledger)
+    models = Fake(hands=[])
+    models.read(ledger, "fingers", "g", "f1", FRAME, taken)
+    with pytest.raises(Rejected, match="grant"):
+        models.read(ledger, "fingers", "g", "f2", FRAME, ledger.clock())
+
+
+def test_a_count_of_a_picture_nobody_asked_about_before_it_was_taken_is_refused():
+    ledger = turn()
+    taken = ledger.clock()
+    models = Fake([box(), box(x0=400)])
+    assert models.read(ledger, "people", "g", "f1", FRAME, taken) is None
+    assert [c for _, _, c in ledger.refused] == ["old"]
+
+
+def test_a_broken_model_and_a_broken_frame_end_in_failed_evidence():
+    ledger = turn()
+    taken = capture(ledger)
+
+    def broken():
+        raise RuntimeError("model")
+
+    evidence = Fake(during=broken).read(ledger, "people", "g", "f1", FRAME, taken)
+    assert (evidence.state, evidence.reason) == ("failed", "detector_error:RuntimeError")
+    assert Fake().count("people", np.zeros((8, 8), np.uint8)).state == "failed"
+
+
+def test_a_count_never_becomes_an_action():
+    ledger = turn()
+    evidence = Fake([box(), box(x0=400)]).read(ledger, "people", "g", "f1", FRAME, capture(ledger))
+    seen = {"type": "evidence", "id": "e1", "kind": evidence.kind, "state": evidence.state, "unit": evidence.value.unit,
+            "inputs": [], "revision": evidence.link.revision, "grant": "g", "expires": evidence.expires}
+    start = [{"type": "start", "turn": 1, "revision": 0}, {"type": "grant", "grant": "g", "destinations": ["local"]},
+             {"type": "capture", "frame": "f1", "grant": "g"}, seen]
+    told = {"type": "speech", "kind": "answer", "reply": "r1", "voice": "v", "turn": 1, "revision": 0,
+            "claims": [{"evidence": "e1", "as": "fact"}], "at": ledger.clock()}
+    end = [{"type": "end"}]
+
+    def judged(events):  # each event keeps the fields that the judge declares for it
+        events = [{name: event[name] for name in ("type", *oracle.FIELDS[event["type"]])} for event in events]
+        return [v.code for v in oracle.judge(events, voice="v", forbidden=[])]
+
+    assert judged(start + [told] + end) == []
+    walk = {"type": "propose", "name": "walk", "key": "k", "target": "2", "revision": 0, "inputs": ["e1"]}
+    assert judged(start + [walk] + end) == ["action_from_count"]
+    # reading a count leaves nothing behind that could move the robot: only values with a counted unit
+    assert all(e.value.unit in oracle.COUNTED for e in ledger.usable())
+
+
+def test_the_square_input_keeps_the_shape_and_maps_back():
+    for width, height in ((640, 480), (384, 682), (1280, 720)):
+        w, h, left, top = place = P.fit(width, height)
+        assert max(w, h) == P.SIZE and abs(w / h - width / height) < .01
+        x, y = P.place_back((left + w) / P.SIZE, (top + h) / P.SIZE, (width, height), place)
+        assert (round(x), round(y)) == (width, height)
+
+
+def test_model_outputs_are_decoded():
+    logits, centres = np.full((300, 80), -10.0), np.zeros((300, 4))
+    logits[0, 0], centres[0] = 2.0, (.5, .5, .25, .5)
+    logits[1, 0], logits[1, 3] = 1.0, 3.0  # something else scores higher: not a person
+    boxes = P.person_boxes(logits, centres, (640, 640), (640, 640, 0, 0))
+    assert len(boxes) == 1 and boxes[0][1:] == (240, 160, 400, 480)
+    rows = np.zeros((300, 57))
+    rows[0, :6] = (.1, .2, .5, .9, .8, 0)
+    rows[0, 6:9] = (.25, .5, .9 / P.SIZE)  # the export divides the confidence too
+    poses = P.person_poses(rows, (640, 640), (640, 640, 0, 0))
+    assert poses[0].points[0] == (160, 320, pytest.approx(.9)) and P.shows_head_or_shoulder(poses[0])
