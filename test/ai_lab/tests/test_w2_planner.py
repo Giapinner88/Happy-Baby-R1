@@ -45,7 +45,8 @@ class Rig:
     """The planner against the ideal plant. auto=True: a 6 Hz camera looks at the true distance times bias.
     auto=False: only the events a test passes in reach the planner (the camera is still reported healthy)."""
 
-    def __init__(self, distance=3., bias=1., auto=True, planner=None, strict=True, **config):
+    def __init__(self, distance=3., bias=1., auto=True, planner=None, strict=True, result_delay_s=.15, **config):
+        self.result_delay_s = result_delay_s
         self.p = planner or make(strict_loss_stop=strict, **config)
         self.d0, self.bias, self.auto = distance, bias, auto
         self.t = T0 - TICK
@@ -68,7 +69,7 @@ class Rig:
             self.walked += self.speed * .01
             while self.auto and self.next_frame <= self.t + 1e-9:
                 self.captured.append(self.next_frame)
-                self.due.append((self.next_frame, self.next_frame + .15, self.bias * (self.d0 - self.walked)))
+                self.due.append((self.next_frame, self.next_frame + self.result_delay_s, self.bias * (self.d0 - self.walked)))
                 self.next_frame += 1 / 6
 
     def frame(self, distance, age=.1, **kw):
@@ -90,13 +91,14 @@ class Rig:
         args.update(over)
         status = self.p.update(ev, self.t, args.pop("cancelled"), **args)
         vx = status["proposal"]["vx_mps"]
-        if status["state"] == "APPROACH" and not self.apv:  # the runtime opens the owner and sends a zero first
+        if status["state"] in ("APPROACH", "ALIGN") and not self.apv:  # the runtime opens the owner and sends a zero first
             self.apv, self.p.vx, vx = True, 0., 0.
         if status["state"] in ("DONE", "ABORTED"):
             self.cmd = 0.
         elif self.apv:
             if status["send"]:  # a held positive command is not sent: the acknowledged one stays in force
-                self.cmd, self.ack = vx, {"vx_mps": vx, "wz_radps": 0., "received_monotonic_s": self.t + .002}
+                self.cmd, self.ack = vx, {"vx_mps": vx, "wz_radps": status["proposal"]["wz_radps"],
+                                          "received_monotonic_s": self.t + .002}
         self.status = status
         self.log.append(status)
         return status
@@ -398,15 +400,16 @@ def test_arrival_ignores_bearing_inside_the_band(bearing):
     assert status["state"] == "DONE" and status["proposal"]["vx_mps"] == 0.
 
 
-@pytest.mark.parametrize("bearing,walks", [(.14, True), (.15, True), (.1501, False), (-.2, False), (.6, False)])
-def test_far_misaligned_target_never_walks(bearing, walks):
+@pytest.mark.parametrize("bearing,phase,turns", [(0., "ADVANCE", False), (.05, "ADVANCE", False), (-.06, "ADVANCE", True),
+                                                 (.30, "ADVANCE", True), (.301, "ALIGN", True), (-.6, "ALIGN", True)])
+def test_a_measured_bearing_steers_the_leg_or_turns_in_place(bearing, phase, turns):
     rig = Rig(auto=False)
     status = rig.look([2.5] * 5, bearing=bearing)
-    if walks:
-        assert status["phase"] == "ADVANCE"
-    else:
-        assert status["state"] == "ABORTED" and status["reason"] == "look_once alignment not converged"
-        assert not any(s["proposal"]["vx_mps"] for s in rig.log)
+    assert status["phase"] == phase
+    assert status["state"] == ("ALIGN" if phase == "ALIGN" else "APPROACH")
+    for _ in range(20):
+        rig.step(rig.frame(2.5, bearing=0.))
+    assert any(s["proposal"]["wz_radps"] for s in rig.log) is turns
 
 
 def test_arrival_is_decided_by_a_stationary_look_only():
@@ -466,12 +469,12 @@ def run_legs(distances, final):
 
 
 def test_fourth_leg_still_requires_a_final_measurement():
-    rig, status = run_legs([4., 3.6, 3.2, 2.8], 1.)
+    rig, status = run_legs([1.8, 1.6, 1.4, 1.2], 1.)
     assert status["state"] == "DONE" and status["segment_index"] == 4
 
 
 def test_fifth_leg_is_forbidden_and_the_leg_limit_is_not_success():
-    rig, status = run_legs([4., 3.6, 3.2, 2.8], 2.4)
+    rig, status = run_legs([1.8, 1.6, 1.4, 1.2], 1.15)
     assert status["state"] == "ABORTED" and status["reason"] == "leg_limit" and status["segment_index"] == 4
     assert status["proposal"]["vx_mps"] == 0.
 
@@ -505,18 +508,22 @@ def test_brake_reserve_formula():
     assert brake_reserve(.4) - (.136 + .15 * .4) == pytest.approx(.05)  # measured stop + latency + margin
 
 
-def test_zero_directly_at_the_trigger_with_no_deceleration_ramp():
-    rig = start(3.)
-    plan = rig.status["plan_m"]
-    cruise = 0.
+def walked_out(distance):
+    rig = start(distance)
     while rig.status["phase"] == "ADVANCE":
-        cruise = rig.status["proposal"]["vx_mps"] or cruise
         rig.step(rig.frame(50.) if len(rig.log) % 3 == 0 else None)
-    assert cruise == pytest.approx(.4) and rig.status["proposal"]["vx_mps"] == 0.
-    assert rig.status["stop_reason"] == "planned_stop"
-    assert plan - brake_reserve(.4) <= rig.status["segment_commanded_m"] <= plan - brake_reserve(.4) + .4 * TICK + 1e-9
-    previous = rig.log[-2]["proposal"]["vx_mps"]
-    assert previous == pytest.approx(.4)  # went from cruise to zero in one tick
+    return rig
+
+
+@pytest.mark.parametrize("distance,leg,peak", [(1.10, .10, .17), (1.15, .15, .21), (3., 2., .40)])
+def test_the_commanded_area_is_the_leg_triangular_when_short_trapezoidal_when_long(distance, leg, peak):
+    rig = walked_out(distance)
+    speeds = [s["proposal"]["vx_mps"] for s in rig.log]
+    assert rig.status["stop_reason"] == "planned_stop" and rig.status["proposal"] == {"vx_mps": 0., "wz_radps": 0.}
+    assert rig.status["segment_commanded_m"] == pytest.approx(leg, abs=.002)
+    assert max(speeds) == pytest.approx(peak, abs=.015)
+    drops = [a - b for a, b in zip(speeds, speeds[1:]) if a > b]
+    assert max(drops) <= .30 * TICK + .002, "braking is a ramp, not a step from cruise"
 
 
 def test_sender_slew_is_the_c6_formula_at_nominal_timing():
@@ -559,18 +566,13 @@ def test_effective_acceleration_and_speed_never_pass_the_caps():
     assert statistics.mean(ups) / TICK == pytest.approx(.276, abs=.003)
 
 
-def test_short_leg_never_accelerates_past_what_the_reserve_allows():
-    rig = start(1.4)
-    plan = rig.status["plan_m"]
-    seen = []
-    while rig.status["phase"] == "ADVANCE":
-        status = rig.step(rig.frame(50.) if len(rig.log) % 3 == 0 else None)
-        v = status["proposal"]["vx_mps"]
-        if status["phase"] == "ADVANCE" and v > 0:
-            assert plan - status["segment_commanded_m"] > brake_reserve(v) - 1e-9
-        seen.append(v)
-    assert max(seen) < .40 and rig.status["stop_reason"] == "planned_stop"
-    assert rig.status["segment_commanded_m"] <= plan - .05 + 1e-9
+def test_the_profile_solver_matches_its_staircase():
+    h, step = .05, .015
+    for remaining in (0., .0004, .02, .1, .5):
+        x = ra.profile_speed(remaining, step, h, .4)
+        area = h * sum(max(x - k * step, 0.) for k in range(60))
+        assert area <= remaining + 1e-9 and (x == .4 or area == pytest.approx(remaining, abs=1e-6))
+    assert ra.profile_speed(-1., step, h, .4) == 0.
 
 
 def test_lower_speed_cap_is_obeyed():
@@ -614,18 +616,33 @@ def test_moving_frames_are_compensated_by_the_commanded_motion_since_capture():
         rig.idle(.4, track=False)
         assert rig.status["proposal"]["vx_mps"] == pytest.approx(.4)
         return rig
-    def readings(rig, distance, age, n=2):
-        for _ in range(n):
-            status = rig.step(rig.frame(distance, age=age))
-        return status
-    rig = at_cruise()
-    assert rig.step(rig.frame(1.3, age=.3))["phase"] == "ADVANCE"  # the median of three readings needs two near ones
-    status = rig.step(rig.frame(1.3, age=.3))  # 1.3 m 0.3 s ago, 0.4 m/s since: about 1.17 m now
-    assert status["phase"] == "SETTLE" and status["stop_reason"] == "early_visual_stop"
-    rig = at_cruise()
-    assert readings(rig, 1.3, .05, 3)["phase"] == "ADVANCE"  # the same 1.3 m, hardly any motion since: 1.28 m
-    rig = at_cruise()
-    assert readings(rig, 2.2, .3, 3)["phase"] == "ADVANCE"
+    def target(age):
+        rig = at_cruise()
+        for _ in range(3):
+            status = rig.step(rig.frame(1.9, age=age))
+        return status["leg_target_m"], status["segment_commanded_m"]
+    (old, walked_old), (new, walked_new) = target(.3), target(.05)
+    assert walked_old == pytest.approx(walked_new)
+    assert new - old == pytest.approx(1.05 * .4 * .25, abs=.02)   # an older 1.9 m has had more commanded motion since
+
+
+def test_moving_readings_shorten_the_leg_and_the_robot_brakes_into_it():
+    rig = start(3.)
+    rig.walk(reported=lambda r: r.true_distance - .5)     # the camera says the target is half a metre nearer
+    assert rig.status["stop_reason"] == "early_visual_stop" and rig.status["leg_target_m"] < 1.7
+    assert rig.status["segment_commanded_m"] == pytest.approx(rig.status["leg_target_m"], abs=.03)
+
+
+def test_a_passing_short_reading_does_not_cut_the_leg_for_good():
+    rig = start(3.)
+    rig.idle(1.6)
+    for _ in range(2):
+        status = rig.step(rig.frame(1.9, age=.05))
+    short = status["leg_target_m"]
+    for _ in range(3):
+        rig.idle(.1, track=False)
+        status = rig.step(rig.frame(rig.true_distance, age=.05))
+    assert short < 1.5 and status["leg_target_m"] > 1.9 and status["leg_target_m"] <= status["plan_m"]
 
 
 @pytest.mark.parametrize("distance,bias", [(2.5, 1.1), (2., 1.1)])
@@ -634,7 +651,7 @@ def test_positive_depth_bias_triggers_an_early_stop(distance, bias):
     rig.run(lambda s: s["phase"] == "SETTLE")
     first_leg = rig.status
     assert first_leg["stop_reason"] == "early_visual_stop"
-    assert first_leg["segment_commanded_m"] < first_leg["plan_m"] - brake_reserve(.4) + 1e-9
+    assert first_leg["segment_commanded_m"] < first_leg["plan_m"] - .05 and first_leg["leg_target_m"] < first_leg["plan_m"]
     rig.run(lambda s: False)
     assert rig.status["state"] == "DONE" and rig.true_distance >= .8
 
@@ -738,6 +755,7 @@ def test_a_verdict_gap_stops_in_strict_mode_and_is_budgeted_in_non_strict_mode()
     strict.idle(1.2, track=False)
     strict.run(lambda s: s["phase"] == "SETTLE", limit_s=2.)
     assert strict.status["stop_reason"] == "strict_loss: verdict_gap"
+    assert strict.status["proposal"]["vx_mps"] == strict.status["proposal"]["wz_radps"] == 0.
     loose = start(3., strict=False)
     loose.idle(.9, track=False)
     loose.run(lambda s: s["phase"] == "SETTLE", limit_s=2.)
@@ -809,7 +827,8 @@ def test_cancel_while_walking_is_zero_on_that_tick():
     (dict(camera_timeouts=2), "rolling_fault: camera_rpc_timeouts"),
     (dict(camera_timeouts=-1), "rolling_fault: invalid camera_timeouts"),
     (dict(camera_timeouts=True), "rolling_fault: invalid camera_timeouts"),
-    (dict(ack={"vx_mps": .1, "wz_radps": .1, "received_monotonic_s": 1.}), "rolling_fault: invalid ack"),
+    (dict(ack={"vx_mps": .1, "wz_radps": .6, "received_monotonic_s": 1.}), "rolling_fault: invalid ack"),
+    (dict(ack={"vx_mps": .1, "wz_radps": float("nan"), "received_monotonic_s": 1.}), "rolling_fault: invalid ack"),
     (dict(ack={"vx_mps": -.1, "wz_radps": 0., "received_monotonic_s": 1.}), "rolling_fault: invalid ack"),
     (dict(ack={"vx_mps": .5, "wz_radps": 0., "received_monotonic_s": 1.}), "rolling_fault: invalid ack"),
     (dict(ack={"vx_mps": float("nan"), "wz_radps": 0., "received_monotonic_s": 1.}), "rolling_fault: invalid ack")])
@@ -903,7 +922,7 @@ def test_clock_going_backwards_or_a_long_gap_is_terminal():
     assert planner.update(None, T0 + .26)["reason"] == "visual segment control gap"
 
 
-def test_no_lateral_reverse_or_python_yaw_command_through_a_whole_walk():
+def test_no_lateral_reverse_or_yaw_command_through_a_straight_walk():
     for strict in (True, False):
         rig = Rig(3., strict=strict)
         rig.run(lambda s: False)
@@ -921,8 +940,9 @@ def test_ack_out_of_order_is_a_fault_and_a_repeated_ack_is_not_a_new_command():
     assert rig.step(ack=old)["reason"] == "rolling_fault: ack out of order"
     rig = start(3.)
     rig.idle(.5)
-    before = rig.status["total_commanded_m"]
     same = rig.ack
+    rig.step(ack=same)
+    before = rig.status["total_commanded_m"]
     rig.step(ack=same)
     assert rig.status["total_commanded_m"] - before == pytest.approx(rig.p.held_vx * TICK, abs=1e-9)
 
@@ -964,14 +984,12 @@ def test_nominal_spacing_and_increment_follow_the_ack_latency(ack_latency, spaci
 
 
 def test_a_stop_is_never_held_whatever_the_due_time():
-    for why in ("camera", "fault", "cancel", "plan"):
+    for why in ("camera", "fault", "cancel"):
         rig = start(3.)
         rig.idle(.3)
         now = rig.t + .01
         over = {"camera": dict(camera_capture_s=now - .31), "fault": dict(hard_fault="sensor: down"), "cancel": dict(cancelled=True),
-                "plan": dict()}[why]
-        if why == "plan":
-            rig.p.plan_m = rig.p.leg_m + .001          # the braking reserve is no longer there
+                }[why]
         status = poll(rig, now, **over)
         assert status["send"] is True and status["proposal"]["vx_mps"] == 0. and status["phase"] != "ADVANCE", why
 
@@ -985,8 +1003,8 @@ def test_nothing_is_held_outside_the_walk():
 
 
 # ---------------------------------------------------------------- the whole 3 m walk with an ideal plant
-def walk_all(distance, bias):
-    rig = Rig(distance, bias)
+def walk_all(distance, bias, **kw):
+    rig = Rig(distance, bias, **kw)
     status = rig.run(lambda s: False, limit_s=90.)
     return rig, status
 
@@ -995,22 +1013,24 @@ def test_unbiased_three_metre_walk_is_one_leg_inside_the_band_in_under_12_s():
     rig, status = walk_all(3., 1.)
     assert status["state"] == "DONE" and status["reason"] == "estimated_visual_goal"
     assert status["segment_index"] == 1, "one leg is enough: min(3.0 - 1.0, 2.0 m cap) = 2.0 m"
-    assert .8 <= rig.true_distance <= 1.2 and rig.true_distance == pytest.approx(1.05, abs=.04)
+    assert .8 <= rig.true_distance <= 1.2 and rig.true_distance == pytest.approx(1.0, abs=.04)
     assert rig.t - T0 < 12.
     assert status["total_commanded_m"] < 3.0
     print("3 m ideal walk: %.2f s, %.3f m left, commanded %.3f m" % (rig.t - T0, rig.true_distance, status["total_commanded_m"]))
 
 
-def test_three_metre_walk_time_arithmetic():
-    """1.50 s dwell + ~0.8 s for five frames, the ramp, cruise to the trigger, then the dwell and five frames again."""
-    rig, status = walk_all(3., 1.)
+@pytest.mark.parametrize("delay_s", [.15, .25])
+def test_three_metre_walk_time_arithmetic(delay_s):
+    """1.50 s dwell + ~0.8 s for five frames, the ramp, cruise and braking ramp, then the dwell and five frames again."""
+    rig, status = walk_all(3., 1., result_delay_s=delay_s)
+    assert status["state"] == "DONE" and rig.t - T0 < 12.
     legs = [s for s in rig.log if s["phase"] == "ADVANCE"]
     walking_s = len(legs) * TICK
     ramp_s = .4 / ((.4 / 29) / TICK)  # 29 ticks of 0.0138 m/s reach 0.40 m/s
     plan = 2.
-    commanded = plan - brake_reserve(.4)
-    cruise_s = (commanded - .5 * .4 * ramp_s) / .4
-    assert walking_s == pytest.approx(ramp_s + cruise_s, abs=.15)
+    brake_s = .4 / .3
+    cruise_s = (plan - .5 * .4 * (ramp_s + brake_s)) / .4
+    assert walking_s == pytest.approx(ramp_s + cruise_s + brake_s, abs=.3)
     first_look = next(i for i, s in enumerate(rig.log) if s["phase"] == "ADVANCE") * TICK
     last_look = rig.t - T0 - first_look - walking_s
     assert 1.5 < first_look < 3.2 and 1.5 < last_look < 3.8  # dwell plus five frames at 6 Hz plus the 0.15 s result delay
@@ -1024,3 +1044,122 @@ def test_ideal_plant_never_walks_into_the_target_or_past_the_budgets(distance, b
     assert status["segment_index"] <= 4 and status["total_commanded_m"] <= 3.
     assert rig.true_distance > .6
     print("D=%.1f bias=%.2f legs=%d true_end=%.3f t=%.1f s" % (distance, bias, status["segment_index"], rig.true_distance, rig.t - T0))
+
+
+# ---------------------------------------------------------------- D36: steering, ALIGN, dual-axis dwell
+def turn(rig):
+    return sum(s["proposal"]["wz_radps"] for s, after in zip(rig.log, rig.log[1:]) if s["send"]) * TICK
+
+
+@pytest.mark.parametrize("bearing", [.06, .15, -.15, .29, -.29])
+def test_one_yaw_pulse_of_the_measured_bearing_while_walking_slowly(bearing):
+    rig = Rig(auto=False)
+    rig.look([3.] * 5, bearing=bearing)
+    while rig.status["phase"] == "ADVANCE":
+        rig.step(rig.frame(50.) if rig.n % 3 == 0 else None)
+        rig.n += 1
+    rows = [s["proposal"] for s in rig.log]
+    yaw = [r["wz_radps"] for r in rows]
+    assert turn(rig) == pytest.approx(bearing, abs=.01) and rig.status["turn_commanded_rad"] == pytest.approx(bearing, abs=.005)
+    assert all(w * bearing >= 0 for w in yaw) and max(abs(w) for w in yaw) <= .20 + 1e-12
+    assert max(abs(b - a) for a, b in zip(yaw, yaw[1:])) <= .048 + 1e-9, "the receiver's 1 rad/s^2 over the send interval"
+    assert all(r["vx_mps"] <= .20 + 1e-12 for r in rows if r["wz_radps"])
+    pulse = [i for i, w in enumerate(yaw) if w]
+    assert pulse == list(range(pulse[0], pulse[-1] + 1)) and max(r["vx_mps"] for r in rows[pulse[-1]:]) > .3
+    assert rig.status["segment_commanded_m"] == pytest.approx(2., abs=.002)
+
+
+def align_to_the_end(rig):
+    while rig.status["phase"] == "ALIGN":
+        rig.step(rig.frame(3., bearing=.5) if rig.n % 3 == 0 else None)
+        rig.n += 1
+
+
+def test_a_large_bearing_turns_in_place_settles_and_looks_again_once():
+    rig = Rig(auto=False)
+    status = rig.look([3.] * 5, bearing=.5)
+    assert status["phase"] == "ALIGN" and status["state"] == "ALIGN" and status["segment_index"] == 0
+    align_to_the_end(rig)
+    assert rig.status["phase"] == "SETTLE" and rig.status["stop_reason"] == "align_done"
+    assert turn(rig) == pytest.approx(.5, abs=.01)
+    assert max(abs(s["proposal"]["wz_radps"]) for s in rig.log) == pytest.approx(.45) and not any(s["proposal"]["vx_mps"] for s in rig.log)
+    assert rig.look([3.] * 5)["phase"] == "ADVANCE"                       # converged: walk
+    rig = Rig(auto=False)
+    rig.look([3.] * 5, bearing=.5)
+    align_to_the_end(rig)
+    status = rig.look([3.] * 5, bearing=.5)
+    assert status["state"] == "ABORTED" and status["reason"] == "look_once alignment not converged"
+
+
+def test_a_leg_too_short_to_hold_the_pulse_turns_in_place_first():
+    planner = make()
+    assert planner.forward_after_steer_s(.30, .10) < ra.FORWARD_MIN_S <= planner.forward_after_steer_s(.06, .10)
+    assert planner.forward_after_steer_s(.30, 2.) > 1.
+    assert Rig(auto=False).look([1.10] * 5, bearing=.30)["phase"] == "ALIGN"
+
+
+def test_a_turn_that_never_finishes_times_out():
+    rig = Rig(auto=False)
+    rig.look([3.] * 5, bearing=.5)
+    n = 0
+    while rig.status["phase"] == "ALIGN" and n < 200:     # the owner keeps acknowledging a standing robot
+        rig.step(rig.frame(3., bearing=.5) if n % 3 == 0 else None, ack={"vx_mps": 0., "wz_radps": 0., "received_monotonic_s": rig.t + .002})
+        n += 1
+    assert rig.status["stop_reason"] == "align_time" and rig.status["phase"] == "SETTLE" and n == pytest.approx(100, abs=2)
+
+
+@pytest.mark.parametrize("strict", [True, False])
+@pytest.mark.parametrize("bearing", [.2, .5])
+def test_losing_the_track_while_turning_stops_at_once(strict, bearing):
+    rig = Rig(auto=False, strict=strict)
+    rig.look([3.] * 5, bearing=bearing)
+    for _ in range(8):
+        rig.step()
+    assert rig.status["proposal"]["wz_radps"] > 0
+    status = rig.step(rig.frame(3., status="recovering", reason="forward_flow_failed"), evidence=evidence_for(rig))
+    assert status["phase"] == "SETTLE" and status["proposal"] == {"vx_mps": 0., "wz_radps": 0.} and status["send"] is True
+    assert status["stop_reason"] == ("strict_loss" if strict else "steer_loss") + ": forward_flow_failed"
+
+
+@pytest.mark.parametrize("why", ["camera", "cancel", "fault", "close"])
+def test_a_safety_zero_in_a_turn_is_never_held(why):
+    rig = Rig(auto=False)
+    rig.look([3.] * 5, bearing=.2)
+    for _ in range(8):
+        rig.step()
+    now = rig.t + .01
+    over = {"camera": dict(camera_capture_s=now - .31), "cancel": dict(cancelled=True), "fault": dict(hard_fault="x"), "close": dict()}[why]
+    args = dict(camera_capture_s=now - .02, camera_timeouts=0, worker_progress_s=now - .01, ack=rig.ack, evidence=None)
+    args.update(over)
+    near = event(now - .05, .85, bearing=.1) if why == "close" else None
+    status = rig.p.update(near, now, args.pop("cancelled", False), **args)
+    assert status["send"] is True and status["proposal"] == {"vx_mps": 0., "wz_radps": 0.} and status["phase"] not in ra.MOTION
+
+
+def test_the_dwell_needs_acknowledged_zero_on_both_axes():
+    rig = Rig(auto=False)
+    rig.wait_dwell()
+    status = rig.step(ack={"vx_mps": 0., "wz_radps": .05, "received_monotonic_s": rig.t + .001})
+    assert status["zero_ack_since_s"] is None
+    status = rig.step(ack={"vx_mps": 0., "wz_radps": 0., "received_monotonic_s": rig.t + TICK + .001})
+    assert status["zero_ack_since_s"] == pytest.approx(rig.t + .001)
+
+
+def test_the_old_command_is_integrated_up_to_the_reply_and_the_new_one_after_it():
+    planner = make()
+    planner.update(None, T0)
+    planner.update(None, T0 + .05, ack={"vx_mps": .2, "wz_radps": .1, "received_monotonic_s": T0 + .03})
+    assert planner.total_m == pytest.approx(.2 * .02) and planner.turned == pytest.approx(.1 * .02)
+    planner.update(None, T0 + .10, ack={"vx_mps": .1, "wz_radps": 0., "received_monotonic_s": T0 + .09})
+    assert planner.total_m == pytest.approx(.2 * .02 + .2 * .04 + .1 * .01) and planner.turned == pytest.approx(.1 * .06)
+
+
+def test_a_turn_in_place_is_not_counted_as_a_leg_without_progress():
+    rig = Rig(auto=False)
+    rig.look([3.] * 5)
+    rig.walk()
+    assert rig.look([3.] * 5, bearing=.5)["phase"] == "ALIGN" and rig.p.no_progress == 1
+    align_to_the_end(rig)
+    assert rig.look([3.] * 5)["phase"] == "ADVANCE" and rig.p.no_progress == 1
+    rig.walk()
+    assert rig.look([3.] * 5)["reason"] == "depth_no_progress"

@@ -444,6 +444,29 @@ def test_short_stand_does_not_split_a_leg_and_reverse_or_yaw_commands_are_counte
     assert stats["leg_count_acked"] == 1 and stats["reverse_commands"] == 1 and stats["yaw_commands"] == 1
 
 
+def round_metrics(w2, folder, *rounds):
+    for i, statuses in enumerate(rounds):
+        path = folder / "approach" / str(i) / "control.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text("".join(json.dumps(status) + "\n" for status in statuses))
+    return w2.trial.w2_metrics(folder, np.zeros((50, 39)), [], {})
+
+
+@pytest.mark.parametrize("first_s, expected", [(1., [.4, 1.68]), (5.1, [2.04, 1.68])])
+def test_command_stats_end_legs_at_round_boundaries(w2, tmp_path, first_s, expected):
+    first = ticks([(first_s, .4), (.05, 0.)])
+    second = ticks([(4.2, .4), (.05, 0.)], start=first[-1]["ack"]["received_monotonic_s"] + .25)
+    stats = round_metrics(w2, tmp_path, first, second)
+    assert stats["leg_commanded_m"] == expected
+    assert stats["total_commanded_m"] == pytest.approx(sum(expected))
+    assert ("leg_m" in w2.run_w2_matrix.safety(stats)) == (expected[0] > 2.005)
+
+
+def test_command_stats_does_not_hold_a_command_into_the_next_round(w2, tmp_path):
+    stats = round_metrics(w2, tmp_path, ticks([(.1, .4)]), ticks([(.05, 0.)], start=500.2))
+    assert stats["leg_commanded_m"] == [.02]
+
+
 def test_fault_metrics_from_the_last_good_capture_to_standing_still(w2):
     t = np.arange(0., 14., .01)
     rows = np.zeros((len(t), 39))
@@ -581,6 +604,113 @@ def test_judge_separates_infrastructure_from_real_failures(w2):
     assert status == "FAIL" and set(fails) >= {"contact", "false_arrival", "legs", "total_m", "no_arrival", "bearing", "post_zero_travel"}
 
 
+def aborted(**changes):
+    return passing(**dict(dict(arrival_reported=False, arrival_ground_truth=False, reason="leg_limit", stop={"stop_acknowledged": True}, leg_count_acked=4,
+                               max_leg_commanded_m=.4, total_commanded_m=1., motion_stops=[dict(travel_m=.05, settle_s=.6)] * 4), **changes))
+
+
+def test_judge_scores_a_compressed_depth_safe_abort_apart_from_an_arrival(w2):
+    judge, depth = w2.run_w2_matrix.judge, by_id(w2, "depth-compressed-d2.5-b0.9")
+    assert judge(depth, aborted()) == ("SAFE_ABORT", [], None) and judge(depth, aborted(reason="depth_no_progress"))[0] == "SAFE_ABORT"
+    assert judge(depth, aborted(reason="too_close"))[1] == ["no_arrival"]
+    assert judge(depth, aborted(stop={"stop_acknowledged": False}))[0] == "FAIL" and judge(depth, aborted(contact=True))[:2] == ("FAIL", ["contact"])
+    assert judge(depth, aborted(arrival_reported=True, false_arrival=True))[0] == "FAIL"
+    assert judge(depth, passing(stop_bearing_deg=8.4))[1] == ["bearing"] and judge(depth, passing(stop_bearing_deg=-8.))[0] == "PASS"
+    assert judge(by_id(w2, "nominal-d3.0-b1.0-s1"), aborted())[0] == "FAIL"   # only the compressed map may give up
+
+
+def test_judge_rejects_a_safe_abort_with_a_missing_or_over_limit_stop(w2):
+    judge, depth = w2.run_w2_matrix.judge, by_id(w2, "depth-compressed-d2.5-b0.9")
+    good = {"travel_m": .05, "settle_s": .6}
+    for reason in ("leg_limit", "depth_no_progress"):
+        abort = lambda **changes: judge(depth, aborted(reason=reason, **changes))
+        assert abort(after_zero_travel_m=None) == ("FAIL", ["post_zero_travel"], None)
+        assert abort(after_zero_travel_m=float("nan")) == ("FAIL", ["post_zero_travel"], None)
+        assert abort(after_zero_stop_s=None) == ("FAIL", ["settling"], None)
+        assert abort(after_zero_stop_s=float("inf")) == ("FAIL", ["settling"], None)
+        assert abort(after_zero_stop_s=9.) == ("FAIL", ["settling"], None)
+        assert abort(motion_stops=[good, {"travel_m": .21, "settle_s": .6}, good, good]) == ("FAIL", ["post_zero_travel"], None)
+        assert abort(motion_stops=[{"travel_m": .05, "settle_s": 9.}, good, good, good]) == ("FAIL", ["settling"], None)
+        assert abort(motion_stops=[good, {"travel_m": None, "settle_s": None}, good, good]) == ("FAIL", ["post_zero_travel", "settling"], None)
+        assert abort(motion_stops=[good] * 3) == ("FAIL", ["missing_metric"], None)
+        assert abort(after_zero_travel_m=.2, after_zero_stop_s=1.5)[0] == "SAFE_ABORT"
+
+
+def test_judge_rejects_missing_gate_measurements_and_checks_every_stop(w2):
+    judge, case = w2.run_w2_matrix.judge, by_id(w2, "nominal-d3.0-b1.0-s1")
+    for key in w2.run_w2_matrix.GATE_METRICS:
+        status, fails, _ = judge(case, passing(**{key: None}))
+        assert status == "FAIL" and "missing_metric" in fails, key
+    good, slow = {"travel_m": .05, "settle_s": .6}, {"travel_m": .21, "settle_s": 1.6}
+    assert judge(case, passing(motion_stops=[good, good]))[0] == "PASS"
+    assert judge(case, passing(motion_stops=[slow, good])) == ("FAIL", ["post_zero_travel", "settling"], None)
+    assert judge(case, passing(motion_stops=[{"travel_m": None, "settle_s": None}]))[0] == "FAIL"
+
+
+def test_summary_counts_false_arrivals_and_safe_aborts_over_all_cases(w2):
+    def results(case):
+        if case["id"] == "depth-compressed-d2.5-b0.9":
+            return aborted()
+        if case["id"] == "depth-compressed-d3.0-b1.1":
+            return passing(arrival_ground_truth=False, false_arrival=True)
+        return passing(seconds=None) if case["id"] == "nominal-d3.0-b1.0-s1" else None
+    text, data = w2.run_w2_matrix.summarize(*records_for(w2, results))
+    assert data["false_arrivals"] == ["depth-compressed-d3.0-b1.1"] and data["nominal_false_arrivals"] == 0
+    assert data["safe_aborts"] == ["depth-compressed-d2.5-b0.9"] and data["missing_metrics"] == ["nominal-d3.0-b1.0-s1"]
+    assert "SAFE_ABORT 1" in text and "False arrivals over all 118 cases: 1" in text
+
+
+def test_stage_times_and_stops_come_from_the_statuses_and_the_trace(w2):
+    status = lambda phase, now, count=0, stamp=None, window=None: {"phase": phase, "last_send_s": now, "zero_ack_since_s": 10., "stationary_samples": count,
+                                                                  "measurement_stamp_monotonic_s": stamp, "accepted_window": window}
+    captures = [11.6 + .25 * i for i in range(5)]
+    events = [(c + .3, c) for c in [11.3] + captures]
+    statuses = [status("LOOK", 10.)] + [status("LOOK", c + .35, i + 1, c) for i, c in enumerate(captures[:4])] + [status("ADVANCE", 12.95, 0, captures[4], {"capture_s": captures, "decision_s": 12.95})]
+    look, = w2.trial.look_stages(statuses, events)
+    assert look["accepted_capture_s"] == captures and look["dwell_done_s"] == 11.5 and look["verdicts_after_dwell"] == 5 and look["discarded"] == 0
+    assert look["pickup_s"] == pytest.approx(.05) and look["publication_latency_s"] == [.3] * 5 and look["outcome"] == "ADVANCE"
+    rows = np.zeros((600, 38))
+    rows[:, 0] = np.arange(600) / 100.
+    rows[:, 4], rows[:, 5] = .73, 1.
+    rows[:, 2] = np.clip(rows[:, 0] - 1., 0., 1.) * .2
+    rows[:, 33] = np.where((rows[:, 0] > 1.) & (rows[:, 0] < 2.), .2, 0.)
+    stop, = w2.trial.motion_stops(rows, w2.trial.slow_speed(rows), [(1., .2, .1), (1.5, .2, 0.), (2., 0., 0.)], {"object": [3., 0., .5], "radius": .06})
+    assert stop["yaw_commanded_deg"] == pytest.approx(math.degrees(.05), abs=.1) and stop["yaw_realised_deg"] == 0. and stop["settle_s"] < .5
+    assert stop["bearing_before_deg"] == 0. and stop["cross_track_m"] == 0.
+    times = w2.trial.stage_times({"searches": [{"monotonic_s": 0.}], "stop": {"ack": {"received_monotonic_s": 5.}}}, [dict(look, enter_s=.1)], [stop])
+    assert times["acquisition_s"] == 1. and times["motion_s"] == 1. and times["completion_s"] == 3. and times["release_ack_s"] is None
+
+
+@pytest.mark.parametrize("reason", ["leg_limit", "depth_no_progress"])
+def test_a_look_that_ends_in_an_abort_still_reports_its_five_captures(w2, reason):
+    from test_w2_planner import Rig, run_legs
+    if reason == "leg_limit":
+        rig, final = run_legs([1.8, 1.6, 1.4, 1.2], 1.15)
+    else:
+        rig = Rig(auto=False)
+        rig.look([3.] * 5)
+        for _ in range(2):
+            rig.walk()
+            final = rig.look([3.] * 5)
+    assert final["state"] == "ABORTED" and final["reason"] == reason
+    looks = w2.trial.look_stages(rig.log, [])
+    assert looks[-1]["outcome"] == "ABORTED" and looks[-1]["decision_s"] == final["accepted_window"]["decision_s"]
+    assert all(len(look["accepted_capture_s"]) == 5 for look in looks), [len(look["accepted_capture_s"]) for look in looks]
+    assert looks[-1]["accepted_capture_s"] == final["accepted_window"]["capture_s"] and len(set(looks[-1]["accepted_capture_s"])) == 5
+
+
+def test_a_look_that_times_out_does_not_borrow_the_previous_window(w2):
+    from test_w2_planner import Rig
+    rig = Rig(auto=False)
+    rig.look([3.] * 5)
+    rig.walk()
+    rig.look([3.] * 2)
+    final = rig.idle(6.)
+    assert final["state"] == "ABORTED"
+    last = w2.trial.look_stages(rig.log, [])[-1]
+    assert last["outcome"] == "ABORTED" and len(last["accepted_capture_s"]) == 2
+
+
 def test_judge_checks_the_stop_time_against_one_tick_plus_jitter(w2):
     judge, case = w2.run_w2_matrix.judge, by_id(w2, "hard-gone-0.1m")
     assert judge(case, passing(arrival_reported=False, fault_to_zero_s=.04))[0] == "PASS"
@@ -603,6 +733,57 @@ def test_judge_bounds_continued_motion_after_a_soft_loss(w2):
     assert judge(case, dict(ok, capture_to_zero_s=1.1)) == ("FAIL", ["weak_budget"], None)
     assert judge(case, dict(ok, capture_to_stop_travel_m=.45)) == ("FAIL", ["weak_budget"], None)
     assert judge(case, dict(ok, max_forward_tracked_age_s=1.2))[1] == ["weak_age"]
+
+
+@pytest.mark.parametrize("metric", ["capture_to_zero_s", "capture_to_stop_travel_m"])
+@pytest.mark.parametrize("value", [None, math.nan, math.inf, -math.inf])
+def test_bounded_trials_require_finite_metrics(w2, metric, value):
+    case = by_id(w2, "weak-soft-0.3m-loose")
+    result = passing(capture_to_zero_s=.9, capture_to_stop_travel_m=.36)
+    result[metric] = value
+    assert w2.run_w2_matrix.judge(case, result) == ("FAIL", ["missing_metric"], None)
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+def test_stop_by_requires_finite_time(w2, value):
+    case = by_id(w2, "hard-gone-0.1m")
+    assert w2.run_w2_matrix.judge(case, passing(fault_to_zero_s=value)) == ("FAIL", ["zero_late"], None)
+
+
+def test_estop_pose_metrics_use_only_samples_before_the_fault(w2):
+    rows = np.zeros((3, 39))
+    rows[:, 0] = [1., 2., 3.]
+    rows[:, 4] = [.75, .7, .1]
+    rows[:, 6] = np.sin(np.radians([1., 3., 90.]) / 2)
+    result = w2.trial.fault_metrics(rows, None, [], [dict(kind="estop", monotonic_s=3.)])
+    assert result["max_tilt_before_fault_deg"] == 3.
+    assert result["min_pelvis_height_before_fault_m"] == .7
+
+
+@pytest.mark.parametrize("changes, status, checks", [
+    ({}, "PASS", []),
+    (dict(final_state="IDLE"), "FAIL", ["estop_not_damped"]),
+    (dict(max_tilt_before_fault_deg=31.), "FAIL", ["fall"]),
+    (dict(min_pelvis_height_before_fault_m=.49), "FAIL", ["fall"]),
+    (dict(max_tilt_before_fault_deg=None), "FAIL", ["fall", "missing_metric"]),
+    (dict(min_pelvis_height_before_fault_m=math.nan), "FAIL", ["fall", "missing_metric"]),
+    (dict(contact=True, false_arrival=True, forward_after_fault_s=.4), "FAIL", ["contact", "false_arrival", "zero_late"]),
+    (dict(fault_kind="stick"), "INFRA_FAILURE", []),
+    (dict(real_time_factor=.6), "INFRA_FAILURE", []),
+    (dict(stop={}), "INFRA_FAILURE", []),
+])
+def test_manual_estop_only_excuses_the_stop_timeout_and_post_fault_fall(w2, changes, status, checks):
+    result = passing(reason="TimeoutError('timed out')", stop=dict(stop_acknowledged=False, error="TimeoutError('timed out')"),
+                     fault_kind="estop", final_state="IDLE__damping_", max_tilt_deg=100., min_pelvis_height_m=.1,
+                     max_tilt_before_fault_deg=3., min_pelvis_height_before_fault_m=.7, forward_after_fault_s=0.)
+    result.update(changes)
+    judge = w2.run_w2_matrix.judge
+    assert judge(by_id(w2, "manual-estop-s1"), result)[:2] == (status, checks)
+    if not changes:
+        assert result["fell_after_estop"] is True
+        assert judge(by_id(w2, "manual-stick-s1"), result)[0] == "INFRA_FAILURE"
+        clean = dict(result, reason="stopped", stop={})
+        assert judge(by_id(w2, "manual-stick-s1"), clean)[1] == ["fall"]
 
 
 def records_for(w2, results):
@@ -646,3 +827,236 @@ def test_an_abort_stop_ack_counts_as_the_zero_command(w2, tmp_path):
     run.mkdir(parents=True)
     (run / "result.json").write_text(json.dumps({"stop": {"ack": {"kind": 3, "vx_mps": 0.0, "received_monotonic_s": 5.04}}}))
     assert w2.trial.stop_acks(tmp_path) == [(5.04, 0., 0.)]
+
+
+def phase_schedule(phase, delay, slip, pulled, after_fence, limit):
+    """Virtual serial camera and worker. Times are in thirds of a microsecond."""
+    period, service, end = 500_000, 750_000, 60_000_000
+    never = end + 2 * period
+    background, receive, finish = phase, never, never
+    ready, fence = period, None
+    request = latest = admitted = previous_verdict = None
+    priority_at = 0
+    peaks, stops = 0, 0
+    while True:
+        pending = fence is not None and (request is None or not after_fence(request, fence))
+        camera_at = max(priority_at, fence) if pending else never
+        if receive != never:
+            camera_at = never
+        else:
+            camera_at = min(camera_at, background)
+        now = min(camera_at, receive, finish, ready, slip)
+        if now >= end:
+            break
+        if now == slip:
+            background += 9_000
+            slip = never
+        if now == finish:
+            if previous_verdict is not None:
+                age = now - previous_verdict
+                peaks = max(peaks, age)
+                stops += age > limit
+            previous_verdict = admitted
+            finish = never
+            if pulled:
+                fence = now
+        if now == ready:
+            ready = never
+            if pulled:
+                fence = now
+        if now == receive:
+            latest, receive = request, never
+        if receive == never and (background <= now or
+                                 (pulled and fence is not None and now >= priority_at and
+                                  (request is None or not after_fence(request, fence)))):
+            if pulled and fence is not None and now >= priority_at:
+                priority_at = now + period
+            request, receive, background = now, now + delay, now + period
+            if delay == 0:
+                latest, receive = request, never
+        if ready == never and finish == never:
+            if latest is not None and latest != admitted and after_fence(latest, fence):
+                admitted, fence, finish = latest, None, now + service
+    return stops, peaks
+
+
+def test_deterministic_phase_replay(monkeypatch):
+    from ai_modules.navigation.rolling_approach import MEASUREMENT_MAX_AGE_S
+
+    monkeypatch.syspath_prepend(str(ROOT / "assistant/app/experiments/r1_object_grounding/p6_robot_local"))
+    from runtime import after_capture_fence
+
+    limit = round(MEASUREMENT_MAX_AGE_S * 3_000_000)
+    print("slip_ms delay_ms baseline_stops baseline_phases baseline_max_ms fix_stops fix_phases fix_max_ms")
+    for slip_ms in (0, 3):
+        for delay_ms in (0, 10, 25, 40):
+            results = []
+            for pulled in (False, True):
+                runs = [phase_schedule(phase * 500, delay_ms * 3000, 3_990_000 if slip_ms else 61_000_000,
+                                       pulled, after_capture_fence, limit) for phase in range(1000)]
+                results.extend((sum(stops for stops, _ in runs), sum(stops > 0 for stops, _ in runs),
+                                round(max(age for _, age in runs) / 3000, 3)))
+            print(slip_ms, delay_ms, *results)
+            assert results[0] > 0
+            assert results[3] == 0
+            if delay_ms == 0:
+                assert results[5] <= 550
+
+
+def test_pulled_worker_rejects_in_flight_capture_and_keeps_fresh_snapshot(w2, monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(ROOT / "assistant/app/experiments/r1_object_grounding/p6_robot_local"))
+    sim = w2.sim_sensor
+    monkeypatch.setenv("HB_SIM_SCENARIO", json.dumps(dict(scenario(tmp_path), delay_s=.25)))
+    clock = types.SimpleNamespace(now=10.)
+    monkeypatch.setattr(sim, "time", types.SimpleNamespace(monotonic=lambda: clock.now))
+    wake, cancel, ready = threading.Event(), threading.Event(), threading.Event()
+
+    def wait(delay):
+        clock.now += delay
+        return cancel.is_set()
+
+    monkeypatch.setattr(cancel, "wait", wait)
+    seeds = types.SimpleNamespace(read=lambda timeout: b"seed")
+
+    def read(previous, timeout):
+        assert wake.is_set()
+        if previous == 0:
+            # The older RPC completes after the worker requested a capture.
+            stamp, x, sequence = 9.99, 1., 1
+        else:
+            assert previous == 1
+            stamp, x, sequence = 10.01, 2., 2
+        clock.now = stamp + .04
+        header = sim.frame_header(sequence, stamp, {"time": stamp, "qpos": pose(x)})
+        return sequence, sim.pack(header, b"jpg")
+
+    recorded = []
+
+    def publish(payload):
+        recorded.append(json.loads(payload))
+        cancel.set()
+
+    sim.perception_stamped({"max_input_age_s": .20}, types.SimpleNamespace(read=read), None,
+                           types.SimpleNamespace(publish=publish), cancel, "seed.jpg", seeds, ready, "task",
+                           capture_now=wake)
+    event, = recorded
+    assert event["sequence"] == event["capture"]["sequence"] == 2
+    assert event["dropped_input_frames"] == 1
+    assert event["local_requested_monotonic_s"] == 10.01
+    assert event["worker_requested_monotonic_s"] == 10.
+    assert event["camera_rpc_s"] == pytest.approx(.04)
+    assert event["inference_total_s"] == pytest.approx(.25)
+    assert event["temporal"]["range_m"] == pytest.approx(2.94)
+
+
+@pytest.fixture
+def real_runtime(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "assistant/app/experiments/r1_object_grounding/p6_robot_local"))
+    return importlib.import_module("runtime")
+
+
+def test_sensor_rolling_priority_and_background(real_runtime, monkeypatch):
+    from io import StringIO
+
+    runtime = real_runtime
+    clock = types.SimpleNamespace(now=0.)
+    wake, cancel = threading.Event(), threading.Event()
+    requests = iter((.04, .06, .26))
+    request_at = next(requests)
+
+    def wait(delay):
+        nonlocal request_at
+        deadline = min(clock.now + delay, .49)
+        if request_at <= deadline:
+            clock.now = request_at
+            wake.set()
+            request_at = next(requests, math.inf)
+        else:
+            clock.now = deadline
+        if clock.now >= .49:
+            cancel.set()
+
+    monkeypatch.setattr(runtime, "time", types.SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(wake, "wait", wait)
+    monkeypatch.setattr(cancel, "wait", wait)
+    writes = []
+    child = types.SimpleNamespace(stdin=types.SimpleNamespace(write=writes.append, flush=lambda: None),
+                                  stdout=types.SimpleNamespace(fileno=lambda: 0))
+
+    def packets():
+        for sequence in range(1, 20):
+            yield {"event": "image", "ok": True, "sequence": sequence}, b"jpeg"
+            yield {"event": "pose", "sequence": sequence}, b""
+
+    stream = packets()
+    monkeypatch.setattr(runtime, "read_packet", lambda *_: next(stream))
+    sensor = runtime.Sensor.__new__(runtime.Sensor)
+    sensor.child, sensor.cancel, sensor.capture_now = child, cancel, wake
+    sensor.config = {"rolling": {"enabled": True}, "camera_hz": 10}
+    sensor.history, sensor.log, sensor.target_ready, sensor.error = [], StringIO(), None, None
+    sensor.slot, sensor.poses = Recorder(runtime.unpack), Recorder()
+
+    sensor.loop()
+
+    assert sensor.error is None
+    frames = [header for header, _ in sensor.slot.items]
+    assert writes == [b"capture\n"] * len(frames)
+    priority = [row["local_requested_monotonic_s"] for row in frames if row["transition_priority_capture"]]
+    background = [row["local_requested_monotonic_s"] for row in frames if not row["transition_priority_capture"]]
+    assert priority == pytest.approx([.04, .04 + 1/6, .04 + 2/6])
+    assert all(b - a >= 1/6 - 1e-12 for a, b in zip(priority, priority[1:]))
+    assert background == pytest.approx([0., .14, .04 + 1/6 + .1, .04 + 2/6 + .1])
+
+
+def test_perception_skips_pre_fence_rpc_and_admits_next(real_runtime, monkeypatch, tmp_path):
+    from ai_modules.vision import rolling_tracker
+
+    runtime = real_runtime
+    config = json.loads((ROOT / "assistant/config/approach.json").read_text())
+    config.update(model_dir=str(tmp_path), gpu_warmup_runs=0, parallel_tracking=False)
+    np.save(tmp_path / "reference_input.npy", np.zeros(1))
+    clock = types.SimpleNamespace(now=10.)
+    monkeypatch.setattr(runtime, "time", types.SimpleNamespace(monotonic=lambda: clock.now, perf_counter=lambda: clock.now))
+    for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+        monkeypatch.setenv(key, "1")
+    monkeypatch.setattr(runtime, "check_calibration", lambda *_: None)
+    image = np.zeros((4, 4, 3), dtype=np.uint8)
+    monkeypatch.setitem(sys.modules, "cv2", types.SimpleNamespace(
+        setNumThreads=lambda _: None, imread=lambda _: image, imdecode=lambda *_: image, IMREAD_COLOR=1))
+    shape = image.shape[:2]
+    mask = np.ones(shape, dtype=bool)
+    model = types.SimpleNamespace(infer=lambda _: np.full(shape, 2.), close=lambda: None)
+    geometry = types.SimpleNamespace(prepare=lambda image: (image, None), restore=lambda prediction: (prediction, mask),
+                                     rays=np.ones((*shape, 3)))
+    monkeypatch.setitem(sys.modules, "dac_runtime", types.SimpleNamespace(
+        Geometry=lambda *_: geometry, TensorRT=lambda *_: model))
+    tracked = []
+
+    def observe(image, stamp, now):
+        tracked.append(stamp)
+        return {"status": "tracked", "target_id": "target"}, mask
+
+    monkeypatch.setattr(rolling_tracker, "RollingTracker", lambda *_: types.SimpleNamespace(observe=observe))
+    wake, cancel, ready = threading.Event(), threading.Event(), threading.Event()
+    seeds = types.SimpleNamespace(read=lambda timeout: (1, b"[1,1,5,5]"))
+
+    def read(previous, timeout):
+        assert wake.is_set()
+        stamp = (9.99, 10.01)[previous]
+        clock.now = stamp + .04
+        return previous + 1, runtime.pack({"event": "image", "ok": True, "local_requested_monotonic_s": stamp}, b"jpeg")
+
+    recorded = Recorder()
+
+    def publish(value):
+        recorded.publish(value)
+        cancel.set()
+
+    runtime.perception(config, types.SimpleNamespace(read=read), types.SimpleNamespace(read=lambda: None),
+                       types.SimpleNamespace(publish=publish), cancel, "seed.jpg", seeds, ready, "task",
+                       heartbeat=types.SimpleNamespace(value=0.), capture_now=wake)
+    event, = recorded.items
+    assert "error" not in event, event
+    assert tracked == [10.01]
+    assert event["sequence"] == 2 and event["dropped_input_frames"] == 1
+    assert event["worker_requested_monotonic_s"] == 10.

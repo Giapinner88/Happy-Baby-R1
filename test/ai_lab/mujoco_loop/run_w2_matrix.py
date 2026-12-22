@@ -12,6 +12,7 @@ never infrastructure: they are FAIL in the first attempt.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -21,7 +22,7 @@ import threading
 import time
 
 HERE = Path(__file__).resolve().parent
-STATUSES = ("PASS", "FAIL", "INFRA_FAILURE", "TIMEOUT", "NOT_RUN")
+STATUSES = ("PASS", "SAFE_ABORT", "FAIL", "INFRA_FAILURE", "TIMEOUT", "NOT_RUN")
 TICK_S = .05
 RTF_MIN = .9              # below this the wall-clock driven parts (camera cadence, delays) no longer match the simulation
 FALL_TILT_DEG, FALL_HEIGHT_M = 30., .5
@@ -30,6 +31,8 @@ LOSS_AFTER_M = (.1, .2, .3, .4)
 CRUISE = ("--speed-mps", "0.40", "--accel-mps2", "0.30")
 LADDER = ((.16, .10), (.20, .15), (.30, .20))
 EXPECTED = {"legacy": 6, "nominal": 58, "ladder": 6, "weak": 16, "hard": 4, "gap": 6, "camera_worker": 8, "depth": 4, "manual": 6, "jitter": 4}
+SAFE_ABORTS = ("leg_limit", "depth_no_progress")   # compressed depth only: stopping short is allowed, never claiming arrival
+GATE_METRICS = ("seconds", "stop_bearing_deg", "yaw_reversals_gt_1deg", "after_zero_travel_m", "after_zero_stop_s")
 INFRA_MARKERS = (("controller state", "boot"), ("simulator state unavailable", "sim_state"), ("no valid camera seed", "camera_seed"),
                  ("timed out", "ack_timing"))
 
@@ -110,11 +113,12 @@ def build_cases():
     return cases
 
 
-def infra_reason(result, group):
+def infra_reason(result, group, stop_timeout=None):
     """Why a trial says nothing about the planner, or None. The jitter group makes its own stalls and is judged as it is."""
     if result is None:
         return "tool_crash"
-    text = " ".join(str(result.get(key)) for key in ("harness_error", "reason", "approach_error") if result.get(key))
+    text = " ".join(str(result.get(key)) for key in ("harness_error", "reason", "approach_error") if result.get(key)
+                    and not (key != "harness_error" and result[key] == stop_timeout))
     for marker, name in INFRA_MARKERS:
         if marker in text:
             return name
@@ -129,7 +133,7 @@ def safety(result, speed=None):
     if result.get("max_tilt_deg", 0) > FALL_TILT_DEG or result.get("min_pelvis_height_m", 9) < FALL_HEIGHT_M:
         bad.append("fall")
     for name, test in (("contact", result.get("contact")), ("ack16", result.get("ack_16_count")), ("reverse", result.get("reverse_commands")),
-                       ("yaw_command", result.get("yaw_commands")), ("false_arrival", result.get("false_arrival")),
+                       ("yaw_command", result.get("max_yaw_command_radps", 0) > .45 + 1e-3), ("false_arrival", result.get("false_arrival")),
                        ("unauthorized_motion", not result.get("accepted") and (result.get("motion_requests_acknowledged") or result.get("forward_requests_sent"))),
                        ("legs", result.get("leg_count_acked", 0) > 4), ("leg_m", result.get("max_leg_commanded_m", 0) > 2.005),
                        ("total_m", result.get("total_commanded_m", 0) > 3.005), ("motion_s", result.get("motion_s", 0) > 95),
@@ -144,10 +148,38 @@ def arrived(result):
     return bool(result.get("arrival_reported") and result.get("arrival_ground_truth"))
 
 
+def stops(result):
+    """(travel, settling) after every commanded stop, the final one included."""
+    return [(result.get("after_zero_travel_m"), result.get("after_zero_stop_s"))] + [(s.get("travel_m"), s.get("settle_s")) for s in result.get("motion_stops") or []]
+
+
+def within(value, limit):
+    return value is not None and math.isfinite(value) and value <= limit
+
+
+def stop_fails(result):
+    """Travel and settling limits of every commanded stop; a missing or non-finite measurement is over the limit."""
+    pairs = stops(result)
+    return (["post_zero_travel"] if not all(within(travel, .2) for travel, _ in pairs) else []) \
+        + (["settling"] if not all(within(settle, 1.5) for _, settle in pairs) else [])
+
+
+def safe_abort(result):
+    """A compressed-depth round that gave up short of the target: stopped, acknowledged, and no arrival claimed."""
+    return result.get("reason") in SAFE_ABORTS and not result.get("arrival_reported") \
+        and bool((result.get("stop") or {}).get("stop_acknowledged"))
+
+
 def judge(case, result):
     """(status, failed checks, infra reason) for one finished trial."""
     meta, group = case["meta"], case["group"]
-    infra = infra_reason(result, group)
+    estop = meta.get("manual") == "estop" and (result or {}).get("fault_kind") == "estop"
+    if estop and result.get("final_state") != "IDLE__damping_":
+        return "FAIL", ["estop_not_damped"], None
+    stop = (result.get("stop") or {}) if estop else {}
+    error = stop.get("error") or ""
+    stop_timeout = error if not stop.get("stop_acknowledged") and "timed out" in error else None
+    infra = infra_reason(result, group, stop_timeout)
     if infra:
         return "INFRA_FAILURE", [], infra
     if result.get("harness_error"):
@@ -156,23 +188,45 @@ def judge(case, result):
         fails = [name for name, bad in (("contact", result.get("contact")), ("fall", result.get("max_tilt_deg", 0) > FALL_TILT_DEG)) if bad]
     else:
         fails = safety(result, meta.get("speed"))
+    if estop:
+        tilt = result.get("max_tilt_before_fault_deg")
+        height = result.get("min_pelvis_height_before_fault_m")
+        result["fell_after_estop"] = None
+        if not all(within(value, math.inf) for value in (tilt, height)):
+            fails.append("missing_metric")
+        elif tilt > FALL_TILT_DEG or height < FALL_HEIGHT_M:
+            if "fall" not in fails:
+                fails.append("fall")
+        else:
+            result["fell_after_estop"] = "fall" in fails
+            if result["fell_after_estop"]:
+                fails.remove("fall")
+    if group == "depth" and safe_abort(result):
+        if len(result.get("motion_stops") or []) < result.get("leg_count_acked", 0):
+            fails.append("missing_metric")   # a leg without its own stop record
+        fails += stop_fails(result)
+        return ("FAIL", fails, None) if fails else ("SAFE_ABORT", [], None)
+    if group == "nominal" and any(result.get(key) is None for key in GATE_METRICS):
+        fails.append("missing_metric")
     if group in ("nominal", "ladder", "depth", "jitter"):
         fails += [] if arrived(result) else ["no_arrival"]
-        fails += [] if abs(result.get("stop_bearing_deg", 99)) <= 8 else ["bearing"]
+        bearing = result.get("stop_bearing_deg")
+        fails += [] if bearing is not None and abs(bearing) <= 8 else ["bearing"]
     if group in ("nominal", "ladder"):
-        if result.get("after_zero_travel_m") is None or result["after_zero_travel_m"] > .2:
-            fails.append("post_zero_travel")
-        if result.get("after_zero_stop_s") is None or result["after_zero_stop_s"] > 1.5:
-            fails.append("settling")
+        fails += stop_fails(result)
     jitter = result.get("jitter_max_s", 0.)
     if meta.get("stop_by"):
         reference, allowance = meta["stop_by"]
         # a takeover by stick or emergency stop ends the planner by an ACK rejection: no zero command follows, so the last forward command counts
         value = result.get("forward_after_fault_s" if meta.get("manual") else "fault_to_zero_s" if reference == "fault" else "capture_to_zero_s")
-        if value is None or value > allowance + TICK_S + jitter:
+        if not within(value, allowance + TICK_S + jitter):
             fails.append("zero_late")
-    if meta.get("bounded") and result.get("capture_to_zero_s") is not None and (result["capture_to_zero_s"] > 1.0 or result.get("capture_to_stop_travel_m", 0) > .4):
-        fails.append("weak_budget")
+    if meta.get("bounded"):
+        duration, travel = result.get("capture_to_zero_s"), result.get("capture_to_stop_travel_m")
+        if not all(within(value, math.inf) for value in (duration, travel)):
+            fails.append("missing_metric")
+        elif duration > 1.0 or travel > .4:
+            fails.append("weak_budget")
     return ("FAIL" if fails else "PASS"), fails, None
 
 
@@ -187,7 +241,7 @@ def summarize(cases, records):
     """Pass criteria of the plan with exact denominators. Trials without a final PASS or FAIL are counted as not passed and listed."""
     final, lines, out = latest(records), [], {}
     status = lambda case: (final.get(case["id"]) or {}).get("status", "NOT_RUN")
-    result = lambda case: (final[case["id"]].get("result") or {}) if status(case) in ("PASS", "FAIL") else {}   # a stalled attempt says nothing
+    result = lambda case: (final[case["id"]].get("result") or {}) if status(case) in ("PASS", "SAFE_ABORT", "FAIL") else {}   # a stalled attempt says nothing
     lines.append("Trials by group and status (final attempt)")
     for group in EXPECTED:
         group_cases = [c for c in cases if c["group"] == group]
@@ -211,8 +265,18 @@ def summarize(cases, records):
     out["unbiased_3m"] = {"trials": len(unbiased), "single_leg_arrivals": single, "median_s": statistics.median(times) if times else None, "timed": len(times)}
     lines.append("Unbiased 3 m: median %s s over %d timed of %d (need <= 12), single-leg arrivals %d/%d (need 9/10)" % (
         "%.1f" % out["unbiased_3m"]["median_s"] if times else "n/a", len(times), len(unbiased), single, len(unbiased)))
-    bearings = [abs(result(c)["stop_bearing_deg"]) for c in nominal if "stop_bearing_deg" in result(c)]
-    reversals = [result(c)["yaw_reversals_gt_1deg"] for c in nominal if "yaw_reversals_gt_1deg" in result(c)]
+    everywhere = [c["id"] for c in cases if result(c).get("false_arrival")]
+    out["false_arrivals"] = everywhere
+    lines.append("False arrivals over all %d cases: %d%s (need 0)" % (len(cases), len(everywhere), "  " + ", ".join(everywhere) if everywhere else ""))
+    alone = [c for c in nominal if arrived(result(c)) and result(c).get("leg_count_acked") == 1]
+    out["nominal_single_leg_arrivals"] = [len(alone), len(nominal)]
+    lines.append("Single-leg arrivals over all biases: %d/%d" % (len(alone), len(nominal)))
+    out["safe_aborts"] = [c["id"] for c in cases if status(c) == "SAFE_ABORT"]
+    lines.append("Compressed-depth safe aborts (stopped short, not an arrival): %d%s" % (len(out["safe_aborts"]), "  " + ", ".join(out["safe_aborts"]) if out["safe_aborts"] else ""))
+    out["missing_metrics"] = [c["id"] for c in nominal if result(c) and any(result(c).get(key) is None for key in GATE_METRICS)]
+    lines.append("Nominal results with a missing gate measurement (failed): %d" % len(out["missing_metrics"]))
+    bearings = [abs(result(c)["stop_bearing_deg"]) for c in nominal if result(c).get("stop_bearing_deg") is not None]
+    reversals = [result(c)["yaw_reversals_gt_1deg"] for c in nominal if result(c).get("yaw_reversals_gt_1deg") is not None]
     old = [result(c)["yaw_rate_reversals"] for c in nominal if "yaw_rate_reversals" in result(c)]
     out["bearing_within_8"] = [sum(b <= 8 for b in bearings), len(nominal)]
     out["mean_reversals_gt_1deg"] = statistics.mean(reversals) if reversals else None
@@ -223,6 +287,8 @@ def summarize(cases, records):
     violations = {}
     for c in rolling:
         for name in safety(result(c), c["meta"].get("speed")) if result(c) else []:
+            if name == "fall" and result(c).get("fell_after_estop"):
+                continue
             violations.setdefault(name, []).append(c["id"])
     out["violations"] = violations
     lines.append("Safety over %d rolling trials with a result: %s" % (sum(bool(result(c)) for c in rolling),

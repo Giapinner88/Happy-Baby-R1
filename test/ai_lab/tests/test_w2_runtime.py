@@ -46,7 +46,7 @@ class Scene:
         self.depth, self.track, self.evidence = True, {}, False   # a body point; tracker overrides; local evidence on lost frames
         self.silent = self.frozen = self.blind = False        # no frames; no frames and no heartbeat; camera stops
         self.timeouts, self.dies, self.error, self.send_hook = 0, None, None, None
-        self.camera = self.passed = None
+        self.camera = self.passed = self.frame_override = None
 
     def position(self, at=None):
         with self.lock:
@@ -111,7 +111,7 @@ def install(world, scene):
                 self.stop.wait(.01)
 
     def perception(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None,
-                   heartbeat=None, reseed=None):
+                   heartbeat=None, reseed=None, capture_now=None):
         scene.passed = (heartbeat is not None, reseed is not None)
         ready.set()
         while not cancel.is_set() and seed_box.read(timeout=.02) is None:
@@ -130,6 +130,7 @@ def install(world, scene):
             if scene.error:
                 text, scene.error = scene.error, None
                 observations.publish(json.dumps({"task_id": task_id, "error": text}).encode())
+                cancel.wait(.15)    # the slot keeps only the newest packet: let the control loop read the report
             elif not scene.silent:
                 sequence += 1
                 stamp = time.monotonic()
@@ -141,13 +142,17 @@ def install(world, scene):
                     verdict["evidence"] = {"ok": True, "capture_s": stamp, "target_id": "t"}
                 good = tracked and scene.depth
                 scene.frames.append(stamp)
-                observations.publish(json.dumps({
+                frame = {
                     "task_id": task_id, "sequence": sequence, "local_requested_monotonic_s": stamp,
+                    "local_finished_monotonic_s": stamp,
                     "capture": {"ok": True, "event": "image"}, "tracker": verdict,
                     "temporal": {"status": "single_frame_estimate", "measurement_mode": "single_frame", "samples": 1, "range_m": range_m}
                     if good else {"status": "invalid_depth", "range_m": None},
                     "body_frame_proposal": {"status": "diagnostic_proposal", "frame": "pelvis_link", "estimated_point_body_m": point}
-                    if good else None}).encode())
+                    if good else None}
+                if scene.frame_override:
+                    scene.frame_override(frame)
+                observations.publish(json.dumps(frame).encode())
             cancel.wait(scene.period)
     world.patch.setattr(world.runtime, "APV", APV)
     world.patch.setattr(world.runtime, "Sensor", Camera)
@@ -251,11 +256,11 @@ def test_the_disabled_block_changes_nothing_for_the_legacy_planner(world):
 def test_the_manager_and_the_worker_agree_on_the_rolling_arguments(world):
     import inspect
     signature = inspect.signature(world.runtime.perception)
-    assert list(signature.parameters)[-3:] == ["target_ready", "heartbeat", "reseed"]
+    assert list(signature.parameters)[-4:] == ["target_ready", "heartbeat", "reseed", "capture_now"]
     assert signature.parameters["heartbeat"].default is None and signature.parameters["reseed"].default is None
     source = inspect.getsource(world.runtime.perception)
     assert "RollingTracker(config['tracker'],seed_image,box,reseed.is_set" in source and "heartbeat is None" in source
-    assert "Process(target=perception" in inspect.getsource(world.runtime.Manager.run) and "(heartbeat,reseed) if rolling else ()" in inspect.getsource(world.runtime.Manager.run)
+    assert "Process(target=perception" in inspect.getsource(world.runtime.Manager.run) and "(heartbeat,reseed,capture_now) if rolling else ()" in inspect.getsource(world.runtime.Manager.run)
 
 
 def test_the_legacy_planner_does_not_know_the_supervision_inputs():
@@ -279,7 +284,8 @@ def test_a_complete_stationary_look_comes_before_the_owner_socket_and_the_walk(w
     assert first["owner_handoff_zero"] is True and first["hardware_command"]["vx_mps"] == 0. and scene.sent[0][2] == 0.
     assert first["phase"] == "ADVANCE" and first["segment_index"] == 1 and first["plan_m"] == pytest.approx(.55, abs=.01)
     assert first["visual_range_m"] == pytest.approx(1.55, abs=.01) and first["ack"]["vx_mps"] == 0.
-    assert scene.camera.capture_now.is_set(), "no fresh capture was asked for when the robot stood still again"
+    assert any(row["capture_epoch"] > 0 for row in run.rows)
+    assert not scene.camera.capture_now.is_set(), "rolling Manager queued a worker capture"
     assert min(forward_gaps(scene)) >= ra.SEND_MIN_S - .003, "walking commands closer than 50 ms"
 
 
@@ -296,10 +302,20 @@ def test_a_target_too_close_ends_the_round_without_moving(world):
     assert run.state["accepted"] is False and run.scene.sent == [] and world.events == []
 
 
-def test_a_target_off_to_the_side_is_not_walked_to(world):
-    run = go(world, Scene(distance=2., bearing=.3))
+def test_a_target_far_off_to_the_side_is_turned_to_once_and_never_walked_to(world):
+    run = go(world, Scene(distance=2., bearing=.5))       # this scene never turns, so the second turn in a row ends it
     ends_with(run, "look_once alignment not converged")
-    assert run.state["accepted"] is False and run.scene.sent == [] and world.events == []
+    yaw = [wz for _, kind, _, wz in run.scene.sent if kind == 2 and wz]
+    assert yaw and 0 < min(yaw) and max(yaw) <= ra.ALIGN_MAX_RADPS and not run.scene.forward()
+    assert run.state["yaw_requests_sent"] == 0 or run.state["yaw_requests_sent"] == len(yaw)
+    assert run.scene.speed == 0. and run.state["stop"]["release_acknowledged"] is True
+
+
+def test_a_target_a_little_off_is_steered_to_while_walking(world):
+    run = go(world, Scene(distance=1.55, bearing=-.2), until_phase="SETTLE")
+    sent = [(vx, wz) for _, kind, vx, wz in run.scene.sent if kind == 2]
+    assert any(wz < 0 for _, wz in sent) and all(-ra.STEER_MAX_RADPS <= wz <= 0 for _, wz in sent)
+    assert any(vx > 0 for vx, _ in sent) and all(vx <= ra.STEER_MAX_MPS + 1e-9 for vx, wz in sent if wz)
 
 
 @pytest.mark.parametrize("name,change,reason", [
@@ -706,3 +722,52 @@ def test_a_loss_during_the_leg_is_budgeted_only_with_fresh_local_evidence(world,
         assert stop["stop_reason"] == "weak_budget" and .08 < committed <= .30, "the continuation walked %.3f m" % committed
     ends_with(run, "target_lost: forward_flow_failed")
     stopped_and_released(run)
+
+
+def test_priority_capture_coalesces_and_preserves_background_and_cancel(world, monkeypatch):
+    runtime = world.runtime
+    clock = SimpleNamespace(now=1.)
+    pending, cancel = threading.Event(), threading.Event()
+    monkeypatch.setattr(runtime, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(cancel, "wait", lambda duration: setattr(clock, "now", clock.now + duration))
+    pending.set()
+    pending.set()
+    assert runtime.wait_capture(cancel, pending, 1.1, 1.2) is False
+    assert pending.is_set() and clock.now == pytest.approx(1.1)
+    assert runtime.wait_capture(cancel, pending, 1.3, 1.2) is True
+    assert not pending.is_set() and clock.now == pytest.approx(1.2)
+    pending.set()
+    cancel.set()
+    assert runtime.wait_capture(cancel, pending, 2., 1.2) is False
+    assert pending.is_set()
+
+
+def test_legacy_manager_requests_capture_on_epoch_change(world):
+    run = go(world, Scene(distance=1.55), rolling=False, until_phase="BRAKE")
+    assert any(row["capture_epoch"] > 0 for row in run.rows)
+    assert run.scene.camera.capture_now.is_set()
+
+
+def test_verdict_age_spans_timeout_and_stale_input(world):
+    scene = Scene(distance=1.55, period=.24)
+    failures = {2: "stale_input_skipped", 3: "capture_timeout"}
+
+    def override(frame):
+        reason = failures.get(frame["sequence"])
+        if reason:
+            frame.update(tracker=None, body_frame_proposal=None, temporal={"status": reason})
+            if reason == "capture_timeout":
+                frame["capture"].update(ok=False, code=3104)
+
+    scene.frame_override = override
+    run = go(world, scene, execute=False)
+    path = run.manager.root / run.state["task_id"] / "observations.jsonl"
+    observations = {row["sequence"]: row for row in map(json.loads, path.read_text().splitlines())}
+    ages = "capture_to_next_verdict_age_s"
+    for sequence, reason in failures.items():
+        assert observations[sequence]["temporal"]["status"] == reason
+        assert ages not in observations[sequence]
+    assert ages not in observations[1]
+    age = observations[4]["local_finished_monotonic_s"] - observations[1]["local_requested_monotonic_s"]
+    assert age > ra.MEASUREMENT_MAX_AGE_S
+    assert observations[4][ages] == pytest.approx(age)

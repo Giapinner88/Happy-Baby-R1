@@ -21,6 +21,22 @@ struct Params {
     float trim_max = 0.0f;    // clamp of the learned trim, rad/m
 };
 
+// Params of the hold while APV1 owns the walking command (measured in MuJoCo). With the high-speed
+// approach profile any yaw command is steering, so the small tail of a yaw pulse passes untouched.
+inline Params ApproachParams(float max_yaw, bool high_speed) {
+    Params p;
+    p.kp = 2.0f;
+    p.max_yaw = max_yaw;
+    p.move_min = 0.05f;
+    p.relatch_gyro = 3.0f;
+    p.jump_step = 0.2f;
+    if (high_speed) p.steer_yaw = 0.0f;
+    p.keep_ref_s = 2.5f;
+    p.trim_ki = 0.0f;
+    p.trim_max = 0.4f;
+    return p;
+}
+
 enum class Reset { kNone, kLatch, kStop, kSteer, kGyro, kJump, kCount };
 
 inline float WrapPi(float a) {
