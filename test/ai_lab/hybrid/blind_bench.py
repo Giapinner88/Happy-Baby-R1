@@ -2,9 +2,11 @@
 
     blind_bench.py CASES_DIR OUT_DIR        writes OUT_DIR/blind.json with every miss; refuses to run twice on one OUT_DIR
 
-DOUBTFUL was named by the author before the first run. Results are given with and without those items.
+Doubtful items were named by the author before the first run, in CASES_DIR/DOUBTFUL.txt or, for the first set, below. Results are
+given with and without them.
 """
 import json
+import re
 import sys
 from collections import Counter, defaultdict
 from fractions import Fraction
@@ -16,7 +18,7 @@ from hybrid import arithmetic, knowledge as kb  # noqa: E402
 from hybrid.claim_check import check  # noqa: E402
 from hybrid.evidence import Evidence, Ledger, Link, Value  # noqa: E402
 
-DOUBTFUL = set("K012 K058 K079 K080 K108 K110 K112 K116 K118 S009 S080 S117 C046 C072 C096".split())
+FIRST_SET = set("K012 K058 K079 K080 K108 K110 K112 K116 K118 S009 S080 S117 C046 C072 C096".split())
 
 
 def number(text):
@@ -33,6 +35,10 @@ def sums(item):
         return ("right" if got is None else "answered, should not" if got.value is not None else "asked, should not"), shown
     if got is None:
         return "left to the model", shown
+    if "value" in want and ":" in str(want["value"]):  # a time of day, "15:23"
+        digits = [int(x) for x in re.findall(r"\d+", str(got.value))]
+        ok = digits == [int(x) for x in want["value"].split(":")] or [*digits, 0] == [int(x) for x in want["value"].split(":")]
+        return ("right" if ok else "wrong answer" if got.value is not None else "asked, should not"), shown
     if "value" in want:
         ok = got.value is not None and number(got.value) == number(want["value"]) and (not want["unit"] or got.unit == want["unit"])
         return ("right" if ok else "wrong answer" if got.value is not None else "asked, should not"), shown
@@ -75,6 +81,8 @@ def claims(item):
 def main(cases, out):
     out.mkdir(parents=True, exist_ok=True)
     library = kb.Library(events=(kb.DATA / "samples",))
+    named = cases / "DOUBTFUL.txt"
+    doubtful = set(re.findall(r"^(\w+):", named.read_text(encoding="utf-8"), re.M)) if named.exists() else FIRST_SET
     rows = []
     for name, judge in (("sums", sums), ("knowledge", lambda i: knowledge(i, library)), ("claims", claims)):
         for item in json.loads((cases / (name + ".json")).read_text(encoding="utf-8")):
@@ -88,7 +96,7 @@ def main(cases, out):
         json.dump(rows, f, ensure_ascii=False, indent=0)
     table = defaultdict(Counter)
     for r in rows:
-        for key in ((r["set"], r["group"]), (r["set"], "ALL")) + (((r["set"], "ALL without doubtful"),) if r["id"] not in DOUBTFUL else ()):
+        for key in ((r["set"], r["group"]), (r["set"], "ALL")) + (((r["set"], "ALL without doubtful"),) if r["id"] not in doubtful else ()):
             table[key][r["verdict"]] += 1
     for key in sorted(table):
         c = table[key]
