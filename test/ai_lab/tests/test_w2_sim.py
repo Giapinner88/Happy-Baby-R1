@@ -639,3 +639,10 @@ def test_unresolved_trials_count_as_not_passed_and_reruns_are_listed(w2):
     text, only_first = w2.run_w2_matrix.summarize(cases, [first] + records[1:])
     assert only_first["nominal_arrivals"] == [5, 58] and "Not decided" in text and "nominal-d3.0-b1.0-s1" in text.split("Not decided")[1]
     assert w2.run_w2_matrix.latest([first, again])["nominal-d3.0-b1.0-s1"]["attempt"] == 2
+
+
+def test_an_abort_stop_ack_counts_as_the_zero_command(w2, tmp_path):
+    run = tmp_path / "approach" / "one"
+    run.mkdir(parents=True)
+    (run / "result.json").write_text(json.dumps({"stop": {"ack": {"kind": 3, "vx_mps": 0.0, "received_monotonic_s": 5.04}}}))
+    assert w2.trial.stop_acks(tmp_path) == [(5.04, 0., 0.)]

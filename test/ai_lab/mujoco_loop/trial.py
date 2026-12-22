@@ -724,6 +724,16 @@ def fault_metrics(rows, slow, acks, marks):
     return out
 
 
+def stop_acks(folder):
+    """STOP (kind 3) acknowledgements as zero commands: a planner abort ends a run with STOP, not with a zero command in control.jsonl."""
+    out = []
+    for run in (folder / "approach").glob("*/result.json"):
+        ack = (json.loads(run.read_text()).get("stop") or {}).get("ack") or {}
+        if ack.get("kind") == 3 and ack.get("vx_mps") == 0:
+            out.append((ack["received_monotonic_s"], 0., 0.))
+    return out
+
+
 def w2_metrics(folder, trace, marks, result):
     """Per-trial numbers for the rolling approach: commands as acknowledged, travel after the last zero, fault timing, ACK failures."""
     import numpy as np
@@ -740,7 +750,7 @@ def w2_metrics(folder, trace, marks, result):
     slow = slow_speed(rows)
     text = str(result.get("reason")) + str(result.get("approach_error"))
     out = dict(stats, ack_16_count=text.count("status=16"), ack_rejection_count=text.count("owner ACK rejected"), ack_timeout_count=text.count("timed out"),
-               max_forward_tracked_age_s=tracked_age_at_commands(acks, events), **fault_metrics(rows, slow, acks, marks))
+               max_forward_tracked_age_s=tracked_age_at_commands(acks, events), **fault_metrics(rows, slow, sorted(acks + stop_acks(folder)), marks))
     zero = stats.get("last_zero_monotonic_s")
     stop = stop_index(rows, slow, zero) if zero else None
     if stop is not None:
