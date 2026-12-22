@@ -271,7 +271,10 @@ class UnitreeSpeakerBridge(FrameProcessor):
         if process and process.returncode is None:
             self._stopped.clear()
             self._stopping = process
-            process.send_signal(signal.SIGUSR1)
+            try:
+                process.send_signal(signal.SIGUSR1)
+            except ProcessLookupError:
+                pass
         if self._voice_idle_task:
             await self.cancel_task(self._voice_idle_task)
             self._voice_idle_task = None

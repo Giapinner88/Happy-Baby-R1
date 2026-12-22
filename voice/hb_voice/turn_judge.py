@@ -11,15 +11,15 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from pathlib import Path
+
+import numpy as np
+from loguru import logger
 
 # Pinned neilonix88/DuplexTurn revision bbbeb0155a2c80a75b7bb04d4cf3fde1d84166f8 (Apache-2.0).
 DUPLEXTURN_V1_SHA256 = {
     "duplexturn_nano_eou_int8.onnx": "79acaf5c7fce52cdb8250d1b03824da8ede0d08c3f0e35a65383a8eea9bacefd",
 }
-from pathlib import Path
-
-import numpy as np
-from loguru import logger
 
 RATE = 16000
 
@@ -80,13 +80,17 @@ class TurnJudge:
         beside = Path(model_path).with_suffix(".json") if model_path else None
         if beside is not None and beside.is_file():
             values = json.loads(beside.read_text(encoding="utf-8"))
+        verified = False
         if model_path is not None:
             expected = values.get("sha256") or DUPLEXTURN_V1_SHA256.get(Path(model_path).name)
             if expected:
                 actual = _sha256(Path(model_path))
                 if actual != str(expected).lower():
                     raise ValueError(f"Turn model {model_path} SHA-256 mismatch: expected {expected}, got {actual}")
+                verified = True
         self._model = self._open(model_path)
+        if isinstance(self._model, _DuplexTurn) and not verified:
+            raise ValueError(f"DuplexTurn model {model_path} has no pinned SHA-256 or sidecar .json")
         self.threshold = float(values.get("threshold", self._model.threshold))
         self.after_s = float(values.get("after_s", self._model.after_s))
         logger.info("Turn model {} threshold={} asked after {} s of silence",

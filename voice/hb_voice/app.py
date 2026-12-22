@@ -210,7 +210,8 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
 
     async def interrupted(self) -> None:
         """The person spoke over the robot and the server decides about turns: no more of this answer."""
-        await super().send_client_event(ResponseCancelEvent())
+        if self._current_assistant_response is not None or self._current_audio_response is not None:
+            await super().send_client_event(ResponseCancelEvent())
         await self.broadcast_interruption()
 
     async def user_stopped(self) -> None:
@@ -513,10 +514,11 @@ async def run_bot(
 
     cut_text: str | None = None  # an interrupted answer: only this much of it was heard
 
-    def on_cut(heard: str) -> None:
+    def on_cut(heard: str | None) -> None:
         nonlocal cut_text
         cut_text = heard
-        consent.cut_off(heard)
+        if heard is not None:
+            consent.cut_off(heard)
 
     turns: TurnTaker | None = None
     if turn_rules is not None:

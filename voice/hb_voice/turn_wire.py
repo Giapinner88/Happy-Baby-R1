@@ -92,6 +92,7 @@ class _Ask:
     ran: set = field(default_factory=set)      # call ids handed to Pipecat
     gone: set = field(default_factory=set)     # item ids deleted already
     text: str = ""            # all of it, also what was dropped
+    text_kind: str | None = None  # "text" or "audio", so both delta streams never double
     voiced: bool = False      # handed on, so the robot may be saying it
     after: str | None = None  # the item before this answer
     keep: str | None = None   # cut off: the part that was heard replaces the answer
@@ -191,7 +192,13 @@ class TurnWire:
 
     async def _cancel_dead(self) -> None:
         if self._waiting is not None:
-            await self._cancel([ask for ask in self._asks if ask.dead and not ask.done])
+            await self._cancel(
+                [
+                    ask
+                    for ask in self._asks
+                    if ask.dead and not ask.done and not STOP_TOOLS.intersection(ask.names.values())
+                ]
+            )
 
     async def _cancel(self, asks) -> None:
         for ask in asks:
@@ -430,9 +437,13 @@ class TurnWire:
         if kind == "conversation.item.added" and not (owner and owner.dead):
             self._last_item = item_id
         if kind == "response.output_text.delta" and isinstance(owner, _Ask):
-            owner.text += event.get("delta") or ""
+            if owner.text_kind in (None, "text"):
+                owner.text_kind = "text"
+                owner.text += event.get("delta") or ""
         elif kind == "response.output_audio_transcript.delta" and isinstance(owner, _Ask):
-            owner.text += event.get("delta") or ""
+            if owner.text_kind in (None, "audio"):
+                owner.text_kind = "audio"
+                owner.text += event.get("delta") or ""
         elif kind == "conversation.item.input_audio_transcription.completed" and owner is not None and not owner.dead:
             owner.turn.text = event.get("transcript") or ""
         if owner is None:

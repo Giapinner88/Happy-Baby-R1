@@ -482,6 +482,8 @@ class TurnTaker:
         while 0 < first < len(spoken) and spoken[first - 1][-1] not in ".,!?:;…":
             first -= 1  # from the beginning of the clause
         if first < len(spoken):
+            if self._on_cut:
+                self._on_cut(None)
             answer.from_word, answer.voiced = first, True
             await self._service.say(" ".join(spoken[first:]))
         return False
