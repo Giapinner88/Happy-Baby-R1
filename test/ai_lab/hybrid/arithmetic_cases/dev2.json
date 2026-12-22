@@ -78,7 +78,7 @@
   ["convert", "một mét rưỡi là bao nhiêu xăng ti mét", "solved", "150", "xăng-ti-mét"],
   ["convert", "1 giờ 20 phút là bao nhiêu phút", "solved", "80", "phút"],
   ["convert", "nửa tiếng là mấy phút", "solved", "30", "phút"],
-  ["convert", "5000 gam bằng mấy cân", "solved", "5", "ki-lô-gam"],
+  ["convert", "5000 gam bằng mấy cân", "solved", "5", "cân"],
   ["convert", "2 cây số bằng bao nhiêu mét vậy", "solved", "2000", "mét"],
 
   ["units", "5 phút cộng 12 phút là mấy phút", "solved", "17", "phút"],
@@ -95,7 +95,7 @@
   ["ask", "9:15 là mấy", "ask", "time_or_division", ""],
   ["ask", "15 cộng", "ask", "operand", ""],
   ["ask", "45 nhân", "ask", "operand", ""],
-  ["ask", "từ 21 giờ đến 5 giờ là bao lâu", "ask", "day", ""],
+  ["clock", "từ 21 giờ đến 5 giờ là bao lâu", "solved", "480", "phút"],
   ["ask", "23 giờ 30 thêm 45 phút là mấy giờ", "ask", "day", ""],
   ["ask", "bắt đầu lúc 9 giờ, lúc 9 giờ 20 còn mấy phút", "ask", "duration", ""],
   ["ask", "mất 40 phút, lúc 15 giờ còn mấy phút", "ask", "start", ""],

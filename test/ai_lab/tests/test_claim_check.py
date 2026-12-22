@@ -1,5 +1,7 @@
 """T049: a model's sentence against the evidence, in both error directions. No model, network, GPU or robot."""
+import json
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -9,6 +11,7 @@ LAB = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(LAB), str(LAB / "hybrid")]
 from arithmetic_bench import NOW, evidence, load, score_claims  # noqa: E402
 from hybrid.claim_check import check  # noqa: E402
+from hybrid.evidence import Evidence, Link, Value  # noqa: E402
 
 FOUR = [["obs", 4, "người"]]
 TOLD = [["rep", 4, "người"]]
@@ -132,9 +135,49 @@ def test_a_problem_points_into_the_sentence():
     assert [(p.text, sentence.lower()[p.start:p.end]) for p in problems] == [("5 người", "5 người")]
 
 
-def test_dev_sentences():
-    counts = score_claims(load("claims_dev"))[0]
+@pytest.mark.parametrize("name", ["claims_dev", "claims_dev2", "claims_dev3"])
+def test_dev_sentences(name):
+    counts = score_claims(load(name))[0]
     assert counts["fault_missed"] == 0 and counts["good_blocked"] == 0
+
+
+SAMPLES = sorted((LAB / "hybrid" / "knowledge" / "samples").glob("*.json"))
+
+
+def fact_evidence(event, facts):
+    """The facts as the knowledge posts them: reported, from "kb:", the event's name in the third field."""
+    return [Evidence(Link("test", 1, 0, str(i), "kb:%s/%s@%d" % (event["id"], f["key"], event["version"])),
+                     "reported", "ready", "curated", Value(f["text"], "", event["name"]), NOW - 1, NOW + 60)
+            for i, f in enumerate(facts)]
+
+
+@pytest.mark.parametrize("path", SAMPLES, ids=[p.stem for p in SAMPLES])
+def test_a_fact_quoted_word_for_word_is_not_blocked(path):
+    event = json.loads(path.read_text(encoding="utf-8"))
+    assert event["facts"]
+    for fact in event["facts"]:
+        for held in (fact_evidence(event, [fact]), fact_evidence(event, event["facts"])):
+            for question in fact["questions"]:
+                for said in [fact["text"], *re.split(r"(?<=[.!?])\s+", fact["text"])]:
+                    assert check(said, held, question=question, now=NOW) == [], (said, question)
+
+
+def test_a_price_per_person_is_not_a_person():
+    event = {"id": "e", "version": 1, "name": "Hội"}
+    held = fact_evidence(event, [{"key": "ticket", "text": "Vé vào cửa là 30.000 đồng một người."}])
+    for said in ("Vé có giá 30.000 đồng một người nhé.", "Vé 30 nghìn một bé.", "30.000 đồng 1 người thôi."):
+        assert check(said, held, question="Vé bao nhiêu?", now=NOW) == [], said
+    for said, question in (("Có một người.", "Vé bao nhiêu?"), ("Có một người.", "Có mấy người?"),
+                           ("Mình thấy một người.", "Vé bao nhiêu?"), ("Ở đây có 3 người.", "Vé bao nhiêu?")):
+        assert check(said, held, question=question, now=NOW), said
+    assert [p.code for p in check("Có một người.", [], question="Có mấy người?", now=NOW)] == ["unsupported_number"]
+
+
+def test_a_finished_action_may_stand_in_the_subject():
+    for subject, sentence in (("đã dừng lại", "Dạ mình dừng rồi ạ."), ("đã vẫy tay xong", "Mình vẫy tay chào bé rồi đó.")):
+        assert codes(sentence, [["task", "None", "", subject]], "Sao rồi?") == []
+    assert codes("Mình dừng rồi ạ.", [["task", "None", "", "đang dừng lại"]], "Sao?") == ["action_without_status"]
+    assert codes("Mình bật đèn rồi.", [["task", "None", "", "đã dừng lại"]], "Sao?") == ["action_without_status"]
 
 
 def test_no_sentence_raises():
