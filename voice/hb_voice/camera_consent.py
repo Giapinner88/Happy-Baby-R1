@@ -210,15 +210,20 @@ class CameraConsent:
             ):
                 self.bind_item(item_id)
 
-    def open_turn(self) -> None:
-        """The person started speaking: nothing said before counts any more."""
+    def open_turn(self, *, merged: bool = False) -> None:
+        """The person started speaking: nothing said before counts any more.
+
+        merged: the same utterance goes on and will be transcribed again as a whole, so what
+        it may answer stays.
+        """
         self._turn += 1
         if self._item:
             self._old_items = [*self._old_items[-15:], self._item]
         self._item = None
         self._text = None
         self._used = False
-        self._reply, self._next_reply = self._next_reply, None
+        if not merged:
+            self._reply, self._next_reply = self._next_reply, None
         self._wake()
         if self._on_stop:
             self._on_stop()

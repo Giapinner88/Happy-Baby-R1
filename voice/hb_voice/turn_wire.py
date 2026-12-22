@@ -1,0 +1,396 @@
+"""What the Realtime server and Pipecat may see of a turn while the robot decides whether it is over.
+
+Everything is decided on raw server messages, before Pipecat parses them. A prepared answer that is dropped has
+therefore never existed for TTS, the transcript log, the conversation context or a tool.
+
+  message of a dropped commit or response  -> discarded, and its items are deleted on the server
+  message of a turn not confirmed yet      -> held, handed on in order at confirm()
+  a finished tool call of a turn not final -> held on its own, handed on by allow_actions(); stop tools never wait
+
+One response at a time: a request made while another response is still running waits for its response.done.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from dataclasses import dataclass, field
+
+from loguru import logger
+from pipecat.services.openai.realtime.events import (
+    ConversationItemDeleteEvent,
+    InputAudioBufferClearEvent,
+    InputAudioBufferCommitEvent,
+    ResponseCancelEvent,
+    ResponseCreateEvent,
+)
+
+# Stopping is safe on half a sentence and must never wait.
+STOP_TOOLS = frozenset({"cancel_task", "cancel_find", "cancel_approach", "cancel_gesture"})
+CALL_READY = "response.function_call_arguments.done"
+BUSY = "conversation_already_has_active_response"
+DYING_RESPONSE_S = 1.5  # how long a cancelled response may take to say it is over
+RETRY_DELAYS_S = (1.0, 3.0)  # a confirmed question whose answer failed on the server
+QUIET_AFTER_FAILURE_S = 10.0  # no prepared answers for this long after a rate limit
+NOT_FINISHED = {
+    "ok": False, "status": "not_requested",
+    "answer": "Chưa nghe hết câu nên chưa làm gì. Nói đúng một câu ngắn: 'Mình chưa nghe rõ, bạn nói lại giúp mình nhé.'",
+}
+
+
+@dataclass(eq=False)
+class Turn:
+    """One utterance of the person, however many pauses it has."""
+
+    audio: bytearray = field(default_factory=bytearray)
+    confirmed: bool = False  # the answer may be heard
+    final: bool = False      # tools may run
+    refused: bool = False    # the end was never heard: tools may not run at all
+    acted: bool = False      # a tool has run, so this turn cannot be taken back any more
+    spoken: bool = False     # the robot has started to talk
+    merged: bool = False     # speech went on after confirm()
+    prepared: int = 0
+    failures: int = 0
+    held: list = field(default_factory=list)   # (message, owner) in wire order
+    calls: list = field(default_factory=list)  # the same, for finished tool calls
+
+
+@dataclass(eq=False)
+class _Commit:
+    turn: Turn
+    event_id: str
+    item_id: str | None = None
+    dead: bool = False
+
+
+@dataclass(eq=False)
+class _Ask:
+    turn: Turn
+    event_id: str
+    response_id: str | None = None
+    dead: bool = False
+    done: bool = False
+    items: dict = field(default_factory=dict)  # output item id -> call id, or None for a message
+    names: dict = field(default_factory=dict)  # call id -> tool name
+    ran: set = field(default_factory=set)      # call ids handed to Pipecat
+    gone: set = field(default_factory=set)     # item ids deleted already
+
+
+class TurnWire:
+    def __init__(self, service) -> None:
+        self._service = service
+        self.on = False  # hands-free with local turns; push-to-talk is passed through untouched
+        self.hearing = False  # the person is speaking: nobody may ask for an answer now
+        self.quiet_until = 0.0
+        self._ready: asyncio.Queue = asyncio.Queue()
+        self._ids = 0
+        self._tasks: set[asyncio.Task] = set()
+        self.reset()
+
+    def reset(self) -> None:
+        """New connection: nothing of the old conversation is left."""
+        for task in self._tasks:
+            task.cancel()
+        self._tasks.clear()
+        self.current: Turn | None = None
+        self.hearing = False
+        self._commits: list[_Commit] = []
+        self._asks: list[_Ask] = []
+        self._waiting: ResponseCreateEvent | None = None
+        while not self._ready.empty():
+            self._ready.get_nowait()
+
+    # ------------------------------------------------------------------ to the server
+    def _id(self, kind: str) -> str:
+        self._ids += 1
+        return f"hbt_{kind}_{self._ids}"
+
+    async def _send(self, event) -> None:
+        await self._service.send_client_event(event)
+
+    async def clear(self) -> None:
+        await self._send(InputAudioBufferClearEvent(event_id=self._id("clear")))
+
+    async def ask(self, turn: Turn, *, commit: bool = True) -> None:
+        """Commit what was sent and request the answer. It stays held until confirm()."""
+        self.current = turn
+        if commit:
+            record = _Commit(turn, self._id("commit"))
+            self._commits.append(record)
+            await self._send(InputAudioBufferCommitEvent(event_id=record.event_id))
+        await self._send(ResponseCreateEvent())
+
+    def has_answer(self, turn: Turn) -> bool:
+        return self._waiting is not None or any(a.turn is turn and not a.dead for a in self._asks)
+
+    def admit(self, event) -> bool:
+        """Every response.create passes here, also the ones Pipecat sends after a tool result."""
+        if not self.on or not isinstance(event, ResponseCreateEvent):
+            return True
+        if self.hearing or self.current is None:
+            # The result is in the conversation already; the answer to what is being said now will cover it.
+            return self.current is None and not self.hearing
+        if any(not ask.done for ask in self._asks):
+            self._waiting = event
+            if all(ask.dead for ask in self._asks if not ask.done):
+                self._later(DYING_RESPONSE_S, self._ask_anyway)
+            return False
+        event.event_id = self._id("ask")
+        self._asks = [*self._asks[-15:], _Ask(self.current, event.event_id)]
+        return True
+
+    async def _next(self) -> None:
+        event, self._waiting = self._waiting, None
+        if event is not None:
+            await self._send(event)
+
+    async def _ask_anyway(self) -> None:
+        if self._waiting is not None:
+            for ask in self._asks:
+                ask.done = ask.done or ask.dead
+            await self._next()
+
+    def _later(self, delay: float, action) -> None:
+        async def run():
+            await asyncio.sleep(delay)
+            await action()
+        task = asyncio.create_task(run())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    # ------------------------------------------------------------------ decisions of the turn taker
+    def confirm(self, turn: Turn) -> None:
+        turn.confirmed = True
+        held, turn.held = turn.held, []
+        for message, owner in held:
+            self._ready.put_nowait((message, owner))
+
+    async def allow_actions(self, turn: Turn) -> None:
+        turn.final = not turn.refused
+        calls, turn.calls = turn.calls, []
+        for message, ask in calls:
+            await self._call(message, ask, json.loads(message)["call_id"])
+
+    async def withdraw(self, turn: Turn, *, question: bool) -> None:
+        """Take back every answer to this turn that nobody has heard and, with `question`, what it answered."""
+        turn.held.clear()
+        turn.calls.clear()
+        gone = []
+        if question:
+            for record in self._commits:
+                if record.turn is turn and not record.dead:
+                    record.dead = True
+                    if record.item_id:  # otherwise deleted when its commit is reported
+                        gone.append(record.item_id)
+        cancel = False
+        for ask in self._asks:
+            if ask.dead:
+                continue
+            if ask.done and (turn.spoken or ask.turn is not turn):
+                gone += self._forget(ask, calls_only=True)  # heard, so it stays, but not a call that never ran
+                continue
+            ask.dead = True
+            if ask.done:
+                gone += self._forget(ask)
+            else:
+                cancel = True  # its items are deleted when the server says it is over
+        self._waiting = None
+        if cancel:
+            await self._send(ResponseCancelEvent(event_id=self._id("cancel")))
+        await self._delete(gone)
+
+    def _forget(self, ask: _Ask, *, calls_only: bool = False) -> list[str]:
+        """Item ids to delete. A call that ran stays: its output is, or will be, in the conversation."""
+        gone = []
+        for item_id, call_id in ask.items.items():
+            if call_id in ask.ran or (calls_only and call_id is None):
+                continue
+            gone.append(item_id)
+            if call_id is not None:
+                self._service._pending_function_calls.pop(call_id, None)
+        for item_id in gone:
+            del ask.items[item_id]
+        ask.gone.update(gone)
+        return gone
+
+    async def _delete(self, item_ids) -> None:
+        for item_id in item_ids:
+            await self._send(ConversationItemDeleteEvent(event_id=self._id("delete"), item_id=item_id))
+
+    # ------------------------------------------------------------------ from the server
+    async def messages(self, websocket, observe):
+        """The server's messages as Pipecat may see them."""
+        async def pump():
+            try:
+                async for message in websocket:
+                    observe(message)
+                    await self._receive(message)
+                self._ready.put_nowait((None, None))
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                self._ready.put_nowait((error, None))
+
+        task = asyncio.create_task(pump(), name="hb-turn-wire")
+        try:
+            while True:
+                message, owner = await self._ready.get()
+                if message is None:
+                    return
+                if isinstance(message, Exception):
+                    raise message
+                if owner is None or not owner.dead:
+                    yield message
+        finally:
+            task.cancel()
+
+    def _pass(self, message, owner=None) -> None:
+        self._ready.put_nowait((message, owner))
+
+    def _owner(self, kind: str, event: dict):
+        """The commit or response this message belongs to; None when it is not one of ours."""
+        response = event.get("response_id") or (event.get("response") or {}).get("id")
+        item = event.get("item") or {}
+        item_id = event.get("item_id") or item.get("id")
+        if kind == "response.created":
+            ask = next((a for a in self._asks if a.response_id is None and not a.done), None)
+            if ask is not None:
+                ask.response_id = response
+            return ask
+        for ask in self._asks:
+            if (response and ask.response_id == response) or (item_id and item_id in ask.items):
+                owner = ask
+                break
+        else:
+            owner = next((c for c in self._commits if item_id and c.item_id == item_id), None)
+            if owner is None and kind == "conversation.item.added" and (
+                item.get("type") == "function_call" or item.get("role") == "assistant"
+            ):
+                owner = next((a for a in self._asks if a.response_id and not a.done), None)
+        if isinstance(owner, _Ask):
+            for output in [item, *((event.get("response") or {}).get("output") or [])]:
+                if output.get("id") and output["id"] not in owner.gone and output.get("type") in ("message", "function_call"):
+                    call_id = output.get("call_id") if output["type"] == "function_call" else None
+                    owner.items.setdefault(output["id"], call_id)
+                    if call_id:
+                        owner.names[call_id] = output.get("name")
+        return owner
+
+    async def _receive(self, message) -> None:
+        try:
+            event = json.loads(message)
+            kind = event["type"]
+        except (ValueError, TypeError, KeyError):
+            self._pass(message)  # Pipecat reports it as before
+            return
+        if kind == "error":
+            await self._error(message, event.get("error") or {})
+            return
+        if kind == "input_audio_buffer.committed":
+            record = next((c for c in self._commits if c.item_id is None), None)
+            if record is not None:
+                record.item_id = event.get("item_id")
+                if record.dead:
+                    await self._delete([record.item_id])
+                self._commits = self._commits[-16:]
+            self._pass(message)
+            return
+        owner = self._owner(kind, event)
+        if owner is None:
+            self._pass(message)
+        elif isinstance(owner, _Ask) and kind == "response.done":
+            await self._done(message, owner, event["response"])
+        elif owner.dead:
+            pass
+        elif isinstance(owner, _Ask) and kind == CALL_READY:
+            await self._call(message, owner, event.get("call_id"))
+        elif isinstance(owner, _Ask) and kind == "conversation.item.added" and (
+            (event["item"].get("name") in STOP_TOOLS)
+        ):
+            self._pass(message, owner)
+        else:
+            self._hand_on(message, owner)
+
+    def _hand_on(self, message, owner) -> None:
+        if owner.turn.confirmed:
+            self._pass(message, owner)
+        else:
+            owner.turn.held.append((message, owner))
+
+    async def _call(self, message, ask: _Ask, call_id: str) -> None:
+        """A tool call is complete: run it, keep it, or tell the model that it may not run."""
+        turn = ask.turn
+        if ask.names.get(call_id) in STOP_TOOLS or (turn.final and not self.hearing):
+            ask.ran.add(call_id)
+            turn.acted = turn.acted or ask.names.get(call_id) not in STOP_TOOLS
+            self._pass(message, ask)
+        elif turn.refused:
+            logger.info("Tool call {} refused: the end of the sentence was not heard", ask.names.get(call_id))
+            ask.ran.add(call_id)
+            self._service._pending_function_calls.pop(call_id, None)
+            self._service.claim_tool_output(call_id)
+            await self._service.send_tool_output(call_id, NOT_FINISHED)
+            await self._send(ResponseCreateEvent())
+        else:
+            turn.calls.append((message, ask))
+
+    async def _done(self, message, ask: _Ask, response: dict) -> None:
+        ask.done = True
+        if response.get("status") == "failed" and not ask.dead:
+            await self._failed(message, ask)
+        elif not ask.dead:
+            self._hand_on(message, ask)
+        else:
+            await self._delete(self._forget(ask))
+        await self._next()
+
+    async def _failed(self, message, ask: _Ask) -> None:
+        """The server gave no answer. A held one is asked for again at confirm(), a confirmed one a little later."""
+        turn = ask.turn
+        ask.done = True
+        self.quiet_until = time.monotonic() + QUIET_AFTER_FAILURE_S
+        if ask.ran or turn is not self.current or turn.failures >= len(RETRY_DELAYS_S):
+            self._hand_on(message, ask)
+            return
+        ask.dead = True
+        delay = RETRY_DELAYS_S[turn.failures]
+        turn.failures += 1
+        logger.warning("Realtime answer failed; confirmed={} attempt={}", turn.confirmed, turn.failures)
+        await self._delete(self._forget(ask))
+        if turn.confirmed:
+            async def again():
+                if self.current is turn and not self.hearing and not self.has_answer(turn):
+                    await self.ask(turn, commit=False)
+            self._later(delay, again)
+
+    async def _error(self, message, error: dict) -> None:
+        """Pipecat ends the connection on most errors, so the ones we expect must not reach it."""
+        event_id, code = error.get("event_id") or "", error.get("code")
+        ask = next((a for a in self._asks if a.event_id == event_id), None)
+        if ask is None and code == BUSY:
+            ask = next((a for a in self._asks if a.response_id is None and not a.done), None)
+        if ask is None and code == "rate_limit_exceeded":
+            ask = next((a for a in self._asks if not a.done), None)
+        if ask is not None and code == BUSY:
+            self._asks.remove(ask)
+            if not ask.dead:
+                self._waiting = self._waiting or ResponseCreateEvent()
+            self._later(0.3, self._ask_anyway)
+        elif ask is not None and code == "rate_limit_exceeded":
+            if ask.dead:
+                ask.done = True
+            else:
+                await self._failed(message, ask)
+            await self._next()
+        elif event_id.startswith("hbt_commit"):
+            record = next((c for c in self._commits if c.event_id == event_id), None)
+            logger.warning("The server refused a turn: {}", error.get("message"))
+            if record is not None:
+                self._commits.remove(record)
+                if not record.dead:
+                    await self.withdraw(record.turn, question=False)
+        elif event_id.startswith(("hbt_delete", "hbt_cancel", "hbt_clear")):
+            logger.debug("Ignored: {}", error.get("message"))  # the item or the response was gone already
+        else:
+            self._pass(message)
