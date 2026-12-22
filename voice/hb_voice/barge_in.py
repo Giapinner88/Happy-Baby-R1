@@ -193,7 +193,11 @@ class BargeIn:
             self._state = "none"
 
     def take_audio(self) -> bytes:
-        """What the person said so far without the echo, from PREROLL_S before its start (PCM s16le, 16 kHz)."""
+        """What the person said without the echo (PCM s16le, 16 kHz), from PREROLL_S before its start to the last hear().
+
+        The next microphone block continues it without a gap. The last 32 ms may still contain echo.
+        """
         count = min(len(self._clean), self._hops - self._began + round(PREROLL_S * RATE / HOP))
-        audio = np.concatenate(list(self._clean)[len(self._clean) - count:] or [np.zeros(0)])
+        clean = list(self._clean)[len(self._clean) - count:]
+        audio = np.concatenate([*clean, *([self._frame[HOP:]] if self._hops else []), self._rest])
         return (np.clip(audio, -1, 32767 / 32768) * 32768).astype("<i2").tobytes()

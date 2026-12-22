@@ -80,8 +80,12 @@ class DetectorTest(unittest.TestCase):
                 self.assertLess(heard, 0.4)
                 self.assertIn("maybe", states)
                 audio = np.frombuffer(barge.take_audio(), np.int16).astype(float)
-                # Everything from the first sound to the end is there, after at least half of the preroll.
+                # Everything from the first sound to the last block is there, after at least half of the preroll.
                 self.assertGreaterEqual(len(audio) / RATE, len(states) * BLOCK / RATE - 15 + PREROLL_S / 2)
+                end = len(states) * BLOCK
+                back = end - onset  # the samples line up when counted from the end
+                likeness = np.corrcoef(audio[-back:][: 2 * RATE], mic[onset : onset + 2 * RATE])[0, 1]
+                self.assertGreater(likeness, 0.9)
 
     def test_short_sound_goes_back_to_none(self):
         barge = BargeIn("external", LoudnessVad())
@@ -97,7 +101,7 @@ class DetectorTest(unittest.TestCase):
         self.assertEqual(listen(barge, np.zeros(RATE * 3, np.int16), voice(1, 3))[-1], "person")
         barge.reset()
         self.assertEqual(barge.hear(bytes(2 * BLOCK), 2000.0), "none")
-        self.assertLess(len(barge.take_audio()), 2 * BLOCK + 1)
+        self.assertLessEqual(len(barge.take_audio()), 2 * BLOCK + 512)  # at most a hop of silence in front
 
     def test_body_microphone_and_broken_detector_are_unavailable(self):
         self.assertFalse(BargeIn("robot").available)
