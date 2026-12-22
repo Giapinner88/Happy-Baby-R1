@@ -463,8 +463,9 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                             body_proposal=body.project(point,header.get('pose_sync'))
                     event['depth']=estimate
                     temporal=window.update(stamp,time.monotonic(),estimate['range_m'])
+                    if raw_point is not None:
+                        event['raw_point_camera_optical_m']=raw_point
                     if point is not None:
-                        event['raw_point_camera_optical_m']=raw_point if raw_point is not None else point
                         event['point_camera_optical_m']=point
                         event['body_frame_proposal']=body_proposal
                     event['postprocess_s']=time.monotonic()-t

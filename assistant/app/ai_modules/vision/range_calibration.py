@@ -328,8 +328,18 @@ def apply_range_calibration(
                               allow_extrapolation=cfg.get('allow_extrapolation', False))
     meta['dac_calibration'] = cal
 
-    dac_range_m: Optional[float] = cal.get('calibrated_range_m') if cal.get('applied') else raw_m
-    if cal.get('applied') and raw_m is not None and raw_m > 0.0 and dac_range_m is not None:
+    dac_rejected = cal.get('status') in ('saturated', 'invalid')
+    dac_range_m: Optional[float] = cal.get('calibrated_range_m') if cal.get('applied') else (None if dac_rejected else raw_m)
+    if dac_rejected:
+        updated['raw_range_m'] = raw_m
+        updated['range_m'] = None
+        updated['status'] = 'unavailable'
+        updated['range_source'] = 'dac_' + str(cal['status'])
+        new_point = None
+        meta['applied'] = False
+        meta['rejected'] = True
+        meta['selected_source'] = 'dac_' + str(cal['status'])
+    elif cal.get('applied') and raw_m is not None and raw_m > 0.0 and dac_range_m is not None:
         scale = float(dac_range_m) / float(raw_m)
         if math.isfinite(scale) and scale > 0.0:
             scaled_point = None
