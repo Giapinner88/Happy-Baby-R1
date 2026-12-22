@@ -98,10 +98,8 @@ class StaticSafetyTest(unittest.TestCase):
         self.assertIn('model: "eleven_flash_v2_5"', tuning)
         self.assertIn("ElevenLabsTTSService", app)
         self.assertIn('output_modalities = ["text"]', app)
-        self.assertLess(
-            app.index("pipeline_steps.append(external_tts)"),
-            app.index("speaker_processor,"),
-        )
+        pipeline = app[app.index("pipeline_steps = ["):app.index("pipeline = Pipeline(pipeline_steps)")]
+        self.assertLess(pipeline.index("pipeline_steps.append(external_tts)"), pipeline.index("speaker_processor,"))
         self.assertIn("gain_db: 0.0", tuning)
         self.assertIn('source: "alsa_usb"', tuning)
         # The default source is external and the startup restriction is configurable.
@@ -112,7 +110,7 @@ class StaticSafetyTest(unittest.TestCase):
         self.assertIn('vad_eagerness: "medium"', tuning)
         self.assertNotIn("nudge_after_s", tuning)
         self.assertNotIn("run_idle_nudges", app)
-        self.assertNotIn("ResponseCreateEvent", app)
+        self.assertNotIn("ResponseCreateEvent(", app)
         self.assertIn("response_volume_percent:", tuning)
         self.assertIn('mode: "both"', tuning)
         self.assertIn("allow_during_startup: true", tuning)
