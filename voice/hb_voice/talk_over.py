@@ -120,7 +120,7 @@ class TalkOver:
         self._pool = ThreadPoolExecutor(1, thread_name_prefix="hb-barge-in")
         self._ears: dict = {}  # microphone -> BargeIn; it keeps what it learned about the echo
         self._ear = None
-        self._worked = False  # so that the end of it is logged once
+        self._source = None
         self._down = create_stream_resampler(quality="QQ")
         self._state = "none"
         self.floor = lambda: 0.0  # speech with a lower peak comes from somebody else (TurnTaker.floor)
@@ -129,56 +129,79 @@ class TalkOver:
         speaker.set_played_callback(self._played)
 
     async def use(self, source: str) -> None:
-        """The microphone that is live now. Loads the model outside the event loop."""
-        def build():
-            if self._make is not None:
-                return self._make(source)
-            from .barge_in import BargeIn
-            return BargeIn("robot" if source == "r1_multicast" else "external")
+        """Select an external microphone and load its detector off the event loop."""
+        if source == self._source:
+            return
+        await self.mute()
+        self._source, self._ear = source, None
         if source not in self._ears:
-            try:
-                self._ears[source] = await asyncio.get_running_loop().run_in_executor(self._pool, build)
-            except Exception as error:
-                logger.error("Nobody can interrupt the robot, the detector did not load: {!r}", error)
-                self._ears[source] = None
-        self._ear, self._worked = self._ears[source], False
-        self._forget()
-        if self.available:
-            logger.info("The robot can be interrupted through {}", source)
-        else:
-            logger.warning("The robot cannot be interrupted through {}: the microphone is muted while it talks", source)
+            ear = None
+            if source == "r1_multicast":
+                self._unavailable(source, "body microphone")
+            else:
+                def build():
+                    if self._make is not None:
+                        return self._make(source)
+                    from .barge_in import BargeIn
+                    return BargeIn("external")  # BargeIn logs failures it handles internally
+
+                try:
+                    ear = await self._run(build)
+                    if ear is None:
+                        self._unavailable(source, "detector model unavailable")
+                except Exception as error:
+                    self._unavailable(source, error)
+            self._ears[source] = ear
+        if self._source == source:
+            self._ear = self._ears[source]
+            self._forget()
 
     @property
     def available(self) -> bool:
-        ok = self._ear is not None and self._ear.available
-        if self._worked and not ok:
-            logger.error("The robot can no longer be interrupted: the microphone is muted while it talks")
-        self._worked = ok
-        return ok
+        return self._ear is not None and self._ear.available
+
+    @staticmethod
+    def _unavailable(source, reason) -> None:
+        logger.warning("Interruption unavailable through {} ({}); the microphone is muted while the robot talks",
+                       source, reason)
+
+    async def mute(self) -> None:
+        if self.listening:
+            self._forget()
+            await self._speaker.resume()
+
+    def _submit(self, action, *args) -> None:
+        ear, source = self._ear, self._source
+        loop = asyncio.get_running_loop()
+
+        def run():
+            try:
+                action(*args)
+            except Exception as error:
+                loop.call_soon_threadsafe(self._broken, ear, source, error)
+        self._pool.submit(run)
 
     def _played(self, pcm: bytes, at: float) -> None:
-        def note(ear):
-            try:
-                ear.played(pcm, at)
-            except Exception as error:  # without the playback the robot would hear itself as a person
-                self._broken(error)
         if self.available:
-            self._pool.submit(note, self._ear)
+            self._submit(self._ear.played, pcm, at)
 
-    def _broken(self, error: Exception) -> None:
-        logger.error("The detector of interruptions failed: {!r}", error)
-        self._ears = {source: None for source in self._ears}
-        self._ear, self._state = None, "none"
+    def _broken(self, ear, source, error) -> None:
+        if self._ears.get(source) is ear:
+            self._ears[source] = None
+            self._unavailable(source, error)
+        if self._ear is ear:
+            self._ear = None
 
     def _forget(self) -> None:
         self.listening = False
         self._ear_reset()
 
     def _ear_reset(self) -> None:
-        self._state, self._low = "none", b""
+        self._state, self._low = "none", False
+        self._low_s = self._low_quiet_s = 0.0
         self._down = create_stream_resampler(quality="QQ")
-        if self._ear is not None:
-            self._pool.submit(self._ear.reset)
+        if self.available:
+            self._submit(self._ear.reset)
 
     async def hear(self, audio: bytes) -> tuple[str, bytes, Heard | None]:
         """One 24 kHz block while the robot talks: (state, speech at 24 kHz, what was heard).
@@ -186,53 +209,66 @@ class TalkOver:
         "person": the robot is silent now. "gone": it was only "maybe"; the robot goes on, and the speech is what
         made it pause. A short "dừng" can end like this.
         """
-        at = time.monotonic() - len(audio) / 2 / SERVER_RATE
+        seconds = len(audio) / 2 / SERVER_RATE
+        at = time.monotonic() - seconds
         self.listening = True
-        pcm = await self._down.resample(audio, SERVER_RATE, RATE)
-        before = self._state
+        before, ear, source = self._state, self._ear, self._source
         try:
-            self._state = await self._run(self._ear.hear, pcm, at)
-            if not self.available:
-                self._state = "none"
-                await self._speaker.resume()
+            pcm = await self._down.resample(audio, SERVER_RATE, RATE)
+            state = await self._run(ear.hear, pcm, at)
+            if ear is not self._ear or not self.available:
+                await self.mute()
                 return "none", b"", None
-            if self._state in ("person", "maybe") and self._state != before:
-                speech = await self._run(self._ear.take_audio)
+            if state in ("person", "maybe"):
+                speech = await self._run(ear.take_audio)
+                if ear is not self._ear or not self.available:
+                    await self.mute()
+                    return "none", b"", None
                 if loudness(speech, RATE) < self.floor():
-                    if self._state == "maybe":
-                        self._state, self._low = "none", speech  # asked again with the next block
-                        return "none", b"", None
-                    self._ear_reset()
+                    voice = getattr(ear, "speech", None)
+                    quiet = voice < 0.1 if voice is not None else loudness(pcm, RATE) < 100
+                    self._low = True
+                    self._low_s += seconds
+                    self._low_quiet_s = self._low_quiet_s + seconds if quiet else 0.0
                     if before == "maybe":
                         await self._speaker.resume()
-                    return "gone", await self._up(speech), None
-            if self._state == "person":
-                speech, heard = await self._run(self._ear.take_audio), self._spoken.heard()
-                await self._speaker.stop_now()
-                self._forget()
-                return "person", await self._up(speech), heard
-            if self._state == "maybe":
-                self._low = b""
+                    self._state = "none"
+                    if self._low_quiet_s >= 0.16 or self._low_s >= 2.5:
+                        self._ear_reset()
+                        return "gone", await self._up(speech), None
+                    return "none", b"", None
+                self._low = False
+                if state == "person":
+                    heard = self._spoken.heard()
+                    await self._speaker.stop_now()
+                    self._forget()
+                    return "person", await self._up(speech), heard
                 if before != "maybe":
                     await self._speaker.hold()
-            elif self._low:  # somebody else, or a quiet stop order
-                speech, self._low = await self._run(self._ear.take_audio), b""
-                return "gone", await self._up(speech), None
-            elif before == "maybe":
-                speech = await self._run(self._ear.take_audio)
+            elif self._low or before == "maybe":
+                speech = await self._run(ear.take_audio)
                 await self._speaker.resume()
-                return "gone", await self._up(speech), None
-            return self._state, b"", None
+                self._ear_reset()
+                if ear is self._ear and self.available:
+                    return "gone", await self._up(speech), None
+            self._state = state
+            return state, b"", None
         except Exception as error:
-            self._broken(error)
-            await self._speaker.resume()
+            self._broken(ear, source, error)
+            await self.mute()
             return "none", b"", None
 
     async def ended(self) -> bytes:
         """The robot has finished: speech that had just begun, for the open microphone."""
-        speech = await self._run(self._ear.take_audio) if self.available and (self._state == "maybe" or self._low) else b""
-        self._forget()
-        return await self._up(speech)
+        ear, source = self._ear, self._source
+        try:
+            speech = await self._run(ear.take_audio) if self.available and (self._state == "maybe" or self._low) else b""
+            return await self._up(speech) if ear is self._ear else b""
+        except Exception as error:
+            self._broken(ear, source, error)
+            return b""
+        finally:
+            await self.mute()
 
     async def _run(self, action, *args):
         return await asyncio.get_running_loop().run_in_executor(self._pool, action, *args)
@@ -247,5 +283,5 @@ class TalkOver:
         return audio[:size]
 
     def close(self) -> None:
-        self._ear, self._worked = None, False
+        self._ear = None
         self._pool.shutdown(wait=False, cancel_futures=True)

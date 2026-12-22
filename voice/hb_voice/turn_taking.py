@@ -122,7 +122,7 @@ class SpeechDetector:
             self._model.reset_states()
         return [float(np.asarray(self._model(w.astype(np.float32) / 32768.0, RATE)).reshape(-1)[0]) for w in windows]
 
-    async def __call__(self, pcm: bytes) -> list[tuple[bool, bool]]:
+    async def __call__(self, pcm: bytes) -> list[tuple[bool, bool, bool]]:
         """(loud and clear enough to start a turn, enough to stay in one, perhaps a voice) for each window."""
         samples = np.concatenate([self._rest, np.frombuffer(pcm, np.int16)])
         count = len(samples) // WINDOW
@@ -219,6 +219,7 @@ class TurnTaker:
         self._turn, self._beside, self._asked, self._speaking, self._cut = None, None, False, False, None
         self._forget_audio()
         self.wire.reset()
+        self.wire.silent()
 
     def close(self) -> None:
         self.wire.reset()
@@ -238,12 +239,12 @@ class TurnTaker:
         self._silence_s = 0.0
         self._since_ask_s = 0.0
         self._words = 0  # speech windows of this turn
-        self._faint, self._doubt = 0, False  # perhaps the person still spoke after the question was sent
+        self._faint, self._faint_quiet_s, self._doubt = 0, 0.0, False  # perhaps the person still spoke after the question was sent
         self._aside: bytearray | None = None  # a voice under the floor, and how long it has lasted
         self._aside_s = self._aside_quiet_s = 0.0
 
     # ------------------------------------------------------------------ the microphone
-    async def hear(self, audio: bytes) -> None:
+    async def hear(self, audio: bytes, *, buffered: bool = False) -> None:
         """One chunk from the open microphone, 24 kHz mono PCM16."""
         if not self.wire.on:  # the models are still loading
             return
@@ -257,6 +258,9 @@ class TurnTaker:
             self._faint = self._faint + 1 if any(faint) else 0
             if self._asked and self._faint >= START_WINDOWS:
                 self._doubt = True
+                self._faint_quiet_s = 0.0
+            elif not self._faint:
+                self._faint_quiet_s += WINDOW_S
             if start and low:
                 start, aside = False, True
             # Soon after speech the same voice may go on too quietly to open a turn: "... à thôi đừng".
@@ -283,6 +287,11 @@ class TurnTaker:
                 self._detector.reset()  # its memory of a long noise is not worth keeping
             return
         turn.audio += audio
+        if buffered:
+            if not self._asked:
+                await self._service.send_turn_audio(audio)
+            self._silence_s = 0.0  # action silence must be heard live
+            return
         if self._beside is not None and self._words == 0 and self._silence_s >= self.rules.unknown_s:
             self._beside = self._turn = None  # the sound had just ended
             await self.wire.clear()
@@ -318,7 +327,7 @@ class TurnTaker:
         self._aside_quiet_s = 0.0 if voice else self._aside_quiet_s + seconds
         if self._aside_quiet_s >= ASIDE_PAUSE_S or len(self._aside) / 2 / SERVER_RATE >= ASIDE_S:
             sound, self._aside, self._aside_s = self._aside, None, 0.0
-            await self.wire.listen_in(Turn(audio=sound))
+            await self._check_sound(sound)
 
     def floor(self) -> float:
         """How loud a sound must be to come from the person."""
@@ -355,10 +364,12 @@ class TurnTaker:
                 self._silence_s, self._verdict, self._judged = 0.0, None, False
             return
         if not turn.final and not self._run and self._silence_s >= self.rules.action_silence_s:
-            if not self._doubt or turn.refused or turn.reheard or not self.wire.may_act(turn):
+            if self._doubt and turn.calls and not turn.refused and not turn.reheard:
+                if self._faint_quiet_s >= self.rules.complete_s:
+                    await self._hear_again(turn)
+            elif not self._doubt or turn.refused or turn.reheard or not self.wire.may_act(turn):
+                turn.refused |= self._doubt and turn.reheard
                 await self.wire.allow_actions(turn)
-            elif turn.calls:
-                await self._hear_again(turn)
         settled = turn.final or turn.refused
         if settled and (turn.acted or turn.spoken or self._silence_s >= self.rules.merge_window_s):
             self._turn = None
@@ -368,6 +379,8 @@ class TurnTaker:
             return False
         if self._beside is not None and not self._words:
             return False
+        if self.worn and loudness(turn.audio, SERVER_RATE) < MAX_FLOOR * self._least:
+            return False  # confirm a quiet utterance before preparing an answer
         return turn.prepared < self.rules.max_prepared_per_turn and self._may_ask_early()
 
     def _may_probe(self) -> bool:
@@ -462,12 +475,14 @@ class TurnTaker:
         """A tool is about to start, but there was a faint sound after the question. Once per turn, ask with it."""
         logger.info("Asking again before a tool starts: there was a faint sound after the question")
         turn.reheard, self._doubt, turn.merged = True, False, True
+        self.wire.hearing = True
         await self.wire.withdraw(turn, question=True)
         if self._on_merge:
             await self._on_merge()
         await self._person(True)
         await self._service.send_turn_audio(bytes(turn.audio))
         await self._person(False)
+        self.wire.hearing = False
         await self.wire.ask(turn)
 
     async def _person(self, speaking: bool) -> None:
@@ -479,6 +494,7 @@ class TurnTaker:
     async def _end(self, turn: Turn) -> None:
         logger.info("Turn ended after {:.2f}s of silence, complete={}", self._silence_s, self._verdict)
         self._note_loudness(turn)
+        turn.await_text = self.worn and not self._asked and turn.loud < MAX_FLOOR * self._least
         await self._take_over()
         self.wire.hearing = False
         asked, self._asked = self._asked, True
@@ -544,7 +560,12 @@ class TurnTaker:
             self._turn.audio += audio  # a cue over the person's sentence
             await self._service.send_turn_audio(audio)
         else:
-            await self.wire.listen_in(Turn(audio=bytearray(audio), holds=loudness(audio, SERVER_RATE) >= self.floor()))
+            await self._check_sound(audio)
+
+    async def _check_sound(self, audio: bytes) -> None:
+        current = self.wire.current
+        holds = current is not None and self.wire.may_act(current)
+        await self.wire.listen_in(Turn(audio=bytearray(audio), holds=holds))
 
     async def _was_a_person(self, turn: Turn) -> bool:
         """The interruption is over. Wait for its text; if nothing was said, the robot goes on where it was."""

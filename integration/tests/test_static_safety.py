@@ -94,7 +94,7 @@ class StaticSafetyTest(unittest.TestCase):
         # tuning decision and must not fail the safety suite.
         self.assertRegex(tuning, r'model: "gpt-realtime[^"]*"')
         self.assertIn('voice: "sage"', tuning)
-        self.assertIn('provider: "openai"', tuning)
+        self.assertRegex(tuning, r'(?m)^  provider: "elevenlabs"$')
         self.assertIn('model: "eleven_flash_v2_5"', tuning)
         self.assertIn("ElevenLabsTTSService", app)
         self.assertIn('output_modalities = ["text"]', app)
@@ -104,7 +104,9 @@ class StaticSafetyTest(unittest.TestCase):
         )
         self.assertIn("gain_db: 0.0", tuning)
         self.assertIn('source: "alsa_usb"', tuning)
-        self.assertIn("require_external_mic: true", tuning)
+        # The default source is external and the startup restriction is configurable.
+        self.assertRegex(tuning, r"(?m)^  require_external_mic: (true|false)$")
+        self.assertIn('if conversation_require_external_mic and mic_source != "alsa_usb":', config)
         self.assertIn("hands-free F1 must start on the PC2 external mic", config)
         self.assertIn("Double-F1 hands-free input starts on the PC2 ALSA mic", app)
         self.assertIn('vad_eagerness: "medium"', tuning)

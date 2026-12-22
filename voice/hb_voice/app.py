@@ -43,6 +43,8 @@ from pipecat.services.openai.realtime.events import (
     ResponseCancelEvent,
     SemanticTurnDetection,
     SessionProperties,
+    TokenDetails,
+    Usage,
 )
 from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
 from pipecat.transcriptions.language import Language
@@ -332,6 +334,10 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         await self._create_response()
 
     async def _handle_evt_response_done(self, evt):
+        if evt.response.usage is None:
+            # Pipecat still needs to close the audio and text frames when usage is absent.
+            evt.response.usage = Usage(total_tokens=0, input_tokens=0, output_tokens=0,
+                                       input_token_details=TokenDetails(), output_token_details=TokenDetails())
         await super()._handle_evt_response_done(evt)  # first: its end frames must precede the follow-up's start
         if self._tool_responses is not None:
             calls = [item.call_id for item in evt.response.output if item.type == "function_call"]
@@ -807,13 +813,11 @@ async def run_bot(
         mic_processor.set_turn_taker(turns)
     spoken_words = SpokenWords(gate, turns.quiet if turns is not None else None)
     talk_over: TalkOver | None = None
-    if talk_over_wanted():
+    if turns is not None or talk_over_wanted():
         talk_over = TalkOver(speaker_processor, spoken_words)
         mic_processor.set_talk_over(talk_over, llm.interrupted)
         if turns is not None:
             talk_over.floor = turns.floor
-    else:
-        logger.warning("The robot cannot be interrupted while it talks: HB_BARGE_IN is not 1")
 
     def select_turn_gesture_guard(gesture_hint: bool) -> None:
         guard_this_turn = (
@@ -967,7 +971,7 @@ async def run_bot(
         # Âm báo phát theo trạng thái THẬT sau khi đồng bộ, không theo yêu cầu:
         # nếu OpenAI từ chối bật chế độ auto thì người vận hành phải nghe tiếng
         # đi xuống (vẫn đang ở chế độ giữ nút), không phải tiếng đi lên.
-        if config.conversation_mode_cue:
+        if config.conversation_mode_cue and (turns is None or old.high_alive):
             await speaker_processor.play_mode_cue(applied and new.conv_mode)
 
     @gate.add_callback
@@ -1024,7 +1028,7 @@ async def run_bot(
     ever_ready = False
 
     async def connection_watchdog() -> None:
-        nonlocal ever_ready
+        nonlocal ever_ready, vad_ready
         started_at = time.monotonic()
         while True:
             openai_ready, receive_stopped = realtime_service_state(llm)
@@ -1043,7 +1047,7 @@ async def run_bot(
                 if not ever_ready:
                     logger.info("OpenAI Realtime session is ready")
                 ever_ready = True
-                if gate.snapshot.conv_mode and not vad_ready:
+                if gate.snapshot.conv_mode and (not vad_ready or (turns is not None and not turns.wire.on)):
                     await sync_conversation_mode()
                 if gate.snapshot.gesture_dev_ready != gesture_session_enabled:
                     await sync_gesture_dev_mode()
@@ -1054,6 +1058,7 @@ async def run_bot(
                     attempt=attempt,
                 )
             else:
+                vad_ready = False
                 runtime_status.update(
                     "connecting",
                     mic_ready=mic_ready,

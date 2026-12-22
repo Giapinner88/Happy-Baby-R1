@@ -185,7 +185,8 @@ def test_people_in_the_background(level, opens, tmp_path):
     run(rig_for("s3", tmp_path), story)
 
 
-def test_a_low_voice_soon_after_an_order_counts(tmp_path):
+@pytest.mark.parametrize("level", [370, 600])
+def test_a_low_voice_soon_after_an_order_counts(level, tmp_path):
     async def story(rig):
         rig.turns.worn = True
         await rig.say("chào bạn", level=11000)
@@ -195,7 +196,7 @@ def test_a_low_voice_soon_after_an_order_counts(tmp_path):
         rig.server.script["đi tới cái ly"] = [{"call": "approach_object"}]
         await rig.say("đi tới cái ly", level=11000)
         await rig.quiet(1.0)
-        await rig.say("à thôi đừng", level=600)
+        await rig.say("à thôi đừng", level=level)
         await rig.quiet(LONG)
         assert rig.ran == [] and users(rig)[-1] == "đi tới cái ly à thôi đừng"
     run(rig_for("s3", tmp_path), story)
@@ -209,6 +210,7 @@ def test_background_without_words_is_learned(tmp_path):
             await rig.say("", level=1300)
             await rig.quiet(1.0)
         assert 2 <= len(rig.server.asked) <= 3
+        assert not rig.said
         await rig.say("chào bạn", level=2500)
         await rig.quiet(1.0)
         assert users(rig)[-1] == "chào bạn"
@@ -251,7 +253,8 @@ def test_background_does_not_pause_the_robot(tmp_path):
     run(rig_for("s3", tmp_path), story)
 
 
-def test_the_detector_breaks(tmp_path):
+@pytest.mark.parametrize("reason", ["body microphone", "detector model unavailable", "detector failure"])
+def test_interruption_unavailable(reason, tmp_path):
     """The microphone is muted as without interruption, and somebody can read why."""
     from loguru import logger
     lines = []
@@ -261,7 +264,17 @@ def test_the_detector_breaks(tmp_path):
         await talking(rig, sound_s=1.5, ear=ear)
         await rig.say("chào bạn")
         await robot_talks(rig)
-        ear.available = False
+        if reason == "body microphone":
+            await rig.talk.use("r1_multicast")
+            await rig.talk.use("r1_multicast")
+        elif reason == "detector model unavailable":
+            rig.talk._make = lambda _: None
+            await rig.talk.use("other_external")
+            await rig.talk.use("other_external")
+        else:
+            def broken(*args):
+                raise RuntimeError(reason)
+            ear.hear = broken
         await rig.say("có ai không", 0.6)
         assert not interrupted(rig)
         await rig.robot_done()
@@ -276,7 +289,8 @@ def test_the_detector_breaks(tmp_path):
         run(rig_for("s3", tmp_path), story)
     finally:
         logger.remove(sink)
-    assert any("microphone is muted while" in line for line in lines)
+    reports = [line for line in lines if "microphone is muted while" in line]
+    assert len(reports) == 1 and reason in reports[0]
 
 
 @pytest.mark.parametrize("name", ["s1", "s2", "s3"])
@@ -428,10 +442,12 @@ def test_a_stop_order_while_a_long_answer_is_written(tmp_path):
         await robot_talks(rig)
         rig.server.paused = True
         await rig.llm.send_client_event(turn_wire.ResponseCreateEvent())
+        rig.server.active.outputs = [{"say": "một câu trả lời dài"}]
+        rig.server.start_outputs()
         await rig.say("dừng", 3 * CHUNK_S)
-        await rig.quiet(1.0)
+        # The existing response stays paused until cancelled. The stop reply runs normally.
         rig.server.paused = False
-        await rig.quiet(3.0)
+        await rig.quiet(4.0)
         assert rig.ran == ["cancel_task"]
         rig.unclean = True
     run(rig_for("s3", tmp_path), story)
@@ -442,7 +458,7 @@ def test_a_faint_sound_before_a_tool_starts(calls, tmp_path):
     """Too faint to count as speech, it is heard again together with the order. A chat answer does not care."""
     async def story(rig):
         rig.server.heard = lambda pcm: "đi tới cái ly" + (
-            " à thôi đừng" if np.abs(np.frombuffer(bytes(pcm)[-96000:], np.int16)).max() == 170 else "")
+            " à thôi đừng" if 170 in np.frombuffer(pcm, np.int16) else "")
         rig.server.script["đi tới cái ly"] = [{"call": "approach_object"}] if calls else [{"say": "ừ"}]
         await rig.say("đi tới cái ly")
         await rig.quiet(0.5)
@@ -473,4 +489,24 @@ def test_a_fault_costs_one_turn(tmp_path):
         await rig.robot_done()
         assert users(rig)[-1] == "chào bạn" and rig.said[-1] == "trả lời: chào bạn"
         rig.unclean = True
+    run(rig_for("s3", tmp_path), story)
+
+
+def test_reconnect_keeps_new_audio_and_requires_live_silence(tmp_path):
+    async def story(rig):
+        await rig.say("bỏ câu cũ")
+        rig.mic.reset_hands_free_gate()
+        rig.turns.disconnected()
+        rig.server.buffer.clear()
+        rig.server.script["đi tới cái ly"] = [{"call": "approach_object"}]
+
+        await rig.say("đi tới cái ly")
+        await rig.quiet(2.0)
+        assert rig.server.asked == []
+        await rig.mic.set_conversation_mode(True)
+        await rig.quiet(0.9)
+        assert rig.ran == [] and rig.server.asked == ["đi tới cái ly"]
+        await rig.quiet(0.9)
+        assert rig.ran == ["approach_object"]
+
     run(rig_for("s3", tmp_path), story)

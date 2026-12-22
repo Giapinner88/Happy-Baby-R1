@@ -659,6 +659,9 @@ def test_answer_ends_just_before_the_cancel(name, tmp_path):
         rig.server.paused = True
         await rig.say("đi tới cái ly")
         await rig.quiet(0.8)
+        # An answer without output may still be a stop call and must not be cancelled.
+        rig.server.start_outputs()
+        await rig.settle()
         real = rig.server.on_response_cancel
 
         def late(event, event_id):
