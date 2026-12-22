@@ -14,6 +14,13 @@ FAILED = "Mình chưa nhìn được lúc này, lát nữa bạn hỏi lại mì
 DECLINED = "Ừ, vậy mình không nhìn nhé."
 WHICH = "Bạn muốn mình đếm người hay đếm ngón tay?"
 UNSURE = "Chuyện này mình chưa chắc, nên mình không dám nói bừa."
+ASK_STAFF = (
+    "Mình chưa có thông tin về việc này. Bạn hỏi ban tổ chức giúp mình nhé.",
+    "Chuyện này mình chưa rõ. Bạn thử hỏi cô chú nhân viên nhé.",
+    "Mình chưa biết câu trả lời. Bạn hỏi người phụ trách sự kiện nha.",
+)
+GESTURE_READY = "Mình làm được động tác đó. Nếu muốn xem, bạn cứ nhờ mình làm nhé."
+NO_GESTURE = "Mình biết làm động tác, nhưng lúc này chưa làm được. Lát nữa bạn rủ mình lại nhé."
 REPEAT = "Mình chưa nghe rõ, bạn nói lại giúp mình nhé."
 
 

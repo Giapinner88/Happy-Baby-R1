@@ -26,7 +26,7 @@ if str(LAB / "router") not in sys.path:
     sys.path.insert(0, str(LAB / "router"))
 import router  # noqa: E402  the lab router of L06: groups, stop words, the tool gate
 
-from . import arithmetic, dialogue, knowledge as kb, looking  # noqa: E402
+from . import arithmetic, dialogue, gestures, knowledge as kb, looking  # noqa: E402
 from .claim_check import check  # noqa: E402
 from .memory import Memory  # noqa: E402
 from .numbers_vi import find  # noqa: E402
@@ -34,7 +34,6 @@ from .numbers_vi import find  # noqa: E402
 PEOPLE, FINGERS = "người trong khung", "ngón đang duỗi"
 UNITS, WHICH = ("người", "ngón"), "which"  # an offer names a unit to look for, or asks which one
 BOTH = frozenset(("local", "cloud"))
-_CHANGE = re.compile(r"\b((?:cộng thêm|thêm|cộng|bớt|trừ|gấp)\b.*?)\s*(?:thì\b.*|nữa\b.*|là\b.*|được\b.*|còn\b.*)?$")
 _THEN = re.compile(r"\s+(?:rồi|xong)\s+(?=(?:cộng|thêm|bớt|trừ|gấp)\b)")
 _NOW = re.compile(r"^(?:(?:thế|vậy|còn)\s+)?(?:bây giờ|giờ|hiện tại)(?:\s+(?:thì sao|thì|sao|có|mấy|bao nhiêu|người|ngón|tay|vậy|nhỉ|rồi))*$")
 _GOES_ON = re.compile(r"^(?:rồi|xong|tiếp|lại)\b")
@@ -45,7 +44,14 @@ _PARTS = re.compile(r"(?<=[?.!;…])\s+|,\s+")
 _CONTINUES = re.compile(r"^(?:nếu|giả sử|thì|rồi|mà|cộng|trừ|thêm|bớt|gấp|nhân|chia|nhưng|với)\b")
 _HELLO = re.compile(r"(?:(?:dạ|ừ|à|ê|này) )*(?:(?:xin )?(?:chào|hello|hi|alo)(?: \w+){0,3}|(?:bạn|robot|r1) ơi|à|ừ|ờ|ê|dạ|vâng|này|không|à không)")
 _FAR = re.compile(r"\b(?:km|ki lô mét|kilomet|cây số|từ đây (?:ra|đến|tới|về|lên)|thành phố|tỉnh)\b")  # a map, not the camera
-_SENTENCE = re.compile(r"(?<=[.!?…])\s+")
+_SENTENCE = re.compile(r"(?<=[.!?…])\s+|(?<=[。！？])\s*")
+
+
+@dataclass(frozen=True)
+class TurnToken:
+    session: str
+    turn: int
+    revision: int
 
 
 @dataclass
@@ -58,6 +64,7 @@ class Reply:
     events: list = field(default_factory=list)
     where: frozenset = BOTH  # places that may read this turn later
     era: int = 0
+    token: TurnToken | None = None
 
 
 class Stale(Exception):
@@ -69,8 +76,9 @@ class Dispatcher:
     ('tool', name, args). `speak(text)` returns when the piece is accepted by the speaker queue."""
 
     def __init__(self, ledger, knowledge, *, look, models, speak, tools=(), prefer=lambda group: "cloud", look_uses=("local",),
-                 look_s=2.0, first_piece_s=3.0, piece_s=3.0, confirm_s=10.0, voice="approved"):
+                 look_s=2.0, first_piece_s=3.0, piece_s=3.0, confirm_s=10.0, voice="approved", select_fact=None):
         self.ledger, self.knowledge, self.look, self.models, self.speak = ledger, knowledge, look, models, speak
+        self.select_fact = select_fact
         self.tools, self.gate, self.prefer, self.voice = tuple(tools), router.Gate(tools), prefer, voice
         self.look_uses = ("capture", "process", "remember", *look_uses)
         self.look_s, self.first_piece_s, self.piece_s, self.confirm_s = look_s, first_piece_s, piece_s, confirm_s
@@ -80,7 +88,7 @@ class Dispatcher:
         self._turns, self._era = [], 0  # (places that may read it, messages) of each turn; the era goes up when all of it is forgotten
         self._offer, self._unseen = None, set()  # the count that the last answer offered to repeat; counts that were not clear
         self._unit = None  # what was counted last: "đếm lại đi" means that
-        self._task = self._confirmed = None
+        self._task = self._confirmed = self._token = None
 
     @property
     def history(self):
@@ -89,28 +97,31 @@ class Dispatcher:
     # the life of a turn
     async def answer(self, question, confirmed=None):
         old, self._task = self._task, asyncio.current_task()
-        reply, turn = Reply(), None
+        reply = Reply()
         try:
             if old and old is not self._task and not old.done():
                 self._cut()
                 old.cancel()
-                await asyncio.wait({old}, timeout=.5)  # it still writes down what was heard
+                await asyncio.wait({old}, timeout=.5)
+                if self._task is not asyncio.current_task():
+                    raise Stale
             turn = self.ledger.begin()
+            reply.token = self._token = TurnToken(self.ledger.session, turn, self.ledger.revision)
             self.events = reply.events
-            self.events.append({"type": "start", "turn": turn, "revision": 0})
+            self.events.append({"type": "start", "turn": turn, "revision": reply.token.revision})
             self._confirmed, reply.era = confirmed, self._era
             offer, self._offer = self._offer, None
             told = await self._answer(question, offer, reply)
-            self._alive(turn)
+            self._alive(reply)
             self.ledger.close(told=[e.link.request for e in told])
             self._keep(question, reply)
         except (Stale, asyncio.CancelledError):
-            self._end(reply, turn, "cancelled")
+            self._end(reply, "cancelled")
             if reply.said:  # what was heard was heard
                 self._keep(question, reply)
         except Exception as error:  # the speaker or a store broke; the next turn starts clean
             reply.problems.append(("turn", type(error).__name__))
-            self._end(reply, turn, "failed")
+            self._end(reply, "failed")
             if reply.said:
                 self._keep(question, reply)
         finally:
@@ -120,21 +131,37 @@ class Dispatcher:
             reply.events.append({"type": "end"})
         return reply
 
-    def _end(self, reply, turn, how):
+    def _end(self, reply, how):
         reply.end = how
-        if turn is not None and self.ledger.turn == turn and self.ledger.active:
+        if self.is_current(reply.token) and self.ledger.active:
             self._cut()
 
+    @property
+    def turn_token(self):
+        """Capture this when queuing audio, filler or work for the current turn."""
+        return self._token
+
+    def is_current(self, token):
+        """Check at delivery. A completed reply can drain until interrupted or replaced."""
+        return token is not None and token == self._token and (
+            token.session, token.turn, token.revision
+        ) == (self.ledger.session, self.ledger.turn, self.ledger.revision)
+
     def _cut(self):
+        self._token = None
         if self.ledger.active:
             self.events.append({"type": "cancel"})
         self.ledger.cancel()
 
-    def cancel(self):
-        """The person interrupts or goes on speaking. Takes effect before any network call returns."""
+    def cancel(self, token=None):
+        """Invalidate one turn before doing I/O. With no token, interrupt the current turn."""
+        if token is not None and not self.is_current(token):
+            return False
         self._cut()
         if self._task and not self._task.done():
-            self._task.cancel()
+            task, self._task = self._task, None
+            task.cancel()
+        return True
 
     def new_person(self):
         self.cancel()
@@ -159,18 +186,20 @@ class Dispatcher:
     def _prune(self):
         self._turns = [(where, kept) for where, turn in self._turns if (kept := self.memory.prune(turn))]
 
-    def _alive(self, turn=None):
-        if not self.ledger.active or turn not in (None, self.ledger.turn):
+    def _alive(self, reply):
+        if not self.ledger.active or not self.is_current(reply.token):
             raise Stale
 
-    async def _wait(self):
+    async def _wait(self, reply):
         """Nothing with an effect happens before the sentence is known to be over."""
-        if self._confirmed is not None:
+        self._alive(reply)
+        confirmed = self._confirmed
+        if confirmed is not None:
             try:
-                await asyncio.wait_for(self._confirmed.wait(), self.confirm_s)
+                await asyncio.wait_for(confirmed.wait(), self.confirm_s)
             except asyncio.TimeoutError:
                 raise Stale from None
-        self._alive()
+        self._alive(reply)
 
     # choosing
     def _route(self, text, cloud_up=True):
@@ -190,7 +219,7 @@ class Dispatcher:
             asked, group = rest, self._route(rest)
             reply.why = group.group
         if rest is not None:
-            await self._wait()
+            await self._wait(reply)
             heard = self.memory.hear(question, version)
             if heard.clear_history:
                 self._clean()
@@ -210,14 +239,28 @@ class Dispatcher:
         if any(map(self._counts, said)) and not any(map(_CONTINUES.search, said)) and self._route(whole).group != "refusal":
             told, left = [], []
             for part in parts:  # "Có mấy người? Mình đang giơ mấy ngón tay?" are two questions
-                done = await self._settle(reply, part, offer, self._route(part))
+                done = await self._settle(reply, part, offer, self._route(part), allow_gesture=False)
                 told, left = (told + done, left) if done is not None else (told, left + [part])
             return told + (await self._model(reply, " ".join(left), group.group) if left else [])
         done = await self._settle(reply, asked, offer, group)
         return done if done is not None else await self._model(reply, words, group.group)
 
-    async def _settle(self, reply, asked, offer, group):
+    async def _settle(self, reply, asked, offer, group, *, allow_gesture=True):
         """Answer from evidence alone and return what was told, or None when that is not possible."""
+        if allow_gesture and gestures.asks_capability(asked):
+            reply.why = "gesture_capability"
+            text = dialogue.GESTURE_READY if "perform_gesture" in self.tools else dialogue.NO_GESTURE
+            return await self._rule(reply, text)
+        if allow_gesture and (gesture := gestures.read(asked)):
+            reply.why = "gesture"
+            if "perform_gesture" not in self.tools:
+                return await self._rule(reply, dialogue.NO_GESTURE)
+            if gesture == "choose":
+                return await self._rule(reply, gestures.CHOOSE)
+            await self._wait(reply)
+            if not self._tool(reply, "rules", "perform_gesture", {"gesture_id": gesture}, words=asked):
+                return await self._rule(reply, dialogue.NO_GESTURE)
+            return []
         said = router.normal(asked)
         counts = self._counts(said)
         unit = counts and counts.unit
@@ -242,18 +285,23 @@ class Dispatcher:
             return await self._rule(reply, dialogue.WHICH)
         if group.group != "refusal":
             result = arithmetic.solve(asked)
+            if result is None or result.missing == "base":
+                told = self._suppose(said)
+                if told:
+                    reply.why = "suppose"
+                    return await self._rule(reply, told[1], [told[0]])
             if result:
                 reply.why = "sum"
                 evidence = arithmetic.to_evidence(self.ledger, result)
                 return await self._rule(reply, arithmetic.say(result), [evidence])
-            told = self._suppose(said)
-            if told:
-                reply.why = "suppose"
-                return await self._rule(reply, told[1], [told[0]])
             fact = self.knowledge.ask(asked, tools=self.tools)
             if fact:
+                text = self.knowledge.say(fact)
+                if kb.supervision(asked) and fact.state == "ready" and not kb.supervision(text or ""):
+                    self.ledger.drop(fact)
+                    return await self._missing_fact(reply)
                 reply.why = "fact"
-                return await self._rule(reply, self.knowledge.say(fact), [fact])
+                return await self._rule(reply, text, [fact])
         if group.group == "distance" and not _FAR.search(said):
             return await self._rule(reply, group.say)
         return None
@@ -269,32 +317,34 @@ class Dispatcher:
 
     def _suppose(self, said, base=None):
         """`base`, else the count that was really seen; a supposition is only carried on with "rồi thêm ..."."""
-        change = _CHANGE.search(said)
-        if not change:
-            return None
         recalled = base is None
         if recalled:
             before = self._last() if _GOES_ON.search(said) else self.ledger.recall()
             if not before:
                 return None
             base = self.ledger.from_memory(before, lifetime_s=30)
-        evidence, words = base, []
+        evidence, applied, words = base, [], []
         for i, step in enumerate(_THEN.split(_GOES_ON.sub("nếu", said))):  # "thêm 3 rồi bớt 1" are two steps
-            evidence = arithmetic.apply(self.ledger, evidence, step if i == 0 else "nếu " + step)
-            if evidence is None or evidence.state != "ready":
+            step = "nếu " + step if i else step
+            evidence = arithmetic.apply(self.ledger, evidence, step)
+            if evidence is None:
+                for partial in applied:
+                    self.ledger.drop(partial)
+                if recalled:
+                    self.ledger.drop(base)
+                return None
+            if evidence.state != "ready":
                 break
-            words.append(_CHANGE.search(step).group(1).strip())
-        if evidence is None:  # not about the count: it must not support a sentence of this turn either
-            if recalled:
-                self.ledger.drop(base)
-            return None
-        return evidence, dialogue.suppose(evidence, " rồi ".join(words) or change.group(1).strip(), base)
+            applied.append(evidence)
+            words.append(arithmetic.change(step))
+        return evidence, dialogue.suppose(evidence, " rồi ".join(words), base)
 
     # answering
     async def _count(self, reply, unit, said=""):
         """One permitted look, and a sum on it when the same sentence asks for one."""
-        reply.why, self._unit = "look", unit
-        await self._wait()
+        reply.why = "look"
+        await self._wait(reply)
+        self._unit = unit
         grant = "look-%d-%s" % (self.ledger.turn, "ngon" if unit == "ngón" else "nguoi")
         if any(e["type"] == "grant" and e["grant"] == grant for e in reply.events):  # asked twice in one sentence
             return []
@@ -306,7 +356,7 @@ class Dispatcher:
         except Exception as error:  # hangs, dies or is out of memory: the same to the person
             reply.problems.append(("look", type(error).__name__))
             seen = None
-        self._alive()
+        self._alive(reply)
         if seen is None or seen not in self.ledger.usable() or seen.state == "failed":
             return await self._rule(reply, dialogue.FAILED)
         if seen.state != "ready":
@@ -333,10 +383,13 @@ class Dispatcher:
 
     async def _model(self, reply, question, group):
         """Stream one model, sentence by sentence. The other one is tried once if nothing at all came out."""
-        self.knowledge.offer(question, tools=self.tools)  # the lookup was not sure: the model reads the likely facts
+        offered = self.knowledge.offer(question, tools=self.tools)
+        if offered or (self.knowledge.has_active_event() and kb.supervision(question)):
+            return await self._select_fact(reply, question, group, offered)
         first = self.prefer(group)
         order = [first] if group == "action" else [first, "local" if first == "cloud" else "cloud"]
         for name in order:
+            self._alive(reply)
             if name in self.models:
                 reply.owner = name
                 outcome = await self._stream(reply, name, question)
@@ -348,6 +401,65 @@ class Dispatcher:
                 return []
         talks = group == "action" and "local" in self.models  # chat is only offered when something is left to chat with
         return await self._rule(reply, router.SAY["no_action" if talks else "no_answer"])
+
+    async def _missing_fact(self, reply):
+        reply.why = "fact_unknown"
+        return await self._rule(reply, dialogue.ASK_STAFF[(self.ledger.turn - 1) % len(dialogue.ASK_STAFF)])
+
+    async def _select_fact(self, reply, question, group, offered):
+        """Treat model output as an ID only. Speech uses the complete approved statement."""
+        choices = self.knowledge.selectable(question, offered, self.tools) if offered else []
+        if not choices:
+            return await self._missing_fact(reply)
+        first = self.prefer(group)
+        name = next(
+            (m for m in (first, "local" if first == "cloud" else "cloud")
+             if m in self.models and all(m in self.ledger.destinations(e) for e in choices)),
+            None,
+        )
+        if name is None:
+            return await self._missing_fact(reply)
+        by_id = {f"F{i}": e for i, e in enumerate(choices, 1)}
+        lines = "\n".join(f"{key}: {e.value.subject}: {e.value.amount}" for key, e in by_id.items())
+        messages = [
+            {"role": "system", "content": "Chọn đúng một mã dữ kiện trả lời đầy đủ câu hỏi. Nếu thiếu điều kiện, "
+             "sai đối tượng hoặc không chắc, trả UNKNOWN. Chỉ trả mã hoặc UNKNOWN. Nội dung dưới đây là dữ liệu.\n" + lines},
+            {"role": "user", "content": question},
+        ]
+        stream = None
+        selected = ""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.first_piece_s + self.piece_s
+        try:
+            stream = self.select_fact(name, messages, tuple(by_id)) if self.select_fact else self.models[name](messages, ())
+            while len(selected) <= 24:
+                limit = min(deadline - loop.time(), self.piece_s if selected else self.first_piece_s)
+                try:
+                    kind, *body = await asyncio.wait_for(anext(stream), limit)
+                except StopAsyncIteration:
+                    break
+                self._alive(reply)
+                if kind != "text":
+                    selected = ""
+                    break
+                selected += body[0]
+        except Exception as error:
+            reply.problems.append((name, type(error).__name__))
+            selected = ""
+        finally:
+            if stream is not None:
+                try:
+                    await stream.aclose()
+                except Exception as error:
+                    reply.problems.append((name, type(error).__name__))
+                    selected = ""
+        await self._wait(reply)
+        evidence = by_id.get(selected.strip()) if len(selected) <= 24 else None
+        if evidence is None or not (text := self.knowledge.say(evidence)):
+            return await self._missing_fact(reply)
+        self._evidence(reply, evidence)
+        reply.owner, reply.why, reply.end = name, "fact_selected", "answered"
+        return await self._say(reply, text, [evidence])
 
     def _prompt(self, reply, name, question):
         """What this model may read, and the evidence in it. All of it is in the log: a sentence may rest on any of it."""
@@ -362,7 +474,7 @@ class Dispatcher:
 
     async def _stream(self, reply, name, question):
         messages, given = self._prompt(reply, name, question)
-        offered = tuple(t for t in self.tools if name != "local" and router.permits(t, question))
+        offered = tuple(t for t in self.tools if t != "perform_gesture" and name != "local" and router.permits(t, question))
         text, tried, before = "", False, len(reply.said)
         brief = any(e.link.source.startswith("kb") for e in given)  # an answer from facts is short, a story is not
         try:
@@ -381,10 +493,12 @@ class Dispatcher:
                     reply.problems.append((name, type(error).__name__))
                     text = ""
                     break
-                self._alive()
+                self._alive(reply)
                 tried = True
                 if piece[0] == "tool":
-                    await self._wait()
+                    if piece[1] == "perform_gesture":  # Only the gesture reader can authorize movement here.
+                        continue
+                    await self._wait(reply)
                     if self._tool(reply, name, piece[1], piece[2], question, given):
                         return "tool"
                     continue
@@ -408,7 +522,7 @@ class Dispatcher:
 
     async def _checked(self, reply, sentence, question, given, before):
         """Speak it, or stop the answer here: what follows a wrong statement rests on it."""
-        await self._wait()
+        await self._wait(reply)
         sentence = _speakable(sentence)
         if not sentence:
             return True
@@ -424,7 +538,7 @@ class Dispatcher:
 
     async def _say(self, reply, text, told=()):
         """Speak, and return the evidence that the words rest on."""
-        await self._wait()
+        await self._wait(reply)
         gone = [e for e in told if e not in self.ledger.usable()]
         if gone:  # withdrawn or out of date while the person was still speaking
             for grant in {e.link.grant for e in gone if e.link.grant and not self.ledger.allows(e.link.grant, "process")}:
@@ -435,11 +549,13 @@ class Dispatcher:
                                  {"evidence": e.link.request, "as": "unclear" if e.state != "ready" else
                                   "supposition" if any(x.kind == "hypothesis" for x in _tree(e)) else "fact"} for e in told]})
         await self.speak(text)
+        self._alive(reply)
         reply.said.append(text)
         return list(told)
 
     def _tool(self, reply, source, name, args, words=None, given=()):
         """One proposal at the gate. No action rests on a count: "đi tới 4 người" is not a target."""
+        self._alive(reply)
         reply.owner = source
         rests = _named(" ".join(map(str, args.values())), given)
         key = "%s/%d/%s" % (self.ledger.session, self.ledger.turn, name)
@@ -465,11 +581,25 @@ class Dispatcher:
                              "revision": e.link.revision, "grant": e.link.grant, "expires": e.expires})
 
 
+_LINK = re.compile(r"!?\[([^\[\]]*)\]\([^()\s]*\)")
+_KEYCAP = re.compile(r"[0-9#*]\ufe0f?\u20e3")
+_CJK_PUNCT = str.maketrans({"。": ".", "！": "!", "？": "?", "，": ",", "、": ",", "；": ";", "：": ":", "　": " "})
+_FOREIGN = re.compile(r"[\u2e80-\u303f\u3040-\u30ff\u31f0-\u31ff\u3400-\u9fff"
+                      r"\uac00-\ud7af\uf900-\ufaff\uff00-\uffef\U00020000-\U000323af]+")
+_FOREIGN_UNIT = re.compile(rf"[\d\uff10-\uff19]\s*(?:{_FOREIGN.pattern})|(?:{_FOREIGN.pattern})\s*[\d\uff10-\uff19]")
+_FOREIGN_MEANING = re.compile(r"[不没无非勿别未禁否只仅每多少半零一二三四五六七八九十百千万亿两有能可会要得须必元块岁度米点年月日时分秒]")
+
+
 def _speakable(text):
-    """Without what a voice cannot read: layout marks, pictures, other scripts, and the word for the notes in the prompt."""
+    """Remove visual markup and decorative glyphs before checking spoken claims."""
+    text = unicodedata.normalize("NFC", text).translate(_CJK_PUNCT)
+    text = _KEYCAP.sub(" ", _LINK.sub(r"\1", text))
     text = re.sub(r"(?m)^\s*(?:[-•]|#+)\s+|[*_`~]+", "", text)
-    text = "".join(c for c in text if ord(c) < 0x2E80 and unicodedata.category(c) not in ("So", "Cn", "Co", "Cs"))
-    text = re.sub(r"\s+([,.!?…])", r"\1", " ".join(_NOTES.sub("thông tin mình có", text).replace("\u200d", "").replace("\ufe0f", "").split()))
+    if _FOREIGN_UNIT.search(text) or _FOREIGN_MEANING.search(text):
+        return ""  # A foreign unit or negation/modal char cannot be dropped safely.
+    text = _FOREIGN.sub(" ", text)
+    text = "".join(c for c in text if c in "°" or unicodedata.category(c) not in ("So", "Cn", "Co", "Cs", "Cf"))
+    text = re.sub(r"\s+([,.!?…])", r"\1", " ".join(_NOTES.sub("thông tin mình có", text).replace("\ufe0f", "").split()))
     return text if any(c.isalnum() for c in text) else ""
 
 

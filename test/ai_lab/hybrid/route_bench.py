@@ -32,10 +32,13 @@ LOOKS = ("inspect_camera",)
 NEVER = ("find_and_point", "approach_object", "perform_gesture")
 
 
-async def qwen(messages, _tools=()):
+async def qwen(messages, _tools=(), *, grammar=None):
     """Server-sent events over a plain socket: no extra package, and the first byte is timed honestly."""
-    body = json.dumps({"model": "local", "messages": messages, "stream": True, "temperature": 0, "seed": 42, "cache_prompt": True,
-                       "max_tokens": 120}, ensure_ascii=False).encode()
+    request = {"model": "local", "messages": messages, "stream": True, "temperature": 0, "seed": 42, "cache_prompt": True,
+               "max_tokens": 120}
+    if grammar is not None:
+        request.update(grammar=grammar, max_tokens=12)
+    body = json.dumps(request, ensure_ascii=False).encode()
     reader, writer = await asyncio.open_connection("127.0.0.1", PORT)
     try:
         writer.write(b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nConnection: close\r\n"
@@ -51,6 +54,11 @@ async def qwen(messages, _tools=()):
                     yield "text", piece
     finally:
         writer.close()
+
+
+def qwen_fact(_name, messages, ids):
+    grammar = "root ::= " + " | ".join(json.dumps(key) for key in (*ids, "UNKNOWN"))
+    return qwen(messages, grammar=grammar)
 
 
 def right(item, kind, said):
@@ -104,7 +112,7 @@ class Bench:
             spoken.append((time.perf_counter(), text))
         looked = []
         d = Dispatcher(ledger, store, look=look, speak=speak, tools=("cancel_task",), models={"local": qwen}, prefer=lambda group: "local",
-                       first_piece_s=10, piece_s=10)
+                       first_piece_s=10, piece_s=10, select_fact=qwen_fact)
         return d, spoken, looked
 
     async def routed(self, d, spoken, question):

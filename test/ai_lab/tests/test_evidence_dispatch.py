@@ -7,9 +7,10 @@ import pytest
 
 LAB = Path(__file__).resolve().parents[1]
 sys.path[:0] = [p for p in (str(LAB / "router"), str(LAB)) if p not in sys.path]
-from hybrid import knowledge as kb, oracle  # noqa: E402
+from hybrid import dialogue, knowledge as kb, oracle  # noqa: E402
 from hybrid.dispatch import FINGERS, PEOPLE, Dispatcher  # noqa: E402
-from hybrid.evidence import Evidence, Ledger, Value  # noqa: E402
+from hybrid.evidence import Evidence, Ledger, Value
+from hybrid.filler import FIXED, Filler  # noqa: E402
 
 TOOLS = ("find_and_point", "approach_object", "cancel_task", "task_status", "inspect_camera")
 MOTION = {"find_and_point", "approach_object", "perform_gesture"}
@@ -498,14 +499,36 @@ def test_a_broken_camera_or_speaker_leaves_a_working_robot():
     assert "2 người" in w.ask("Có mấy người?").said[0]
 
 
-def test_the_model_reads_the_facts_when_the_lookup_is_not_sure():
-    w = World(local=["Mình chưa rõ về vé VIP. "], cloud=["Mình chưa rõ về vé VIP. "])
-    w.d.knowledge = kb.Knowledge(kb.Library(events=(kb.DATA / "samples",)), w.ledger, lambda: 1_907_722_800.0)  # 2030-06-15
-    w.d.knowledge.activate(["sen-xanh"])
-    assert w.ask("Vé VIP của sự kiện bao nhiêu?").said == ["Mình chưa rõ về vé VIP."]
-    assert "Vào cửa Ngày hội Sữa Sen Xanh được miễn phí" in str(w.asked[-1][1])
-    w.ask("Kể chuyện khủng long đi")
-    assert "Vào cửa Ngày hội Sữa Sen Xanh được miễn phí" not in str(w.asked[-1][1][-1])
+def event_world(event, script):
+    w = World(local=script, cloud=script)
+    library = kb.Library(events=(kb.DATA / "samples",))
+    w.d.knowledge = kb.Knowledge(library, w.ledger, lambda: library.events[event].starts + 3600)
+    w.d.knowledge.activate([event])
+    return w
+
+
+@pytest.mark.parametrize("script", [["F", "1"], ["UNKNOWN"], ["F12"], ["F1. Không cần đi cùng."], [("tool", "perform_gesture", {"gesture_id": "wave"})]])
+def test_uncertain_event_speech_is_one_approved_fact_or_abstention(script):
+    w = event_world("sen-xanh", script)
+    reply = w.ask("Trẻ em có cần người lớn đi cùng không?")
+    if script == ["F", "1"]:
+        assert reply.said == ["Trẻ em dưới 6 tuổi cần có người lớn đi cùng khi vào hội."]
+        assert reply.why == "fact_selected"
+    else:
+        assert reply.said == [dialogue.ASK_STAFF[0]]
+    assert "Trẻ em dưới 6 tuổi" in str(w.asked[-1][1])
+    assert not w.d.gate.admitted
+
+
+@pytest.mark.parametrize("question", ["Cho trẻ em tự vào được không?", "Trẻ em có cần người lớn đi cùng không?",
+                                     "Trẻ em có được vào một mình không?", "Vé VIP của sự kiện bao nhiêu?"])
+def test_a_related_fact_never_authorizes_an_event_claim(question):
+    w = event_world("sen-hong", ["Không cần người lớn đi cùng. Vé VIP miễn phí."])
+    assert w.ask(question).why in ("fact_unknown", "fact")
+    assert "không cần" not in w.spoken[0].lower()
+    assert "miễn phí" not in w.spoken[0].lower()
+    assert w.asked == []
+    assert "30.000 đồng một người" in w.ask("Giá vé vào cửa bao nhiêu?").said[0]
 
 
 def test_only_words_reach_the_speaker():
@@ -513,10 +536,179 @@ def test_only_words_reach_the_speaker():
     assert w.ask("Bạn khỏe không?").said == ["Chào bạn!", "Theo thông tin mình có thì mình chưa rõ."]
 
 
-def test_an_answer_from_facts_is_short_and_a_story_is_not():
+def test_a_story_is_not_subject_to_the_event_selection():
     story = ["Ngày xưa có một chú gấu. ", "Gấu thích mật ong. ", "Gấu gặp bạn thỏ. ", "Hai bạn cùng chơi."]
-    w = World(local=story, cloud=story)
-    w.d.knowledge = kb.Knowledge(kb.Library(events=(kb.DATA / "samples",)), w.ledger, lambda: 1_907_722_800.0)
-    w.d.knowledge.activate(["sen-xanh"])
-    assert len(w.ask("Vé VIP của sự kiện bao nhiêu?").said) == 2
+    w = event_world("sen-xanh", story)
+    assert w.ask("Vé VIP của sự kiện bao nhiêu?").said == [dialogue.ASK_STAFF[0]]
     assert len(w.ask("Kể chuyện chú gấu đi").said) == 4
+
+
+@pytest.mark.parametrize("text", ["Đừng vẫy tay", "Bạn có thể vẫy tay không?", "Có tặng quà không?",
+                                  "Kể chuyện gấu vẫy tay đi", 'Mẹ nói "bắt tay đi"', "Bắt tay làm việc nhà cho mẹ nha",
+                                  "Thả tim vào bài viết đi"])
+def test_a_gesture_requires_an_explicit_final_request(text):
+    w = World(local=[("tool", "perform_gesture", {"gesture_id": "wave"})],
+              cloud=[("tool", "perform_gesture", {"gesture_id": "wave"})])
+    w.d.tools += ("perform_gesture",)
+    w.d.gate.allowed.add("perform_gesture")
+    w.ask(text)
+    assert not w.d.gate.admitted
+    if "có thể" in text:
+        assert w.spoken == [dialogue.GESTURE_READY]
+
+
+def test_gesture_is_admitted_only_to_the_mock_gate_when_available():
+    w = World()
+    assert w.ask("Vẫy cái tay đi").said == [dialogue.NO_GESTURE]
+    assert not w.d.gate.admitted
+    w.d.tools += ("perform_gesture",)
+    w.d.gate.allowed.add("perform_gesture")
+    reply = w.ask("Vẫy cái tay đi", forbidden=MOTION - {"perform_gesture"})
+    assert reply.end == "tool" and not reply.said
+    assert w.d.gate.admitted[-1]["args"] == {"gesture_id": "wave"}
+
+
+def test_opening_a_follow_up_sum_uses_the_observed_base():
+    w = World(sees=[4])
+    w.ask("Có mấy người?")
+    reply = w.ask("Cộng thêm 25 nữa là được bao nhiêu?")
+    assert reply.why == "suppose" and "29 người" in reply.said[0]
+
+
+def test_speech_filter_preserves_meaning_across_model_chunks():
+    pieces = ["**Giá", " vé** là 30.", "000 đồng/người. ", "Đó là Ti", "ếng Việt中文 và English",
+              " 👩", "‍🚀. ", "Nhiệt độ 25 °", "C. ", "Cần 3", "岁."]
+    w = World(local=pieces, cloud=pieces)
+    assert w.ask("Bạn khỏe chứ?").said == [
+        "Giá vé là 30.000 đồng/người.", "Đó là Tiếng Việt và English.", "Nhiệt độ 25 °C.",
+    ]
+
+
+def test_cancel_token_cuts_draft_filler_queue_tool_and_grant():
+    async def scenario():
+        w = World()
+        ledger, dispatcher = w.ledger, w.d
+        pending, release = asyncio.Event(), asyncio.Event()
+        filler = Filler(FIXED, "look", "Bạn nhìn giúp mình xem có mấy người nha", ledger.clock)
+        queued = []
+
+        async def look(ledger, unit, grant):
+            link = ledger.ask("people", "observation", budget_s=2, grant=grant, frame="f" + grant)
+            pending.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                await release.wait()  # A source is slow to acknowledge cancellation.
+            now = ledger.clock()
+            evidence = Evidence(link, "observation", "ready", "fake", Value(4, unit, PEOPLE), now, now + 1)
+            assert not ledger.allows(grant, "process")
+            assert not ledger.post(evidence)
+            return evidence
+
+        async def enqueue(text):
+            queued.append((dispatcher.turn_token, text))
+
+        dispatcher.look, dispatcher.speak = look, enqueue
+        draft = asyncio.create_task(dispatcher.answer("Có mấy người?", asyncio.Event()))
+        await asyncio.sleep(0)
+        assert dispatcher.cancel(dispatcher.turn_token)
+        assert (await draft).end == "cancelled" and not pending.is_set()
+        count = asyncio.create_task(dispatcher.answer("Có mấy người?"))
+        await pending.wait()
+        token = dispatcher.turn_token
+        w.now += 1.3
+        queued.append((token, filler.tick()))
+        assert queued[-1][1]
+        assert dispatcher.cancel(token)
+        filler.interrupt()
+        fresh = await dispatcher.answer("Hai cộng ba bằng bao nhiêu?")
+        assert not dispatcher.cancel(token)
+        assert dispatcher.is_current(fresh.token) and not dispatcher.is_current(token)
+        assert not filler.tick()
+        release.set()
+        assert (await count).end == "cancelled"
+        playable = [text for stamp, text in queued if dispatcher.is_current(stamp)]
+        assert playable == fresh.said and playable
+        assert ledger.recall() is None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("question", [
+    "Các bé nhỏ có cần phụ huynh đi kèm không?",
+    "Con em 4 tuổi có thể tự vô được không?",
+    "Trẻ nhỏ đi riêng không có ba mẹ được không?",
+])
+def test_supervision_variants_abstain_when_event_has_no_rule(question):
+    w = event_world("sen-hong", ["Không cần đâu. Bé cứ tự đi một mình."])
+    reply = w.ask(question)
+    assert reply.why in ("fact_unknown", "fact")
+    low = w.spoken[0].lower()
+    assert any(p in low for p in ("chưa có thông tin", "chưa biết", "chưa rõ", "không biết"))
+    assert "không cần" not in low
+    assert w.asked == []
+
+
+def test_select_fact_falls_back_to_local_when_cloud_is_missing():
+    w = event_world("sen-xanh", ["F1"])
+    w.d.models.pop("cloud", None)
+    w.d.prefer = lambda _group: "cloud"
+    reply = w.ask("Trẻ em có cần người lớn đi cùng không?")
+    assert reply.owner == "local" and reply.why == "fact_selected"
+    assert reply.said == ["Trẻ em dưới 6 tuổi cần có người lớn đi cùng khi vào hội."]
+
+
+def test_gesture_gate_refusal_reports_unavailable_instead_of_silence():
+    w = World()
+    w.d.tools += ("perform_gesture",)
+    # Deliberately omit perform_gesture from gate.allowed to verify refusal handling.
+    reply = w.ask("Vẫy cái tay đi", forbidden=MOTION - {"perform_gesture"})
+    assert reply.said == [dialogue.NO_GESTURE]
+    assert not w.d.gate.admitted
+
+
+def test_speech_filter_drops_unsafe_cjk_meaning_and_handles_cjk_punctuation():
+    pieces = ["Bạn ", "不 được vào. ", "Giá ", "３０元. ", "Chào bạn", "。", " ", "Xin chào!"]
+    w = World(local=pieces, cloud=pieces)
+    assert w.ask("Bạn khỏe chứ?").said == ["Chào bạn.", "Xin chào!"]
+
+
+def test_cancel_during_speak_and_after_completion_races():
+    async def scenario():
+        # Race A: cancel arrives while speak() is awaiting after the sentence is ready.
+        w = World(local=["Một câu trả lời hoàn chỉnh."], cloud=["Một câu trả lời hoàn chỉnh."])
+        in_speak, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_speak(_text):
+            in_speak.set()
+            await release.wait()
+
+        w.d.speak = slow_speak
+        task = asyncio.create_task(w.d.answer("Bạn khỏe không?"))
+        await in_speak.wait()
+        tok = w.d.turn_token
+        assert w.d.cancel(tok)
+        release.set()
+        reply = await task
+        assert reply.end == "cancelled" and not reply.said
+        assert not w.d.is_current(tok)
+
+        # Race B: answer() finishes, then barge-in cancels while audio is draining.
+        w2 = World()
+        done = await w2.d.answer("Hai cộng ba bằng bao nhiêu?")
+        assert done.end == "answered" and w2.d.is_current(done.token)
+        assert w2.d.cancel(done.token)
+        assert not w2.d.is_current(done.token)
+        assert not w2.d.cancel(done.token)
+        next_reply = await w2.d.answer("Bốn cộng năm bằng bao nhiêu?")
+        assert not w2.d.cancel(done.token)
+        assert w2.d.is_current(next_reply.token)
+
+    asyncio.run(scenario())
+
+
+def test_supervision_parent_phrasing_offers_approved_rule_on_sen_xanh():
+    w = event_world("sen-xanh", ["F1"])
+    reply = w.ask("Bé nhỏ có phải đi cùng phụ huynh không?")
+    assert reply.why == "fact_selected"
+    assert reply.said == ["Trẻ em dưới 6 tuổi cần có người lớn đi cùng khi vào hội."]
