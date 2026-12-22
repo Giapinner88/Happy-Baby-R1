@@ -185,7 +185,7 @@ class RollingApproach:
         self.ack_recv = None
         self.zero_since, self.zero_after = None, -math.inf
         self.samples, self.moving = [], collections.deque(maxlen=3)
-        self.measurement = self.look = self.prev_look_d = self.identity = None
+        self.measurement = self.look = self.prev_look_d = self.identity = self.accepted_window = None
         self.last_event_stamp = self.tracked_capture_s = self.first_loss = self.stop_reason = self.terminal = None
         self.weak = self.camera_stale = self.camera_seen = self.worker_seen = self.worker_ok = False
         self.camera_age = None
@@ -355,6 +355,7 @@ class RollingApproach:
     def _plan(self, now):
         distance = statistics.median(s[1] for s in self.samples)
         bearing = statistics.median(s[2] for s in self.samples)
+        self.accepted_window = {'capture_s': [s[0] for s in self.samples], 'decision_s': now}   # diagnostic only, never read by control
         self.look, self.samples = (distance, bearing), []
         if ARRIVAL_MIN_M <= distance <= ARRIVAL_MAX_M:
             return self._finish('DONE', 'estimated_visual_goal', now)
@@ -556,5 +557,5 @@ class RollingApproach:
                 'segment_index': self.leg_index, 'segment_commanded_m': self.leg_m, 'total_commanded_m': self.total_m,
                 'capture_epoch': self.capture_epoch, 'freshness_limit_s': MEASUREMENT_MAX_AGE_S, 'look_once': True,
                 'plan_m': self.plan_m, 'leg_target_m': self.leg_m_target, 'turn_commanded_rad': self.turned, 'weak': self.weak, 'first_loss_reason': self.first_loss, 'stop_reason': self.stop_reason,
-                'strict_loss_stop': self.strict, 'camera_age_s': self.camera_age, 'stationary_samples': len(self.samples),
+                'strict_loss_stop': self.strict, 'camera_age_s': self.camera_age, 'stationary_samples': len(self.samples), 'accepted_window': self.accepted_window,
                 'zero_ack_since_s': self.zero_since, 'send': self.send, 'send_due_s': self.send_due, 'last_send_s': self.last_send, 'brake_reserve_m': brake_reserve(max(self.held_vx, self.vx))}

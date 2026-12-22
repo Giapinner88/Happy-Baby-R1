@@ -321,7 +321,7 @@ def main():
         result.update(measure(trace, scenario, scene, moving, fault_at, ended), **hold_stats(a.out / "controller.log"))
         result.update(arrival_check(result))
         if stamped:
-            result.update(w2_metrics(a.out, trace, sensor_marks or ([{"kind": a.fault, "monotonic_s": fault_at}] if fault_at else []), result),
+            result.update(w2_metrics(a.out, trace, sensor_marks or ([{"kind": a.fault, "monotonic_s": fault_at}] if fault_at else []), result, scenario),
                           jitter_max_s=round(jitter.max_s, 3) if jitter else 0.)
     except Exception as exc:
         result["harness_error"] = repr(exc)
@@ -735,17 +735,106 @@ def stop_acks(folder):
     return out
 
 
-def w2_metrics(folder, trace, marks, result):
+def look_stages(statuses, events):
+    """One record per stationary look of one run: dwell end, accepted capture stamps, verdicts and publication latency."""
+    looks, look, previous = [], None, None
+    for status in statuses:
+        now = status.get("last_send_s")
+        if status.get("phase") == "LOOK" and look is None:
+            look, previous = {"enter_s": now, "zero_since_s": None, "accepted_capture_s": []}, None
+        if look is None:
+            continue
+        decided = status.get("phase") != "LOOK"
+        look["zero_since_s"] = look["zero_since_s"] or status.get("zero_ack_since_s")
+        stamp, count = status.get("measurement_stamp_monotonic_s"), status.get("stationary_samples", 0)
+        if not decided and stamp is not None and count and stamp != previous:
+            look["accepted_capture_s"].append(stamp)
+        previous = stamp
+        if not decided:
+            look_s = now
+        if decided:
+            look.update(decision_s=now, outcome=status.get("phase"))
+            # A plan empties the planner's window on the tick it takes the fifth frame, so it reports that window itself.
+            # An older report here means this look ended without a plan (fault or timeout): keep the partial count.
+            window = status.get("accepted_window")
+            if window and window["decision_s"] >= look_s:
+                look.update(accepted_capture_s=window["capture_s"], decision_s=window["decision_s"])
+            looks.append(look)
+            look = None
+    for look in looks:
+        look["accepted_capture_s"] = look["accepted_capture_s"][-5:]
+        if look["zero_since_s"] is None:
+            continue
+        look["dwell_done_s"] = look["zero_since_s"] + 1.5
+        used = [(captured, finished) for finished, captured in sorted(events) if captured >= look["dwell_done_s"] and finished <= look["decision_s"]]
+        look.update(verdicts_after_dwell=len(used), discarded=max(0, len(used) - len(look["accepted_capture_s"])),
+                    verdict_interval_s=[round(b[0] - a[0], 3) for a, b in zip(used, used[1:])],
+                    publication_latency_s=[round(finished - captured, 3) for captured, finished in used],
+                    pickup_s=round(look["decision_s"] - used[-1][1], 3) if used else None)
+    return looks
+
+
+def motion_stops(rows, slow, acks, scenario):
+    """One record per commanded walk or turn: settling after its zero, cross-track offset, commanded and realised yaw, bearing."""
+    import numpy as np
+    from sim_sensor import visible_point
+    out, begin = [], None
+    yaw = np.unwrap([yaw_of(row) for row in rows[:, 2:33]])
+    yaw = np.degrees(np.convolve(yaw, np.ones(50) / 50, "same")) if len(yaw) >= 50 else np.degrees(yaw)
+    at = lambda when: min(int(np.searchsorted(rows[:, 0], when)), len(rows) - 1)
+    held = lambda index: yaw[min(max(index, 25), len(rows) - 26)] if len(rows) > 50 else yaw[index]
+    bearing = lambda index: math.degrees(math.atan2(*visible_point(rows[index, 2:33], scenario)[1::-1]))
+    goal = np.array(scenario["object"][:2])
+    line = (goal - rows[0, 2:4]) / np.linalg.norm(goal - rows[0, 2:4])
+    normal = np.array([-line[1], line[0]])
+    for i, (when, v, w) in enumerate(acks):
+        if (v or w) and begin is None:
+            begin = i
+        elif not v and not w and begin is not None:
+            first, stop = at(acks[begin][0]), stop_index(rows, slow, when)
+            standing = at(when + 1.5)
+            turned = sum(acks[k][2] * (acks[k + 1][0] - acks[k][0]) for k in range(begin, i))
+            out.append({"first_motion_s": acks[begin][0], "zero_s": when,
+                        "travel_m": None if stop is None else round(float(np.linalg.norm(rows[stop, 2:4] - rows[at(when), 2:4])), 3),
+                        "settle_s": None if stop is None else round(float(rows[stop, 0] - when), 2),
+                        "cross_track_m": round(float((rows[standing, 2:4] - rows[0, 2:4]) @ normal), 3),
+                        "yaw_commanded_deg": round(math.degrees(turned), 1), "yaw_realised_deg": round(float(held(standing) - held(first)), 1),
+                        "bearing_before_deg": round(bearing(first), 1), "bearing_after_deg": round(bearing(standing), 1)})
+            begin = None
+    return out
+
+
+def stage_times(result, looks, stops):
+    """Where `seconds` goes, from the start of the search: acquisition, motion with remeasurement, completion, STOP and RELEASE."""
+    searches = result.get("searches")
+    if not searches or not stops:
+        return None
+    start, stop = searches[0]["monotonic_s"], result.get("stop") or {}
+    done = next((look["decision_s"] for look in reversed(looks) if look.get("outcome") == "DONE"), None)
+    ack = lambda name: (stop.get(name) or {}).get("received_monotonic_s")
+    since = lambda when: None if when is None else round(when - start, 3)
+    gap = lambda a, b: None if a is None or b is None else round(b - a, 3)
+    first, zero = stops[0]["first_motion_s"], stops[-1]["zero_s"]
+    return {"look_start_s": since(looks[0]["enter_s"] if looks else None), "dwell_done_s": since(looks[0].get("dwell_done_s") if looks else None),
+            "first_motion_s": since(first), "zero_ack_s": [since(s["zero_s"]) for s in stops], "done_s": since(done),
+            "stop_ack_s": since(ack("ack")), "release_ack_s": since(ack("release_ack")), "acquisition_s": since(first),
+            "motion_s": gap(first, zero), "completion_s": gap(zero, ack("ack"))}
+
+
+def w2_metrics(folder, trace, marks, result, scenario=None):
     """Per-trial numbers for the rolling approach: commands as acknowledged, travel after the last zero, fault timing, ACK failures."""
     import numpy as np
     statuses, events = [], []
+    looks = []
     for run in sorted((folder / "approach").glob("*/control.jsonl")):
-        statuses += [json.loads(line) for line in run.read_text().splitlines() if line.strip()]
-    for run in sorted((folder / "approach").glob("*/observations.jsonl")):
-        for line in run.read_text().splitlines():
+        ran, seen = [json.loads(line) for line in run.read_text().splitlines() if line.strip()], []
+        path = run.parent / "observations.jsonl"
+        for line in path.read_text().splitlines() if path.exists() else []:
             event = json.loads(line) if line.strip() else {}
             if (event.get("tracker") or {}).get("status") == "tracked" and (event["tracker"].get("target_id") == "sim_object") and "local_finished_monotonic_s" in event:
-                events.append((event["local_finished_monotonic_s"], event["local_requested_monotonic_s"]))
+                seen.append((event["local_finished_monotonic_s"], event["local_requested_monotonic_s"]))
+        statuses, events, looks = statuses + ran, events + seen, looks + look_stages(ran, seen)
+    looks.sort(key=lambda look: look["decision_s"] or 0.)
     stats, acks = command_stats(statuses)
     rows = np.array(trace)
     slow = slow_speed(rows)
@@ -757,6 +846,9 @@ def w2_metrics(folder, trace, marks, result):
     if stop is not None:
         index = int(np.searchsorted(rows[:, 0], zero))
         out.update(after_zero_travel_m=round(float(np.linalg.norm(rows[stop, 2:4] - rows[index, 2:4])), 3), after_zero_stop_s=round(float(rows[stop, 0] - zero), 2))
+    if scenario is not None:
+        stops = motion_stops(rows, slow, sorted(acks + stop_acks(folder)), scenario)
+        out.update(motion_stops=stops, looks=looks, stages=stage_times(result, looks, stops))
     return out
 
 

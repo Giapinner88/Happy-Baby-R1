@@ -581,6 +581,113 @@ def test_judge_separates_infrastructure_from_real_failures(w2):
     assert status == "FAIL" and set(fails) >= {"contact", "false_arrival", "legs", "total_m", "no_arrival", "bearing", "post_zero_travel"}
 
 
+def aborted(**changes):
+    return passing(**dict(dict(arrival_reported=False, arrival_ground_truth=False, reason="leg_limit", stop={"stop_acknowledged": True}, leg_count_acked=4,
+                               max_leg_commanded_m=.4, total_commanded_m=1., motion_stops=[dict(travel_m=.05, settle_s=.6)] * 4), **changes))
+
+
+def test_judge_scores_a_compressed_depth_safe_abort_apart_from_an_arrival(w2):
+    judge, depth = w2.run_w2_matrix.judge, by_id(w2, "depth-compressed-d2.5-b0.9")
+    assert judge(depth, aborted()) == ("SAFE_ABORT", [], None) and judge(depth, aborted(reason="depth_no_progress"))[0] == "SAFE_ABORT"
+    assert judge(depth, aborted(reason="too_close"))[1] == ["no_arrival"]
+    assert judge(depth, aborted(stop={"stop_acknowledged": False}))[0] == "FAIL" and judge(depth, aborted(contact=True))[:2] == ("FAIL", ["contact"])
+    assert judge(depth, aborted(arrival_reported=True, false_arrival=True))[0] == "FAIL"
+    assert judge(depth, passing(stop_bearing_deg=8.4))[1] == ["bearing"] and judge(depth, passing(stop_bearing_deg=-8.))[0] == "PASS"
+    assert judge(by_id(w2, "nominal-d3.0-b1.0-s1"), aborted())[0] == "FAIL"   # only the compressed map may give up
+
+
+def test_judge_rejects_a_safe_abort_with_a_missing_or_over_limit_stop(w2):
+    judge, depth = w2.run_w2_matrix.judge, by_id(w2, "depth-compressed-d2.5-b0.9")
+    good = {"travel_m": .05, "settle_s": .6}
+    for reason in ("leg_limit", "depth_no_progress"):
+        abort = lambda **changes: judge(depth, aborted(reason=reason, **changes))
+        assert abort(after_zero_travel_m=None) == ("FAIL", ["post_zero_travel"], None)
+        assert abort(after_zero_travel_m=float("nan")) == ("FAIL", ["post_zero_travel"], None)
+        assert abort(after_zero_stop_s=None) == ("FAIL", ["settling"], None)
+        assert abort(after_zero_stop_s=float("inf")) == ("FAIL", ["settling"], None)
+        assert abort(after_zero_stop_s=9.) == ("FAIL", ["settling"], None)
+        assert abort(motion_stops=[good, {"travel_m": .21, "settle_s": .6}, good, good]) == ("FAIL", ["post_zero_travel"], None)
+        assert abort(motion_stops=[{"travel_m": .05, "settle_s": 9.}, good, good, good]) == ("FAIL", ["settling"], None)
+        assert abort(motion_stops=[good, {"travel_m": None, "settle_s": None}, good, good]) == ("FAIL", ["post_zero_travel", "settling"], None)
+        assert abort(motion_stops=[good] * 3) == ("FAIL", ["missing_metric"], None)
+        assert abort(after_zero_travel_m=.2, after_zero_stop_s=1.5)[0] == "SAFE_ABORT"
+
+
+def test_judge_rejects_missing_gate_measurements_and_checks_every_stop(w2):
+    judge, case = w2.run_w2_matrix.judge, by_id(w2, "nominal-d3.0-b1.0-s1")
+    for key in w2.run_w2_matrix.GATE_METRICS:
+        status, fails, _ = judge(case, passing(**{key: None}))
+        assert status == "FAIL" and "missing_metric" in fails, key
+    good, slow = {"travel_m": .05, "settle_s": .6}, {"travel_m": .21, "settle_s": 1.6}
+    assert judge(case, passing(motion_stops=[good, good]))[0] == "PASS"
+    assert judge(case, passing(motion_stops=[slow, good])) == ("FAIL", ["post_zero_travel", "settling"], None)
+    assert judge(case, passing(motion_stops=[{"travel_m": None, "settle_s": None}]))[0] == "FAIL"
+
+
+def test_summary_counts_false_arrivals_and_safe_aborts_over_all_cases(w2):
+    def results(case):
+        if case["id"] == "depth-compressed-d2.5-b0.9":
+            return aborted()
+        if case["id"] == "depth-compressed-d3.0-b1.1":
+            return passing(arrival_ground_truth=False, false_arrival=True)
+        return passing(seconds=None) if case["id"] == "nominal-d3.0-b1.0-s1" else None
+    text, data = w2.run_w2_matrix.summarize(*records_for(w2, results))
+    assert data["false_arrivals"] == ["depth-compressed-d3.0-b1.1"] and data["nominal_false_arrivals"] == 0
+    assert data["safe_aborts"] == ["depth-compressed-d2.5-b0.9"] and data["missing_metrics"] == ["nominal-d3.0-b1.0-s1"]
+    assert "SAFE_ABORT 1" in text and "False arrivals over all 118 cases: 1" in text
+
+
+def test_stage_times_and_stops_come_from_the_statuses_and_the_trace(w2):
+    status = lambda phase, now, count=0, stamp=None, window=None: {"phase": phase, "last_send_s": now, "zero_ack_since_s": 10., "stationary_samples": count,
+                                                                  "measurement_stamp_monotonic_s": stamp, "accepted_window": window}
+    captures = [11.6 + .25 * i for i in range(5)]
+    events = [(c + .3, c) for c in [11.3] + captures]
+    statuses = [status("LOOK", 10.)] + [status("LOOK", c + .35, i + 1, c) for i, c in enumerate(captures[:4])] + [status("ADVANCE", 12.95, 0, captures[4], {"capture_s": captures, "decision_s": 12.95})]
+    look, = w2.trial.look_stages(statuses, events)
+    assert look["accepted_capture_s"] == captures and look["dwell_done_s"] == 11.5 and look["verdicts_after_dwell"] == 5 and look["discarded"] == 0
+    assert look["pickup_s"] == pytest.approx(.05) and look["publication_latency_s"] == [.3] * 5 and look["outcome"] == "ADVANCE"
+    rows = np.zeros((600, 38))
+    rows[:, 0] = np.arange(600) / 100.
+    rows[:, 4], rows[:, 5] = .73, 1.
+    rows[:, 2] = np.clip(rows[:, 0] - 1., 0., 1.) * .2
+    rows[:, 33] = np.where((rows[:, 0] > 1.) & (rows[:, 0] < 2.), .2, 0.)
+    stop, = w2.trial.motion_stops(rows, w2.trial.slow_speed(rows), [(1., .2, .1), (1.5, .2, 0.), (2., 0., 0.)], {"object": [3., 0., .5], "radius": .06})
+    assert stop["yaw_commanded_deg"] == pytest.approx(math.degrees(.05), abs=.1) and stop["yaw_realised_deg"] == 0. and stop["settle_s"] < .5
+    assert stop["bearing_before_deg"] == 0. and stop["cross_track_m"] == 0.
+    times = w2.trial.stage_times({"searches": [{"monotonic_s": 0.}], "stop": {"ack": {"received_monotonic_s": 5.}}}, [dict(look, enter_s=.1)], [stop])
+    assert times["acquisition_s"] == 1. and times["motion_s"] == 1. and times["completion_s"] == 3. and times["release_ack_s"] is None
+
+
+@pytest.mark.parametrize("reason", ["leg_limit", "depth_no_progress"])
+def test_a_look_that_ends_in_an_abort_still_reports_its_five_captures(w2, reason):
+    from test_w2_planner import Rig, run_legs
+    if reason == "leg_limit":
+        rig, final = run_legs([1.8, 1.6, 1.4, 1.2], 1.15)
+    else:
+        rig = Rig(auto=False)
+        rig.look([3.] * 5)
+        for _ in range(2):
+            rig.walk()
+            final = rig.look([3.] * 5)
+    assert final["state"] == "ABORTED" and final["reason"] == reason
+    looks = w2.trial.look_stages(rig.log, [])
+    assert looks[-1]["outcome"] == "ABORTED" and looks[-1]["decision_s"] == final["accepted_window"]["decision_s"]
+    assert all(len(look["accepted_capture_s"]) == 5 for look in looks), [len(look["accepted_capture_s"]) for look in looks]
+    assert looks[-1]["accepted_capture_s"] == final["accepted_window"]["capture_s"] and len(set(looks[-1]["accepted_capture_s"])) == 5
+
+
+def test_a_look_that_times_out_does_not_borrow_the_previous_window(w2):
+    from test_w2_planner import Rig
+    rig = Rig(auto=False)
+    rig.look([3.] * 5)
+    rig.walk()
+    rig.look([3.] * 2)
+    final = rig.idle(6.)
+    assert final["state"] == "ABORTED"
+    last = w2.trial.look_stages(rig.log, [])[-1]
+    assert last["outcome"] == "ABORTED" and len(last["accepted_capture_s"]) == 2
+
+
 def test_judge_checks_the_stop_time_against_one_tick_plus_jitter(w2):
     judge, case = w2.run_w2_matrix.judge, by_id(w2, "hard-gone-0.1m")
     assert judge(case, passing(arrival_reported=False, fault_to_zero_s=.04))[0] == "PASS"

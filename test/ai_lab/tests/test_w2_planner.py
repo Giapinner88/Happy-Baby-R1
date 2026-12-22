@@ -45,7 +45,8 @@ class Rig:
     """The planner against the ideal plant. auto=True: a 6 Hz camera looks at the true distance times bias.
     auto=False: only the events a test passes in reach the planner (the camera is still reported healthy)."""
 
-    def __init__(self, distance=3., bias=1., auto=True, planner=None, strict=True, **config):
+    def __init__(self, distance=3., bias=1., auto=True, planner=None, strict=True, result_delay_s=.15, **config):
+        self.result_delay_s = result_delay_s
         self.p = planner or make(strict_loss_stop=strict, **config)
         self.d0, self.bias, self.auto = distance, bias, auto
         self.t = T0 - TICK
@@ -68,7 +69,7 @@ class Rig:
             self.walked += self.speed * .01
             while self.auto and self.next_frame <= self.t + 1e-9:
                 self.captured.append(self.next_frame)
-                self.due.append((self.next_frame, self.next_frame + .15, self.bias * (self.d0 - self.walked)))
+                self.due.append((self.next_frame, self.next_frame + self.result_delay_s, self.bias * (self.d0 - self.walked)))
                 self.next_frame += 1 / 6
 
     def frame(self, distance, age=.1, **kw):
@@ -1001,8 +1002,8 @@ def test_nothing_is_held_outside_the_walk():
 
 
 # ---------------------------------------------------------------- the whole 3 m walk with an ideal plant
-def walk_all(distance, bias):
-    rig = Rig(distance, bias)
+def walk_all(distance, bias, **kw):
+    rig = Rig(distance, bias, **kw)
     status = rig.run(lambda s: False, limit_s=90.)
     return rig, status
 
@@ -1017,9 +1018,11 @@ def test_unbiased_three_metre_walk_is_one_leg_inside_the_band_in_under_12_s():
     print("3 m ideal walk: %.2f s, %.3f m left, commanded %.3f m" % (rig.t - T0, rig.true_distance, status["total_commanded_m"]))
 
 
-def test_three_metre_walk_time_arithmetic():
+@pytest.mark.parametrize("delay_s", [.15, .25])
+def test_three_metre_walk_time_arithmetic(delay_s):
     """1.50 s dwell + ~0.8 s for five frames, the ramp, cruise and braking ramp, then the dwell and five frames again."""
-    rig, status = walk_all(3., 1.)
+    rig, status = walk_all(3., 1., result_delay_s=delay_s)
+    assert status["state"] == "DONE" and rig.t - T0 < 12.
     legs = [s for s in rig.log if s["phase"] == "ADVANCE"]
     walking_s = len(legs) * TICK
     ramp_s = .4 / ((.4 / 29) / TICK)  # 29 ticks of 0.0138 m/s reach 0.40 m/s
