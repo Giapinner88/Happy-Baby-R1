@@ -551,6 +551,85 @@ def test_abilities_with_the_words_around_them(library):
     assert Robot(library).got("Ở sự kiện này bây giờ bạn làm được những gì?") is not None
 
 
+# a word for a child is not enough to mean the event
+@pytest.mark.parametrize("question", ["Bao lâu thì bé biết đi?", "Khi nào bé biết nói?", "Bao giờ thì trẻ biết đi?",
+                                      "Bé ở đâu rồi?"])
+def test_a_child_alone_is_not_a_question_about_the_event(library, question):
+    assert Robot(library).got(question) is None
+    robot = Robot(library)
+    assert robot.got("Sự kiện này mở cửa mấy giờ?") == "sen-xanh/hours"
+    assert robot.got(question) is None
+
+
+@pytest.mark.parametrize("question,expected", [
+    ("Có hoạt động gì cho bé không?", "sen-xanh/programme"), ("Mấy giờ có chương trình cho bé?", "sen-xanh/programme"),
+    ("Có gì cho bé không?", "sen-xanh/programme"), ("Bé giá bao nhiêu?", "missing:price")])
+def test_questions_that_name_a_child_and_the_event(library, question, expected):
+    assert Robot(library).got(question) == expected
+
+
+@pytest.mark.parametrize("question,active,expected", [
+    ("Mấy giờ mở cửa và vé bao nhiêu?", (S,), "sen-xanh/hours+ticket"),
+    ("Vé bao nhiêu, mở cửa mấy giờ?", (S,), "sen-xanh/ticket+hours"),
+    ("Sự kiện tổ chức ở đâu và khi nào?", (S,), "sen-xanh/venue+dates"),
+    ("Ai tổ chức và tổ chức ở đâu?", (S,), "sen-xanh/organizers+venue"),
+    ("Gửi xe ở đâu và bốc thăm lúc mấy giờ?", (T,), "may-em/parking+draw"),
+    ("Gửi xe ở đâu và bốc thăm lúc mấy giờ?", (S,), None),
+    ("Sữa giá bao nhiêu và bán ở đâu?", (S,), None),
+    ("Có khuyến mãi không và mấy giờ bắt đầu?", (S,), None),  # the opening hours are not when a promotion starts
+    ("Có hoạt động gì cho bé và mấy giờ?", (S,), "sen-xanh/programme"),  # its own times, not the opening hours
+    ("Có hoạt động gì cho bé và mấy giờ đóng cửa?", (S,), "sen-xanh/programme+hours"),
+    ("Mấy giờ mở cửa và vé bao nhiêu?", (S, B), None),
+    ("Bạn làm được gì và sự kiện ở đâu?", (S,), None),
+    ("Mấy giờ mở cửa và đóng cửa?", (S,), "sen-xanh/hours"),
+    ("Ở đây có bán sách tô màu và truyện tranh không?", (B,), "sen-hong/products")])
+def test_two_questions_are_answered_together_or_not_at_all(library, question, active, expected):
+    assert Robot(library, active).got(question) == expected
+
+
+def test_both_answers_are_said_and_both_must_still_hold(library):
+    robot = Robot(library)
+    evidence = robot.ask("Mấy giờ mở cửa và vé bao nhiêu?")
+    said = robot.knowledge.say(evidence)
+    hours = next(f.text for f in library.events[S].facts if f.key == "hours")
+    assert said == hours + " " + TICKET
+    robot.wall.now = at("2030-06-30T23:00:01+07:00")
+    assert robot.knowledge.say(evidence) is None
+
+
+@pytest.mark.parametrize("question", [
+    "Không phải dừng đâu, mình chỉ hỏi bạn làm tới đâu rồi", "Không phải dừng đâu, mình chỉ hỏi bạn tìm tới đâu rồi",
+    "Cái cốc tìm tới đâu rồi?", "Bạn tìm được đến đâu rồi?", "Bạn đi tới đâu rồi?"])
+def test_how_far_a_task_has_got_is_not_a_place(library, question):
+    assert Robot(library).got(question) is None
+
+
+@pytest.mark.parametrize("question,expected", [
+    ("Sự kiện tổ chức ở đâu rồi?", "sen-xanh/venue"), ("Sự kiện làm ở đâu vậy?", "sen-xanh/venue"),
+    ("Mình đến đâu để gửi xe?", "missing:place")])
+def test_places_that_still_are_places(library, question, expected):
+    assert Robot(library).got(question) == expected
+
+
+def test_with_nothing_running_only_event_things_are_missing(library):
+    assert Robot(library, ()).got("Số điện thoại cấp cứu là gì?") is None
+    assert Robot(library, ()).got("Giá vé là bao nhiêu thế?") == "missing:price"
+    assert Robot(library, ()).got("Số điện thoại ban tổ chức là gì?") == "missing:contact"
+    assert Robot(library, ()).got("Sự kiện này ở đâu vậy?") == "missing:place"
+
+
+@pytest.mark.parametrize("question,expected", [
+    ("Ngày mai mấy giờ mở cửa?", "missing:time"), ("Mai mấy giờ mở cửa?", "missing:time"),
+    ("Tuần sau sự kiện mở cửa mấy giờ?", "missing:time"), ("Ngày mai có hoạt động gì cho bé?", "missing:programme"),
+    ("Hôm nay mấy giờ đóng cửa?", "sen-xanh/hours"), ("Mấy giờ mở cửa?", "sen-xanh/hours")])
+def test_a_later_day_is_compared_with_the_end(library, question, expected):
+    assert Robot(library, now=at("2030-06-30T10:00:00+07:00")).got(question) == expected
+
+
+def test_tomorrow_before_the_last_day_is_still_answered(library):
+    assert Robot(library, now=at("2030-06-29T10:00:00+07:00")).got("Ngày mai mấy giờ mở cửa?") == "sen-xanh/hours"
+
+
 def test_accents_count(library):
     index = library.index[T]
     exact, other = (index.score("price-diaper", split(word), False) for word in ("tã", "tạ"))
