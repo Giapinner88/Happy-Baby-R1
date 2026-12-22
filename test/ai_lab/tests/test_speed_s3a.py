@@ -1,4 +1,4 @@
-"""S3a: camera.direct_tool_reply sends image, tool output and response.create back to back, once.
+"""S3a: VisionReplyCoordinator sends image, tool output and response.create back to back, once.
 
 A real Pipecat 1.5 pipeline (user aggregator, ServerTurnRealtimeLLMService, ToolResultSafeAssistantAggregator) runs the
 real VisionToolController. Only the Realtime websocket is a double: it records every client event and replays scripted
@@ -30,12 +30,13 @@ from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService  # noq
 from pipecat.workers.runner import WorkerRunner  # noqa: E402
 
 from hb_voice import vision_tools  # noqa: E402
+from hb_voice.vision_reply import VisionReplyCoordinator  # noqa: E402
 from hb_voice.app import ServerTurnRealtimeLLMService, ToolResultSafeAssistantAggregator  # noqa: E402
 
 JPEG = b"\xff\xd8" + bytes(range(256)) * 4 + b"\xff\xd9"
 TUNING = ROOT / "voice" / "config" / "tuning.yaml"
-# sha256 of the normalized client events of `legacy_turn` run on 4ffe84f (before S3a), switch absent.
-LEGACY_WIRE_SHA256 = "38b264294487b4bc7f637a3f5b90a4aa679bdf2593cdae31e2004dc5a1f115c4"
+# sha256 of the normalized client events of `plain_turn` as Pipecat sent them on 4ffe84f, before S3a.
+WIRE_SHA256 = "38b264294487b4bc7f637a3f5b90a4aa679bdf2593cdae31e2004dc5a1f115c4"
 
 
 class FakeRealtime:
@@ -89,8 +90,8 @@ def usage():
 
 
 class World:
-    def __init__(self, direct, timeout_ms=2000):
-        self.direct, self.timeout_ms = direct, timeout_ms
+    def __init__(self, timeout_ms=2000):
+        self.timeout_ms = timeout_ms
 
     async def __aenter__(self):
         logger.remove()
@@ -106,10 +107,8 @@ class World:
             llm._receive_task = llm.create_task(llm._receive_task_handler())
         llm._connect = connect
         self.vision = vision_tools.VisionToolController(network_interface="offline")
-        self.vision._capture_frame = self.capture
-        if self.direct:
-            from hb_voice.vision_reply import VisionReplyCoordinator
-            self.vision.reply = VisionReplyCoordinator(llm, timeout_ms=self.timeout_ms)
+        self.vision._capture_authorized = lambda *args, **kwargs: self.capture()
+        self.vision.reply = VisionReplyCoordinator(llm, timeout_ms=self.timeout_ms)
         llm.register_function("inspect_camera", self.vision.inspect_camera)
 
         async def other(params):
@@ -181,8 +180,8 @@ def normalized(ws):
     return "\n".join(out).encode()
 
 
-async def legacy_turn(direct=False):
-    async with World(direct) as world:
+async def plain_turn():
+    async with World() as world:
         world.ask(tool_call("call_1"))
         await world.settle(answered)
         await world.push_context()
@@ -196,27 +195,21 @@ def run(coroutine):
 
 # --- wire sequence ----------------------------------------------------------------------------------------------------
 
-def test_switch_off_wire_is_byte_identical_to_before():
-    ws = run(legacy_turn(direct=False))
-    assert ws.kinds() == ["message", "function_call_output", "response.create"]
-    assert hashlib.sha256(normalized(ws)).hexdigest() == LEGACY_WIRE_SHA256
-
-
 def test_single_followup_wire_sequence():
-    ws = run(legacy_turn(direct=True))
+    ws = run(plain_turn())
     assert ws.kinds() == ["message", "function_call_output", "response.create"]
     image, output, _ = (event for _, event in ws.sent)
     assert image["item"]["content"][0]["type"] == "input_image" and image["item"]["role"] == "user"
     assert output["item"]["call_id"] == "call_1"
     assert json.loads(json.loads(output["item"]["output"]))["status"] == "image_attached"
     assert "base64" not in output["item"]["output"]
-    # The same bytes as the old path, in the same order: only the moment changes.
-    assert normalized(ws) == normalized(run(legacy_turn(direct=False)))
+    # The bytes and order Pipecat itself would send: only the moment differs.
+    assert hashlib.sha256(normalized(ws)).hexdigest() == WIRE_SHA256
 
 
 def test_no_duplicate_after_context_update():
     async def body():
-        async with World(direct=True) as world:
+        async with World() as world:
             world.ask(tool_call("call_1"))
             await world.settle(answered)
             for _ in range(3):
@@ -229,9 +222,9 @@ def test_no_duplicate_after_context_update():
     assert run(body()) == ["message", "function_call_output", "response.create"]
 
 
-async def delayed_turn(direct, delay_s=0.5):
-    """The bot is speaking when the tool finishes and stops `delay_s` later: the old path waits for it."""
-    async with World(direct) as world:
+async def delayed_turn(delay_s=0.5):
+    """The bot is speaking when the tool finishes and stops `delay_s` later; Pipecat alone would wait for it."""
+    async with World() as world:
         await world.worker.queue_frame(BotStartedSpeakingFrame())
         await asyncio.sleep(0.05)
         world.ask(tool_call("call_1"))
@@ -245,17 +238,16 @@ async def delayed_turn(direct, delay_s=0.5):
 
 
 def test_no_wait_for_bot_stopped():
-    legacy = run(delayed_turn(direct=False))
-    direct = run(delayed_turn(direct=True))
-    print("S3A image_to_response_create_ms legacy=%.1f direct=%.1f" % (legacy, direct))
-    assert legacy >= 450.0 and direct < 50.0 and legacy - direct >= 350.0
+    gap = run(delayed_turn())
+    print("S3A image_to_response_create_ms=%.1f" % gap)
+    assert gap < 50.0
 
 
 def test_image_to_response_create_p95_under_50_ms():
     async def body():
         gaps = []
         for _ in range(20):
-            async with World(direct=True) as world:
+            async with World() as world:
                 world.ask(tool_call("call_1"))
                 await world.settle(answered, quiet=0.0)
                 gaps.append((world.ws.at("response.create")[0] - world.ws.at("message")[0]) * 1000.0)
@@ -269,7 +261,7 @@ def test_image_to_response_create_p95_under_50_ms():
 
 def test_cancel_between_image_and_output():
     async def body():
-        async with World(direct=True) as world:
+        async with World() as world:
             world.ws.on_send = lambda event: kind(event) == "message" and world.vision.stop_captures()
             world.ask(tool_call("call_1"))
             await world.settle(lambda ws: len(ws.sent) >= 2)
@@ -284,7 +276,7 @@ def test_cancel_between_image_and_output():
 
 def test_disconnect_after_output():
     async def body():
-        async with World(direct=True) as world:
+        async with World() as world:
             def drop(event):
                 if kind(event) == "function_call_output":
                     world.llm._websocket, world.llm._api_session_ready = None, False
@@ -302,7 +294,7 @@ def test_disconnect_after_output():
 @pytest.mark.parametrize("how", ["superseded", "cancelled_response"])
 def test_turn_over_before_the_image_sends_nothing(how):
     async def body():
-        async with World(direct=True) as world:
+        async with World() as world:
             world.ask(tool_call("call_1"), done=False)
             await asyncio.sleep(0.1)  # the capture is done; the coordinator waits for response 1 to end
             if how == "superseded":
@@ -318,8 +310,8 @@ def test_turn_over_before_the_image_sends_nothing(how):
 
 def test_turn_over_during_capture_gets_no_reply():
     async def body():
-        async with World(direct=True) as world:
-            world.vision._capture_frame = lambda: (world.vision.stop_captures(), world.capture())[1]
+        async with World() as world:
+            world.vision._capture_authorized = lambda *a, **k: (world.vision.stop_captures(), world.capture())[1]
             world.ask(tool_call("call_1"))
             await world.settle(timeout=0.5)
             await world.push_context()
@@ -338,10 +330,10 @@ def turn_wire(ws):
 def test_interrupted_call_gets_no_reply(when):
     """Barge-in cancels the handler; Pipecat's later "CANCELLED" output and its response.create must not follow."""
     async def body():
-        async with World(direct=True) as world:
+        async with World() as world:
             release = threading.Event()
             if when == "during_capture":
-                world.vision._capture_frame = lambda: (release.wait(2), world.capture())[1]
+                world.vision._capture_authorized = lambda *a, **k: (release.wait(2), world.capture())[1]
             world.ask(tool_call("call_1"), done=False)
             await asyncio.sleep(0.1)
             await world.worker.queue_frame(InterruptionFrame())
@@ -358,7 +350,7 @@ def test_interrupted_call_gets_no_reply(when):
 
 def test_cancel_inside_the_image_send_deletes_the_image():
     async def body():
-        async with World(direct=True) as world:
+        async with World() as world:
             send = world.ws.send
 
             async def stuck(text):
@@ -378,11 +370,11 @@ def test_cancel_inside_the_image_send_deletes_the_image():
 
 def test_camera_error_after_the_turn_is_over_gets_no_reply():
     async def body():
-        async with World(direct=True) as world:
-            def broken():
+        async with World() as world:
+            def broken(*args, **kwargs):
                 world.vision.stop_captures()
                 raise RuntimeError("no frame")
-            world.vision._capture_frame = broken
+            world.vision._capture_authorized = broken
             world.ask(tool_call("call_1"))
             await world.settle(timeout=0.5)
             await world.push_context()
@@ -393,7 +385,7 @@ def test_camera_error_after_the_turn_is_over_gets_no_reply():
 
 def test_response_done_is_fully_handled_before_the_follow_up():
     async def body():
-        async with World(direct=True) as world:
+        async with World() as world:
             order = []
             push = world.llm.push_frame
 
@@ -411,50 +403,51 @@ def test_response_done_is_fully_handled_before_the_follow_up():
     assert run(body()) == ["End", "Start"]
 
 
-# --- cases left to the old path ---------------------------------------------------------------------------------------
+# --- cases left to Pipecat ---------------------------------------------------------------------------------------
 
-def test_multitool_uses_legacy():
-    async def body(direct):
-        async with World(direct) as world:
+def test_multitool_is_left_to_pipecat():
+    async def body():
+        async with World() as world:
             world.ask(tool_call("call_1"), tool_call("call_2", "other_tool"))
             await world.settle(answered)
             await world.push_context()
             await world.settle()
-            if direct:
-                assert world.vision.reply.stages["call_1"].value == "legacy"
+            assert world.vision.reply.stages["call_1"].value == "pipecat"
             return sorted(world.ws.kinds()), world.ws.kinds().count("response.create")
-    # Pipecat runs each call as its own batch, so the old path asks twice here (found in S3a); it stays as it was.
+    # Pipecat runs each call as its own batch, so it asks twice here (found in S3a). The image goes out once.
     expected = (sorted(["function_call_output", "response.create"] * 2 + ["message"]), 2)
-    assert run(body(True)) == run(body(False)) == expected
+    assert run(body()) == expected
 
 
-def test_no_response_done_in_time_uses_legacy():
+def test_no_response_done_in_time_is_left_to_pipecat():
     async def body():
-        async with World(direct=True, timeout_ms=250) as world:
+        async with World(timeout_ms=250) as world:
             world.ask(tool_call("call_1"), done=False)
             await world.settle(answered)
-            assert world.vision.reply.stages["call_1"].value == "legacy"
+            assert world.vision.reply.stages["call_1"].value == "pipecat"
             return world.ws.kinds()
     assert run(body()) == ["message", "function_call_output", "response.create"]
 
 
-def test_camera_error_uses_the_old_error_callback():
-    async def body(direct):
-        async with World(direct) as world:
-            def broken():
+def test_camera_error_sends_one_output_and_no_image():
+    async def body():
+        async with World() as world:
+            def broken(*args, **kwargs):
                 raise RuntimeError("no frame")
-            world.vision._capture_frame = broken
+            world.vision._capture_authorized = broken
             world.ask(tool_call("call_1"))
             await world.settle(answered)
-            return normalized(world.ws)
-    assert run(body(True)) == run(body(False))
+            return world.ws
+    ws = run(body())
+    assert ws.kinds() == ["function_call_output", "response.create"]
+    assert json.loads(json.loads(ws.sent[0][1]["item"]["output"]))["status"] == "camera_unavailable"
 
 
 @pytest.mark.parametrize("hands_free", [False, True])
 def test_first_turn_ptt_and_handsfree(hands_free):
-    """The first context frame of a session is adopted without a request, with or without the switch."""
-    async def body(direct):
-        async with World(direct) as world:
+    """The first context frame of a session is adopted without a request."""
+    async def body():
+        async with World() as world:
             world.llm._context = None
             props = world.llm._settings.session_properties
             props.audio = rt.AudioConfiguration(input=rt.AudioInput(
@@ -464,16 +457,15 @@ def test_first_turn_ptt_and_handsfree(hands_free):
             assert world.llm._context is world.context
             world.ask(tool_call("call_1"))
             await world.settle(answered)
-            return normalized(world.ws)
-    off, on = run(body(False)), run(body(True))
-    assert on == off and off.count(b"response.create") == 1
+            return world.ws.kinds()
+    assert run(body()) == ["message", "function_call_output", "response.create"]
 
 
 # --- configuration ----------------------------------------------------------------------------------------------------
 
 def load(tmp_path, extra=""):
     from hb_voice.config import VoiceConfig
-    text = TUNING.read_text().replace("  prefetch_ttl_s: 15.0\n", "  prefetch_ttl_s: 15.0\n" + extra, 1)
+    text = TUNING.read_text().replace("  reply_timeout_ms: 2000\n", extra or "  reply_timeout_ms: 2000\n", 1)
     path = tmp_path / "tuning.yaml"
     path.write_text(text)
     env = {"OPENAI_API_KEY": "sk-test-only", "ELEVENLABS_API_KEY": "x", "ELEVENLABS_VOICE_ID": "y",
@@ -482,15 +474,12 @@ def load(tmp_path, extra=""):
         return VoiceConfig.load(path)
 
 
-def test_switch_is_off_by_default(tmp_path):
-    config = load(tmp_path)
-    assert (config.camera_direct_tool_reply, config.camera_reply_timeout_ms) == (False, 2000)
-    on = load(tmp_path, "  direct_tool_reply: true\n  reply_timeout_ms: 250\n")
-    assert (on.camera_direct_tool_reply, on.camera_reply_timeout_ms) == (True, 250)
+def test_reply_timeout_comes_from_the_tuning_file(tmp_path):
+    assert load(tmp_path).camera_reply_timeout_ms == 2000
+    assert load(tmp_path, "  reply_timeout_ms: 250\n").camera_reply_timeout_ms == 250
 
 
 @pytest.mark.parametrize("key, value", [
-    ("direct_tool_reply", '"false"'), ("direct_tool_reply", "1"), ("direct_tool_reply", "null"),
     ("reply_timeout_ms", "249"), ("reply_timeout_ms", "5001"), ("reply_timeout_ms", "2000.0"),
     ("reply_timeout_ms", '"2000"'), ("reply_timeout_ms", "true")])
 def test_bad_settings_are_refused(tmp_path, key, value):

@@ -4,23 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import functools
-import hashlib
+import fcntl
 import itertools
-import subprocess
 import tempfile
 import threading
 import time
 import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from loguru import logger
 from pipecat.services.openai.realtime import events
 
-from .camera_client import CameraWorkerError
+from .camera_client import CameraWorkerClient, CameraWorkerError
 
 
 VISION_TOOL_INSTRUCTIONS = """
@@ -46,19 +43,13 @@ VISION_TOOL_INSTRUCTIONS = """
 """.strip()
 
 
-def _is_complete_jpeg(payload: bytes) -> bool:
-    return payload.startswith(b"\xff\xd8") and payload.rstrip(b"\x00").endswith(
-        b"\xff\xd9"
-    )
-
-
 @dataclass(frozen=True)
 class CameraCapture:
     jpeg: bytes
     elapsed_ms: float
     sha256: str
-    subprocess_ms: float = 0.0
-    worker_ipc_ms: float = 0.0  # camera worker only: request sent to bytes in hand, minus the SDK call
+    rpc_ms: float = 0.0  # the SDK call inside the camera worker
+    worker_ipc_ms: float = 0.0  # request sent to bytes in hand, minus the SDK call
 
 
 class CaptureStopped(RuntimeError):
@@ -80,12 +71,6 @@ class _Permit:
         if self._lock.acquire(timeout=0.05):
             self._lock.release()
 
-    def open(self, *args, **kwargs) -> subprocess.Popen:
-        """Start the camera process, or refuse: no stop can fall between the two."""
-        with self._lock:
-            self.check()
-            return subprocess.Popen(*args, **kwargs)
-
     def authorize_read(self, dispatch) -> None:
         """Check, then run dispatch(), under the permit's lock: no stop can fall between the two."""
         with self._lock:
@@ -98,28 +83,29 @@ class _Permit:
 
 
 # Follows one tool call through whatever the assistant overlay puts in between: its own gate before
-# inspect_camera, and its camera admission before _capture_frame.
+# inspect_camera, and its camera admission before _capture_authorized.
 _PERMIT: ContextVar[_Permit | None] = ContextVar("camera_permit", default=None)
 
 
+def _own_lease():
+    """A locked private file. The worker only reads under a held lock; without approach_tools nobody shares the camera."""
+    lease = tempfile.TemporaryFile()
+    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return lease
+
+
 class VisionToolController:
-    """Capture one frame in a system-Python subprocess and append it to Realtime."""
+    """Read one frame through the warm camera worker and append it to Realtime."""
 
     def __init__(
         self,
         *,
         network_interface: str,
-        camera_probe: Path = Path(
-            "/home/unitree/Foundation_Unitree/tools/r1_video_rpc_probe.py"
-        ),
-        python_executable: Path = Path("/usr/bin/python3"),
         camera_timeout_s: float = 0.5,
         camera_attempts: int = 3,
         process_timeout_s: float = 5.0,
-        max_jpeg_bytes: int = 5_000_000,
-        prefetch_ttl_s: float = 15.0,
         latency_tracker=None,
-        camera_worker=None,
+        camera_worker: CameraWorkerClient | None = None,
     ) -> None:
         if not network_interface.strip():
             raise ValueError("network_interface must not be empty")
@@ -127,57 +113,20 @@ class VisionToolController:
             camera_timeout_s <= 0
             or camera_attempts < 1
             or process_timeout_s <= 0
-            or prefetch_ttl_s <= 0
         ):
             raise ValueError("camera timeouts and attempts must be positive")
-        if max_jpeg_bytes < 4:
-            raise ValueError("max_jpeg_bytes is too small")
-        self.network_interface = network_interface
-        self.camera_probe = camera_probe
-        self.python_executable = python_executable
         self.camera_timeout_s = camera_timeout_s
         self.camera_attempts = camera_attempts
         self.process_timeout_s = process_timeout_s
-        self.max_jpeg_bytes = max_jpeg_bytes
-        self.prefetch_ttl_s = prefetch_ttl_s
         self._capture_lock = asyncio.Lock()
         self._capture_queue = asyncio.Lock()
-        self._prefetch_task: asyncio.Task[CameraCapture] | None = None
-        self._prefetch_started_at = 0.0
         self._captures: set[asyncio.Task[CameraCapture]] = set()
         self._turns = itertools.count(1)
         self._permit = _Permit(next(self._turns))
-        self._tool_capture_active = False
-        self._camera_tool_consumed = False
         self._latency_tracker = latency_tracker
-        self._camera_worker = camera_worker  # a CameraWorkerClient, or None: every capture then runs the old probe
-        self.reply = None  # a VisionReplyCoordinator when camera.direct_tool_reply is on
-
-    def prefetch(self) -> bool:
-        """Start one bounded capture when transcript hints at a visual question."""
-        from . import approach_tools
-        if self._camera_worker is not None:
-            return False
-        if approach_tools.enabled() and approach_tools.ACTIVE.exists():
-            return False
-        if self._tool_capture_active or self._camera_tool_consumed:
-            return False
-        now = time.monotonic()
-        task = self._prefetch_task
-        if task is not None:
-            age_s = now - self._prefetch_started_at
-            if not task.done() or age_s <= self.prefetch_ttl_s:
-                return True
-        self._prefetch_started_at = now
-        self._prefetch_task = self._start_capture(self._permit)
-        logger.info("Vision prefetch started from transcript hint")
-        return True
-
-    def discard_prefetch(self) -> None:
-        """Prevent an unused image from leaking into a later conversation turn."""
-        self._prefetch_task = None
-        self._prefetch_started_at = 0.0
-        self._camera_tool_consumed = False
+        # Building the client starts no process; start_camera_worker() does.
+        self._camera_worker = camera_worker or CameraWorkerClient(network_interface=network_interface)
+        self.reply = None  # the VisionReplyCoordinator; it needs the Realtime service, so run_bot sets it
 
     def hold_permit(self) -> None:
         """Bind the running tool call to the turn that was just allowed to look."""
@@ -189,12 +138,11 @@ class VisionToolController:
         if self.reply is not None:
             self.reply.invalidate_turn(self._permit.turn_id)
         self._permit = _Permit(next(self._turns))
-        self.discard_prefetch()
 
     def _start_capture(self, permit: _Permit) -> asyncio.Task[CameraCapture]:
-        """Capture in a task of its own, which owns the camera until the probe ends.
+        """Capture in a task of its own, which owns the camera until the read ends.
 
-        A barge-in cancels the tool call, not the probe process. Awaiting this
+        A barge-in cancels the tool call, not the read in the camera worker. Awaiting this
         task through a shield frees the caller at once while the lock and lease
         stay held, so the next capture cannot overlap the abandoned one.
         """
@@ -205,6 +153,7 @@ class VisionToolController:
 
     def _capture_finished(self, task: asyncio.Task[CameraCapture]) -> None:
         self._captures.discard(task)
+        self._camera_worker.restart_if_failed()  # the lock is released by now
         if task.cancelled():
             return
         if isinstance(task.exception(), CaptureStopped):
@@ -222,46 +171,24 @@ class VisionToolController:
     async def _capture_serialized(self) -> CameraCapture:
         async with self._capture_lock:
             from . import approach_tools
-            lease = approach_tools.claim_camera() if approach_tools.enabled() else None
-            capture = self._capture_frame
-            if self._camera_worker is not None and lease is not None:  # without the camera lock only the old probe
-                capture = functools.partial(self._capture_authorized, _PERMIT.get() or self._permit,
-                                            lease_fd=lease.fileno(), lease_id=uuid.uuid4().hex)
+            lease = approach_tools.claim_camera() if approach_tools.enabled() else _own_lease()
             try:
-                return await asyncio.to_thread(capture)
+                return await asyncio.to_thread(self._capture_authorized, _PERMIT.get() or self._permit,
+                                               lease_fd=lease.fileno(), lease_id=uuid.uuid4().hex)
             finally:
-                if lease is not None:
-                    lease.close()
+                lease.close()
 
     async def start_camera_worker(self) -> None:
-        """Warm the camera worker. If it does not come up the old probe stays in charge."""
-        if self._camera_worker is None:
-            return
+        """Warm the camera worker. If it does not come up, the next allowed capture starts it again."""
         try:
             await asyncio.to_thread(self._camera_worker.start)
         except CameraWorkerError as error:
-            logger.warning("Camera worker did not start; the old camera probe stays in use: {}", error)
+            logger.warning("Camera worker did not start; the next capture tries again: {}", error)
         else:
             logger.info("Camera worker is warm pid={}", self._camera_worker.pid)
 
     async def close_camera_worker(self) -> None:
-        if self._camera_worker is not None:
-            await asyncio.to_thread(self._camera_worker.close)
-
-    async def _capture_for_tool(self, permit: _Permit) -> tuple[CameraCapture, bool, float]:
-        task = self._prefetch_task
-        age_s = time.monotonic() - self._prefetch_started_at
-        prefetch_hit = task is not None and age_s <= self.prefetch_ttl_s
-        self._prefetch_task = None
-        self._prefetch_started_at = 0.0
-        if prefetch_hit:
-            wait_started = time.monotonic()
-            try:
-                return await asyncio.shield(task), True, (time.monotonic() - wait_started) * 1000.0
-            except Exception as error:
-                permit.check()  # a stopped turn gets no second try
-                logger.warning("Vision prefetch was unusable; retrying capture: {}", error)
-        return await asyncio.shield(self._start_capture(permit)), False, 0.0
+        await asyncio.to_thread(self._camera_worker.close)
 
     @property
     def tools(self) -> list:
@@ -293,14 +220,12 @@ class VisionToolController:
         permit = _PERMIT.get() or self._permit
         reply = self.reply
         try:
-            self._tool_capture_active = True
-            self._camera_tool_consumed = True
             if self._latency_tracker:
                 self._latency_tracker.mark_tool("camera")
-            capture, prefetched, prefetch_wait_ms = await self._capture_for_tool(permit)
+            capture = await asyncio.shield(self._start_capture(permit))
             if self._latency_tracker:
                 self._latency_tracker.camera_capture(
-                    subprocess_ms=capture.subprocess_ms,
+                    rpc_ms=capture.rpc_ms,
                     total_ms=capture.elapsed_ms,
                 )
             encoded = base64.b64encode(capture.jpeg).decode("ascii")
@@ -316,12 +241,6 @@ class VisionToolController:
                 ],
             )
             permit.check()
-            if reply is None:
-                await params.llm.send_client_event(
-                    events.ConversationItemCreateEvent(item=item)
-                )
-                if self._latency_tracker:
-                    self._latency_tracker.mark("image_attached")
             result: dict[str, Any] = {
                 "ok": True,
                 "status": "image_attached",
@@ -336,21 +255,16 @@ class VisionToolController:
                 "response_language": "vi",
             }
             logger.info(
-                "Vision tool attached camera frame bytes={} capture_ms={:.1f} "
-                "prefetched={} prefetch_wait_ms={:.1f} sha256={}",
+                "Vision tool got camera frame bytes={} capture_ms={:.1f} sha256={}",
                 len(capture.jpeg),
                 capture.elapsed_ms,
-                prefetched,
-                prefetch_wait_ms,
                 capture.sha256[:16],
             )
         except asyncio.CancelledError:
-            if reply is not None:
-                reply.cancelled(params.tool_call_id)
+            reply.cancelled(params.tool_call_id)
             raise
         except Exception as error:
-            if reply is not None and (isinstance(error, CaptureStopped) or not permit.valid):
-                self._tool_capture_active = False
+            if isinstance(error, CaptureStopped) or not permit.valid:
                 await reply.abandon(call_id=params.tool_call_id, result_callback=params.result_callback)
                 return
             logger.error("Vision tool could not capture/attach a frame: {}", error)
@@ -363,9 +277,7 @@ class VisionToolController:
                 ),
                 "response_language": "vi",
             }
-        finally:
-            self._tool_capture_active = False
-        if reply is not None and result["ok"]:
+        if result["ok"]:
             await reply.complete_image_call(
                 turn_id=permit.turn_id, call_id=params.tool_call_id, permit=permit,
                 image_item=item, result=result, result_callback=params.result_callback,
@@ -376,24 +288,24 @@ class VisionToolController:
     def _capture_authorized(self, permit: _Permit, *, lease_fd: int, lease_id: str) -> CameraCapture:
         """Read one frame through the camera worker, in a thread, while lease_fd holds the camera lock.
 
-        The old probe runs only when nothing was sent to the worker: once a read request is out, a failure is final
-        for this turn. A revoked permit raises CaptureStopped from here or from the client.
+        A worker that is not running is started first, which asks the camera for nothing. One that dies before the read
+        request is out is started again. Once a request is out only a bad or late frame from a healthy worker is read
+        again; any other failure is final for this turn. A revoked permit raises CaptureStopped from here or the client.
         """
-        permit.check()
         started = time.monotonic()
         limit_ns = time.monotonic_ns() + int(self.process_timeout_s * 1e9)
-        sent = False
         for _ in range(self.camera_attempts):
+            permit.check()
+            try:
+                self._camera_worker.start()
+            except CameraWorkerError as error:
+                raise RuntimeError(f"camera worker did not start: {error}") from error
             deadline_ns = min(limit_ns, time.monotonic_ns() + int((self.camera_timeout_s + 0.1) * 1e9))
             try:
                 frame = self._camera_worker.read(permit, lease_fd, lease_id, permit.turn_id, deadline_ns)
             except CameraWorkerError as error:
-                sent = sent or error.sent
-                if not sent and error.code != "busy":
-                    logger.info("Camera worker not used, old probe instead: {}", error)
-                    _PERMIT.set(permit)
-                    return self._capture_frame()
-                if error.sent and not error.retire and error.code in ("invalid_jpeg", "expired"):
+                again = error.code in ("invalid_jpeg", "expired") if error.sent else error.code == "not_ready"
+                if again and not error.retire:
                     failure = error
                     continue
                 raise RuntimeError(f"camera worker: {error}") from error
@@ -405,71 +317,10 @@ class VisionToolController:
                 jpeg=frame.jpeg,
                 elapsed_ms=(time.monotonic() - started) * 1000.0,
                 sha256=frame.sha256,
+                rpc_ms=frame.rpc_ms,
                 worker_ipc_ms=frame.ipc_ms,
             )
         raise RuntimeError(f"camera worker: {failure}") from failure
-
-    def _capture_frame(self) -> CameraCapture:
-        permit = _PERMIT.get() or _Permit()
-        permit.check()
-        if not self.camera_probe.is_file():
-            raise RuntimeError(f"camera probe not found: {self.camera_probe}")
-        if not self.python_executable.is_file():
-            raise RuntimeError(f"system Python not found: {self.python_executable}")
-
-        started = time.monotonic()
-        with tempfile.TemporaryDirectory(prefix="hb-voice-camera-") as directory:
-            output_dir = Path(directory)
-            command = [
-                str(self.python_executable),
-                str(self.camera_probe),
-                "--interface",
-                self.network_interface,
-                "--timeout",
-                str(self.camera_timeout_s),
-                "--requests",
-                str(self.camera_attempts),
-                "--save-dir",
-                str(output_dir),
-            ]
-            subprocess_started = time.monotonic()
-            with permit.open(
-                command,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-            ) as process:
-                try:
-                    output, _ = process.communicate(timeout=self.process_timeout_s)
-                except BaseException:
-                    process.kill()
-                    raise
-            subprocess_ms = (time.monotonic() - subprocess_started) * 1000.0
-            if process.returncode != 0:
-                tail = output[-800:].replace("\n", " | ")
-                raise RuntimeError(
-                    f"camera probe exited {process.returncode}: {tail}"
-                )
-            images = sorted(output_dir.glob("*.jpg"))
-            if len(images) != 1:
-                raise RuntimeError(
-                    f"camera probe produced {len(images)} JPEG files; expected one"
-                )
-            jpeg = images[0].read_bytes()
-
-        if len(jpeg) > self.max_jpeg_bytes:
-            raise RuntimeError(
-                f"camera JPEG is {len(jpeg)} bytes; limit is {self.max_jpeg_bytes}"
-            )
-        if not _is_complete_jpeg(jpeg):
-            raise RuntimeError("camera probe produced an incomplete JPEG")
-        return CameraCapture(
-            jpeg=jpeg,
-            elapsed_ms=(time.monotonic() - started) * 1000.0,
-            sha256=hashlib.sha256(jpeg).hexdigest(),
-            subprocess_ms=subprocess_ms,
-        )
 
 
 from . import approach_tools as _approach_tools

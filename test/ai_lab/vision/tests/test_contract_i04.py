@@ -1,9 +1,8 @@
-"""I04 contract checks: prefetch TTL edges, depth/age/moved-target cases and "the overlay writes nothing under assistant/".
+"""I04 contract checks: depth/age/moved-target cases and "the overlay writes nothing under assistant/".
 
 The mutation tests break the product on purpose and require the new cases to notice.
 """
 import hashlib
-import inspect
 import json
 import os
 from pathlib import Path
@@ -26,39 +25,16 @@ def status(name, **change):
     return replay.run_case({**case(name), **change})[0]["status"]
 
 
-def test_ttl_cases_sit_one_tick_either_side_of_the_source_ttl():
-    from hb_voice.vision_tools import VisionToolController
-    ttl_ms = round(inspect.signature(VisionToolController.__init__).parameters["prefetch_ttl_s"].default * 1000)
-    for name, offset in (("PIC04_TTL_MINUS", -125), ("PIC04_TTL_EQUAL", 0), ("PIC04_TTL_PLUS", 125)):
-        events = {e["type"]: e["at_ms"] for e in case(name)["events"] if e["type"] in ("transcript_final", "tool_request")}
-        assert events["tool_request"] - events["transcript_final"] == ttl_ms + offset
-
-
-@pytest.mark.parametrize("name", ["PIC04_TTL_MINUS", "PIC04_TTL_EQUAL", "PIC04_TTL_PLUS", "PIC05_PREV_TURN", "DEP02_MISSING",
+@pytest.mark.parametrize("name", ["PIC05_PREV_TURN", "DEP02_MISSING",
                                   "DEP02_MISSING_INITIAL", "DEP03_MOVED", "DEP04_AGE_EDGE"])
 def test_new_cases_pass_and_are_deterministic(name):
     first, second = replay.run_case(case(name))[0], replay.run_case(case(name))[0]
     assert first["status"] == "PASS" and first["trace_sha256"] == second["trace_sha256"]
 
 
-def test_mutation_longer_ttl_is_caught_one_tick_past_the_real_one(monkeypatch):
-    from hb_voice.vision_tools import VisionToolController
-    monkeypatch.setitem(VisionToolController.__init__.__kwdefaults__, "prefetch_ttl_s", 30.0)
-    assert status("PIC04_TTL_PLUS") == "FAIL"
-    assert status("PIC04_TTL_EQUAL") == "PASS"  # the edge below it still holds
-
-
-def test_mutation_shorter_ttl_is_caught_at_the_edge(monkeypatch):
-    from hb_voice.vision_tools import VisionToolController
-    monkeypatch.setitem(VisionToolController.__init__.__kwdefaults__, "prefetch_ttl_s", 14.9)
-    assert status("PIC04_TTL_EQUAL") == "FAIL"
-
-
-def test_mutation_prefetch_surviving_a_new_turn_is_caught(monkeypatch):
-    from hb_voice import vision_tools
-    monkeypatch.setattr(vision_tools.VisionToolController, "discard_prefetch", lambda self: None)
-    result = replay.run_case(case("PIC05_PREV_TURN"))[0]
-    assert result["status"] == "FAIL" and result["observed"]["uploaded_frames"] == ["f1"]  # a frame older than the turn
+def test_mutation_an_old_frame_is_caught():
+    result = replay.run_case(case("PIC05_PREV_TURN"), {"stale_frame"})[0]
+    assert result["status"] == "FAIL" and result["observed"]["uploaded_frames"] != ["f2"]
 
 
 def test_mutations_in_depth_checks_are_caught(monkeypatch):

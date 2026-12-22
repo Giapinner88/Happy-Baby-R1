@@ -869,7 +869,7 @@
     },
     {
      "path": "assistant/app/experiments/r1_object_grounding/p4_search/backends.py",
-     "line": 180,
+     "line": 172,
      "contains": "result['target_heading_deg']=captured['pose']['body_heading_deg']"
     }
    ],
@@ -1310,7 +1310,7 @@
     },
     {
      "path": "assistant/app/experiments/r1_object_grounding/p4_search/backends.py",
-     "line": 289,
+     "line": 279,
      "contains": "'range_is_measured':False"
     }
    ],

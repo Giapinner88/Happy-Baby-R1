@@ -1,7 +1,9 @@
 """Deterministic replay and process adapter; no robot connection by default."""
 import json
 import subprocess
+import sys
 import time
+import traceback
 from pathlib import Path
 import math
 import threading
@@ -123,9 +125,9 @@ class PipelineBackend:
     Adapter capture returns a LOCAL capture_dir plus pose and captured_at_s in
     workstation monotonic clock. No movement or cloud calls during construction.
     """
-    def __init__(self,transport,output_dir,pipeline_args=None):
+    def __init__(self,transport,output_dir,pipeline_args=None,pool=None):
         self.transport=transport;self.out=Path(output_dir);self.index=0
-        self.args=pipeline_args or [];self.plans={};self.pool=None  # perception_worker.ViewPool, set by run.py
+        self.args=pipeline_args or [];self.plans={};self.pool=pool  # perception_worker.ViewPool, needed by process_view only
         self.perception_lock=threading.Lock()
     def __getattr__(self,name):return getattr(self.transport,name)
     def capture_view(self):
@@ -137,21 +139,11 @@ class PipelineBackend:
     def observe(self,query):
         return self.process_view(query,self.capture_view())
     def process_view(self,query,captured):
-        import sys
         started=time.monotonic()
         directory=Path(captured['capture_dir']).resolve()
         index=captured.get('view_id') or self._next_view()
         out=self.out/('view_%03d'%index)
-        script=Path(__file__).resolve().parents[2]/'r1_target_control/pipeline.py'
-        cmd=[sys.executable,str(script),'--capture-dir',str(directory),
-             '--query',query,'--output-dir',str(out),*self.args]
-        try:  # None: a warm worker has written `out` and its log
-            process=None if self._process_in_worker(directory,query,out,captured,index) else subprocess.run(cmd,text=True,capture_output=True,timeout=120)
-        except subprocess.TimeoutExpired:
-            raise TimeoutError('vision pipeline timeout') from None
-        if process:
-            (self.out/('view_%03d.log'%index)).write_text(process.stdout+process.stderr)
-            if process.returncode:raise RuntimeError('vision pipeline failed; inspect view log')
+        self._process_in_worker(directory,query,out,captured,index)
         proposal=json.loads((out/'bbox/result.json').read_text())
         observation=json.loads((out/'bbox/observation.json').read_text())
         # Link adapter pose to the same image consumed by the vision pipeline.
@@ -190,7 +182,6 @@ class PipelineBackend:
 
     def resume_candidate(self,prior,choice,query):
         """Plan one saved ambiguous box using the original capture, with no API call."""
-        import sys
         candidate=prior['candidates'][choice]
         directory=Path(prior['capture_dir']).resolve()
         old_bbox=Path(prior['bbox_run']).resolve()
@@ -210,17 +201,16 @@ class PipelineBackend:
         proposal_path=self.out/'cached_selection.json'
         proposal_path.write_text(json.dumps(proposal,ensure_ascii=False,indent=2)+'\n')
         bbox=self.out/'cached_bbox'
-        script=Path(__file__).resolve().parents[1]/'p2_bbox_baseline/run.py'
         cfg=json.loads((old_bbox/'resolved_config.json').read_text())
         # The original resolved config records the exact calibration and model settings.
         saved_cfg=self.out/'cached_bbox_config.json'
         saved_cfg.write_text(json.dumps({k:cfg[k] for k in ('model','reasoning_effort','image_detail','max_output_tokens','timeout_s','calibration','verification') if k!='verification' or k in cfg}))
-        cmd=[sys.executable,str(script),'--image',str(directory/'frame.jpg'),
-             '--query',query,'--config',str(saved_cfg),'--proposal-json',str(proposal_path),
-             '--output-dir',str(bbox)]
-        process=subprocess.run(cmd,text=True,capture_output=True,timeout=30)
-        (self.out/'cached_bbox.log').write_text(process.stdout+process.stderr)
-        if process.returncode:raise RuntimeError('cached bbox replay failed')
+        try:
+            summary=run_bbox(image=directory/'frame.jpg',query=query,config=saved_cfg,output_dir=bbox,proposal_json=proposal_path)
+        except Exception:
+            (self.out/'cached_bbox.log').write_text(traceback.format_exc())
+            raise RuntimeError('cached bbox replay failed') from None
+        (self.out/'cached_bbox.log').write_text(json.dumps(summary,ensure_ascii=False,indent=2)+'\n')
         out=self.out/'cached_view';withdrawn(bbox)
         pipeline=Path(__file__).resolve().parents[2]/'r1_target_control/pipeline.py'
         cmd=[sys.executable,str(pipeline),'--capture-dir',str(directory),'--bbox-run',str(bbox),
@@ -294,30 +284,29 @@ class PipelineBackend:
         return result
 
     def _number(self,captured):
-        """With a pool, number views in capture order, not in the order their threads start."""
-        if self.pool is not None:captured['view_id']=self._next_view()
+        """Number views in capture order, not in the order their threads start."""
+        captured['view_id']=self._next_view()
     def _next_view(self):
         with self.perception_lock:
             self.index+=1;return self.index
 
     def _process_in_worker(self,directory,query,out,captured,index):
-        """True when a warm worker wrote `out`; False leaves this view to the pipeline subprocess."""
-        pool=self.pool
-        if pool is None:return False
-        import sys
-        from perception_worker import PoolNotReady
-        try:
-            reply=pool.process({'v':1,'op':'process_view','task_id':self.out.name,'view_id':index,
-                'capture_dir':str(directory),'output_dir':str(out),'query':query,
-                'capture_sha256':captured.get('image_sha256'),'captured_at_s':captured.get('captured_at_s')})
-        except PoolNotReady as exc:
-            pool.stats['not_ready']+=1;self.pool=None;pool.close()
-            print('perception pool not used: %s'%exc,file=sys.stderr,flush=True)
-            return False
+        """A warm worker writes `out`; its log goes next to it. A view is handed out once: a failure here is final."""
+        reply=self.pool.process({'v':1,'op':'process_view','task_id':self.out.name,'view_id':index,
+            'capture_dir':str(directory),'output_dir':str(out),'query':query,
+            'capture_sha256':captured.get('image_sha256'),'captured_at_s':captured.get('captured_at_s')})
         (self.out/('view_%03d.log'%index)).write_text(reply['log'])
         if reply['error_code']=='capture_changed':raise ValueError('staged capture changed before perception')
         if not reply['ok']:raise RuntimeError('vision pipeline failed; inspect view log')
-        return True
+
+
+def run_bbox(**options):
+    """The bbox stage in this process. Imported late: a replay or a plain search never needs the image libraries here."""
+    app=Path(__file__).resolve().parents[3]
+    for root in (app,app/'experiments/r1_target_control'):
+        if str(root) not in sys.path:sys.path.insert(0,str(root))
+    import view_core
+    return view_core.run_bbox(**options)
 
 
 def withdrawn(bbox):

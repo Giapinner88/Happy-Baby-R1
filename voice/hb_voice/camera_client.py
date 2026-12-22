@@ -6,8 +6,11 @@
     client.cancel(permit.permit_id)                          # from any thread, after permit.revoke()
     client.close()
 
-States: COLD (no process), WARMING, WARM (one initialized client, no image asked for), READING, FAULT (process retired,
-restart on the first read of a later turn), STOPPED (closed).
+States: COLD (no process), WARMING, WARM (one initialized client, no image asked for), READING, FAULT (no process; the next
+start() makes one), STOPPED (closed). There is no other way to read the camera, so start() is called before every read: it
+returns at once when the worker is warm, waits for a start already under way and otherwise starts a process. A retired
+process can be replaced earlier with restart_if_failed(), so the next turn normally finds a warm one. After LOCK_AFTER failures within
+LOCK_WINDOW_S start() refuses with `locked` until the oldest of them is LOCK_WINDOW_S old.
 
 `permit` needs `permit_id` (a new str per permit), `authorize_read(dispatch)` (under the permit's own lock: check(), then
 dispatch() only if still valid, so a revoke can never fall between the two; called for the read request and again for the
@@ -16,8 +19,8 @@ camera flock. The worker gets a copy with the request and keeps it open until th
 close yours before read() has returned or raised: when it does, no SDK call of that request is running. `deadline_ns` is a
 time.monotonic_ns() value. A retry is a new read() with the same permit.
 
-CameraWorkerError.sent is False when nothing reached the worker (the old probe may still be used) and True once the read
-request was sent (never fall back to a second camera read in that turn). The worker process is retired after an RPC
+CameraWorkerError.sent is False when nothing reached the worker (the caller may start a worker and read) and True once the
+read request was sent (a retired worker then gets no second read in that turn). The worker process is retired after an RPC
 timeout, an SDK error, a cancel that arrived while the SDK call was running, a transport fault or an answer that does not
 match its request; an invalid JPEG, an expired deadline or a cancel before the call leave it in service."""
 import hashlib
@@ -104,12 +107,14 @@ class CameraWorkerClient(object):
         self.rpc_timeout_ms = _bounded("rpc_timeout_ms", rpc_timeout_ms, 1, 5000)
         self.max_jpeg_bytes = _bounded("max_jpeg_bytes", max_jpeg_bytes, 4, 16000000)
         self.state, self.generation, self.pid = "COLD", 0, None
-        self._proc = self._sock = self._active = self._failed_turn = self._restart_turn = None
+        self._proc = self._sock = self._active = None
         self._failures = deque()
         self._lock, self._start_lock = threading.Lock(), threading.Lock()  # _lock covers state, _active and sends
 
     def start(self):
-        """Blocking. Afterwards the state is WARM or this raised. Starts a new process; never rebuilds a client in one."""
+        """Blocking, at most warm_timeout_ms per start. Afterwards the state is WARM or this raised. Starts a new process
+        when there is no live one; never rebuilds a client in one."""
+        self._poll()
         with self._start_lock:
             with self._lock:
                 if self.state == "STOPPED":
@@ -117,7 +122,7 @@ class CameraWorkerClient(object):
                 if self.state in ("WARM", "READING"):
                     return
                 if self._locked():
-                    raise CameraWorkerError("locked", "%d failures within %d s; restart the voice app"
+                    raise CameraWorkerError("locked", "%d failures within %d s; the next start is allowed after that"
                                             % (LOCK_AFTER, LOCK_WINDOW_S))
                 self.generation += 1
                 generation, self.state = self.generation, "WARMING"
@@ -141,7 +146,7 @@ class CameraWorkerClient(object):
                 mine.settimeout(None)
             except BaseException as error:
                 self._reap(proc, mine, polite=False)
-                self._record_failure(None)
+                self._record_failure()
                 raise error if isinstance(error, CameraWorkerError) else _worker_error(error, False)
             with self._lock:
                 if self.state == "STOPPED":
@@ -154,7 +159,6 @@ class CameraWorkerClient(object):
         self._poll()
         with self._lock:
             if self.state != "WARM":
-                self._restart_if_failed(turn_id)
                 raise CameraWorkerError("busy" if self.state == "READING" else "not_ready", "worker is " + self.state)
             self.state = "READING"
             active = self._active = _Active(permit.permit_id)
@@ -177,7 +181,7 @@ class CameraWorkerClient(object):
             if active.sent_ns is None:  # refused or cancelled first: nothing reached the worker
                 self._finish(active)
                 raise
-            self._fail(turn_id)
+            self._fail()
             raise _worker_error(error, True)
         refused = None
         try:
@@ -189,10 +193,10 @@ class CameraWorkerClient(object):
                 refused = self._grant(header, active, request, permit, sock) or refused
             capture = self._accept(header, jpeg, time.monotonic_ns(), active, request, permit)
         except (OSError, EOFError, ipc.ProtocolError) as error:  # silent, dead or lying worker: stop it
-            self._fail(turn_id)
+            self._fail()
             raise _worker_error(error, True)
         except CameraWorkerError as error:
-            self._fail(turn_id, count=error.code != "cancelled") if error.retire else self._finish(active)
+            self._fail(count=error.code != "cancelled") if error.retire else self._finish(active)
             raise refused or error
         except BaseException:  # a revoked permit: the worker itself is fine
             self._finish(active)
@@ -277,34 +281,33 @@ class CameraWorkerClient(object):
             if ok:
                 self._failures.clear()
 
-    def _record_failure(self, turn_id, count=True):
+    def _record_failure(self, count=True):
         with self._lock:
             if self.state != "STOPPED":
                 self.state = "FAULT"
-            self._failed_turn = turn_id
             if count:
                 self._failures.append(time.monotonic())
 
-    def _fail(self, turn_id=None, count=True):
-        """Retire the worker: stop it, wait for it, and (unless it was only a cancel) count one failure."""
+    def _fail(self, count=True):
+        """Retire the worker: stop it, wait for it and (unless it was only a cancel) count one failure."""
         with self._lock:
             proc, sock, self._proc, self._sock, self._active = self._proc, self._sock, None, None, None
         self._reap(proc, sock, polite=False)
-        self._record_failure(turn_id, count)
+        self._record_failure(count)
 
     def _poll(self):
         with self._lock:
-            dead = self.state == "WARM" and self._proc.poll() is not None
+            dead = self.state == "WARM" and self._proc is not None and self._proc.poll() is not None
         if dead:
             self._fail()
 
     def _locked(self):
         return sum(1 for at in self._failures if time.monotonic() - at < LOCK_WINDOW_S) >= LOCK_AFTER
 
-    def _restart_if_failed(self, turn_id):
-        """One restart, in the background, on the first read of a turn after the one that failed."""
-        if self.state == "FAULT" and turn_id not in (self._failed_turn, self._restart_turn) and not self._locked():
-            self._restart_turn = turn_id
+    def restart_if_failed(self):
+        """One try in the background to replace a retired process; it asks for no image. Call it once the camera lock of the
+        failed read is closed: a process being started holds a copy of every open descriptor for a moment, lock included."""
+        if self.state == "FAULT":
             threading.Thread(target=self._restart, daemon=True).start()
 
     def _restart(self):

@@ -1,9 +1,12 @@
 """Answer an inspect_camera call with one follow-up: image, tool output and response.create back to back (S3a).
 
-Off unless camera.direct_tool_reply. Pipecat 1.5 sends a tool output, and asks for the reply, only when the assistant
+Pipecat 1.5 sends a tool output, and asks for the reply, only when the assistant
 aggregator pushes its context (`OpenAIRealtimeLLMService._process_completed_function_calls`), and the aggregator holds
 that push while the bot is speaking. Here the three messages go out under one lock; the call_id is then marked done
 in the service, so Pipecat's context pass skips it, and the result enters the context with run_llm=False.
+
+One case is left to Pipecat: a response that holds other tool calls too, or whose response.done never came. A reply asked
+for here would then start before the other outputs are in the conversation. The image still goes out once.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ class Stage(enum.Enum):
     RESPONSE_REQUESTED = "response_requested"
     DONE = "done"
     ABORTED = "aborted"
-    LEGACY = "legacy"  # not ours to finish: the old callback path ran
+    PIPECAT = "pipecat"  # not ours to finish: other calls share the response, or it never ended
 
 
 _NO_RERUN = FunctionCallResultProperties(run_llm=False)
@@ -35,7 +38,7 @@ class _Aborted(Exception):
 
 
 class VisionReplyCoordinator:
-    """The only sender of an inspect_camera image, its output and the follow-up request, when the switch is on."""
+    """The only sender of an inspect_camera image, its output and the follow-up request."""
 
     def __init__(self, llm, *, timeout_ms: int = 2000, latency_tracker=None) -> None:
         if not 250 <= timeout_ms <= 5000:
@@ -76,13 +79,13 @@ class VisionReplyCoordinator:
         stage = Stage.NEW
         image_on_wire = False  # set before the send: a cancel inside it may still leave the picture there
         try:
-            # Response 1 must be over and hold this one call; otherwise the old path, unchanged.
+            # Response 1 must be over and hold this one call; otherwise Pipecat sends the outputs and asks for the reply.
             reply = await self._llm.wait_tool_response(call_id, self._timeout_s)
             if not self._live(turn_id, permit) or (reply is not None and reply[1] != "completed"):
                 raise _Aborted("turn over before the image")
             if reply is None or reply[0] != 1 or self._llm.pending_tool_calls():
-                self._set(call_id, Stage.LEGACY)
-                logger.info("Vision reply: old path for call={} response={}", call_id, reply)
+                self._set(call_id, Stage.PIPECAT)
+                logger.info("Vision reply: left to Pipecat for call={} response={}", call_id, reply)
                 permit.check()
                 await self._llm.send_client_event(events.ConversationItemCreateEvent(item=image_item))
                 self._mark("image_attached")

@@ -160,7 +160,10 @@ class AssistantMixin:
                                      % (teleop, int(self.loop.time() * 1000)))
 
     def route(self, path, payload):
-        """Replaces the localhost HTTP hop only; the real Coordinator decides."""
+        """Replaces the localhost HTTP hop only; the real Coordinator decides. Its wait blocks on real time, which stands
+        still here: /status/wait answers with the state after 200 ms of virtual time (latency_s) and the voice asks again."""
+        if path == "/status/wait":
+            path, payload = "/status", {"task_id": payload["task_id"]}
         code, reply = self.coordinator.route(path, payload)
         if path == "/tasks" and reply.get("status") == "accepted" and not reply.get("duplicate"):
             self.admitted += [payload["request_id"]] * (2 if "duplicate_admission" in self.faults else 1)
@@ -169,7 +172,7 @@ class AssistantMixin:
         return reply
 
     def latency_s(self, function, args):
-        delays = self.case.get("latency_ms", {})
+        delays = {"/status/wait": 200, **self.case.get("latency_ms", {})}
         return delays.get(args[0], 1) / 1000 if args and isinstance(args[0], str) else 0.001
 
 
@@ -191,7 +194,8 @@ class VoiceWorld(AssistantMixin, Driver):
         self.llm.push_frame = self.llm_out
         self.llm.send_client_event = self.client_event
         self.vision = vision_tools.VisionToolController(network_interface="offline", latency_tracker=self.tracker)
-        self.vision._capture_frame = self.capture
+        self.vision._capture_authorized = self.capture
+        self.vision.reply = self
         self.consent = CameraConsent.for_controller(self.vision)
         self.tools = self.consent.gate(self.vision.tools)
         self.consent.attach(self.llm)
@@ -218,7 +222,22 @@ class VoiceWorld(AssistantMixin, Driver):
                 self.uploads.append(payload[2:-2].decode())
                 self.note("image_upload", frame=self.uploads[-1])
 
-    def capture(self):
+    # The methods of VisionReplyCoordinator, over the fake client. The real one is tested in test_speed_s3a.py.
+    def invalidate_turn(self, turn_id):
+        pass
+
+    def cancelled(self, call_id):
+        pass
+
+    async def abandon(self, *, call_id, result_callback):
+        await result_callback({"ok": False, "status": "turn_over"})
+
+    async def complete_image_call(self, *, turn_id, call_id, permit, image_item, result, result_callback):
+        permit.check()
+        await self.client_event(SimpleNamespace(item=image_item))
+        await result_callback(result)
+
+    def capture(self, *args, **kwargs):
         self.camera_reads += 1
         frame = self.frames[0] if "stale_frame" in self.faults else self.frames[-1]
         self.note("camera_read", frame=frame)
@@ -247,9 +266,6 @@ class VoiceWorld(AssistantMixin, Driver):
             SimpleNamespace(transcript=event["text"], item_id=item))
         self.tracker.set_transcript(event["text"])
 
-    async def on_prefetch(self, event):
-        self.vision.prefetch()  # the product no longer calls it (D25); its own rules are still checked
-
     async def on_text_delta(self, event):
         await self.llm._handle_evt_text_delta(rt.ResponseTextDelta(
             type="response.output_text.delta", event_id="e", response_id=event["response"], item_id="i",
@@ -269,7 +285,6 @@ class VoiceWorld(AssistantMixin, Driver):
     async def on_assistant_stopped(self, event):
         self.llm.set_turn_gesture_guard(False)
         self.guard.reset_turn()
-        self.vision.discard_prefetch()
         self.consent.note_assistant(event.get("text", ""))
 
     async def on_tool_request(self, event):

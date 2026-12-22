@@ -1,12 +1,14 @@
-"""S2b: the voice camera tool and the assistant overlay read through the warm camera worker; with the flag off nothing changes.
+"""S2b: the voice camera tool and the assistant overlay read through the warm camera worker, the only camera path.
 
 Everything runs a real worker process against a fake SDK (speed/bench_s2b.py), with the real overlay `capture` or the
-controller's own, a real flock on a lock file and the real permit; only the assistant's HTTP calls and the Realtime client
-are doubles."""
+controller's own, a real flock on a lock file and the real permit; only the assistant's HTTP calls and the reply
+coordinator are doubles."""
 import asyncio
 import fcntl
 import gc
 import os
+import re
+import signal
 import sys
 import time
 from pathlib import Path
@@ -23,11 +25,12 @@ from hb_voice.config import VoiceConfig, VoiceConfigError  # noqa: E402
 TUNING = ROOT / "voice" / "config" / "tuning.yaml"
 SMALL = dict(init_ms=0, ctor_ms=0, rpc_ms=40, camera_timeout_s=0.1, jpeg=bench_camera.sized_jpeg(64 * 1024))
 UNAVAILABLE = "camera_unavailable"
+STOPPED = "turn_over"
 ATTACHED = "image_attached"
 
 
 def scenario(tmp_path, body, **options):
-    """Run `await body(world)` on a fresh World; the worker is warm unless worker=False or warm=False."""
+    """Run `await body(world)` on a fresh World; the worker is warm unless warm=False."""
     options = dict(SMALL, **options)
     warm = options.pop("warm", True)
     gc.collect()
@@ -36,7 +39,7 @@ def scenario(tmp_path, body, **options):
     async def main():
         world = lab.World(tmp_path, **options)
         try:
-            if world.client is not None and warm:
+            if warm:
                 await world.start()
             return await body(world)
         finally:
@@ -49,14 +52,16 @@ def scenario(tmp_path, body, **options):
 
 
 def nothing_happened(turn):
-    assert (turn.status, turn.sdk, turn.probes, turn.images) == (UNAVAILABLE, 0, 0, [])
+    assert (turn.status, turn.sdk, turn.images) == (UNAVAILABLE, 0, [])
 
 
 # --- configuration ---------------------------------------------------------------------------------------------------
 
 def load(tmp_path, extra="", jpeg_limit=5000000):
     text = TUNING.read_text().replace("max_jpeg_bytes: 5000000", "max_jpeg_bytes: %d" % jpeg_limit)
-    text = text.replace("  prefetch_ttl_s: 15.0\n", "  prefetch_ttl_s: 15.0\n" + extra, 1)
+    for line in filter(None, extra.splitlines()):  # replace the checked-in value of each key
+        text, count = re.subn(r"(?m)^  %s:.*$" % line.split(":")[0].strip(), lambda _: line, text)
+        assert count == 1, line
     path = tmp_path / "tuning.yaml"
     path.write_text(text)
     env = {"OPENAI_API_KEY": "sk-test-only", "ELEVENLABS_API_KEY": "x", "ELEVENLABS_VOICE_ID": "y",
@@ -65,19 +70,19 @@ def load(tmp_path, extra="", jpeg_limit=5000000):
         return VoiceConfig.load(path)
 
 
-def test_worker_is_off_by_default_and_the_keys_are_optional(tmp_path):
-    config = load(tmp_path)
-    assert (config.camera_worker_enabled, config.camera_worker_warm_timeout_ms, config.camera_worker_kill_grace_ms,
-            config.camera_worker_frame_max_age_ms) == (False, 5000, 250, 1000)
-    assert "worker_enabled" not in TUNING.read_text()  # the checked-in tuning is untouched
-    on = load(tmp_path, "  worker_enabled: true\n  worker_warm_timeout_ms: 500\n  worker_kill_grace_ms: 1000\n"
-                        "  worker_frame_max_age_ms: 3000\n")
-    assert (on.camera_worker_enabled, on.camera_worker_warm_timeout_ms, on.camera_worker_kill_grace_ms,
-            on.camera_worker_frame_max_age_ms) == (True, 500, 1000, 3000)
+def test_worker_settings_come_from_the_tuning_file_and_have_defaults(tmp_path):
+    def limits(config):
+        return (config.camera_worker_warm_timeout_ms, config.camera_worker_kill_grace_ms,
+                config.camera_worker_frame_max_age_ms)
+    assert limits(load(tmp_path)) == (5000, 250, 1000)
+    assert limits(load(tmp_path, "  worker_warm_timeout_ms: 500\n  worker_kill_grace_ms: 1000\n"
+                                 "  worker_frame_max_age_ms: 3000\n")) == (500, 1000, 3000)
+    with patch.object(sys.modules[__name__], "TUNING", tmp_path / "old.yaml"):  # a file from before these keys
+        TUNING.write_text(re.sub(r"(?m)^  worker_\w+_ms:.*\n", "", (ROOT / "voice/config/tuning.yaml").read_text()))
+        assert limits(load(tmp_path)) == (5000, 250, 1000)
 
 
 @pytest.mark.parametrize("key, value", [
-    ("worker_enabled", '"false"'), ("worker_enabled", "1"), ("worker_enabled", "null"),
     ("worker_warm_timeout_ms", "499"), ("worker_warm_timeout_ms", "15001"), ("worker_warm_timeout_ms", "5000.0"),
     ("worker_warm_timeout_ms", '"5000"'), ("worker_warm_timeout_ms", "true"),
     ("worker_kill_grace_ms", "49"), ("worker_kill_grace_ms", "1001"), ("worker_kill_grace_ms", "0.25"),
@@ -87,11 +92,10 @@ def test_worker_settings_are_checked_before_anything_starts(tmp_path, key, value
         load(tmp_path, "  %s: %s\n" % (key, value))
 
 
-def test_a_jpeg_limit_the_worker_cannot_carry_is_refused_only_when_the_worker_is_on(tmp_path):
-    assert load(tmp_path, "  worker_enabled: false\n", 20_000_000).camera_max_jpeg_bytes == 20_000_000
-    assert load(tmp_path, "  worker_enabled: true\n", 16_000_000).camera_max_jpeg_bytes == 16_000_000
+def test_a_jpeg_limit_the_worker_cannot_carry_is_refused(tmp_path):
+    assert load(tmp_path, jpeg_limit=16_000_000).camera_max_jpeg_bytes == 16_000_000
     with pytest.raises(VoiceConfigError, match="max_jpeg_bytes"):
-        load(tmp_path, "  worker_enabled: true\n", 16_000_001)
+        load(tmp_path, jpeg_limit=16_000_001)
 
 
 def test_the_app_builds_the_worker_client_it_imports(tmp_path):
@@ -99,7 +103,7 @@ def test_the_app_builds_the_worker_client_it_imports(tmp_path):
     from hb_voice import app, camera_client
     assert app.CameraWorkerClient is camera_client.CameraWorkerClient
     for warm, grace, age, jpeg in ((500, 50, 200, 4), (15000, 1000, 3000, 16_000_000)):
-        config = load(tmp_path, "  worker_enabled: true\n  worker_warm_timeout_ms: %d\n  worker_kill_grace_ms: %d\n"
+        config = load(tmp_path, "  worker_warm_timeout_ms: %d\n  worker_kill_grace_ms: %d\n"
                                 "  worker_frame_max_age_ms: %d\n" % (warm, grace, age), jpeg_limit=jpeg)
         for timeout_s in (0.05, 5.0):  # the ends of camera.capture_timeout_s
             client = camera_client.CameraWorkerClient(
@@ -110,37 +114,7 @@ def test_the_app_builds_the_worker_client_it_imports(tmp_path):
             assert (client.warm_timeout_ms, client.max_jpeg_bytes) == (warm, jpeg)
 
 
-# --- the old path ----------------------------------------------------------------------------------------------------
-
-@pytest.mark.parametrize("mode, base_lock", [("overlay", False), ("base", False), ("base", True)])
-def test_old_probe_unchanged(tmp_path, mode, base_lock):
-    """Flag off: no worker object, the probe answers every call, the new code is never entered."""
-    async def body(world):
-        assert world.vision._camera_worker is None
-        await world.vision.start_camera_worker()  # no-ops
-        await world.vision.close_camera_worker()
-        seen = []
-        for _ in range(3):
-            with patch.object(vision_tools.VisionToolController, "_capture_authorized",
-                              side_effect=AssertionError("worker path entered")):
-                turn = await world.turn()
-            seen.append((turn.status, turn.sdk, turn.probes, turn.images == [world.jpeg]))
-        assert seen == [(ATTACHED, 0, 1, True)] * 3 and world.tempdirs == 3
-        assert vision_tools.CameraCapture(b"", 0.0, "").worker_ipc_ms == 0.0
-    scenario(tmp_path, body, worker=False, mode=mode, base_lock=base_lock, camera_timeout_s=0.5)
-
-
-def test_prefetch_still_works_without_the_worker(tmp_path):
-    async def body(world):
-        world.activate()
-        assert world.vision.prefetch() is True and world.vision._prefetch_task is not None
-        await world.until(lambda: world.counts()["probe"] == 1)
-        await asyncio.wait({world.vision._prefetch_task}, timeout=5)
-        assert world.vision._prefetch_task.result().jpeg == world.jpeg
-    scenario(tmp_path, body, worker=False, mode="base", base_lock=False)
-
-
-# --- the new path ----------------------------------------------------------------------------------------------------
+# --- the camera path ----------------------------------------------------------------------------------------------------
 
 def test_worker_one_base64(tmp_path):
     async def body(world):
@@ -153,35 +127,20 @@ def test_worker_one_base64(tmp_path):
             turn = await world.turn()
         big = [size for size in sizes if size >= len(world.jpeg)]
         assert turn.status == ATTACHED and len(turn.images) == 1 and len(big) == 1 and big[0] == len(turn.images[0])
-        assert turn.result["jpeg_bytes"] == len(turn.images[0]) and turn.sdk == 1 and turn.probes == 0
+        assert turn.result["jpeg_bytes"] == len(turn.images[0]) and turn.sdk == 1
         world.vision._latency_tracker = tracker = Mock()
         await world.turn()
-        assert tracker.camera_capture.call_args.kwargs["subprocess_ms"] == 0.0  # no process was started for this frame
-    scenario(tmp_path, body, worker=True)
+        assert SMALL["rpc_ms"] <= tracker.camera_capture.call_args.kwargs["rpc_ms"] < 200
+    scenario(tmp_path, body)
 
 
-def test_worker_no_prefetch(tmp_path):
+def test_a_warm_worker_is_asked_for_nothing_before_the_model_calls_the_tool(tmp_path):
     async def body(world):
-        assert world.vision.prefetch() is False and world.vision._prefetch_task is None
+        world.activate()
+        world.vision.stop_captures()  # a new turn opens
         await asyncio.sleep(0.1)
-        assert world.counts() == {"sdk": 0, "probe": 0, "acquire": 0, "release": 0}
-        assert world.tempdirs == 0
-    scenario(tmp_path, body, worker=True)
-
-
-def test_warm_path_makes_no_jpeg_directory_and_the_probe_path_does(tmp_path):
-    async def body(world):
-        for _ in range(10):
-            turn = await world.turn()
-            assert (turn.status, turn.sdk, turn.probes, turn.shot is not None) == (ATTACHED, 1, 0, True)
-        assert world.tempdirs == 0
-    scenario(tmp_path / "worker", body, worker=True)
-
-    async def legacy(world):
-        for _ in range(3):
-            assert (await world.turn()).status == ATTACHED
-        assert world.tempdirs == 3
-    scenario(tmp_path / "legacy", legacy, worker=False)
+        assert world.counts() == {"sdk": 0, "acquire": 0, "release": 0} and world.client.state == "WARM"
+    scenario(tmp_path, body)
 
 
 def test_worker_overlay_exclusive(tmp_path):
@@ -189,7 +148,7 @@ def test_worker_overlay_exclusive(tmp_path):
     async def body(world):
         before = world.counts()["sdk"]
         turn = await world.turn(calls=2)
-        assert turn.statuses == [ATTACHED] * 2 and (turn.sdk, turn.probes) == (2, 0)
+        assert turn.statuses == [ATTACHED] * 2 and turn.sdk == 2
         assert sorted(image_shot(image) for image in turn.images) == [before + 1, before + 2]
         order = [path for path, _ in world.events]
         assert order == ["/camera/acquire", "/camera/release"] * 2
@@ -206,33 +165,34 @@ def test_worker_overlay_exclusive(tmp_path):
         assert refused.acquires == refused.releases == 1
         again = await world.turn()
         assert (again.status, again.sdk) == (ATTACHED, 1) and world.client.state == "WARM"
-    scenario(tmp_path, body, worker=True, mode="overlay")
+    scenario(tmp_path, body, mode="overlay")
 
 
 def image_shot(image):
     return int(lab.SHOT.search(image[:64]).group(1))
 
 
-def test_worker_without_overlay_fails_closed(tmp_path):
-    """The base capture has a lock only when approach_tools provides one: without it the worker is never asked."""
+def test_base_capture_holds_a_lock_of_its_own_or_the_shared_one(tmp_path):
+    """The worker never reads without a held lock. Nobody shares the camera when approach_tools is off."""
     async def without(world):
-        turn = await world.turn()
-        assert (turn.status, turn.sdk, turn.probes, turn.images == [world.jpeg]) == (ATTACHED, 0, 1, True)
-        assert world.client.state == "WARM" and world.camera.counts().get("GetImageSample") is None
-    scenario(tmp_path / "a", without, worker=True, mode="base", base_lock=False)
+        for _ in range(2):
+            turn = await world.turn()
+            assert (turn.status, turn.sdk, turn.acquires) == (ATTACHED, 1, 0)
+        assert world.client.state == "WARM" and world.audit()["overlapping"] == 0
+    scenario(tmp_path / "a", without, mode="base", base_lock=False)
 
     async def with_lock(world):
         turn = await world.turn()
-        assert (turn.status, turn.sdk, turn.probes, turn.acquires) == (ATTACHED, 1, 0, 0)
+        assert (turn.status, turn.sdk, turn.acquires) == (ATTACHED, 1, 0)
         assert world.audit() == {"rpcs": 1, "overlapping": 0, "unlocked": 0}
-        fd = os.open(world.lock, os.O_RDWR)  # somebody else holds the camera: no worker, no probe
+        fd = os.open(world.lock, os.O_RDWR)  # somebody else holds the camera: the worker is not asked
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             nothing_happened(await world.turn())
         finally:
             os.close(fd)
         assert (await world.turn()).status == ATTACHED
-    scenario(tmp_path / "b", with_lock, worker=True, mode="base", base_lock=True)
+    scenario(tmp_path / "b", with_lock, mode="base", base_lock=True)
 
 
 @pytest.mark.parametrize("mode", ["overlay", "base"])
@@ -264,10 +224,10 @@ def test_barge_in_while_waiting_lease(tmp_path, mode):
         assert turn.cancelled
         await world.until(lambda: not world.vision._capture_lock.locked())
         await world.until(lambda: world.counts()["acquire"] == world.counts()["release"])
-        assert world.counts()["sdk"] == 0 and world.counts()["probe"] == 0 and not turn.images
+        assert world.counts()["sdk"] == 0 and not turn.images
         following = await world.turn()
-        assert (following.status, following.sdk, following.probes) == (ATTACHED, 1, 0)
-    scenario(tmp_path, body, worker=True, mode=mode)
+        assert (following.status, following.sdk) == (ATTACHED, 1)
+    scenario(tmp_path, body, mode=mode)
 
 
 @pytest.mark.parametrize("how", ["before_queue", "at_request", "at_go", "during_rpc"])
@@ -283,30 +243,48 @@ def test_no_image_after_revoke(tmp_path, how):
             turn = await world.turn(during=during)
         else:
             turn = await world.turn(permit=world.permit({"at_request": 1, "at_go": 2}[how]))
-        assert (turn.status, turn.probes, turn.images) == (UNAVAILABLE, 0, [])
+        assert (turn.status, turn.images) == (STOPPED, [])
         assert turn.sdk == (1 if how == "during_rpc" else 0)  # an RPC already granted ends, its frame is dropped
         assert world.client.state == "WARM" and world.client.pid == pid  # a stop is not a worker fault
         again = await world.turn()
-        assert (again.status, again.sdk, again.probes) == (ATTACHED, 1, 0) and again.shot == world.counts()["sdk"]
-    scenario(tmp_path, body, worker=True)
+        assert (again.status, again.sdk) == (ATTACHED, 1) and again.shot == world.counts()["sdk"]
+    scenario(tmp_path, body)
 
 
-@pytest.mark.parametrize("mode, code", [("timeout", "timeout"), ("raise", "sdk_error"), ("transport", "sdk_error")])
-def test_a_sent_read_that_fails_never_falls_back_to_the_probe(tmp_path, mode, code):
+@pytest.mark.parametrize("mode", ["timeout", "raise", "transport"])
+def test_a_sent_read_that_fails_is_final_for_its_turn_and_the_next_turn_has_a_new_worker(tmp_path, mode):
     async def body(world):
         first = world.client.pid
         world.modes_next(mode)
         turn = await world.turn()
-        assert (turn.status, turn.sdk, turn.probes, turn.images) == (UNAVAILABLE, 1, 0, [])
-        assert world.client.state == "FAULT" and world.client.generation == 1
-        later = await world.turn()  # the worker is gone: the first read of the next turn uses the old probe
-        assert (later.status, later.sdk, later.probes, later.images == [world.jpeg]) == (ATTACHED, 0, 1, True)
-        await world.until(lambda: world.client.state == "WARM")  # and starts one new process in the background
+        assert (turn.status, turn.sdk, turn.images) == (UNAVAILABLE, 1, [])  # not asked twice, nothing sent
+        later = await world.turn()  # waits for the new process if it is not up yet
+        assert (later.status, later.sdk, len(later.images), later.shot) == (ATTACHED, 1, 1, 2)
         assert world.client.generation == 2 and world.client.pid != first
-        warm = await world.turn()
-        assert (warm.status, warm.sdk, warm.probes) == (ATTACHED, 1, 0)
         assert world.camera.counts()["VideoClient"] == 2 and world.audit()["overlapping"] == 0
-    scenario(tmp_path, body, worker=True)
+    scenario(tmp_path, body)
+
+
+@pytest.mark.parametrize("mode", ["overlay", "base"])
+def test_a_worker_that_died_idle_is_replaced_within_the_turn(tmp_path, mode):
+    async def body(world):
+        assert (await world.turn()).shot == 1
+        os.kill(world.client.pid, signal.SIGKILL)
+        world.client._proc.wait(5)
+        turn = await world.turn()
+        assert (turn.status, turn.sdk, turn.shot) == (ATTACHED, 1, 2)  # a new frame, never the last one
+        assert world.client.generation == 2
+    scenario(tmp_path, body, mode=mode)
+
+
+def test_the_next_turn_after_a_fault_always_gets_the_camera_lock(tmp_path):
+    """Starting a process copies open descriptors for a moment. It must not happen while the failed read's lock is open."""
+    async def body(world):
+        for _ in range(25):
+            world.modes_next("raise")
+            assert (await world.turn()).status == UNAVAILABLE
+            assert (await world.turn()).status == ATTACHED
+    scenario(tmp_path, body)
 
 
 def test_a_bad_jpeg_is_read_again_in_the_same_turn_and_attempts_are_limited(tmp_path):
@@ -314,34 +292,39 @@ def test_a_bad_jpeg_is_read_again_in_the_same_turn_and_attempts_are_limited(tmp_
         pid, calls = world.client.pid, world.counts()["sdk"]
         world.modes_next("short")
         turn = await world.turn()
-        assert (turn.status, turn.sdk, turn.probes, len(turn.images)) == (ATTACHED, 2, 0, 1)
+        assert (turn.status, turn.sdk, len(turn.images)) == (ATTACHED, 2, 1)
         assert turn.shot == calls + 2 and world.client.pid == pid
         world.modes_next("short", "short", "short")
         turn = await world.turn()
-        assert (turn.status, turn.sdk, turn.probes, turn.images) == (UNAVAILABLE, 3, 0, [])
+        assert (turn.status, turn.sdk, turn.images) == (UNAVAILABLE, 3, [])
         assert world.client.pid == pid and world.client.state == "WARM"
-    scenario(tmp_path, body, worker=True, attempts=3)
+    scenario(tmp_path, body, attempts=3)
 
 
 @pytest.mark.parametrize("mode", ["overlay", "base"])
-def test_a_cold_or_failed_worker_leaves_the_probe_in_charge(tmp_path, mode):
+def test_a_cold_or_broken_worker_is_started_by_the_capture_or_gives_a_clear_error(tmp_path, mode):
     async def cold(world):
         assert world.client.state == "COLD"
         turn = await world.turn()
-        assert (turn.status, turn.sdk, turn.probes, turn.images == [world.jpeg]) == (ATTACHED, 0, 1, True)
-        assert world.client.state == "COLD" and world.camera.counts().get("VideoClient") is None
-        await world.start()
-        warm = await world.turn()
-        assert (warm.status, warm.sdk, warm.probes) == (ATTACHED, 1, 0)
-    scenario(tmp_path / "cold", cold, worker=True, warm=False, mode=mode)
+        assert (turn.status, turn.sdk, world.client.state) == (ATTACHED, 1, "WARM")
+        assert world.camera.counts()["VideoClient"] == 1
+    scenario(tmp_path / "cold", cold, warm=False, mode=mode)
 
     async def broken(world):
-        world.client.camera_python = str(tmp_path / "no-such-python")
+        python, world.client.camera_python = world.client.camera_python, str(tmp_path / "no-such-python")
         await world.vision.start_camera_worker()  # logs a warning and returns
         assert world.client.state == "FAULT"
-        turn = await world.turn()
-        assert (turn.status, turn.sdk, turn.probes) == (ATTACHED, 0, 1)
-    scenario(tmp_path / "broken", broken, worker=True, warm=False, mode=mode)
+        for _ in range(4):  # the fourth meets the breaker: no process is tried any more
+            began = time.monotonic()
+            nothing_happened(await world.turn())
+            assert time.monotonic() - began < 2
+        assert world.client.generation == 3
+        world.client.camera_python = python
+        nothing_happened(await world.turn())
+        for index in range(3):  # a minute later
+            world.client._failures[index] -= 60
+        assert (await world.turn()).status == ATTACHED
+    scenario(tmp_path / "broken", broken, warm=False, mode=mode)
 
 
 def test_closing_while_the_worker_is_still_warming_leaves_no_process(tmp_path):
@@ -355,7 +338,7 @@ def test_closing_while_the_worker_is_still_warming_leaves_no_process(tmp_path):
         await world.until(lambda: world.camera.counts().get("VideoClient") == 1, 5)
         await world.until(lambda: not [c for c in world.camera.calls("VideoClient") if bench_camera.alive(c["pid"])], 5)
         assert world.client.state == "STOPPED"
-    scenario(tmp_path, body, worker=True, warm=False, init_ms=700)
+    scenario(tmp_path, body, warm=False, init_ms=700)
 
 
 # --- 200 mixed turns -------------------------------------------------------------------------------------------------
@@ -370,8 +353,8 @@ async def cycle(world, log):
         log.append(got)
         return got
 
-    async def expect(kind, got, *, sdk, probes=0, images=0, status=ATTACHED):
-        assert (got.status, got.sdk, got.probes, len(got.images)) == (status, sdk, probes, images), kind
+    async def expect(kind, got, *, sdk, images=0, status=ATTACHED):
+        assert (got.status, got.sdk, len(got.images)) == (status, sdk, images), kind
 
     async def worker_ok(kind, **kwargs):
         before, pid = world.counts()["sdk"], world.client.pid
@@ -380,13 +363,13 @@ async def cycle(world, log):
         assert got.shot == before + 1 and world.client.pid == pid and got.acquires == got.releases == leases, kind
 
     async def after(kind, got, *, sdk):
-        await expect(kind, got, sdk=sdk, status=UNAVAILABLE)
+        await expect(kind, got, sdk=sdk, status=STOPPED)
         assert got.acquires == got.releases or not overlay
 
     await worker_ok("ok")
 
     got = await turn(revoke_first=True)
-    await expect("stop_before_start", got, sdk=0, status=UNAVAILABLE)
+    await expect("stop_before_start", got, sdk=0, status=STOPPED)
     assert got.acquires == 0
 
     await world.vision._capture_lock.acquire()
@@ -432,11 +415,8 @@ async def cycle(world, log):
     for fault in ("timeout", "raise"):
         world.modes_next(fault)
         await expect(fault, await turn(), sdk=1, status=UNAVAILABLE)
-        assert world.client.state == "FAULT"
-        got = await turn()  # the retired worker is not asked again; the old probe answers this turn
-        await expect(fault + "_fallback", got, sdk=0, probes=1, images=1)
-        assert got.images[0] == world.jpeg
-        await world.until(lambda: world.client.state == "WARM")
+        got = await turn()  # the retired worker is not asked again: a new one answers
+        await expect(fault + "_next", got, sdk=1, images=1)
         if fault == "timeout":
             await worker_ok("ok_after_restart")
 
@@ -448,7 +428,7 @@ def test_mixed_turns_200(tmp_path):
     fds = bench_camera.open_fds()
 
     async def main():
-        worlds = [lab.World(tmp_path / name, worker=True, mode=name, **SMALL) for name in ("overlay", "base")]
+        worlds = [lab.World(tmp_path / name, mode=name, **SMALL) for name in ("overlay", "base")]
         logs, leaked = {world: [] for world in worlds}, []
         try:
             for world in worlds:
@@ -469,8 +449,6 @@ def test_mixed_turns_200(tmp_path):
         assert len(turns) == 13 * cycles
         audit = world.audit()
         assert audit["overlapping"] == 0 and audit["unlocked"] == 0  # no RPC outside the lock, none on top of another
-        assert audit["rpcs"] == 8 * cycles == sum(t.sdk for t in turns)  # exactly the reads that were allowed
+        assert audit["rpcs"] == 10 * cycles == sum(t.sdk for t in turns)  # exactly the reads that were allowed
         assert sum(len(t.images) for t in turns) == 5 * cycles  # one picture per turn that was meant to get one
-        assert sum(t.probes for t in turns) == 2 * cycles == world.camera.counts()["probe"]
-        assert world.tempdirs == 2 * cycles  # only the two probe fallbacks of each cycle made a JPEG directory
         assert world.client.generation == 1 + 2 * cycles and world.camera.counts()["VideoClient"] == 1 + 2 * cycles

@@ -76,10 +76,8 @@ class VoiceConfigTest(unittest.TestCase):
         self.assertGreaterEqual(config.echo_tail_robot_s, config.echo_tail_external_s)
         self.assertEqual(config.echo_tail_external_s, config.echo_tail_for("alsa_usb"))
         self.assertEqual(config.echo_tail_robot_s, config.echo_tail_for("r1_multicast"))
-        self.assertTrue(config.camera_probe.is_absolute())
         self.assertTrue(config.camera_python.is_absolute())
         self.assertEqual(3, config.camera_attempts)
-        self.assertEqual(15.0, config.camera_prefetch_ttl_s)
         # A drifting clone voice reads as the robot swapping speakers.
         self.assertGreaterEqual(config.elevenlabs_stability, 0.7)
         prompt = config.load_prompt()
@@ -134,16 +132,16 @@ class VoiceConfigTest(unittest.TestCase):
             with self.assertRaisesRegex(VoiceConfigError, "camera.attempts"):
                 self.load_path(path)
 
-    def test_camera_prefetch_ttl_must_be_bounded(self):
+    def test_camera_worker_limits_must_be_bounded(self):
         tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text()
-        tuning = re.sub(
-            r"prefetch_ttl_s: [0-9.]+", "prefetch_ttl_s: 60.0", tuning, count=1
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "tuning.yaml"
-            path.write_text(tuning)
-            with self.assertRaisesRegex(VoiceConfigError, "camera.prefetch_ttl_s"):
-                self.load_path(path)
+        for key in ("worker_warm_timeout_ms", "worker_kill_grace_ms", "worker_frame_max_age_ms", "reply_timeout_ms"):
+            changed, count = re.subn(key + r": [0-9]+", key + ": 60000", tuning, count=1)
+            self.assertEqual(1, count)
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "tuning.yaml"
+                path.write_text(changed)
+                with self.assertRaisesRegex(VoiceConfigError, "camera." + key):
+                    self.load_path(path)
 
     def test_runtime_settings_follow_the_live_microphone(self):
         config = self.load()

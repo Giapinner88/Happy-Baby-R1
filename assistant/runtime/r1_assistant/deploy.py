@@ -215,7 +215,7 @@ def doctor(root, config_path=None, robot=False):
                R1_P5_VOICE_ENABLED="0", PYTHONPATH=os.pathsep.join(str(p) for p in (
                    root / "overlay", root / "runtime", Path(config["hb_source_root"]) / "voice")))
     run([Path(config["hb_source_root"]) / "voice/.venv/bin/python", "-c",
-         "from hb_voice.vision_tools import VisionToolController; c=VisionToolController(network_interface='lo'); assert callable(c._capture_frame); assert {'find_and_point','approach_object','cancel_task','task_status'} <= {t.name for t in c.tools}"], env=env, stdout=subprocess.DEVNULL)
+         "from hb_voice.vision_tools import VisionToolController; c=VisionToolController(network_interface='lo'); assert callable(c._capture_authorized); assert {'find_and_point','approach_object','cancel_task','task_status'} <= {t.name for t in c.tools}"], env=env, stdout=subprocess.DEVNULL)
     report.update(dependencies_verified=True, engine_verified=True, owner_binary_verified=True,
                   note="Read-only: no camera, cloud request or motor RPC")
     return report

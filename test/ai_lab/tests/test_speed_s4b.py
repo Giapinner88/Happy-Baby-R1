@@ -1,4 +1,4 @@
-"""S4b: the bbox stage as a call. The same files, decisions and checks as the child-process path, switches off and on.
+"""S4b: the bbox stage as a call. pipeline.py and a call in a warm process leave the same files and decisions.
 
 Offline: a fake OpenAI server on loopback, a fake runtime root, no robot. pipeline.py runs under an interpreter that has cv2
 (speed.bench_bbox.cv2_python); without one these tests are skipped and say why.
@@ -59,8 +59,8 @@ def direct(lab, item, out, **extra):
     return reply
 
 
-def cli(lab, item, out, inline):
-    result = lab.world.run_cli(item, out, inline)
+def cli(lab, item, out):
+    result = lab.world.run_cli(item, out)
     result["calls"] = lab.provider.calls(lab.world.tag(item, out))
     return result
 
@@ -75,14 +75,12 @@ def outcome(out):
 
 @pytest.fixture(scope="module")
 def runs(lab):
-    """Every case through the three paths: pipeline.py as it was, pipeline.py --inline-bbox, and a call in a warm process."""
+    """Every case through both callers: pipeline.py in its own process and a call in a warm process."""
     base = lab.root / "runs"
     base.mkdir()
     found = {}
-    jobs = [(item, inline) for item in lab.world.cases for inline in (False, True)]
     with ThreadPoolExecutor(4) as pool:
-        futures = {(item["id"], "inline" if inline else "cli"): pool.submit(cli, lab, item, base / ("%s_%s" % (item["id"], "inline" if inline else "cli")), inline)
-                   for item, inline in jobs}
+        futures = {(item["id"], "cli"): pool.submit(cli, lab, item, base / (item["id"] + "_cli")) for item in lab.world.cases}
         for key, future in futures.items():
             found[key] = future.result()
     for item in lab.world.cases:
@@ -119,35 +117,26 @@ def test_the_call_takes_no_robot_arguments():
     assert not [n for n in parameters["run_captured_view"] if any(w in n for w in ("robot", "execute", "ssh", "interface", "bbox_run"))]
 
 
-def test_the_switch_is_off_by_default(lab, runs):
-    assert "--inline-bbox" in subprocess.run([bench.cv2_python(), str(TARGET / "pipeline.py"), "--help"], capture_output=True,
-                                             text=True).stdout
-    started, _ = bench.started_processes(runs[("centre", "cli")]["popen"])
-    assert len(started) == 1 and started[0]["args"][1].endswith("p2_bbox_baseline/run.py")  # still a child process without it
-
-
-# ---------------------------------------------------------------- the same result from the three paths
+# ---------------------------------------------------------------- the same result from both
 @pytest.mark.parametrize("name", IDS)
-def test_cli_inline_equivalence(runs, name):
+def test_cli_and_call_equivalence(runs, name):
     reference = runs[(name, "cli")]
     status, message = outcome(reference["out"])
     assert status == STATUS[name] and (message is None) == (STATUS[name] is not None)
     if name in OUTCOME:
         assert json.loads((reference["out"] / "bbox/verification.json").read_text())["outcome"] == OUTCOME[name]
     assert reference["calls"] == CALLS.get(name, ["ground"])
-    for variant in ("inline", "direct"):
-        mine = runs[(name, variant)]
-        assert bench.differences(reference["files"], mine["files"]) == [], variant
-        assert bench.differences(reference["stdout"], mine["stdout"], "stdout") == [], variant
-        assert mine["calls"] == reference["calls"], variant
-        assert outcome(mine["out"])[0] == status, variant
+    mine = runs[(name, "direct")]
+    assert bench.differences(reference["files"], mine["files"]) == []
+    assert bench.differences(reference["stdout"], mine["stdout"], "stdout") == []
+    assert mine["calls"] == reference["calls"] and outcome(mine["out"])[0] == status
 
 
 def test_target_json_keeps_its_shape(runs):
     keys = {"schema", "kind", "joints_rad", "details", "policy_sha256", "created_utc", "collision_checked", "balance_validated", "label",
             "target_id", "observation_id", "source_image_sha256", "preferred_arm", "selected_arm", "assumed_range_m", "range_source",
             "range_used_m", "range_fallback_reason", "range_is_measured"}
-    for variant in ("cli", "inline", "direct"):
+    for variant in ("cli", "direct"):
         out = runs[("centre", variant)]["out"]
         target, summary = json.loads((out / "target.json").read_text()), json.loads((out / "pipeline.json").read_text())
         assert set(target) == keys and target["schema"] == "r1_target_control.v1" and target["kind"] == "vision_head_and_arm_approx"
@@ -165,15 +154,13 @@ def test_the_measured_range_switch_is_exercised(runs):
     assert json.loads((runs[("left", "cli")]["out"] / "target.json").read_text())["selected_arm"] == "left"
 
 
-def test_inline_no_nested_process(runs):
+def test_no_nested_process(runs):
     for name in IDS:
-        for variant in ("inline", "direct"):
+        for variant in ("cli", "direct"):
             other, git = bench.started_processes(runs[(name, variant)]["popen"])
             assert other == [], (name, variant)
             assert len(git) == 1 and git[0]["args"] == ["git", "rev-parse", "HEAD"]  # provenance.git_head, as before
-        other, _ = bench.started_processes(runs[(name, "cli")]["popen"])
-        assert len(other) == 1 and other[0]["args"][1].endswith("p2_bbox_baseline/run.py")
-        assert (runs[(name, "inline")]["out"] / "stages.json").read_text().count('"stage"') == 1
+        assert (runs[(name, "cli")]["out"] / "stages.json").read_text().count('"stage"') == 1
 
 
 def test_the_call_changes_nothing_global(lab, runs):
@@ -183,7 +170,7 @@ def test_the_call_changes_nothing_global(lab, runs):
 
 @pytest.mark.parametrize("name", ["provider_500", "provider_refusal", "provider_malformed"])
 def test_provider_error_no_target(runs, name):
-    for variant in ("cli", "inline", "direct"):
+    for variant in ("cli", "direct"):
         run, out = runs[(name, variant)], runs[(name, variant)]["out"]
         assert outcome(out) == (None, "bbox failed; see bbox.log") and run["calls"] == ["ground"]  # no retry
         assert (out / "bbox/failure.json").exists() and not (out / "bbox/result.json").exists()
@@ -236,7 +223,7 @@ def good_run(lab, name, config):
 
 def replay(lab, item, bbox_run, out):
     """pipeline.py with --bbox-run: no capture, no provider; the saved bbox result is checked again."""
-    command = lab.world.command(item, out, False)
+    command = lab.world.command(item, out)
     return subprocess.run(command + ["--bbox-run", str(bbox_run)], env=lab.world.env("replay#" + out.name, out.parent / (out.name + ".popen")),
                           capture_output=True, text=True, timeout=120)
 
@@ -247,9 +234,9 @@ def test_capture_sha_mismatch_rejected(lab):
     record = json.loads((bad / "capture.json").read_text())
     (bad / "capture.json").write_text(json.dumps({**record, "image_sha256": "0" * 64}))
     item = moved(lab, "centre", id="sha", dir=bad)
-    for variant in ("cli", "inline", "direct"):
+    for variant in ("cli", "direct"):
         out = lab.root / "sha" / variant
-        run = direct(lab, item, out) if variant == "direct" else cli(lab, item, out, variant == "inline")
+        run = direct(lab, item, out) if variant == "direct" else cli(lab, item, out)
         assert outcome(out) == (None, "capture image SHA256 mismatch") and run["calls"] == [], variant
         assert not (out / "bbox").exists() and not (out / "target.json").exists()
 
@@ -325,10 +312,10 @@ def test_bbox_command_line_unchanged(lab):
 
 # ---------------------------------------------------------------- the lab command
 def test_the_bench_runs_and_agrees(tmp_path):
-    ctx = SimpleNamespace(variants=list(bench.VARIANTS), pairs=4, seed=3, out=tmp_path, guard=None, min_gain_ms=-1e9, sim_start_ms=0,
+    ctx = SimpleNamespace(variants=list(bench.VARIANTS), pairs=4, seed=3, out=tmp_path, guard=None,
                           provider_ms=0, keep=False)
     result = bench.run(ctx)
     checks = result["checks"]
     assert result["ok"] and not result["unequal"] and checks["pairs_equal"] == 4
-    assert checks["bbox_processes_max"] == {"cli": 1, "inline": 0, "direct": 0} and checks["blocked_network_attempts"] == 0
-    assert [r["n"] for r in result["table"]] == [4, 4, 4]
+    assert checks["child_processes_max"] == {"cli": 0, "direct": 0} and checks["blocked_network_attempts"] == 0
+    assert [r["n"] for r in result["table"]] == [4, 4]

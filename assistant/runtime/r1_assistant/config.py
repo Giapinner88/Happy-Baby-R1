@@ -29,8 +29,8 @@ def load(path):
             raise ValueError("absolute path required: " + name)
     search = config.get("search")
     if search is not None:
-        if not isinstance(search, dict) or type(search.get("worker_enabled", False)) is not bool:
-            raise ValueError("invalid search.worker_enabled")
+        if not isinstance(search, dict):
+            raise ValueError("invalid search")
         if type(search.get("worker_count", 2)) is not int or search.get("worker_count", 2) not in (1, 2):
             raise ValueError("invalid search.worker_count")
         for name, default, low, high in (("worker_ready_timeout_s", 10, 1, 30), ("worker_view_timeout_s", 120, 5, 120)):

@@ -173,14 +173,12 @@ def test_cancel_during_rpc_retires_the_worker(make, tmp_path):
         error = outcome["error"]
         assert isinstance(error, CameraWorkerError) and (error.code, error.sent, error.retire) == ("cancelled", True, True)
         assert outcome["seconds"] >= 0.25  # it waited for the SDK call to end
-        assert camera.counts()["GetImageSample"] == 1 and client.state == "FAULT" and not lab.alive(first)
+        assert camera.counts()["GetImageSample"] == 1 and not lab.alive(first)
         assert len(client._failures) == 0  # a barge-in is not a fault
-        with pytest.raises(CameraWorkerError) as again:
-            read(client, fd, turn=1)  # same turn: no second shot
-        assert again.value.code == "not_ready"
-        with pytest.raises(CameraWorkerError):
-            read(client, fd, turn=2)  # the first read of the next turn starts the new process
-        wait_for(lambda: client.state == "WARM")
+        assert client.state == "FAULT"
+        client.restart_if_failed()
+        wait_for(lambda: client.state == "WARM")  # the new process is asked for nothing
+        assert camera.counts()["GetImageSample"] == 1
         assert read(client, fd, turn=2).jpeg == camera.jpeg and client.pid != first and client.generation == 2
     assert sorted(camera.per_process("VideoClient").values()) == [1, 1]
 
@@ -197,10 +195,8 @@ def test_retire_after_a_fault_and_reuse_after_a_bad_jpeg(make, tmp_path, mode, c
             read(client, fd, turn=1)
         assert (error.value.code, error.value.sent, error.value.retire) == (code, True, retired)
         if retired:
-            assert client.state == "FAULT" and len(client._failures) == 1
-            wait_for(lambda: not lab.alive(first))
-            with pytest.raises(CameraWorkerError):
-                read(client, fd, turn=2)
+            assert client.state == "FAULT" and len(client._failures) == 1 and not lab.alive(first)
+            client.restart_if_failed()
             wait_for(lambda: client.state == "WARM")
             assert client.pid != first and client.generation == 2
         else:
@@ -265,10 +261,11 @@ def test_worker_crash_generation(make, tmp_path):
             proc.wait(5)
 
     def warm_as(generation):
+        client.restart_if_failed()
         wait_for(lambda: client.state == "WARM" and client.generation == generation)
 
     with lease_fd(tmp_path) as fd:
-        crash()  # idle death: the next read finds it, sends nothing, and a restart starts in the background
+        crash()  # idle death: the next read finds it and sends nothing
         with pytest.raises(CameraWorkerError) as error:
             read(client, fd, turn=1)
         assert (error.value.code, error.value.sent) == ("not_ready", False)
@@ -287,27 +284,26 @@ def test_worker_crash_generation(make, tmp_path):
         wait_for(lambda: camera.counts().get("GetImageSample") == 2)
         crash(wait=False)
         reader.join(5)
-        assert [(e.code, e.sent) for e in errors] == [("worker_died", True)] and client.state == "FAULT"
-        with pytest.raises(CameraWorkerError) as error:
-            read(client, fd, turn=3)
-        assert (error.value.code, error.value.sent) == ("not_ready", False)
-        time.sleep(0.3)
-        assert client.state == "FAULT" and client.generation == 2  # same turn: no restart
-        with pytest.raises(CameraWorkerError):
-            read(client, fd, turn=4)  # the next turn restarts it, once
+        assert [(e.code, e.sent) for e in errors] == [("worker_died", True)]
         warm_as(3)
+        assert camera.counts()["GetImageSample"] == 2  # the restart asked for no image
         crash()
-        with pytest.raises(CameraWorkerError):
-            read(client, fd, turn=5)
-        warm_as(4)
+        client.start()  # finds the dead process and has a new one when it returns
+        assert client.state == "WARM" and client.generation == 4
         crash()  # the third failure in a row within 60 s
-        with pytest.raises(CameraWorkerError):
-            read(client, fd, turn=6)
-        time.sleep(0.3)
-        assert client.state == "FAULT" and client.generation == 4
         with pytest.raises(CameraWorkerError) as error:
             client.start()
         assert error.value.code == "locked"
+        client.restart_if_failed()
+        time.sleep(0.3)
+        assert client.state == "FAULT" and client.generation == 4  # the background restart respects the lock as well
+        with pytest.raises(CameraWorkerError) as error:
+            read(client, fd, turn=6)
+        assert (error.value.code, error.value.sent) == ("not_ready", False)
+        for index in range(3):  # a minute later the next capture may start it again
+            client._failures[index] -= 60
+        client.start()
+        assert client.generation == 5 and read(client, fd, turn=7).jpeg == camera.jpeg
     assert set(camera.per_process("VideoClient").values()) == {1}
 
 

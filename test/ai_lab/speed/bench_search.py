@@ -1,12 +1,10 @@
 """bench.py search: S4c, one find-and-point search through P5 and P4 with a fake robot agent and a fake OpenAI, on loopback.
 
-legacy starts pipeline.py and the P2 bbox command for every view; pool asks two warm workers (--perception-workers 2).
-P5 run_search, P4 run.py and the vision code are the real ones; the agent, the provider and the camera frames are fake.
-Every pair runs one scene through both variants in an order from --seed. own_ms is wall time without fake provider time.
---sim-pipeline-ms / --sim-bbox-ms add a start delay to the two legacy processes, and their sum once to every worker.
-Pass: same status, provider calls and agent commands per pair, no pipeline or bbox process in pool, warm dispatch overhead
-P95 below 50 ms, task P95 of pool at most 5% above legacy, no leftover process, no blocked network attempt; with both
-simulated delays also P50 own_ms per view at least 300 ms lower."""
+P5 run_search, P4 run.py, its two warm workers and the vision code are the real ones; the agent, the provider and the camera
+frames are fake. The runs go through SCENES in turn. own_ms is wall time without fake provider time. --sim-worker-ms adds a
+start delay to every worker, to model a slower host.
+Pass: each scene ends as EXPECTED says and moves the robot the same way every time, no pipeline or bbox process, no worker
+replaced, warm dispatch overhead P95 below 50 ms, no leftover process, no blocked network attempt."""
 import asyncio
 import contextlib
 import hashlib
@@ -29,21 +27,22 @@ from . import bench_bbox, metrics
 APP = bench_bbox.APP
 ROOT = bench_bbox.ROOT
 BRIDGE = APP / "experiments" / "r1_object_grounding" / "p6_onboard" / "local_bridge.py"
-DESCRIPTION = "S4c: a whole fake search with one pipeline process per view (legacy) or two warm workers (pool)"
-VARIANTS = ("legacy", "pool")
+DESCRIPTION = "S4c: a whole fake search through P5 and P4 with two warm perception workers"
 QUERY = bench_bbox.RED
-SCENES = ("found", "absent", "found_left", "ask")
+EXPECTED = {"found": "found", "absent": "not_found_in_observed_views", "found_left": "found", "ask": "needs_clarification"}
+SCENES = tuple(EXPECTED)
 MOTION = ("rest_arms", "move_head", "move_body", "capture", "execute_target", "stop", "release")
 
 SHIM_EXTRA = '''
 with open("/proc/self/cmdline", "rb") as _h:
     _CMD = _h.read().split(b"\\0")
-_PIPE = float(os.environ.get("HB_SIM_PIPELINE_START_MS") or 0)
-if _PIPE and len(_CMD) > 1 and _CMD[1].endswith(b"r1_target_control/pipeline.py"):
-    time.sleep(_PIPE / 1000)
-_WORK = float(os.environ.get("HB_SIM_WORKER_START_MS") or 0)
-if _WORK and b"--multiprocessing-fork" in _CMD:
-    time.sleep(_WORK / 1000)
+if b"--multiprocessing-fork" in _CMD:
+    time.sleep(float(os.environ.get("HB_SIM_WORKER_START_MS") or 0) / 1000)
+    try:  # the first worker that takes this file dies before it is ready
+        os.unlink(os.environ.get("HB_SIM_WORKER_DIES") or "")
+        os._exit(3)
+    except OSError:
+        pass
 '''
 
 
@@ -160,9 +159,9 @@ def leftovers(marker):
 
 
 class Lab:
-    def __init__(self, root, python, head_ms=300, body_ms=600, sim_pipeline_ms=0, sim_bbox_ms=0, sim_worker_ms=None):
+    def __init__(self, root, python, head_ms=300, body_ms=600, sim_worker_ms=0):
         self.root, self.python = Path(root), python
-        self.sim = (sim_pipeline_ms, sim_bbox_ms, sim_pipeline_ms + sim_bbox_ms if sim_worker_ms is None else sim_worker_ms)
+        self.sim_worker_ms, self.worker_dies = sim_worker_ms, self.root / "one_worker_dies"  # touch it to lose one
         self.provider = Provider().__enter__()
         self.world = bench_bbox.World(self.root / "world", self.provider, python)
         shim = self.world.shim / "sitecustomize.py"
@@ -179,27 +178,29 @@ class Lab:
         self.agent.close()
         self.provider.__exit__(None, None, None)
 
-    def search(self, name, replies, workers, cancel=None, **options):
-        """One run_search. replies: (delay_ms, response) per provider request, in order."""
+    def search(self, name, replies, cancel=None, query=QUERY, follow_up=False, **options):
+        """One run_search. replies: (delay_ms, response) per provider request, in order. follow_up: answers the last question."""
         out, marker = self.root / "runs" / name, uuid.uuid4().hex
         out.mkdir(parents=True)
         self.agent.reset()
         self.provider.replies[:] = replies
         del self.provider.spans[:]
         popen = out / "popen.jsonl"
-        env = self.world.env(name, popen, self.sim[1])
-        env.update(HB_S4C_RUN=marker, HB_SIM_PIPELINE_START_MS=str(self.sim[0]), HB_SIM_WORKER_START_MS=str(self.sim[2]))
+        env = self.world.env(name, popen)
+        env.update(HB_S4C_RUN=marker, HB_SIM_WORKER_START_MS=str(self.sim_worker_ms),
+                   HB_SIM_WORKER_DIES=str(self.worker_dies))
         saved = dict(os.environ)
         os.environ.clear()
         os.environ.update(env)
-        self.server.PENDING = None
+        if not follow_up:
+            self.server.PENDING = None
         started = time.monotonic()
         try:
             result = self.server.run_search(
-                QUERY, adapter_argv=self.argv, runtime_root=ROOT, bbox_config=self.world.root / "bbox_plain.json",
+                query, adapter_argv=self.argv, runtime_root=ROOT, bbox_config=self.world.root / "bbox_plain.json",
                 vision_config=self.world.root / "vision_base.json", output_root=out, head_only=False, body_turns=1,
                 body_step_deg=180, batch_head_capture=True, python_executable=self.python, cancel_event=cancel,
-                **({"perception_workers": workers} if workers else {}), **options)
+                **options)
         finally:
             ended = time.monotonic()
             os.environ.clear()
@@ -242,8 +243,7 @@ def timeline(run):
 def add_arguments(parser):
     parser.add_argument("--grounding-ms", type=float, default=500.0)
     parser.add_argument("--head-ms", type=float, default=300.0, help="time the fake head takes to arrive")
-    parser.add_argument("--sim-pipeline-ms", type=float, default=0.0)
-    parser.add_argument("--sim-bbox-ms", type=float, default=0.0)
+    parser.add_argument("--sim-worker-ms", type=float, default=0.0)
 
 
 def row(what, values):
@@ -255,57 +255,39 @@ def run(ctx):
     python = bench_bbox.cv2_python()
     if python is None:
         return {"ok": False, "error": "no interpreter with cv2, numpy and PIL; set HB_CV2_PYTHON"}
-    variants = ctx.variants if len(ctx.variants) == 2 else list(VARIANTS)
     work = ctx.out / "work"
     shutil.rmtree(work, ignore_errors=True)
-    lab = Lab(work, python, head_ms=ctx.head_ms, sim_pipeline_ms=ctx.sim_pipeline_ms, sim_bbox_ms=ctx.sim_bbox_ms)
-    got = {v: [] for v in variants}
-    unequal, chart, started = [], None, time.monotonic()
+    lab = Lab(work, python, head_ms=ctx.head_ms, sim_worker_ms=ctx.sim_worker_ms)
+    got, wrong, moves, chart, started = [], [], {}, None, time.monotonic()
     load = [os.getloadavg()]
     try:
-        lab.search("warmup", replies("found", 0), 2)
-        for number, order in enumerate(metrics.pair_orders(ctx.seed, ctx.pairs, variants)):
-            scene, shots = SCENES[number % len(SCENES)], {}
-            for variant in order:
-                shots[variant] = lab.search("%03d_%s" % (number, variant), replies(scene, ctx.grounding_ms),
-                                            2 if variant == "pool" else 0)
-                got[variant].append(shots[variant])
-            a, b = shots["legacy"], shots["pool"]
-            bad = [k for k in ("status", "commands", "provider_calls") if a[k] != b[k]]
-            if a["status"] == "failed" or bad:
-                unequal.append({"pair": number, "scene": scene, "differ": bad,
-                                "legacy": [a["status"], a["provider_calls"]], "pool": [b["status"], b["provider_calls"]]})
-            chart = chart or timeline(b)
+        for number in range(ctx.pairs):
+            scene = SCENES[number % len(SCENES)]
+            shot = lab.search("%03d" % number, replies(scene, ctx.grounding_ms))
+            got.append(shot)
+            if shot["status"] != EXPECTED[scene] or shot["commands"] != moves.setdefault(scene, shot["commands"]):
+                wrong.append({"run": number, "scene": scene, "status": shot["status"], "commands": shot["commands"]})
+            chart = chart or timeline(shot)
     finally:
         lab.close()
     load.append(os.getloadavg())
-    pool = got["pool"]
-    stats = [s["stats"] for s in pool]
-    overhead = [v["overhead_ms"] for s in stats for v in s["views"]]
+    stats = [s["stats"] for s in got]
+    views = [v for s in stats for v in s["views"]]
     checks = {
-        "pairs": ctx.pairs, "pairs_equal": ctx.pairs - len(unequal),
-        "views": {v: sum(len(s["view_own_ms"]) for s in got[v]) for v in variants},
-        "provider_calls": {v: sum(s["provider_calls"] for s in got[v]) for v in variants},
-        "pipeline_and_bbox_processes": {v: sum(s["processes"] for s in got[v]) for v in variants},
-        "fallbacks_to_subprocess": sum(s["not_ready"] for s in stats),
-        "leftover_processes": sum(len(s["leftovers"]) for v in variants for s in got[v]),
+        "runs": len(got), "views": len(views), "provider_calls": sum(s["provider_calls"] for s in got),
+        "pipeline_and_bbox_processes": sum(s["processes"] for s in got), "workers_replaced": sum(s["replaced"] for s in stats),
+        "leftover_processes": sum(len(s["leftovers"]) for s in got),
         "blocked_network_attempts": len(lab.world.netlog.read_text().splitlines()) + len(ctx.guard.blocked() if ctx.guard else []),
-        "view_own_p50_gain_ms": round(metrics.describe([x for s in got["legacy"] for x in s["view_own_ms"]])["p50"]
-                                      - metrics.describe([x for s in pool for x in s["view_own_ms"]])["p50"], 3),
-        "task_wall_p95_ratio": round(metrics.describe([s["wall_ms"] for s in pool])["p95"]
-                                     / metrics.describe([s["wall_ms"] for s in got["legacy"]])["p95"], 4),
-        "dispatch_overhead_p95_ms": metrics.describe(overhead)["p95"],
-        "simulated_start_ms": [ctx.sim_pipeline_ms, ctx.sim_bbox_ms], "loadavg_before_after": load}
-    table = [row("%s %s" % (v, label), values) for v in variants for label, values in (
-        ("task wall", [s["wall_ms"] for s in got[v]]), ("task own_ms", [s["own_ms"] for s in got[v]]),
-        ("view own_ms", [x for s in got[v] for x in s["view_own_ms"]]))]
-    table += [row("pool cold: start to ready", [x for s in stats for x in s["ready_ms"]]),
-              row("pool warm: dispatch overhead", overhead),
-              row("pool warm: view work", [v["work_ms"] for s in stats for v in s["views"]]),
-              row("pool wait for a ready worker", [v["sent_ms"] - v["asked_ms"] for s in stats for v in s["views"]])]
-    need_gain = ctx.sim_pipeline_ms >= 300 and ctx.sim_bbox_ms >= 160
-    ok = (not unequal and checks["pipeline_and_bbox_processes"]["pool"] == 0 and not checks["leftover_processes"]
-          and not checks["blocked_network_attempts"] and checks["dispatch_overhead_p95_ms"] < 50
-          and checks["task_wall_p95_ratio"] <= 1.05 and (not need_gain or checks["view_own_p50_gain_ms"] >= 300))
-    return {"ok": ok, "table": table, "checks": checks, "unequal": unequal, "timeline_first_pool_run": chart,
+        "dispatch_overhead_p95_ms": metrics.describe([v["overhead_ms"] for v in views])["p95"],
+        "simulated_worker_start_ms": ctx.sim_worker_ms, "loadavg_before_after": load}
+    table = [row("task wall", [s["wall_ms"] for s in got]), row("task own_ms", [s["own_ms"] for s in got]),
+             row("view own_ms", [x for s in got for x in s["view_own_ms"]]),
+             row("cold: start to ready", [x for s in stats for x in s["ready_ms"]]),
+             row("warm: dispatch overhead", [v["overhead_ms"] for v in views]),
+             row("warm: view work", [v["work_ms"] for v in views]),
+             row("wait for a ready worker", [v["sent_ms"] - v["asked_ms"] for v in views])]
+    ok = (not wrong and checks["provider_calls"] == len(views) and not checks["pipeline_and_bbox_processes"]
+          and not checks["workers_replaced"] and not checks["leftover_processes"] and not checks["blocked_network_attempts"]
+          and checks["dispatch_overhead_p95_ms"] < 50)
+    return {"ok": ok, "table": table, "checks": checks, "wrong": wrong, "timeline_first_run": chart,
             "elapsed_s": round(time.monotonic() - started, 1)}

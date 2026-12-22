@@ -18,6 +18,7 @@ from pipecat.workers.runner import WorkerRunner
 from hb_voice.app import ServerTurnRealtimeLLMService
 from hb_voice.camera_consent import CameraConsent, is_refusal, requests_look, requests_task
 from hb_voice.latency import GestureTurnGuardProcessor
+from hb_voice.vision_reply import VisionReplyCoordinator
 from hb_voice.vision_tools import CameraCapture, VisionToolController
 
 TAKEN_BACK = """Chụp ảnh à? Không, cảm ơn.
@@ -359,10 +360,10 @@ class RealPipelineTest(unittest.IsolatedAsyncioTestCase):
         vision = VisionToolController(network_interface="offline")
         shots = []
 
-        def capture():
+        def capture(*args, **kwargs):
             shots.append(1)
             return CameraCapture(jpeg=b"\xff\xd8x\xff\xd9", elapsed_ms=1.0, sha256="0" * 64)
-        vision._capture_frame = capture
+        vision._capture_authorized = capture
         consent = CameraConsent.for_controller(vision)
         consent._wait_s = 0.05
         tool = consent.gate(vision.tools)[0]
@@ -372,6 +373,7 @@ class RealPipelineTest(unittest.IsolatedAsyncioTestCase):
                 model="offline", system_instruction="offline",
                 session_properties=rt.SessionProperties(output_modalities=["text"])))
         llm._connect, llm.send_client_event = AsyncMock(), AsyncMock()
+        vision.reply = VisionReplyCoordinator(llm, timeout_ms=250)
         consent.attach(llm)
         worker = PipelineWorker(Pipeline([
             GestureTurnGuardProcessor(lambda enabled: None, on_turn_open=consent.open_turn),
@@ -394,10 +396,10 @@ class RealPipelineTest(unittest.IsolatedAsyncioTestCase):
                 SimpleNamespace(transcript=text, item_id="a"))
             await asyncio.sleep(0.1)
             self.assertEqual(consent._turn, before + 1)
-            prefetched = len(shots)
+            early = len(shots)
             result = AsyncMock()
-            await tool.handler(SimpleNamespace(llm=llm, result_callback=result))
-            return prefetched, len(shots), result.await_args.args[0]["status"]
+            await tool.handler(SimpleNamespace(llm=llm, tool_call_id="call", result_callback=result))
+            return early, len(shots), result.await_args.args[0]["status"]
         finally:
             await worker.cancel()
             with contextlib.suppress(asyncio.CancelledError):

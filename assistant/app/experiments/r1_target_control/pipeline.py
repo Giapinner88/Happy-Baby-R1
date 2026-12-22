@@ -14,7 +14,7 @@ import uuid
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 sys.path.insert(0,str(ROOT))
-from view_core import (CAPTURE_SCRIPT,BBOX_SCRIPT,DEFAULT_ROBOT_RUNTIME_ROOT,DEFAULT_INTERFACE,save,read_bbox,load_setup,
+from view_core import (CAPTURE_SCRIPT,DEFAULT_ROBOT_RUNTIME_ROOT,DEFAULT_INTERFACE,save,read_bbox,load_setup,
                        write_run_files,copy_capture,check_capture,inline_bbox,plan_view,save_failure)
 
 
@@ -38,7 +38,6 @@ def main():
     p.add_argument('--assumed-range-m',type=float)
     p.add_argument('--interface',default=DEFAULT_INTERFACE)
     p.add_argument('--execute',action='store_true',help='Fresh --robot only: copy bounded target client and stream to existing robot owner')
-    p.add_argument('--inline-bbox',action='store_true',help='Run the bbox stage in this process, not in a child (ignored with --bbox-run)')
     p.add_argument('--robot-runtime-root',default=DEFAULT_ROBOT_RUNTIME_ROOT)
     p.add_argument('--output-dir',type=Path,required=True)
     a=p.parse_args()
@@ -106,9 +105,7 @@ def main():
             query=stored_query
         else:
             query=a.query
-            if a.inline_bbox:inline_bbox(out,stages,image=image,query=query,bbox_config=a.bbox_config,bbox_dir=bbox)
-            else:command([sys.executable,str(BBOX_SCRIPT),'--image',str(image),'--query',query,
-                          '--config',str(a.bbox_config),'--output-dir',str(bbox)],'bbox')
+            inline_bbox(out,stages,image=image,query=query,bbox_config=a.bbox_config,bbox_dir=bbox)
         summary=plan_view(out,bbox,capture,image,query,a.bbox_run,vision,control,info)
         if a.execute and summary['status']=='planned':
             stream=execute_on_robot(out/'target.json')
