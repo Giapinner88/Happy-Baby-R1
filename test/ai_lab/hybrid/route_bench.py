@@ -154,6 +154,7 @@ async def run(args):
                 sees = [None]
                 d, spoken, looked = bench.session((), sees)
                 for t, turn in enumerate(item["turns"]):
+                    d.busy = turn["expect"] == "stop"  # a stop needs something to stop
                     sees[0] = int(turn["sees"]) if str(turn["sees"]).isdigit() else None
                     before = len(looked)
                     row = await bench.routed(d, spoken, turn["say"])

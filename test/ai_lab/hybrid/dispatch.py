@@ -25,24 +25,16 @@ if str(LAB / "router") not in sys.path:
     sys.path.insert(0, str(LAB / "router"))
 import router  # noqa: E402  the lab router of L06: groups, stop words, the tool gate
 
-from . import arithmetic, dialogue, knowledge as kb  # noqa: E402
+from . import arithmetic, dialogue, knowledge as kb, looking  # noqa: E402
 from .claim_check import check  # noqa: E402
 from .memory import Memory  # noqa: E402
 from .numbers_vi import find  # noqa: E402
 
 PEOPLE, FINGERS = "người trong khung", "ngón đang duỗi"
+UNITS, WHICH = ("người", "ngón"), "which"  # an offer names a unit to look for, or asks which one
 BOTH = frozenset(("local", "cloud"))
-_COUNT = re.compile(r"\b(?:mấy|bao nhiêu)\s+(người|bạn|ngón(?:\s+tay)?)\b|\bđếm\s+(?:\w+\s+){0,3}?(người|ngón(?:\s+tay)?)\b")
-# Any other word ("mấy người mặc áo đỏ", "gia đình bạn có mấy người") makes it a different question.
-_PLAIN = frozenset("""có thấy bạn mình đang giơ duỗi xòe đưa ở đây trong khung hình trước mặt đếm giúp xem bây giờ hiện tại vậy thế nhỉ hả ạ nhé
-    tất cả tổng cộng cho nhìn thử là được không robot ơi này nè đi với hết r1 lên tay ngón người coi lại nào rồi mấy bao nhiêu lúc nãy""".split())
-# Plain words, but no request to count who is here: a refusal, a call to people, friends one has, fingers somebody has.
-_NOT_HERE = re.compile(r"\b(?:không|đừng|khỏi|chưa|chớ)\b.*\b(?:đếm|mấy|bao nhiêu)\b|\b(?:mấy|người) (?:người|bạn) ơi\b|\bmấy bạn ơi\b|\bngười bạn\b"
-                       r"|\blên đây\b|\blại đây\b|(?<!có )(?<!thấy )(?<!đếm )\bmấy bạn\b")
-_OWN = re.compile(r"(?<!mặt )\b(?:bạn|mình) có mấy\b")  # but "đếm giúp mình có mấy người" is a request
 _CHANGE = re.compile(r"\b((?:cộng thêm|thêm|cộng|bớt|trừ|gấp)\b.*?)\s*(?:thì\b.*|nữa\b.*|là\b.*|được\b.*|còn\b.*)?$")
 _THEN = re.compile(r"\s+(?:rồi|xong)\s+(?=(?:cộng|thêm|bớt|trừ|gấp)\b)")
-_BEFORE = re.compile(r"\b(?:lúc nãy|hồi nãy|khi nãy|vừa nãy|ban nãy|lúc trước)\b")
 _NOW = re.compile(r"^(?:(?:thế|vậy|còn)\s+)?(?:bây giờ|giờ|hiện tại)(?:\s+(?:thì sao|thì|sao|có|mấy|bao nhiêu|người|ngón|tay|vậy|nhỉ|rồi))*$")
 _GOES_ON = re.compile(r"^(?:rồi|xong|tiếp|lại)\b")
 # Consent to a look is the whole sentence. "Ừ, kể chuyện đi" and "được rồi, để sau" are something else.
@@ -86,6 +78,7 @@ class Dispatcher:
         self.memory = Memory(ledger.session)
         self._turns, self._era = [], 0  # (places that may read it, messages) of each turn; the era goes up when all of it is forgotten
         self._offer, self._unseen = None, set()  # the count that the last answer offered to repeat; counts that were not clear
+        self._unit = None  # what was counted last: "đếm lại đi" means that
         self._task = self._confirmed = None
 
     @property
@@ -151,6 +144,7 @@ class Dispatcher:
         self.ledger.forget()
         self.knowledge.forget()
         self._turns, self._offer, self._era = [], None, self._era + 1
+        self._unit = None
         self._unseen.clear()
 
     def _keep(self, question, reply):
@@ -224,22 +218,28 @@ class Dispatcher:
     async def _settle(self, reply, asked, offer, group):
         """Answer from evidence alone and return what was told, or None when that is not possible."""
         said = router.normal(asked)
-        unit = self._counts(said)
-        if _BEFORE.search(said) and unit:
+        counts = self._counts(said)
+        unit = counts and counts.unit
+        if counts and counts.when != "now":
             reply.why = "past"
-            before = self.ledger.recall(PEOPLE if unit == "người" else FINGERS)
+            before = self.ledger.recall(PEOPLE if unit == "người" else FINGERS, first=counts.when == "first")
             told = [self.ledger.from_memory(before, lifetime_s=30)] if before else []
             return await self._rule(reply, dialogue.past(before and before.value, self.ledger.turn, unit in self._unseen), told)
-        if offer and group.group == "refusal":
+        if offer == WHICH and (picked := re.fullmatch(r"(?:\w+ ){0,3}?(người|ngón)(?: tay)?(?: \w+){0,2}", said)) and group.group != "refusal":
+            return await self._count(reply, picked[1])
+        if offer and group.group == "refusal" and not counts:
             return await self._rule(reply, dialogue.DECLINED)
-        if offer and _YES.fullmatch(said):
+        if offer in UNITS and _YES.fullmatch(said):
             return await self._count(reply, offer)
-        if not unit and _NOW.search(said) and self._last():
+        if not counts and _NOW.search(said) and self._last():
             reply.why, self._offer = "look_offer", self._last().value.unit
             return await self._rule(reply, dialogue.look_again(self._offer))
+        if unit:  # looking.read knows refusals; "thôi đếm người đi" is none
+            return await self._count(reply, unit, said)
+        if counts:
+            reply.why, self._offer = "which", WHICH
+            return await self._rule(reply, dialogue.WHICH)
         if group.group != "refusal":
-            if unit:
-                return await self._count(reply, unit, said)
             result = arithmetic.solve(asked)
             if result:
                 reply.why = "sum"
@@ -258,12 +258,8 @@ class Dispatcher:
         return None
 
     def _counts(self, said):
-        """The unit of a plain question for a count, or None."""
-        said = _THEN.split(said)[0]
-        found = _COUNT.search(said)
-        if not found or _NOT_HERE.search(said) or _OWN.search(said) and "đếm" not in said or not set(_BEFORE.sub(" ", said).split()) <= _PLAIN:
-            return None
-        return "ngón" if "ngón" in (found.group(1) or found.group(2)) else "người"
+        """What a question for a count asks, or None."""
+        return looking.read(_THEN.split(said)[0], self._unit)
 
     def _last(self):
         """The newest count that was told, real before supposed when both are from the same turn."""
@@ -296,7 +292,7 @@ class Dispatcher:
     # answering
     async def _count(self, reply, unit, said=""):
         """One permitted look, and a sum on it when the same sentence asks for one."""
-        reply.why = "look"
+        reply.why, self._unit = "look", unit
         await self._wait()
         grant = "look-%d-%s" % (self.ledger.turn, "ngon" if unit == "ngón" else "nguoi")
         if any(e["type"] == "grant" and e["grant"] == grant for e in reply.events):  # asked twice in one sentence

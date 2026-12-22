@@ -12,6 +12,7 @@ _UNCLEAR = {
 }
 FAILED = "Mình chưa nhìn được lúc này, lát nữa bạn hỏi lại mình nhé."
 DECLINED = "Ừ, vậy mình không nhìn nhé."
+WHICH = "Bạn muốn mình đếm người hay đếm ngón tay?"
 UNSURE = "Chuyện này mình chưa chắc, nên mình không dám nói bừa."
 REPEAT = "Mình chưa nghe rõ, bạn nói lại giúp mình nhé."
 

@@ -113,12 +113,12 @@ def test_a_change_of_mind_about_a_like(change):
 
 # G1: present, then supposed, then present
 def test_a_supposed_number_is_never_told_as_the_present_one():
-    w = World(sees=[4, 3], cloud=["Bây giờ có 6 người. ", "Vui quá!"])
+    w = World(sees=[4, 3, 3], cloud=["Bây giờ có 6 người. ", "Vui quá!"])
     first, supposed, claimed = talk(w, "Có mấy người?", "Nếu thêm 2 người thì sao?", "Thật ra bây giờ bạn thấy mấy người?")
     assert "4 người" in first.said[0] and supposed.said[0].startswith("Nếu") and "6 người" in supposed.said[0]
-    assert claimed.said == [dialogue.UNSURE] and claimed.problems
+    assert "3 người" in claimed.said[0] and "6" not in claimed.said[0]  # asked about now, so it looks
     again, past = talk(w, "Có mấy người?", "Lúc nãy có mấy người?")
-    assert "3 người" in again.said[0] and "3" in past.said[0] and "6" not in past.said[0] and w.looks == 2
+    assert "3 người" in again.said[0] and "3" in past.said[0] and "6" not in past.said[0] and w.looks == 3
 
 
 @pytest.mark.parametrize("asked", ["Thật ra bây giờ có 6 người đúng không?", "Bây giờ là 6 người rồi phải không?"])

@@ -256,9 +256,9 @@ class Ledger:
         """Everything that may support what the robot says now, unclear results included (they support "chưa rõ")."""
         return [e for _, e in self._ready.values() if not self._problem(e)] if self.active else []
 
-    def recall(self, subject=None, kind="observation"):
-        """The newest remembered value. It says what was, never what is."""
-        return next((p for p in reversed(self._past) if p.kind == kind and subject in (None, p.value.subject)), None)
+    def recall(self, subject=None, kind="observation", first=False):
+        """The newest remembered value, or the first one. It says what was, never what is."""
+        return next((p for p in (self._past if first else reversed(self._past)) if p.kind == kind and subject in (None, p.value.subject)), None)
 
     def from_memory(self, past, *, lifetime_s):
         """A remembered value as `reported` evidence of this turn, so that a new sum can build on it."""
