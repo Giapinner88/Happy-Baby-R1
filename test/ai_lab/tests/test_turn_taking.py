@@ -986,3 +986,39 @@ def test_response_created_uses_request_id_when_old_response_is_late():
         ]
 
     asyncio.run(story())
+
+
+@pytest.mark.parametrize("score, pauses, wait", [(0.59, 0, 1.1), (0.65, 0, 1.1), (0.59, 2, 1.5), (0.34, 2, 2.25)])
+def test_duplex_waits_for_continuation_before_playback(score, pauses, wait, tmp_path):
+    judge = Judge(score)
+    judge.is_duplex = True
+    judge.threshold = 0.52
+
+    async def story(rig):
+        for part in ["hôm nay", "ở đây"][:pauses]:
+            await rig.say(part)
+            await rig.quiet(0.4)
+        await rig.say("thời tiết")
+        await rig.quiet(wait)
+        assert not rig.tts.got
+        judge.value = 0.9
+        await rig.say("thế nào")
+        await rig.quiet(0.85)
+        await rig.robot_done()
+        whole = " ".join(["hôm nay", "ở đây"][:pauses] + ["thời tiết thế nào"])
+        assert rig.said == [f"trả lời: {whole}"]
+    run(rig_for("s3", tmp_path, judge=judge), story)
+
+
+def test_duplex_still_answers_after_repeated_pauses(tmp_path):
+    judge = Judge(0.2)
+    judge.is_duplex = True
+
+    async def story(rig):
+        for part in ("hôm nay", "ở đây", "có mưa không"):
+            await rig.say(part)
+            await rig.quiet(0.4)
+        await rig.quiet(2.2)
+        await rig.robot_done()
+        assert rig.said == ["trả lời: hôm nay ở đây có mưa không"]
+    run(rig_for("s3", tmp_path, judge=judge), story)

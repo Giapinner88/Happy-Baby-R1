@@ -251,7 +251,12 @@ class TurnTaker:
             return
         low = int(np.abs(np.frombuffer(audio, np.int16).astype(np.int32)).max(initial=0)) < self.floor()
         pcm = await self._resampler.resample(audio, SERVER_RATE, RATE)
-        self._recent = (self._recent + audio)[-int(PREROLL_S * SERVER_RATE) * 2:]
+        # Quiet starts can take longer to clear the mic floor. Keep the extra
+        # context only while idle, never across a previous turn or a mute.
+        lead = PREROLL_S
+        if self._turn is None and self.wire.current is None and self._duplex_preparation():
+            lead = 1.0
+        self._recent = (self._recent + audio)[-int(lead * SERVER_RATE) * 2:]
         self._heard = (self._heard + pcm)[-JUDGED_S * RATE * 2:]
         hearing = self._turn is not None and not self._asked
         started = aside = False
@@ -404,21 +409,22 @@ class TurnTaker:
             return self.rules.action_silence_s
         return self.rules.uncertain_action_silence_s
 
+    def _duplex_preparation(self) -> bool:
+        return self.rules.prepare_s is not None and getattr(self._judge, "is_duplex", False)
+
     def _ended_at_s(self) -> float:
         if self._verdict is None:
             return self.rules.unknown_s
         threshold = self._judge.threshold
-        if self.rules.prepare_s is not None and getattr(self._judge, "is_duplex", False):
+        if self._duplex_preparation():
             # In speculative mode the answer may already be waiting. A marginal
             # score gives almost no time to resume before playback starts.
             margin = self._verdict - threshold
-            if margin < -0.10:
-                # Repeated pauses suggest a hesitant speaker. Bound the wait
-                # even when DuplexTurn never recognizes the end of the turn.
-                repeated = self._turn is not None and self._turn.prepared >= 3
-                return max(self.rules.incomplete_s, 2.4 if repeated else 1.65)
-            if margin < 0.10:
-                return self.rules.incomplete_s
+            repeated = self._turn is not None and self._turn.prepared >= 3
+            if repeated and margin < -0.10:
+                return max(self.rules.incomplete_s, 2.4)
+            if margin < 0.20:
+                return max(self.rules.incomplete_s, 1.65) if repeated else self.rules.incomplete_s
         return self.rules.complete_s if self._verdict >= threshold else self.rules.incomplete_s
 
     def _ended(self) -> bool:
