@@ -5,6 +5,9 @@ one session: which events are on and what was asked last. A fact is spoken as it
 a price or a time to it. When in doubt the result is None (the model talks) or "missing" (the robot says it does not
 know), never the nearest fact.
 
+There are two ways in. `ask` answers only when it is sure, and its sentence is spoken without a model. When it returns
+None, `offer` hands the facts that could matter to a model, which may understand what the rules did not.
+
 A question is ours when it has a topic and either points at an event or names a thing the facts talk about. A fact
 answers it only if every word of the question that is not grammar, topic or event name also occurs in that fact. The
 name of the event does not count as something the fact talks about, and a name question takes no other word at all.
@@ -32,6 +35,7 @@ TOPICS = ("name", "organizers", "place", "time", "price", "promotion", "products
 PRIORITY = ("price", "time", "contact", "place", "organizers", "promotion", "rules", "products", "programme", "name")
 STATUSES = ("draft", "approved")
 MAX_TEXT, MAX_QUESTION = 240, 300
+MAX_OFFERED, MAX_OFFERED_CHARS = 12, 1200  # facts and characters that one question may put before a model
 SHORT = 10          # words; a longer sentence is not a follow-up
 LIFETIME_S = 30.0   # enough to say one answer, too short to be a memory
 FOLLOW_S = 60.0     # without an answer about an event for this long, the next question stands on its own
@@ -96,7 +100,8 @@ class _Phrases:
 # Different ways to say one thing. Applied to facts and questions alike, so that they meet.
 _SAME = tuple((tuple(split(a)), tuple(split(b))) for a, b in (
     ("trẻ em", "trẻ"), ("trẻ con", "trẻ"), ("em bé", "trẻ"), ("con nít", "trẻ"), ("đứa nhỏ", "trẻ"), ("bé", "trẻ"),
-    ("bỉm", "tã"), ("vô", "vào"), ("cổng", "cửa"), ("khuyến mại", "khuyến mãi")))
+    ("bỉm", "tã"), ("vô", "vào"), ("cổng", "cửa"), ("khuyến mại", "khuyến mãi"),
+    ("chi rứa", "gì thế"), ("cái chi", "cái gì"), ("ko", "không")))
 
 
 def _alike(words, plain=False):
@@ -120,15 +125,16 @@ _LEXICON = {
     "price": "giá|bao nhiêu|nhiêu|bao nhiêu tiền|nhiêu tiền|mấy tiền|mấy đồng|mất tiền|tốn tiền|mất phí|tốn phí|trả phí"
              "|miễn phí|phí",
     "time": "mấy giờ|khi nào|bao giờ|chừng nào|lúc nào|ngày nào|ngày mấy|hôm nào|bao lâu|thời gian|lịch|bắt đầu|kết thúc"
-            "|kéo dài|mở cửa|đóng cửa|khai mạc|bế mạc",
-    "contact": "số điện thoại|điện thoại|hotline|liên hệ|fanpage|website|trang web|email|zalo|facebook",
+            "|kéo dài|mở cửa|đóng cửa|khai mạc|bế mạc|tới ngày bao nhiêu|đến ngày bao nhiêu",
+    "contact": "số điện thoại|điện thoại|hotline|liên hệ|fanpage|website|trang web|email|zalo|facebook"
+               "|xin số|gọi số|số nào để|nhắn tin",
     "place": "ở đâu|chỗ nào|đâu vậy|đâu thế|đâu rồi|nằm đâu|địa điểm|địa chỉ|khu nào|khúc nào|đường nào|tầng mấy|tầng nào"
              "|sảnh nào|gian nào|phòng nào",
     "organizers": "ai tổ chức|do ai|của ai|ai làm|ai đứng ra|đứng sau|tổ chức bởi|đơn vị tổ chức|ban tổ chức|tài trợ"
                   "|nhà tài trợ|phối hợp|đối tác|hãng nào|những hãng|thương hiệu nào|nhãn hàng nào|đơn vị nào|công ty nào"
                   "|bên nào|ai tham gia",
     "promotion": "khuyến mãi|giảm giá|ưu đãi|quà tặng|tặng quà|quà cáp|quà gì|phần quà|trúng quà|trúng thưởng|tặng gì"
-                 "|tặng thêm|được tặng|voucher",
+                 "|tặng thêm|được tặng|voucher|tặng kèm|có bớt|được bớt|bớt giá|bớt không|bớt hông|có giảm|được giảm",
     "rules": "quy định|nội quy|được mang|mang vào|được vào|vào được|cho vào|cấm|cho phép|được phép|được ăn|ăn được"
              "|hút thuốc",
     "products": "sản phẩm|mặt hàng|bán gì|có bán|loại|hàng gì|trưng bày|dùng thử|mẫu thử",
@@ -181,7 +187,7 @@ _LEX = _Phrases((tag, text) for tag, line in _LEXICON.items() for text in line.s
 # may be porridge, a present and a library.
 _TALK = _Phrases(("talk", text) for text in (
     "chút|chút xíu|xíu|tí|một tí|tị|dùm|giùm|hộ|xem|coi|thử|nói|rõ|hơn|chính xác|cụ thể|thật ra|thật|thiệt|quá|ghê|lắm"
-    "|ngay|liền|chi|kìa|hở|hử|hôn|nghen|thưa|ghé|đang đứng|đang dự|tham dự|đông vui|đông thế|đông vậy|vui thế|to thế"
+    "|ngay|liền|chi|kìa|hở|hử|hôn|nghen|thưa|ghé|đang đứng|đang dự|sơ qua|sơ sơ|lận|tham dự|đông vui|đông thế|đông vậy|vui thế|to thế"
     "|to vậy|khu này|vậy ta|thế ta|nhỉ ta|gì ta|đâu ta|sao ta|không ta|chưa ta|vậy cà|vậy trời|thế trời|gì trời|trời ơi"
     "|ta ơi|chúng ta|chào|xin chào|alo|cảm ơn|cám ơn|xin lỗi|xin phép").split("|"))
 # "bạn gì ơi" calls somebody; heard with one wrong tone it would read as "bán gì"
@@ -196,6 +202,15 @@ _DAYS = _Phrases((days, text) for days, line in (
     (1, "ngày mai|sáng mai|trưa mai|chiều mai|tối mai|hôm mai|mai mấy giờ|mai mở|mai đóng|mai có|mai còn"),
     (2, "ngày mốt|hôm mốt|ngày kia"), (7, "tuần sau|tuần tới")) for text in line.split("|"))
 _ICT = timezone(timedelta(hours=7))  # every event is written in Vietnam time
+# "mấy giờ" asks for an hour, "ngày mấy" for a day: a fact that states only the other one does not answer
+_ASKS_WHEN = _Phrases((kind, text) for kind, line in (
+    ("hour", "mấy giờ|giờ nào|giờ mấy"),
+    ("day", "ngày mấy|ngày nào|hôm nào|tháng mấy|tháng nào|ngày bao nhiêu|tới ngày|đến ngày|hết ngày"))
+    for text in line.split("|"))
+_STATED = {"hour": r"\d giờ", "day": r"ngày \d|tháng \d"}
+_TELL, _BUY = tuple(split("kể")), tuple(split("mua"))
+# words that say what somebody likes to do: they do not tell which of two events is meant
+_PASTIMES = tuple(split("chơi vui hay xem"))
 _ORDERS = _Phrases(("order", text) for text in (
     "tìm|chỉ cho|chỉ giúp|chỉ tay|chỉ vào|vẫy|chụp|đếm|bắt tay|tạo dáng|tạo trái tim|thả tim|tặng mình|tặng cho"
     "|tặng quà cho|nhảy|múa đi|múa cho|quay lại|quay sang|lại đây|dừng|đi tới|đi đến|đi lại|đi theo|tiến lại|bật|tắt"
@@ -242,8 +257,30 @@ def _points_at(words, rest, plain):
                for thing, after in zip(words, words[1:]))
 
 
-def _specific(words, plain):
-    return [w for w in words if not any(_find((w,), (a,), plain, 0) for a in _ANYBODY)]
+def _specific(words, plain, common=_ANYBODY):
+    return [w for w in words if not any(_find((w,), (a,), plain, 0) for a in common)]
+
+
+def _asked_when(words, plain):
+    """"hour", "day" or None when the question does not say which it wants."""
+    kinds = _ASKS_WHEN.scan(words, plain, forgive=False)
+    return next(iter(kinds)) if len(kinds) == 1 else None
+
+
+def _wrong_kind(fact, kind):
+    """A time fact that gives the hour when the day was asked, or the other way round."""
+    return (kind is not None and not re.search(_STATED[kind], fact.text)
+            and any(re.search(shape, fact.text) for other, shape in _STATED.items() if other != kind))
+
+
+def _hear(question):
+    """(plain, words, marks) of a question, or None when there is nothing to read."""
+    raw = _uncalled(split(question))
+    if not raw or len(question) > MAX_QUESTION:
+        return None
+    plain = 4 * sum(w.exact != w.bare for w in raw) < len(raw)  # typed or heard without marks
+    words = _alike(raw, plain)
+    return plain, words, _LEX.scan(words, plain)
 
 
 def _asks_progress(words, plain):
@@ -651,20 +688,18 @@ class Knowledge:
 
     # the question
     def ask(self, question, tools=()):
-        """None when the question is not for this store, otherwise evidence already posted to the ledger."""
+        """None when this store is not sure, otherwise evidence already posted to the ledger."""
         if not self.ledger.active:
             raise Rejected("inactive")
         last_event, last_topic, last_words, last_rest, heard = self._recall()
-        raw = _uncalled(split(question))
-        if not raw or len(question) > MAX_QUESTION:
+        read = _hear(question)
+        if not read:
             return None
-        plain = 4 * sum(w.exact != w.bare for w in raw) < len(raw)  # typed or heard without marks
-        words = _alike(raw, plain)
-        marks = _LEX.scan(words, plain)
+        plain, words, marks = read
         if "refusal" in marks:
             self.forget()
             return None
-        if "excluded" in marks or "counting" in marks or _is_sum(raw, question, plain) or _asks_progress(words, plain):
+        if "excluded" in marks or "counting" in marks or _is_sum(words, question, plain) or _asks_progress(words, plain):
             return None
         # cutting into clauses scans everything again, so only when two topics are in sight
         parts = _questions(question, plain) if len(_in_sight(words, marks)) > 1 else []
@@ -700,11 +735,12 @@ class Knowledge:
             return None  # somebody telling us something
 
         hits = _topic_spans(words, marks)
-        topic = hits[0][2] if hits else None
+        topic, loose = hits[0][2] if hits else None, False  # loose: "đây có" alone says that goods are meant
         if topic is None and cue:
             many = any(w.bare in ("may", "nhieu") for w in words)  # "ở đây có mấy ..." asks for a number
             topic = next((t for t in ("place", "promotion", "products")
                           if "about " + t in marks and not (t == "products" and many)), None)
+            loose = topic == "products"
         rest = self._content(words, marks, topic, plain)
         starts = any(s == 0 for s, _ in _FOLLOW_STARTS.scan(words, plain).get("", ()))
         ends = any(e == len(words) for _, e in _FOLLOW_ENDS.scan(words, plain).get("", ()))
@@ -720,8 +756,8 @@ class Knowledge:
             optional = not (ends or named)            # "còn gì ăn không" is perhaps not about that topic at all
             if topic == "name" and rest and not named:
                 return None                           # a new thing is not a question for the name
-        if topic == "name" and rest and "what is on" in marks:
-            topic = "programme"
+        if topic == "name" and (rest or named) and "what is on" in marks:
+            topic = "programme"  # "Sen Xanh có chương trình gì" asks what is on there
         if topic == "abilities":
             return self._abilities(ranked[0], rest, [], plain, tools, last_event, heard) if rest else None
 
@@ -751,6 +787,13 @@ class Knowledge:
         narrowed = self._narrow(running, words, marks, plain)
         if follow and not rest and ranked == (words,):
             ranked = (words, last_words)  # the last question only settles a tie
+        # a bare "mấy giờ vậy?" or "bao nhiêu?" after "có sân chơi không" means the play, not the doors or the ticket:
+        # the fact has to have the thing that was asked about, and with no such word a model reads the context
+        if (follow and not rest and topic in ("time", "price") and "strong" not in marks
+                and last_topic in ("programme", "promotion", "products")):
+            if not last_rest:
+                return None
+            rest = list(last_rest)
         follow = follow and narrowed == running  # "tuần lễ này" says which one better than memory does
         if named:
             scope = [e for e in running if e.id in named]
@@ -760,11 +803,13 @@ class Knowledge:
             scope = narrowed
         if double:
             return self._both(parts, scope, plain, tools, when)
-        topics = _topics_named(words, marks, plain)
-        found = self._candidates(scope, topic, rest, plain, tools, when, topics)
+        topics, kind = _topics_named(words, marks, plain), _asked_when(words, plain)
+        found = self._candidates(scope, topic, rest, plain, tools, when, topics, kind)
         if follow and not found and scope and rest and not starts and not event_word:
             scope = running  # a whole question about something the last event does not have
-            found = self._candidates(scope, topic, rest, plain, tools, when, topics)
+            found = self._candidates(scope, topic, rest, plain, tools, when, topics, kind)
+        if len(found) == 1 and len(scope) > 1 and rest and not named and not _specific(rest, plain, _ANYBODY + _PASTIMES):
+            found = self._candidates(scope, topic, [], plain, tools, when, topics, kind)  # both may be meant
         asked = topic, ranked[0], rest
 
         if len(found) > 1:
@@ -776,7 +821,7 @@ class Knowledge:
         if found:
             event, facts = found[0]
             self._remember(event.id, *asked)
-            return self._ready(event, facts, ranked, plain, topic)
+            return self._ready(event, facts, ranked, plain) if self._tells_apart(event, facts, ranked, plain) else None
         if optional:
             return None
 
@@ -788,12 +833,15 @@ class Knowledge:
             self.forget()  # perhaps an event we have never heard of
         else:
             self._remember(scope[0].id if len(scope) == 1 else None, *asked)
+        if loose or self._could_match(scope if named else running, topic, rest, plain, tools, when, kind):
+            return None  # "not known" is only said when no fact could be meant; a model reads the rest
         return self._post("kb:%s" % scope[0].id if len(scope) == 1 else "kb", "missing:" + topic)
 
     def _content(self, words, marks, topic, plain):
         """The words that have to be found in the fact: not grammar, talk, the topic, the event or its name."""
         used = {i for s, e, *_ in (*self.library.named(words, plain), *marks.get("event", ()), *marks.get("entry", ()),
-                                   *(h for h in _topic_spans(words, marks) if h[2] == topic), *marks.get("filler", ()),
+                                   *(h for h in _topic_spans(words, marks) if topic in (None, h[2])),
+                                   *marks.get("filler", ()),
                                    *_TALK.scan(words, False, forgive=False).get("talk", ())) for i in range(s, e)}
         return [w for i, w in enumerate(words) if i not in used]
 
@@ -811,15 +859,17 @@ class Knowledge:
             # "có hoạt động gì và mấy giờ": the programme gives its own times, and "giờ hoạt động" means something else
             if about and facts and topic in _STATES and re.search(_STATES[topic], facts[-1].text):
                 continue
-            found = self._candidates(scope, topic, rest, plain, tools, when, _topics_named(words, marks, plain))
-            if len(found) != 1 or facts and found[0][0] is not event:
+            found = self._candidates(scope, topic, rest, plain, tools, when, _topics_named(words, marks, plain),
+                                     _asked_when(words, plain))
+            if (len(found) != 1 or facts and found[0][0] is not event
+                    or not self._tells_apart(*found[0], (words,), plain)):
                 return None
             event, candidates = found[0]
             index = self.library.index[event.id]
             facts.append(max(candidates, key=lambda f: index.score(f.key, words, plain)))
         facts = list(dict.fromkeys(facts))
         evidence = self._post("kb:%s/%s@%d" % (event.id, "+".join(f.key for f in facts), event.version), "curated",
-                              Value(" ".join(f.text for f in facts), "", "+".join(t for t, _, _ in parts)),
+                              Value(" ".join(f.text for f in facts), "", event.name),
                               min(min(event.ends, f.ends or event.ends) for f in facts))
         if evidence:
             self._remember(event.id, topic, words, rest)
@@ -842,7 +892,7 @@ class Knowledge:
         return ((fact.tool is None or tools is None or fact.tool in tools)
                 and min(event.ends, fact.ends or event.ends) - now > .05)
 
-    def _candidates(self, scope, topic, rest, plain, tools, now, named=()):
+    def _candidates(self, scope, topic, rest, plain, tools, now, named=(), kind=None):
         """[(event, facts that answer)]. Facts of the topic first; else facts whose own questions ask for it.
 
         A fact is borrowed for another topic only on a word that tells it apart, or when the question names its topic.
@@ -857,6 +907,7 @@ class Knowledge:
             for event in scope:
                 index = self.library.index[event.id]
                 facts = [f for f in event.facts if fits(f, index) and self._live(event, f, tools, now)
+                         and not (topic == "time" and _wrong_kind(f, kind))
                          and index.covers(f.key, rest, plain, asked=borrowed)]
                 if facts:
                     found.append((event, facts))
@@ -877,15 +928,108 @@ class Knowledge:
         if not found:
             return self._post("kb", "missing:abilities")
         event, facts = max(found, key=lambda x: max(self.library.index[x[0].id].score(f.key, words, plain) for f in x[1]))
-        return self._ready(event, facts, (words,), plain, "abilities")
+        return self._ready(event, facts, (words,), plain)
 
     # the evidence
-    def _ready(self, event, facts, ranked, plain, topic):
+    def _ready(self, event, facts, ranked, plain):
         index = self.library.index[event.id]
         # a tie goes to the fact written first
-        fact = max(facts, key=lambda f: [index.score(f.key, words, plain) for words in ranked])
-        return self._post("kb:%s/%s@%d" % (event.id, fact.key, event.version), "curated", Value(fact.text, "", topic),
-                          min(event.ends, fact.ends or event.ends))
+        return self._post_fact(event, max(facts, key=lambda f: [index.score(f.key, words, plain) for words in ranked]))
+
+    def _post_fact(self, event, fact, reason="curated"):
+        # the name goes with the text, so that a model cannot give one event's price to another
+        return self._post("kb:%s/%s@%d" % (event.id, fact.key, event.version), reason,
+                          Value(fact.text, "", event.name or "robot"), min(event.ends, fact.ends or event.ends))
+
+    def _tells_apart(self, event, facts, ranked, plain):
+        """Whether one of several fitting facts has a word of the question that another lacks. Else picking is a guess."""
+        if len(facts) < 2:
+            return True
+        index = self.library.index[event.id]
+        said = []
+        for words in ranked:
+            marks = _LEX.scan(words, plain)
+            grammar = {i for s, e in marks.get("filler", ()) for i in range(s, e)}
+            grammar -= {i for s, e, _ in _topic_spans(words, marks) for i in range(s, e)}  # "khi nào" asks for dates
+            said += [w for i, w in enumerate(words) if i not in grammar]
+        return any(0 < sum(index.covers(f.key, [w], plain) for f in facts) < len(facts) for w in said)
+
+    def _could_match(self, scope, topic, rest, plain, tools, now, kind):
+        """Whether a fact of the asked topic may be the one that was meant.
+
+        It may when it has any word that was asked about, or when the question has no such word. "Not known" is only
+        said when no fact may: every other doubt is left to a model that reads the facts.
+        """
+        words = _specific(rest, plain)
+        for event in scope:
+            index = self.library.index[event.id]
+            for f in event.facts:
+                borrowed = f.topic != topic  # as in _candidates: its own example questions have to speak of the thing
+                if borrowed and topic not in index.asked[f.key] or not self._live(event, f, tools, now):
+                    continue
+                if topic == "time" and _wrong_kind(f, kind):
+                    continue
+                if topic == "name" or not words or any(index.covers(f.key, [w], plain, asked=borrowed) for w in words):
+                    return True  # every event has a name to tell, whatever else was said
+        return False
+
+    def offer(self, question, tools=()):
+        """For a question that `ask` left open: the facts that could answer it, the likely ones first, posted as evidence.
+
+        [] when the question is not about a running event. Generous otherwise: a model that reads one fact too many
+        does less harm than one that has to guess. The follow-up context is left as `ask` set it.
+        """
+        if not self.ledger.active:
+            raise Rejected("inactive")
+        last_event, last_topic = self._recall()[:2]
+        read, now = _hear(question), self.wall_clock()
+        running = self._running(now)
+        if not read or not running:
+            return []
+        plain, words, marks = read
+        if marks.keys() & {"refusal", "excluded"} or _is_sum(words, question, plain) or _asks_progress(words, plain):
+            return []
+        named = {i for _, _, i in self.library.named(words, plain)}
+        reference = bool(named) or "event" in marks or "entry" in marks
+        topics = {t for _, _, t in _topic_spans(words, marks)}
+        topics.update(t for t in ("place", "promotion", "products") if "about " + t in marks)
+        if not reference and (marks.keys() & {"chat", "clock", "counting"} or _is_order(words, plain) and not topics):
+            return []  # about the robot, the time of day, what the camera sees, or a request to act
+        # "kể chuyện khủng long đi" asks for a story, "có giờ kể chuyện không" asks about the programme
+        told = [i for i, w in enumerate(words) if _find((w,), _TELL, plain, 0)]
+        if not reference and not topics and told and (told[0] == 0 or words[-1].bare == "di"):
+            return []
+        asks = "?" in question or "cue" in marks
+        content = self._content(words, marks, None, plain)
+        known = any(self.library.knows(w, plain) for w in _specific(content, plain))
+        follow = last_topic is not None and len(words) <= SHORT
+        goes_on = (any(s == 0 for s, _ in _FOLLOW_STARTS.scan(words, plain).get("", ()))
+                   or any(e == len(words) for _, e in _FOLLOW_ENDS.scan(words, plain).get("", ())))
+        # after an answer: "còn sữa thì sao", "hội sách ấy" to "which one?", or a question in the facts' own words
+        in_facts = not content or any(self.library.knows(w, plain) for w in content)
+        talks_on = follow and (goes_on or named or asks and in_facts)
+        buys = any(_find((w,), _BUY, plain, 0) for w in words)  # "mua nhiều thì được gì" asks about an offer
+        if not (topics or "strong" in marks or (reference or known or buys) and asks or talks_on):
+            return []
+        scope = [e for e in running if e.id in named] if named else self._narrow(running, words, marks, plain)
+        if follow and not topics:
+            topics = {last_topic}
+        when, order = _moment(words, plain, now), []
+        for n, event in enumerate(scope):
+            index = self.library.index[event.id]
+            for i, f in enumerate(event.facts):
+                if not self._live(event, f, frozenset(tools), when):
+                    continue
+                tier = 0 if f.topic in topics else 1 if topics & index.asked[f.key] else 2
+                score = index.score(f.key, words, plain) + (follow and event.id == last_event)
+                order.append(((tier, -score, i, n), event, f))
+        offered, size = [], 0
+        for _, event, fact in sorted(order, key=lambda row: row[0])[:MAX_OFFERED]:
+            size += len(fact.text) + len(event.name)
+            if size > MAX_OFFERED_CHARS:
+                break
+            offered.append(self._post_fact(event, fact, "offered"))
+        return [e for e in offered if e]
 
     def _post(self, source, reason, value=None, end=None):
         taken = self.ledger.clock()
