@@ -16,7 +16,7 @@
   "teleop/third_party/xr_teleoperate_r1_a5_845b25b/assets/r1/r1_a5.urdf": "886405d88699b3436eef8034f60a8379e8357ac6cfb74fb306ca8d15e9d75d89",
   "assistant/app/data/calibration/r1_camera.npz": "b3ae04a2748858a4fcd848aa39bea01c2ff050b4b59202b023599b0ace1e919a",
   "object_search/data/calibration/r1_camera.npz": "b3ae04a2748858a4fcd848aa39bea01c2ff050b4b59202b023599b0ace1e919a",
-  "assistant/app/experiments/r1_target_control/vision_config.json": "1571cec47f50edfedfa42026a6b9db786984a5c9bb06527d5c0b614e19d58e7c",
+  "assistant/app/experiments/r1_target_control/vision_config.json": "26aea3c490c6a9e5b385e54a7d8b8a9462c70397be33d4898ad8b730b6ee8d37",
   "assistant/app/experiments/r1_target_control/config.json": "6ae986b2f8a9fd6f0fabf0d3b444ef6500d9b95ea2a708d3dd438c9f924d467f"
  },
  "items": [
@@ -776,7 +776,7 @@
     },
     {
      "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-     "line": 52,
+     "line": 51,
      "contains": "return T@mount"
     },
     {
@@ -846,7 +846,7 @@
     },
     {
      "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-     "line": 50,
+     "line": 49,
      "contains": "chain=load_chain(urdf,['head_pitch_joint','head_yaw_joint'])"
     }
    ],
@@ -864,7 +864,7 @@
    "sources": [
     {
      "path": "assistant/app/agent/robot_agent.py",
-     "line": 247,
+     "line": 257,
      "contains": "capture waist yaw outside +/-10deg search assumption"
     },
     {
@@ -955,7 +955,7 @@
     },
     {
      "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-     "line": 37,
+     "line": 36,
      "contains": "if yaw_rad>math.radians(deadband_deg):return 'left'"
     },
     {
@@ -1305,7 +1305,7 @@
     },
     {
      "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-     "line": 89,
+     "line": 88,
      "contains": "'assumed_not_measured',reason"
     },
     {
@@ -1314,7 +1314,7 @@
      "contains": "'range_is_measured':False"
     }
    ],
-   "note": "Đường chỉ tay giả định vật cách camera 1,5 m, không đo. Con số này không liên quan D04. DAC chỉ dùng cho đường tiếp cận và là ước lượng. Theo D19.",
+   "note": "Đường tìm và chỉ đo khoảng cách bằng DAC trên chính ảnh đã chụp; 1,5 m chỉ là giá trị thay thế khi phép đo không hợp lệ, có ghi lý do. Con số này không liên quan D04. DAC là ước lượng. Theo D19.",
    "resolve": "Depth đo được, đã kiểm trên camera này, hoặc nhiều góc nhìn."
   },
   {
@@ -1343,7 +1343,7 @@
    "sources": [
     {
      "path": "assistant/runtime/r1_assistant/backends.py",
-     "line": 76,
+     "line": 77,
      "contains": "result[\"pointing_accuracy_verified\"] = False"
     },
     {
@@ -1353,7 +1353,7 @@
     },
     {
      "path": "assistant/app/agent/robot_agent.py",
-     "line": 261,
+     "line": 278,
      "contains": "'encoder_tracking_verified':False"
     }
    ],
@@ -1561,7 +1561,7 @@
     "sources": [
      {
       "path": "assistant/app/experiments/r1_target_control/view_core.py",
-      "line": 179,
+      "line": 177,
       "contains": "'target_id':result['target']['target_id'],'observation_id':observation['observation_id']"
      }
     ]
@@ -1574,12 +1574,12 @@
     "sources": [
      {
       "path": "assistant/app/experiments/r1_target_control/view_core.py",
-      "line": 175,
+      "line": 173,
       "contains": "target={'schema':'r1_target_control.v1','kind':'vision_head_and_arm_approx'"
      },
      {
       "path": "assistant/app/experiments/r1_target_control/view_core.py",
-      "line": 177,
+      "line": 175,
       "contains": "'policy_sha256':info['policy_sha256']"
      }
     ]
@@ -1591,12 +1591,12 @@
     "sources": [
      {
       "path": "assistant/app/experiments/r1_target_control/view_core.py",
-      "line": 176,
+      "line": 174,
       "contains": "'joints_rad':combined['joints_rad']"
      },
      {
       "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-      "line": 169,
+      "line": 182,
       "contains": "joints={**head['joints_rad'],**arm['joints_rad']}"
      }
     ]
@@ -1623,7 +1623,7 @@
     "sources": [
      {
       "path": "assistant/app/experiments/r1_target_control/view_core.py",
-      "line": 183,
+      "line": 181,
       "contains": "save(out/'target.json',target)"
      },
      {

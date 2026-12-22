@@ -21,6 +21,7 @@ import time
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 P6 = REPO / "assistant/app/experiments/r1_object_grounding/p6_robot_local"
+POINTING, URDF = REPO / "assistant/app/experiments/r1_target_control", REPO / "assistant/app/assets/R1.urdf"
 sys.path.insert(0, str(HERE))
 import sim_sensor
 START, R1_R2, L2_UP, R2_A, L2_B = 0, 0x0011, 0x1020, 0x0110, 0x0220
@@ -55,7 +56,7 @@ class Status:
             fields = dict(item.split("=", 1) for item in message.split() if "=" in item)
             self.values.update(fields)
             text = {"high_alive": 1, "high_armed": self.values.get("armed", 0), "remote_alive": 1,
-                    "high_state": self.values.get("state", "UNKNOWN"), "high_mode": self.values.get("mode", ""),
+                    "high_state": self.values.get("state", "UNKNOWN"), "high_mode": self.values.get("mode", ""), "high_teleop": self.values.get("teleop", 0),
                     "updated_monotonic_ms": int(time.monotonic() * 1000)}
             temp = path.with_suffix(".tmp")
             temp.write_text("".join("%s=%s\n" % item for item in text.items()))
@@ -99,8 +100,8 @@ def parser():
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--task", default="approach", choices=["approach", "point"])
     p.add_argument("--point-range", default="assumed", choices=["assumed", "oracle", "noisy"], help="with --task point: range given to the planner")
-    p.add_argument("--point-compensation", action="store_true", help="with --task point: one static correction ramp after the hold")
-    p.add_argument("--height", type=float, default=.3, help="object centre above the floor")
+    p.add_argument("--cancel-pointing", action="store_true", help="with --loop: cancel the task 4 s into the pointing that follows an arrival")
+    p.add_argument("--height", type=float, default=.3, help="object centre above the floor (an approach at the default .3 is seen at .5, the upper part of the object)")
     p.add_argument("--distance", type=float, default=2.)
     p.add_argument("--bearing-deg", type=float, default=0.)
     p.add_argument("--standoff", type=float, help="override the configured standoff")
@@ -222,7 +223,7 @@ def main():
         heading = math.atan2(2 * (w * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz)) + angle
         centre = x + (a.distance + radius) * math.cos(heading), y + (a.distance + radius) * math.sin(heading)
         place(*centre, a.height)
-        scenario = {"object": [*centre, .5 if a.task == "approach" else a.height], "radius": radius, "range_noise": a.range_noise, "range_bias": a.range_bias,
+        scenario = {"object": [*centre, .5 if a.task == "approach" and a.height == .3 else a.height], "radius": radius, "range_noise": a.range_noise, "range_bias": a.range_bias,
                     "delay_s": a.delay_s, "seed": a.seed, "fault": a.fault, "gate": a.gate, "marks": str(a.out / "marks.jsonl")}
         if stamped:
             scenario.update(start=[x, y], w2=dict(
@@ -241,7 +242,7 @@ def main():
         recorder.start()
 
         if a.task == "point":
-            result.update(point(truth, scenario, scene, trace, a.point_range, a.point_compensation))
+            result.update(point(truth, scenario, scene, trace, a.point_range))
             stop.set()
             recorder.join()
             result.update(measure(trace, scenario, scene, None, None, time.monotonic()), final_state=status.values.get("state"))
@@ -274,6 +275,7 @@ def main():
             steer(a.steer, truth)
         if a.loop:
             robot, cancel, outcome = backend(runtime, profile, a)
+            arm = ArmAgent(truth, scene)
             running, current, limit = outcome["thread"].is_alive, lambda: robot.approach, a.limit_s or 200
         else:
             manager = runtime.Manager(profile)
@@ -284,7 +286,7 @@ def main():
         else:
             code, reply = manager.submit({"query": "vật thử", "_test_bbox": [10, 10, 20, 20]})
             assert code == 202, reply
-        moving = fault_at = None
+        moving = fault_at = arm_cancel_at = None
         while running() and time.monotonic() - began < limit:
             state = current().snapshot() if current() else {}
             if moving is None and any((state.get("hardware_command") or {}).values()):
@@ -301,8 +303,12 @@ def main():
                 else:
                     # As if the process died: no STOP, no further command; the lease must expire by itself.
                     runtime.APV.send = lambda self, *_: (_ for _ in ()).throw(ValueError("simulated process death"))
+            if a.loop and a.cancel_pointing and arm.began and not arm_cancel_at and time.monotonic() - arm.began > 4:
+                arm_cancel_at = time.monotonic()
+                cancel.set()  # as the service does: the event first, then the backend
+                robot.cancel({"action": "approach"})
             time.sleep(.01)
-        ended = time.monotonic()
+        ended = arm.began if a.loop and arm.began else time.monotonic()  # the walk; the pointing has its own numbers
         if a.fault == "stick":
             time.sleep(.5)
             remote()
@@ -320,6 +326,9 @@ def main():
         recorder.join()
         result.update(measure(trace, scenario, scene, moving, fault_at, ended), **hold_stats(a.out / "controller.log"))
         result.update(arrival_check(result))
+        if a.loop:
+            result.update(arm.measure(scene, trace, [*centre, a.height], scenario["object"]), arm_still_owned=robot.pointing,
+                          arm_cancel_to_release_s=round(arm.released - arm_cancel_at, 2) if arm_cancel_at else None)
         if stamped:
             result.update(w2_metrics(a.out, trace, sensor_marks or ([{"kind": a.fault, "monotonic_s": fault_at}] if fault_at else []), result, scenario),
                           jitter_max_s=round(jitter.max_s, 3) if jitter else 0.)
@@ -352,7 +361,7 @@ def backend(runtime, profile, a):
     path = a.out / "approach_profile.json"
     path.write_text(json.dumps(profile))
     robot = object.__new__(backends.RobotBackends)
-    robot.config = {"mode": "execute", "approach_config": str(path), "poll_s": .05,
+    robot.config = {"mode": "execute", "approach_config": str(path), "poll_s": .05, "app_root": str(REPO / "assistant/app"),
                     "search": {"approach_search": True, "relocate_rounds": a.rounds, "relocate_time_s": 150}}
     robot.approach = robot.search = None
     robot.searches, cancel, outcome = [], threading.Event(), {}
@@ -382,33 +391,82 @@ def angle_deg(axis, line):
     return math.degrees(math.acos(float(np.clip(axis @ line / np.linalg.norm(line), -1, 1))))
 
 
-def point(truth, scenario, scene, trace, range_mode, compensation):
+class PointingMeter:
+    """Where the arm really points, read from MuJoCo: the angle between the finger ray and the object centre."""
+
+    def __init__(self, scene, trace, target):
+        import mujoco
+        import numpy as np
+        sys.path.insert(0, str(POINTING))
+        import control
+        self.mj, self.np, self.control = mujoco, np, control
+        self.config = json.loads((POINTING / "config.json").read_text())
+        self.model = mujoco.MjModel.from_xml_path(str(scene))
+        self.data = mujoco.MjData(self.model)
+        self.torso = self.body("torso_link")
+        self.trace, self.target = trace, np.array(target)
+
+    def body(self, name):
+        return self.mj.mj_name2id(self.model, self.mj.mjtObj.mjOBJ_BODY, name)
+
+    def state(self, qpos):
+        self.data.qpos[:] = qpos
+        self.mj.mj_forward(self.model, self.data)
+        return {name: float(self.data.joint(name).qpos[0]) for name in self.control.ARM_JOINTS}
+
+    def in_torso(self):
+        return self.data.xmat[self.torso].reshape(3, 3).T @ (self.target - self.data.xpos[self.torso])
+
+    def aim(self, side, joints, seen):
+        """The planned joints of one arm, and the target in the torso frame they were planned for."""
+        self.side, self.joints, self.seen = side, joints, seen
+        self.arm = ["%s_%s_joint" % (side, part) for part in self.control.ARM_NAMES]
+        self.wrist = self.body(side + "_wrist_roll_link")
+
+    def errors(self, actual):
+        """All angles use the same wrist axis and fingertip offset; `data` holds the pose under test."""
+        origin, axis = self.control.point_fk(URDF, self.side, self.joints, self.config)
+        found, pointing = self.control.point_fk(URDF, self.side, actual, self.config)
+        real = self.data.xmat[self.wrist].reshape(3, 3)[:, 0]
+        return {"ik_at_capture_deg": angle_deg(axis, self.seen - origin), "ik_in_this_pose_deg": angle_deg(axis, self.in_torso() - origin),
+                "real_deg": angle_deg(real, self.target - (self.data.xpos[self.wrist] + self.config["ee_offset_m"] * real)),
+                "fk_vs_mujoco_deg": angle_deg(pointing, self.data.xmat[self.torso].reshape(3, 3).T @ real),
+                "joint_error_deg": {name: math.degrees(self.joints[name] - actual[name]) for name in self.arm}}
+
+    def window(self, end, rows=400):
+        """Poses every 20 ms over the last 0.5 s before `end`, from the newest `rows` of the 100 Hz trace."""
+        out, last = [], -math.inf
+        for row in self.trace[-rows:]:
+            if end - .5 <= row[0] <= end and row[0] - last >= .0195:
+                last = row[0]
+                out.append(row[2:33])
+        return out
+
+    def summary(self, poses):
+        np, rows = self.np, []
+        for pose in poses:
+            actual = self.state(pose)
+            rows.append((actual, self.errors(actual)))
+        joint = {name: [row[1]["joint_error_deg"][name] for row in rows] for name in self.arm}
+        out = {key: round(float(np.mean([row[1][key] for row in rows])), 2) for key in ("ik_at_capture_deg", "ik_in_this_pose_deg", "real_deg", "fk_vs_mujoco_deg")}
+        out.update(samples=len(rows), real_max_deg=round(max(row[1]["real_deg"] for row in rows), 2),
+                   joint_error_median_deg={name: round(float(np.median(v)), 2) for name, v in joint.items()},
+                   joint_span_deg={name: round(float(np.ptp(v)), 2) for name, v in joint.items()})
+        return out
+
+
+def point(truth, scenario, scene, trace, range_mode):
     """Real pointing planner and UTL1 packets; where the arm really points is read from MuJoCo."""
-    import mujoco
     import numpy as np
-    sys.path.insert(0, str(REPO / "assistant/app/experiments/r1_target_control"))
-    import control
+    meter = PointingMeter(scene, trace, scenario["object"])
+    control, config, data, torso = meter.control, meter.config, meter.data, meter.torso
     import vision_geometry
-    folder, urdf = REPO / "assistant/app/experiments/r1_target_control", REPO / "assistant/app/assets/R1.urdf"
-    config, vision = (json.loads((folder / name).read_text()) for name in ("config.json", "vision_config.json"))
-    vision.update(point_use_local_range=range_mode != "assumed", point_compensation_enabled=compensation)
+    vision = json.loads((POINTING / "vision_config.json").read_text())
     control.runtime_info(REPO, config)
-    model = mujoco.MjModel.from_xml_path(str(scene))
-    data = mujoco.MjData(model)
-    torso = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso_link")
-    target = np.array(scenario["object"])
-
-    def state(qpos=None):
-        data.qpos[:] = truth.read()["qpos"] if qpos is None else qpos
-        mujoco.mj_forward(model, data)
-        return {name: float(data.joint(name).qpos[0]) for name in control.ARM_JOINTS}
-
-    def in_torso():
-        return data.xmat[torso].reshape(3, 3).T @ (target - data.xpos[torso])
-    q = dict(state(), head_yaw_joint=0., head_pitch_joint=0.)  # the simulated robot has no head joints
-    seen, taken = in_torso(), time.monotonic()
+    q = dict(meter.state(truth.read()["qpos"]), head_yaw_joint=0., head_pitch_joint=0.)  # the simulated robot has no head joints
+    seen, taken = meter.in_torso(), time.monotonic()
     torso_at_capture = data.xmat[torso].reshape(3, 3).copy(), data.xpos[torso].copy()
-    camera = vision_geometry.camera_pose(urdf, [0., 0.], vision)
+    camera = vision_geometry.camera_pose(URDF, [0., 0.], vision)
     ray = camera[:3, :3].T @ (seen - camera[:3, 3])
     capture = {"rpc_midpoint_proxy_monotonic_s": taken, "image_sha256": "simulated",
                "state_near_rpc_midpoint_proxy": {"received_monotonic_s": taken, "q_rad": q}}
@@ -420,19 +478,18 @@ def point(truth, scenario, scene, trace, range_mode, compensation):
             time.sleep(scenario["delay_s"])
         sample = {"source": "local_depth", "kind": "ray_norm", "value_m": float(value), "valid_fraction": 1.,
                   "frame_sha256": "simulated", "capture_monotonic_s": taken}
-    plan = vision_geometry.combined_target((ray / ray[2]).tolist(), capture, urdf, config, vision, range_sample=sample)
-    ranges = {"point_range": range_mode, "point_compensation": compensation, "true_range_m": round(oracle, 3),
+    plan = vision_geometry.combined_target((ray / ray[2]).tolist(), capture, URDF, config, vision, range_sample=sample)
+    ranges = {"point_range": range_mode, "true_range_m": round(oracle, 3),
               **{key: plan["details"][key] for key in ("range_source", "range_used_m", "range_fallback_reason")}}
     if plan["status"] != "planned":
         return {"point_status": plan["status"], **ranges}
     side, joints = plan["details"]["selected_arm"], plan["joints_rad"]
-    arm = ["%s_%s_joint" % (side, part) for part in control.ARM_NAMES]
-    wrist = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, side + "_wrist_roll_link")
-    sock, sequence = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), 0
+    meter.aim(side, joints, seen)
+    arm, sock, sequence = meter.arm, socket.socket(socket.AF_INET, socket.SOCK_DGRAM), 0
 
     def move(end, hold):
         nonlocal sequence
-        start = [state().get(name, 0.) for name in control.JOINTS] if sequence == 0 else move.last
+        start = [meter.state(truth.read()["qpos"]).get(name, 0.) for name in control.JOINTS] if sequence == 0 else move.last
         duration, began = control.ramp_duration(start, end, config), time.monotonic()
         while time.monotonic() - began < .4 + duration + hold:
             values = control.interpolate(start, end, max(0, time.monotonic() - began - .4), duration)
@@ -442,52 +499,20 @@ def point(truth, scenario, scene, trace, range_mode, compensation):
         move.last, move.on, move.ramp_end = end, True, began + .4 + duration
         return duration
     move.on = False
-
-    def errors(actual):
-        """All angles use the same wrist axis and fingertip offset; `data` holds the pose under test."""
-        origin, axis = control.point_fk(urdf, side, joints, config)
-        found, pointing = control.point_fk(urdf, side, actual, config)
-        real = data.xmat[wrist].reshape(3, 3)[:, 0]
-        return {"ik_at_capture_deg": angle_deg(axis, seen - origin), "ik_in_this_pose_deg": angle_deg(axis, in_torso() - origin),
-                "real_deg": angle_deg(real, target - (data.xpos[wrist] + config["ee_offset_m"] * real)),
-                "fk_vs_mujoco_deg": angle_deg(pointing, data.xmat[torso].reshape(3, 3).T @ real),
-                "joint_error_deg": {name: math.degrees(joints[name] - actual[name]) for name in arm}}
-
-    def window(end):
-        """Poses every 20 ms over the last 0.5 s, from the 100 Hz trace."""
-        rows, last = [], -math.inf
-        for row in trace[-400:]:
-            if end - .5 <= row[0] <= end and row[0] - last >= .0195:
-                last = row[0]
-                rows.append(row[2:33])
-        return rows
-
-    def summary(poses):
-        rows = []
-        for pose in poses:
-            actual = state(pose)
-            rows.append((actual, errors(actual)))
-        joint = {name: [row[1]["joint_error_deg"][name] for row in rows] for name in arm}
-        out = {key: round(float(np.mean([row[1][key] for row in rows])), 2) for key in ("ik_at_capture_deg", "ik_in_this_pose_deg", "real_deg", "fk_vs_mujoco_deg")}
-        out.update(samples=len(rows), real_max_deg=round(max(row[1]["real_deg"] for row in rows), 2),
-                   joint_error_median_deg={name: round(float(np.median(v)), 2) for name, v in joint.items()},
-                   joint_span_deg={name: round(float(np.ptp(v)), 2) for name, v in joint.items()})
-        return out
     rest = dict(q)
-    address, bounds = {name: int(model.joint(name).qposadr[0]) for name in arm}, control.limits(urdf, config)
+    address, bounds = {name: int(meter.model.joint(name).qposadr[0]) for name in arm}, control.limits(URDF, config)
     duration = move([joints.get(name, rest[name]) for name in control.JOINTS], config["hold_s"])
     # No heavy work before the arm is back: a gap in the UTL1 stream makes the controller drop the arm.
     ramp_row = min(trace[-1000:], key=lambda row: abs(row[0] - move.ramp_end))[2:33]
-    held, corrected, extra = window(time.monotonic()), None, {}
-    if compensation:
-        fix = vision_geometry.compensate_point(joints, [{name: row[address[name]] for name in arm} for row in held], side, bounds, vision)
-        extra = {"compensation_applied": fix["applied"], "compensation_reason": fix["reason"], "compensation_s": 0.}
-        if fix["applied"]:
-            again = time.monotonic()
-            move([fix["joints_rad"].get(name, rest[name]) for name in control.JOINTS], 1.)
-            corrected = window(time.monotonic())
-            extra.update(compensation_s=round(time.monotonic() - again, 2), capped_joints=fix["capped_joints"], limited_joints=fix["limited_joints"],
-                         compensation_delta_deg=[round(math.degrees(v), 2) for v in fix["delta_rad"]])
+    held, corrected = meter.window(time.monotonic()), None
+    fix = vision_geometry.compensate_point(joints, [{name: row[address[name]] for name in arm} for row in held], side, bounds, vision)
+    extra = {"compensation_applied": fix["applied"], "compensation_reason": fix["reason"], "compensation_s": 0.}
+    if fix["applied"]:
+        again = time.monotonic()
+        move([fix["joints_rad"].get(name, rest[name]) for name in control.JOINTS], 1.)
+        corrected = meter.window(time.monotonic())
+        extra.update(compensation_s=round(time.monotonic() - again, 2), capped_joints=fix["capped_joints"], limited_joints=fix["limited_joints"],
+                     compensation_delta_deg=[round(math.degrees(v), 2) for v in fix["delta_rad"]])
     last = truth.read()["qpos"]
     move(config["default_arm_rad"] + [0., 0.], .4)
     for _ in range(5):
@@ -496,10 +521,10 @@ def point(truth, scenario, scene, trace, range_mode, compensation):
         time.sleep(.01)
     time.sleep(2)
     detail = {"planner_target_deg": round(plan["details"]["arm"]["angular_error_deg"], 3),
-              "capture_arm_deg": {name: round(math.degrees(q[name]), 2) for name in arm}, "ramp_end": errors(state(ramp_row)), "hold": summary(held)}
+              "capture_arm_deg": {name: round(math.degrees(q[name]), 2) for name in arm}, "ramp_end": meter.errors(meter.state(ramp_row)), "hold": meter.summary(held)}
     if corrected:
-        detail["hold_compensated"] = summary(corrected)
-    final = errors(state(last))
+        detail["hold_compensated"] = meter.summary(corrected)
+    final = meter.errors(meter.state(last))
     turned = torso_at_capture[0].T @ data.xmat[torso].reshape(3, 3)
     detail["torso_turn_since_capture_deg"] = round(math.degrees(math.acos(float(np.clip((np.trace(turned) - 1) / 2, -1, 1)))), 2)
     detail["torso_shift_since_capture_m"] = round(float(np.linalg.norm(data.xpos[torso] - torso_at_capture[1])), 4)
@@ -507,6 +532,77 @@ def point(truth, scenario, scene, trace, range_mode, compensation):
     return {"point_status": "pointed", "side": side, **ranges, "plan_error_deg": round(plan["details"]["arm"]["angular_error_deg"], 1),
             "real_pointing_error_deg": round(final["real_deg"], 2), "arm_tracking_error_deg": round(tracking, 2), "ramp_s": round(duration, 1),
             **extra, "point_detail": detail}
+
+
+class ArmAgent:
+    """The assistant's own arm agent, in this process, behind the call the assistant makes.
+
+    Stand-ins: the joint encoders come from MuJoCo instead of DDS (the simulated robot has no head) and the loopback socket is a direct call.
+    """
+
+    def __init__(self, truth, scene):
+        import mujoco
+        sys.path[:0] = [str(POINTING), str(REPO / "assistant/app/agent")]
+        import control  # noqa: F401  (the planner's copy, before the agent brings its older one)
+        import robot_agent
+        from experiments.r1_object_grounding.p6_onboard import local_bridge
+        model = mujoco.MjModel.from_xml_path(str(scene))
+        at = {name: int(model.joint(name).qposadr[0]) for name in robot_agent.ARM_JOINTS + ("waist_roll_joint", "waist_yaw_joint")}
+
+        class State(robot_agent.RobotState):
+            def __init__(self, interface):
+                pass
+
+            def latest(self):
+                q = truth.read()["qpos"]
+                return {"time_s": time.monotonic(), "q": [q[at[name]] for name in robot_agent.ARM_JOINTS] + [0., 0.],
+                        "waist_roll_rad": q[at["waist_roll_joint"]], "waist_yaw_rad": q[at["waist_yaw_joint"]], "body_heading_deg": math.degrees(yaw_of(q))}
+        robot_agent.RobotState = State
+        robot_agent.open = lambda path, mode: open("/run/hb/arm_sender.lock", mode)  # /tmp is shared by parallel trials, /run is not
+        self.goals, self.began, self.target, self.released = [], None, None, None
+        self.agent = robot_agent.Agent(argparse.Namespace(runtime_root=str(REPO), interface="lo", yaw_port=5571))
+        ramp = self.agent.set_joints
+
+        def set_joints(joints, **options):
+            self.goals.append(time.monotonic())
+            return ramp(joints, **options)
+        self.agent.set_joints = set_joints
+        local_bridge.call_agent = self.call
+
+    def call(self, payload, port=5572, timeout_s=55):
+        if payload["method"] == "execute_target":
+            self.began, self.target = time.monotonic(), payload["params"]["target"]
+        try:
+            result = self.agent.request(payload["method"], payload.get("params", {}))
+        except Exception as exc:  # as the agent's own request handler does
+            self.agent.release()
+            raise RuntimeError(str(exc))
+        if payload["method"] == "release" and self.began:
+            self.released = time.monotonic()
+        return result
+
+    def measure(self, scene, trace, centre, reported):
+        """The pointing after an arrival: true error at the end of the hold, tilt and drift meanwhile, and the arm afterwards."""
+        import numpy as np
+        if self.target is None:
+            return {}
+        rows = np.array(trace)
+        during = rows[(rows[:, 0] >= self.began) & (rows[:, 0] <= self.released)]
+        meter = PointingMeter(scene, trace, centre)
+        rest = dict(zip(meter.control.ARM_JOINTS, meter.config["default_arm_rad"]))
+        last = meter.state(rows[-1, 2:33])
+        neutral = max(abs(math.degrees(last[name] - value)) for name, value in rest.items())
+        out = {"pointing_s": round(self.released - self.began, 2), "pointing_max_tilt_deg": pose_extrema(during)[0],
+               "pointing_drift_m": round(float(np.linalg.norm(during[:, 2:4] - during[0, 2:4], axis=1).max()), 3),
+               "arm_neutral_error_deg": round(neutral, 1), "arm_returned_to_neutral": neutral <= 10}
+        if len(self.goals) > 1:  # the last goal is the way back, so the hold ends where it begins
+            meter.aim(self.target["selected_arm"], self.target["joints_rad"], np.array(self.target["approximate_target_waist_xyz_m"]))
+            held = meter.window(self.goals[-1], len(trace))
+            out["point_detail"] = {"hold": meter.summary(held)}
+            out["real_pointing_error_deg"] = out["point_detail"]["hold"]["real_deg"]
+            meter.target = np.array(reported)
+            out["error_to_reported_point_deg"] = meter.summary(held)["real_deg"]
+        return out
 
 
 def yaw_of(qpos):

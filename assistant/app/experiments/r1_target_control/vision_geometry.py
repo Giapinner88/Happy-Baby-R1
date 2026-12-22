@@ -24,8 +24,7 @@ def validate_config(vision):
         value=vision[name]
         if len(value)!=2 or not all(math.isfinite(v) for v in value) or not value[0]<value[1]:
             raise ValueError('invalid '+name)
-    for name in ['camera_mount_verified','allow_other_arm_if_ik_fails','try_measured_arm_seed',
-                 'point_use_local_range','point_compensation_enabled']:
+    for name in ['camera_mount_verified','allow_other_arm_if_ik_fails','try_measured_arm_seed']:
         if type(vision[name]) is not bool:raise ValueError('invalid '+name)
     for name,(low,high) in POINT_LIMITS.items():
         if not finite_number(vision[name]) or not low<=vision[name]<=high:raise ValueError('invalid '+name)
@@ -87,7 +86,6 @@ def solve_head_point(urdf,point,q0,control,vision):
 def resolve_point_range(ray,capture,vision,range_sample):
     """(range along the ray in metres, source, why the measurement was not used)."""
     def assumed(reason):return vision['assumed_range_m'],'assumed_not_measured',reason
-    if not vision['point_use_local_range']:return assumed('disabled')
     if not isinstance(range_sample,dict):return assumed('missing_sample')
     s=range_sample
     if s.get('error'):return assumed(s['error'])
@@ -109,7 +107,6 @@ def resolve_point_range(ray,capture,vision,range_sample):
 def compensate_point(joints_rad,measured_rad,side,bounds,vision):
     """One static correction of the pointing arm from encoder samples of the steady hold; None joints = keep the command."""
     def skip(reason):return {'applied':False,'reason':reason,'joints_rad':None}
-    if not vision['point_compensation_enabled']:return skip('disabled')
     names=[f'{side}_{part}_joint' for part in ARM_NAMES]
     try:samples=np.array([[row[name] for name in names] for row in measured_rad],dtype=float)
     except (KeyError,TypeError,ValueError):return skip('missing_feedback')
@@ -126,6 +123,14 @@ def compensate_point(joints_rad,measured_rad,side,bounds,vision):
             'capped_joints':int(np.count_nonzero(delta!=wanted)),'limited_joints':int(np.count_nonzero(command!=target+delta))}
 
 
+def body_to_waist(point,q,urdf):
+    """A pelvis_link point in waist_yaw_link, the frame of the arm and head planners, for the measured waist joints q."""
+    point=np.asarray(point,dtype=float);waist=[q['waist_roll_joint'],q['waist_yaw_joint']]
+    if point.shape!=(3,) or not np.all(np.isfinite(point)) or not np.all(np.isfinite(waist)):raise ValueError('finite body point and waist joints required')
+    T=chain_fk(load_chain(urdf,['waist_roll_joint','waist_yaw_joint']),waist)
+    return T[:3,:3].T@(point-T[:3,3])
+
+
 def combined_target(ray,capture,urdf,control,vision,*,range_sample=None):
     validate_config(vision)
     ray=np.asarray(ray,dtype=float)
@@ -139,15 +144,23 @@ def combined_target(ray,capture,urdf,control,vision,*,range_sample=None):
     q0=[q['head_pitch_joint'],q['head_yaw_joint']]
     T=camera_pose(urdf,q0,vision)
     point=T[:3,3]+T[:3,:3]@(distance*ray)
-    head=solve_head_point(urdf,point,q0,control,vision)
+    planned=plan_point(point,q,urdf,control,vision)
     details={'assumed_range_m':vision['assumed_range_m'],'range_source':range_source,
         'range_used_m':distance,'range_is_measured':measured,'range_fallback_reason':fallback,
-        'approximate_target_waist_xyz_m':point.tolist(),'camera_pose_at_capture':T.tolist(),
-        'head':head,'camera_mount_verified':vision['camera_mount_verified'],
+        'camera_pose_at_capture':T.tolist(),'camera_mount_verified':vision['camera_mount_verified'],
         'exposure_timestamp_verified':False,'state_rpc_proxy_gap_s':gap,
         'limitations':['Nominal camera extrinsics and '+('monocular depth' if measured else 'assumed range')+': approximate direction only',
                       'No collision/balance validation; waist/body/scene assumed stationary after capture']}
-    if not head['solved']:return {'status':'unreachable_head','joints_rad':None,'details':details}
+    return {**planned,'details':{**details,**planned['details']}}
+
+
+def plan_point(point,q,urdf,control,vision,*,head_required=True):
+    """Head and arm joints that aim at a waist_yaw_link point, from the measured joints q.
+    head_required=False: a point below the head range still gets the arm, with the head at its limit."""
+    point=np.asarray(point,dtype=float)
+    head=solve_head_point(urdf,point,[q['head_pitch_joint'],q['head_yaw_joint']],control,vision)
+    details={'approximate_target_waist_xyz_m':point.tolist(),'head':head}
+    if head_required and not head['solved']:return {'status':'unreachable_head','joints_rad':None,'details':details}
     side,reason=preferred_arm(head['joints_rad']['head_yaw_joint'],vision['arm_side_deadband_deg'])
     details.update(preferred_arm=side,arm_selection_reason=reason,arm_side_deadband_deg=vision['arm_side_deadband_deg'])
     attempts=[]

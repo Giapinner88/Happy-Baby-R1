@@ -10,6 +10,7 @@ from pathlib import Path
 import signal
 import socket
 import socketserver
+import statistics
 import struct
 import subprocess
 import sys
@@ -18,7 +19,8 @@ import time
 import uuid
 
 HERE=Path(__file__).resolve().parent
-sys.path.insert(0,str(HERE.parent));sys.path.insert(0,str(HERE/'target_control'))
+POINTING=HERE.parent/'experiments/r1_target_control'
+sys.path.insert(0,str(HERE.parent));sys.path.insert(0,str(HERE/'target_control'));sys.path.append(str(POINTING))
 from control import (JOINTS,HEAD_JOINTS,ARM_JOINTS,IDL,packet,limits,validate_target,
                      runtime_info,ramp_duration,interpolate)
 from feedback import unwrap,yaw_rate
@@ -95,6 +97,7 @@ class RobotState:
                     self.item={'time_s':now,'tick':int(msg.tick),'q':q,'dq':dq,
                         'head_yaw_deg':math.degrees(q[10]),'head_speed_deg_s':math.degrees(dq[10]),
                         'body_heading_deg':heading,'body_speed_deg_s':speed,
+                        'waist_roll_rad':float(msg.motor_state[12].q),
                         'waist_yaw_rad':float(msg.motor_state[13].q),
                         'waist_yaw_deg':math.degrees(float(msg.motor_state[13].q)),
                         'waist_speed_deg_s':math.degrees(float(msg.motor_state[13].dq))}
@@ -129,11 +132,14 @@ class Agent:
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);self.seq=0
         self.goal=None;self.body_goal=None;self.last_rpc=time.monotonic();self.last_error=None
         self.enabled_at=None;self.abort=threading.Event();self.thread=threading.Thread(target=self.loop,daemon=True);self.thread.start()
-    def set_joints(self,joints,head_scan=False):
+    def set_joints(self,joints,head_scan=False,follow=False):
+        """follow: go on from the pose this sender commands now (no step back to the sagged arm); a release or fault since then ends it."""
         require_walk_search_mode()
-        validate_target(joints,self.bounds);s=self.reader.require_safe_waist(self.reader.latest());self.abort.clear()
+        validate_target(joints,self.bounds);s=self.reader.require_safe_waist(self.reader.latest())
+        if not follow:self.abort.clear()
         with self.lock:
-            start=s['q'];validate_target(dict(zip(JOINTS,start)),self.bounds)
+            if follow and self.goal is None:raise InterruptedError(self.last_error or 'target cancelled')
+            start=self.goal[1] if follow else s['q'];validate_target(dict(zip(JOINTS,start)),self.bounds)
             end=[joints.get(n,q) for n,q in zip(JOINTS,start)]
             validate_target(dict(zip(JOINTS,end)),self.bounds)
             now=time.monotonic()
@@ -180,20 +186,24 @@ class Agent:
                     except OSError:pass
                     self.goal=None;self.enabled_at=None
     def wait_motion_window(self,duration_s):
-        began=time.monotonic()
+        """Watch the motion for duration_s; returns the measured joints of the window."""
+        began=time.monotonic();rows=[]
         while time.monotonic()-began<duration_s:
             if self.abort.is_set():raise InterruptedError('target cancelled')
             self.last_rpc=time.monotonic()
-            self.reader.require_safe_waist(self.reader.latest())
+            rows.append(dict(zip(JOINTS,self.reader.require_safe_waist(self.reader.latest())['q'])))
             if self.last_error:raise RuntimeError(self.last_error)
             time.sleep(.03)
         self.reader.require_safe_waist(self.reader.latest())
         if self.last_error:raise RuntimeError(self.last_error)
+        return rows
     def request(self,method,params):
         self.last_rpc=time.monotonic()
         if method=='clock':return {'time_s':time.monotonic()}
         if method=='stop':self.release();return {'status':'released'}
-        if method=='release':self.release();return {'status':'released'}
+        if method=='release':
+            self.release();self.last_error=None   # a fault seen while nothing was commanded (an expired lease during a walk) must not block the next motion
+            return {'status':'released'}
         if self.last_error and method not in ['rest_arms','state']:raise RuntimeError(self.last_error)
         if method=='state':
             # A previous motion/lease/state fault must not hide fresh telemetry.
@@ -251,14 +261,22 @@ class Agent:
                 'pose':{'time_s':s['received_monotonic_s'],'head_yaw_deg':math.degrees(s['q_rad']['head_yaw_joint']),
                         'body_heading_deg':heading}}
         if method=='execute_target':
-            self.stop();t=params['target']
+            from vision_geometry import compensate_point
+            vision=json.loads((POINTING/'vision_config.json').read_text())
+            self.stop();t=params['target'];side=t['selected_arm']
             if t['policy_sha256']!=self.info['policy_sha256']:raise ValueError('policy mismatch')
             self.set_joints(t['joints_rad'])
-            self.wait_motion_window(self.goal[3]+self.cfg['hold_s']+.4)
-            if self.abort.is_set():raise InterruptedError('target cancelled')
-            self.set_joints(dict(zip(ARM_JOINTS,self.cfg['default_arm_rad'])))
+            self.wait_motion_window(self.goal[3]+self.cfg['hold_s']-.1);rows=self.wait_motion_window(.5)
+            # The arm hangs a few degrees below its command: correct once from the encoders of the steady hold.
+            fix=compensate_point(t['joints_rad'],rows,side,self.bounds,vision)
+            if fix['applied']:
+                self.set_joints(fix['joints_rad'],follow=True)
+                self.wait_motion_window(self.goal[3]+.9);rows=self.wait_motion_window(.5)
+            error=max(abs(statistics.median(r[n] for r in rows)-t['joints_rad'][n]) for n in ARM_JOINTS if n.startswith(side))
+            self.set_joints(dict(zip(ARM_JOINTS,self.cfg['default_arm_rad'])),follow=True)
             self.wait_motion_window(self.goal[3]+.4)
             return {'status':'command_completed','encoder_tracking_verified':False,
+                    'compensation':{k:v for k,v in fix.items() if k!='joints_rad'},'max_joint_error_deg':math.degrees(error),
                     'owner_policy_ack_available':False}
         raise ValueError('unknown method')
 

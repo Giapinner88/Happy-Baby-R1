@@ -26,7 +26,7 @@ pytestmark = pytest.mark.skipif(bench.cv2_python() is None, reason="needs an int
 IDS = [item["id"] for item in bench.CASES]
 # what each case must end as, so that a matrix of equal failures cannot pass
 STATUS = {"centre": "planned", "left": "planned", "right": "planned", "far_left": "unreachable_head", "measured_seed": "planned",
-          "local_range": "planned", "local_comp": "planned", "ask": "needs_clarification", "not_found": "target_not_found",
+          "ask": "needs_clarification", "not_found": "target_not_found",
           "label_contradiction": "needs_clarification", "provider_500": None, "provider_refusal": None,
           "provider_malformed": None, "verify_clear": "planned", "verify_pink_asks": "needs_clarification",
           "cloud_mismatch": "target_not_found", "cloud_match": "planned", "cloud_unknown": "needs_clarification",
@@ -156,12 +156,11 @@ def test_target_json_keeps_its_shape(runs):
         assert target["source_image_sha256"] == json.loads((out / "capture/capture.json").read_text())["image_sha256"]
 
 
-def test_the_measured_range_switch_is_exercised(runs):
-    for name in ("local_range", "local_comp", "cloud_match_local_range"):
+def test_every_view_tries_to_measure_the_range(runs):
+    for name in ("centre", "left", "cloud_match_local_range"):
         sample = json.loads((runs[(name, "cli")]["out"] / "range_sample.json").read_text())
         geometry = json.loads((runs[(name, "cli")]["out"] / "geometry.json").read_text())["details"]
         assert sample["error"] == "unknown_depth_convention" and geometry["range_fallback_reason"] == "unknown_depth_convention"
-    assert not (runs[("centre", "cli")]["out"] / "range_sample.json").exists()
     assert json.loads((runs[("left", "cli")]["out"] / "target.json").read_text())["selected_arm"] == "left"
 
 

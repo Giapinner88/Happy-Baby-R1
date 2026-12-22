@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import socket
 import sys
+import threading
 import time
 import uuid
 
@@ -189,9 +190,12 @@ class RobotBackends:
             if kind == "NEEDS_CLARIFICATION":
                 return dict(state, status="needs_clarification")
             if reason in self.CAMERA_GOAL:
-                answer = "Mình tìm lại được rồi, tới nơi rồi nè." if moved else "Tới nơi rồi nè."
-                return dict(state, status="estimated_goal", camera_confirmed=True, object_moved=moved,
-                            physical_arrival_verified=False, answer=answer)
+                pointing = self._point(state, cancel, progress)
+                answer = ("Mình tìm lại được rồi, tới nơi rồi nè, " if moved else "Tới nơi rồi nè, ") + self.POINT_ANSWERS.get(pointing["status"], "")
+                cancelled = pointing["status"] == "cancelled"
+                return dict(state, status="cancelled" if cancelled else "estimated_goal", camera_confirmed=True, object_moved=moved,
+                            physical_arrival_verified=False, pointing=pointing, pointing_accuracy_verified=False,
+                            answer="Mình dừng rồi." if cancelled else answer)
             lost = kind == "NOT_FOUND" or reason in self.LOST_TARGET or str(reason).startswith("target_lost")
             exhausted = (len(rounds) > relocations or budget - used_total < .3
                          or time_budget - (time.monotonic() - began) < self.MIN_ROUND_S)
@@ -219,6 +223,100 @@ class RobotBackends:
             if cancel.is_set():
                 return {"status": "cancelled", "answer": "Mình dừng rồi."}
 
+    pointing = False  # True while the arm may be owned by the pointing after an arrival
+    # Closing the camera and the depth worker takes up to about 4.5 s after the last look. The robot stands still, the object may not.
+    POINT_MAX_AGE_S = 6.
+    POINT_MAX_JOINT_ERROR_DEG = 20.  # arm sag is below 8 deg per joint; beyond this the owner did not let the arm follow
+    POINT_ANSWERS = {
+        "pointed": "nó đây nè.",
+        "no_position": "mà mình chưa nhìn rõ vị trí nên không chỉ tay được.",
+        "out_of_reach": "mà chỗ này mình với tay chỉ không tới.",
+        "arm_refused": "mà tay mình chưa sẵn sàng nên mình không chỉ được.",
+        "failed": "mà mình chỉ tay chưa được.",
+    }
+
+    def _agent(self, method, timeout_s=2, **params):
+        from experiments.r1_object_grounding.p6_onboard.local_bridge import call_agent
+        return call_agent({"method": method, "params": params}, timeout_s=timeout_s)
+
+    def _release_arm(self):
+        """The arm counts as free only once the agent confirms that it stopped sending; raises otherwise."""
+        if self._agent("release").get("status") != "released":
+            raise RuntimeError("arm release not confirmed")
+        self.pointing = False
+
+    def _point_plan(self, body_point, arm):
+        """Joint target for a pelvis_link point. The object was just seen, so the head may stop at its limit; the arm may not."""
+        app = Path(self.config["app_root"])
+        folder, urdf = app / "experiments/r1_target_control", app / "assets/R1.urdf"
+        if str(folder) not in sys.path:
+            sys.path.append(str(folder))
+        from control import JOINTS
+        from vision_geometry import body_to_waist, plan_point
+        control, vision = (json.loads((folder / name).read_text()) for name in ("config.json", "vision_config.json"))
+        joints = dict(zip(JOINTS, arm["q"]), waist_roll_joint=arm["waist_roll_rad"], waist_yaw_joint=arm["waist_yaw_rad"])
+        plan = plan_point(body_to_waist(body_point, joints, urdf), joints, urdf, control, vision, head_required=False)
+        if plan["status"] != "planned":
+            raise ValueError(plan["status"])
+        return {"schema": "r1_target_control.v1", "kind": "arrival_body_point", "joints_rad": plan["joints_rad"],
+                "selected_arm": plan["details"]["selected_arm"], "policy_sha256": control["policy_sha256"],
+                "approximate_target_waist_xyz_m": plan["details"]["approximate_target_waist_xyz_m"],
+                "range_is_measured": True, "collision_checked": False, "balance_validated": False}
+
+    def _point(self, state, cancel, progress):
+        """Point at the object where the final standing look of the walk measured it: no new image, no new search.
+
+        Returns {"status": a POINT_ANSWERS key or "cancelled", "reason": ...}. Raises only while the arm may still be owned.
+        """
+        look = state.get("arrival_look")
+        if not look:
+            return {"status": "no_position", "reason": "the walk reported no measured position"}
+        blocked = self._search_blocked(state, {"release_owner_after_stop": True})
+        if blocked:
+            return {"status": "arm_refused", "reason": blocked}
+        try:
+            self._agent("release")  # start from an arm nobody commands, without a fault left over from the walk
+            arm = self._agent("state")
+        except Exception as exc:
+            return {"status": "arm_refused", "reason": "arm agent: %s" % exc}
+        try:
+            target = self._point_plan(look["point"], arm)
+        except Exception as exc:
+            return {"status": "out_of_reach" if isinstance(exc, ValueError) else "failed", "reason": str(exc)}
+        age = time.monotonic() - look["stamp"]
+        if not 0 <= age <= self.POINT_MAX_AGE_S:
+            return {"status": "no_position", "reason": "the measured position is %.1f s old" % age}
+        progress({"phase": "pointing", "target": target})
+        reply = {}
+
+        def execute():
+            try:
+                reply.update(self._agent("execute_target", 55, target=target))
+            except Exception as exc:
+                reply["error"] = str(exc)
+        self.pointing = True  # before the last look at cancel: from here cancel() releases the arm
+        if cancel.is_set():
+            self.pointing = False
+            return {"status": "cancelled", "reason": "cancelled before the arm moved"}
+        worker = threading.Thread(target=execute, daemon=True)
+        worker.start()
+        while worker.is_alive():
+            if cancel.is_set():  # again on every poll: a release that arrives before the target does stops nothing
+                try:
+                    self._agent("release")
+                except Exception:
+                    pass
+            worker.join(self.config["poll_s"])
+        self._release_arm()
+        error = reply.get("max_joint_error_deg")
+        if cancel.is_set():
+            return {"status": "cancelled", "reason": reply.get("error", "cancelled")}
+        if reply.get("status") != "command_completed":
+            return {"status": "failed", "reason": reply.get("error", "arm agent: %s" % reply.get("status"))}
+        if error is None or not error <= self.POINT_MAX_JOINT_ERROR_DEG:
+            return {"status": "failed", "reason": "the arm did not follow the command", "max_joint_error_deg": error}
+        return {"status": "pointed", "side": target["selected_arm"], "position_age_s": round(age, 2),
+                "compensation": reply.get("compensation"), "max_joint_error_deg": error}
 
     def _search(self, task, cancel, face_only):
         # This stdlib orchestrator launches image processing in its own env.
@@ -254,6 +352,8 @@ class RobotBackends:
         if task["action"] == "approach":
             if self.approach and self.approach.cancel:
                 self.approach.cancel.set()
+            if self.pointing:
+                return self._agent("release")
             active = self.search.ACTIVE if self.search else None
             if active:  # still in the find-and-face phase
                 active["cancel"].touch()
@@ -277,6 +377,11 @@ class RobotBackends:
         if task["action"] == "approach":
             if self.approach is None:
                 return False
+            if self.pointing:
+                try:
+                    self._release_arm()
+                except Exception:
+                    return False
             state = self.approach.snapshot()
             stop = state.get("stop") or {}
             return (not state["active"] and ((not stop and not state.get("motion_requests_sent", 0))

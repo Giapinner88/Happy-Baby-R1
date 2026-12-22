@@ -14,12 +14,10 @@
   "head_max_error_deg": 0.5,
   "head_command_pitch_rad": [-0.14, 0.64],
   "head_command_yaw_rad": [-0.65, 0.44],
-  "point_use_local_range": false,
   "point_range_min_m": 0.40,
   "point_range_max_m": 4.00,
   "point_range_max_skew_s": 0.10,
   "point_range_min_valid_fraction": 0.60,
-  "point_compensation_enabled": false,
   "point_compensation_gain": 0.80,
   "point_compensation_cap_rad": 0.12
 }

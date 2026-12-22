@@ -16,7 +16,7 @@ TARGET = ROOT / "assistant/app/experiments/r1_target_control"
 URDF = ROOT / "assistant/app/assets/R1.urdf"
 CONTROL = json.loads((TARGET / "config.json").read_text())
 SHIPPED = json.loads((TARGET / "vision_config.json").read_text())
-VISION = {**SHIPPED, "point_use_local_range": True, "point_compensation_enabled": True}
+VISION = SHIPPED
 IMAGE = np.zeros((40, 60, 3), np.uint8)
 BOX = [10, 8, 50, 32]
 
@@ -132,15 +132,14 @@ def test_convention_needs_metadata_of_the_same_geometry(geometry, tmp_path):
 
 
 @pytest.mark.parametrize("bearing", [-40, 45])
-@pytest.mark.parametrize("local,compensate", [(False, False), (True, False), (False, True), (True, True)])
-def test_unreachable_stays_rejected(geometry, bearing, local, compensate):
+@pytest.mark.parametrize("measured", [False, True])
+def test_unreachable_stays_rejected(geometry, bearing, measured):
     _, vg, _ = geometry
     camera = vg.camera_pose(URDF, [0., 0.], SHIPPED)
     angle = math.radians(bearing)
     point = np.array([1.56 * math.cos(angle), 1.56 * math.sin(angle), -.25])  # the MuJoCo matrix covers side_r at -35
     ray = camera[:3, :3].T @ (point - camera[:3, 3])
-    vision = {**SHIPPED, "point_use_local_range": local, "point_compensation_enabled": compensate}
-    plan = vg.combined_target(ray, capture(), URDF, CONTROL, vision, range_sample=sample(value_m=float(np.linalg.norm(ray))))
+    plan = vg.combined_target(ray, capture(), URDF, CONTROL, SHIPPED, range_sample=sample(value_m=float(np.linalg.norm(ray))) if measured else None)
     assert (plan["status"], plan["joints_rad"]) == ("unreachable_head", None)
 
 
@@ -175,7 +174,6 @@ def test_unstable_feedback_skips_compensation(geometry):
                       (steady[:-1] + [{**steady[0], names[2]: math.nan}], "missing_feedback"), (shaky, "unstable_feedback"),
                       ([{name: joints[name] - math.radians(.9) for name in names}] * 25, "error_small")):
         assert reason(rows) == {"applied": False, "reason": why, "joints_rad": None}
-    assert reason(steady, SHIPPED)["reason"] == "disabled"
     assert reason(steady)["applied"]
 
 
@@ -188,12 +186,12 @@ BASELINE = json.loads("""[{"ray": [0, 0, 1], "status": "planned", "joints_rad": 
  {"ray": [-1, 0.2, 1], "status": "unreachable_head", "joints_rad": null}]""")
 
 
-def test_disabled_matches_baseline(geometry):
+def test_without_a_measurement_the_plan_matches_the_baseline(geometry):
     control, vg, _ = geometry
-    assert SHIPPED["point_use_local_range"] is False and SHIPPED["point_compensation_enabled"] is False
+    assert not {"point_use_local_range", "point_compensation_enabled"} & set(SHIPPED)   # no way to switch either off
     seen = capture(**dict(zip(control.ARM_JOINTS, CONTROL["default_arm_rad"])))
     for row in BASELINE:
-        plan = vg.combined_target(row["ray"], seen, URDF, CONTROL, SHIPPED, range_sample=sample())
+        plan = vg.combined_target(row["ray"], seen, URDF, CONTROL, SHIPPED, range_sample=None)
         assert plan["status"] == row["status"]
         assert (plan["joints_rad"] is None) == (row["joints_rad"] is None)
         for name, value in (row["joints_rad"] or {}).items():
@@ -201,7 +199,7 @@ def test_disabled_matches_baseline(geometry):
         assert plan["details"]["range_source"] == "assumed_not_measured"
 
 
-@pytest.mark.parametrize("key,value", [("point_use_local_range", 1), ("point_range_min_m", .1), ("point_range_max_m", 7.), ("point_range_max_skew_s", 0),
+@pytest.mark.parametrize("key,value", [("point_range_min_m", .1), ("point_range_max_m", 7.), ("point_range_max_skew_s", 0),
                                        ("point_range_min_valid_fraction", .4), ("point_compensation_gain", 1.1), ("point_compensation_cap_rad", .2),
                                        ("point_compensation_cap_rad", math.nan), ("point_compensation_gain", True)])
 def test_config_limits(geometry, key, value):

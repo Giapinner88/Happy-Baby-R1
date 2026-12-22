@@ -154,6 +154,11 @@ luôn là đường dừng phần cứng theo SOP, không bị thay bởi voice.
 
 ## Tiếp cận: hành vi và giới hạn hiện tại
 
+**Tới nơi thì chỉ tay.** Sau khi tới nơi, STOP và RELEASE của lượt đi đã được ACK, robot luôn chỉ vào vật. Điểm vật là trung vị
+của lần nhìn đứng yên cuối (`arrival_look`, hệ `pelvis_link`), đổi sang hệ tay bằng khớp hông đo được. Không chụp hay hỏi cloud lại.
+Vị trí thiếu hoặc cũ hơn 6 s thì không chỉ. Agent tay bù độ võng một lần theo encoder, giữ, đưa tay về tư thế nghỉ rồi nhả quyền.
+Không chỉ được thì lượt đi vẫn tính là tới nơi, lý do nằm trong `pointing`. `pointing_accuracy_verified` vẫn là `false`.
+
 Preset assistant hiện bật `visual_segments` trong `config/approach.patch.json`.
 Luồng này dùng điểm vật đo trực tiếp trong `pelvis_link`, không dùng vendor
 odometry để xác định còn cách vật bao xa. Runtime phát lệnh qua APV1 hiện có:

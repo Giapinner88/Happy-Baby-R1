@@ -102,17 +102,16 @@ CENTRE, LEFT, RIGHT, FAR = box(450, 400, 550, 600), box(300, 400, 400, 600), box
 MATCH = {"kind": "match", "colour": "match", "attributes": "match"}
 
 
-def case(id, query=RED, colour="red", where=CENTRE, ground=None, verify=None, bbox="plain", vision="base", arms=False):
+def case(id, query=RED, colour="red", where=CENTRE, ground=None, verify=None, bbox="plain", arms=False):
     ground = completed(proposal("selected", query, where)) if ground is None else ground
     return {"id": id, "query": query, "colour": colour, "box": where, "ground": ground, "verify": verify, "bbox": bbox,
-            "vision": vision, "arms": arms}
+            "arms": arms}
 
 
 ASKED = proposal("ask", clarification="Bóng nào?", candidates=[{"label": "bóng trái", "bbox": LEFT},
                                                                 {"label": "bóng phải", "bbox": RIGHT}])
 CASES = [
     case("centre"), case("left", where=LEFT), case("right", where=RIGHT), case("far_left", where=FAR), case("measured_seed", arms=True),
-    case("local_range", vision="local"), case("local_comp", vision="comp"),
     case("ask", ground=completed(ASKED)), case("not_found", ground=completed(proposal("not_found"))),
     case("label_contradiction", ground=completed(proposal("selected", "quả bóng xanh", CENTRE))),
     case("provider_500", ground=500), case("provider_refusal", ground=REFUSAL),
@@ -122,7 +121,7 @@ CASES = [
     case("cloud_match", query=MORE, bbox="cloud", verify=completed(MATCH)),
     case("cloud_unknown", query=MORE, bbox="cloud", verify=completed({**MATCH, "attributes": "unknown"})),
     case("cloud_error", query=MORE, bbox="cloud", verify=503),
-    case("cloud_match_local_range", query=MORE, bbox="cloud", verify=completed(MATCH), vision="comp", where=LEFT),
+    case("cloud_match_local_range", query=MORE, bbox="cloud", verify=completed(MATCH), where=LEFT),
 ]
 
 
@@ -149,11 +148,6 @@ class World:
         shutil.copy2(APP / "assets/R1.urdf", runtime / "teleop/src/assets/R1.urdf")
         self.runtime, self.control = runtime, self.root / "control.json"
         self.control.write_text(json.dumps({**control, "policy_sha256": digest}))
-        base = json.loads((TARGET / "vision_config.json").read_text())
-        self.vision = {"base": base, "local": {**base, "point_use_local_range": True},
-                       "comp": {**base, "point_use_local_range": True, "point_compensation_enabled": True}}
-        for name, value in self.vision.items():
-            (self.root / ("vision_%s.json" % name)).write_text(json.dumps(value))
         bbox = json.loads((P2 / "config.json").read_text())
         verification = {"plain": bbox["verification"], "verify": {**bbox["verification"], "enabled": True},
                         "cloud": {**bbox["verification"], "enabled": True, "allow_cloud_on_doubt": True}}
@@ -195,7 +189,7 @@ class World:
     def arguments(self, item, out):
         return {"capture_dir": str(item["dir"]), "query": item["query"], "output_dir": str(out),
                 "bbox_config": str(self.root / ("bbox_%s.json" % item["bbox"])),
-                "vision_config": str(self.root / ("vision_%s.json" % item["vision"])),
+                "vision_config": str(TARGET / "vision_config.json"),
                 "runtime_root": str(self.runtime), "control_config": str(self.control)}
 
     def command(self, item, out, inline):

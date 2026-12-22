@@ -11,9 +11,7 @@ import statistics
 import subprocess
 
 HERE = Path(__file__).resolve().parent
-VARIANTS = {name: ["--point-range", mode] + (["--point-compensation"] if fix else [])
-            for name, mode, fix in (("A", "assumed", 0), ("B", "oracle", 0), ("C", "noisy", 0),
-                                    ("D", "assumed", 1), ("E", "oracle", 1), ("F", "noisy", 1))}
+VARIANTS = {"D": ["--point-range", "assumed"], "E": ["--point-range", "oracle"], "F": ["--point-range", "noisy"]}  # names of the T6 report
 OUT_OF_REACH = {"side_r", "side_l"}
 MEAN_DEG, MAX_DEG = 5., 8.
 
@@ -46,7 +44,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("sim", "controller", "project", "out"):
         p.add_argument("--" + name, type=Path, required=True)
-    p.add_argument("--variants", nargs="+", choices=sorted(VARIANTS), default=["A", "B", "C"])
+    p.add_argument("--variants", nargs="+", choices=sorted(VARIANTS), default=["D", "E", "F"])
     p.add_argument("--seeds", nargs="+", type=int, default=[1, 2, 3])
     p.add_argument("--jobs", type=int, default=7, choices=range(1, 8))
     p.add_argument("--timeout-s", type=float, default=170)

@@ -15,6 +15,8 @@ PYTHON=<python có mujoco, cv2> bash run.sh --sim <cây mô phỏng> --controlle
   --project <thư mục project> --out <thư mục mới> --distance 2 --bearing-deg 15
 ```
 
+Với `--loop`, ca đi tới nơi sẽ chỉ tay tiếp bằng đúng luồng sản phẩm; sai số thật nằm ở `real_pointing_error_deg`, thử hủy giữa chừng bằng `--cancel-pointing`.
+
 Một ca mất khoảng 30 đến 60 giây, dùng một nhân CPU. Các ca chạy song song được. Danh sách ca: `cases_approach.txt`, `cases_point.txt`, dòng nào cũng là tên rồi tới tham số.
 
 ## Không mô phỏng

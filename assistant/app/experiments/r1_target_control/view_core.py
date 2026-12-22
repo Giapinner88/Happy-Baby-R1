@@ -163,10 +163,8 @@ def plan_view(out,bbox,capture,image,query,bbox_run,vision,control,info):
     pixel=grounding.pixel_box(proposal['bbox'],*wh)
     ray=grounding.optical_ray(pixel['center_uv'],wh,cal)
     save(out/'camera_ray.json',ray)
-    range_sample=None
-    if vision['point_use_local_range']:
-        range_sample=measure_image_range(image,pixel['xyxy'],wh,capture,vision)
-        save(out/'range_sample.json',range_sample)
+    range_sample=measure_image_range(image,pixel['xyxy'],wh,capture,vision)
+    save(out/'range_sample.json',range_sample)
     combined=combined_target(ray['unit_xyz'],capture,info['urdf'],control,vision,range_sample=range_sample)
     save(out/'geometry.json',combined)
     summary={**source_note,'status':combined['status'],'target':None,'motor_commands_sent':False}

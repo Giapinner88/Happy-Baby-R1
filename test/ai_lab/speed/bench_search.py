@@ -197,7 +197,7 @@ class Lab:
         try:
             result = self.server.run_search(
                 QUERY, adapter_argv=self.argv, runtime_root=ROOT, bbox_config=self.world.root / "bbox_plain.json",
-                vision_config=self.world.root / "vision_base.json", output_root=out, head_only=False, body_turns=1,
+                vision_config=bench_bbox.TARGET / "vision_config.json", output_root=out, head_only=False, body_turns=1,
                 body_step_deg=180, batch_head_capture=True, python_executable=self.python, cancel_event=cancel,
                 **({"perception_workers": workers} if workers else {}), **options)
         finally:

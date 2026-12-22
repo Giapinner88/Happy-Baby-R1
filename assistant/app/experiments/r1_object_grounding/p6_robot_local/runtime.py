@@ -741,6 +741,7 @@ class Manager:
             if log is not None:log.close()
             if answer is None and not self.accepted:answer='Mình dừng rồi.' if 'cancelled' in reason else 'Mình chưa nhìn rõ chỗ đó nên chưa đi được, bạn thử lại giúp mình nhé.'
             result={'state':result_state,'accepted':self.accepted,'task_id':task_id,'reason':reason,'mode':'execute' if self.config['execute'] else 'shadow','motion_requests_sent':apv.nonzero_sent_count if apv else 0,'motion_requests_acknowledged':commands,'forward_requests_sent':apv.forward_sent_count if apv else 0,'yaw_requests_sent':apv.yaw_sent_count if apv else 0,'stop':stop_result,'physical_arrival_verified':False,'answer':answer or 'Tác vụ đã kết thúc; chưa xác nhận đã tới vật.'}
+            if reason=='estimated_visual_goal' and status.get('arrival_look'):result['arrival_look']=status['arrival_look']   # body point of the final standing look, for pointing
             try:atomic(out/'result.json',result)
             except OSError as exc:result['persistence_error']=repr(exc)
             with self.lock:

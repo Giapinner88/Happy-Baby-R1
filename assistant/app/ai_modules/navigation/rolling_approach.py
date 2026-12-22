@@ -356,6 +356,7 @@ class RollingApproach:
         distance = statistics.median(s[1] for s in self.samples)
         bearing = statistics.median(s[2] for s in self.samples)
         self.accepted_window = {'capture_s': [s[0] for s in self.samples], 'decision_s': now}   # diagnostic only, never read by control
+        self.measurement = {'stamp': self.samples[-1][0], 'point': [statistics.median(axis) for axis in zip(*(s[3] for s in self.samples))]}
         self.look, self.samples = (distance, bearing), []
         if ARRIVAL_MIN_M <= distance <= ARRIVAL_MAX_M:
             return self._finish('DONE', 'estimated_visual_goal', now)
@@ -550,6 +551,7 @@ class RollingApproach:
                 'hardware_authority': False, 'navigation_ready': False, 'physical_arrival_verified': False,
                 'stationary_verified': False, 'position_source': 'live_camera_body_point',
                 'distance_source': 'acknowledged_command_integral_not_measured_steps',
+                'arrival_look': self.measurement if self.phase == 'DONE' else None,   # median body point of the final standing look
                 'source_age_s': None if stamp is None or now is None else now - stamp,
                 'measurement_stamp_monotonic_s': stamp, 'target_id': self.identity,
                 'visual_range_m': None if self.look is None else self.look[0],
