@@ -7,6 +7,7 @@ Every pair runs one scene through both variants in an order from --seed. own_ms 
 Pass: same status, provider calls and agent commands per pair, no pipeline or bbox process in pool, warm dispatch overhead
 P95 below 50 ms, task P95 of pool at most 5% above legacy, no leftover process, no blocked network attempt; with both
 simulated delays also P50 own_ms per view at least 300 ms lower."""
+import asyncio
 import contextlib
 import hashlib
 import io
@@ -20,6 +21,8 @@ import threading
 import time
 import uuid
 from pathlib import Path
+
+from aiohttp import web
 
 from . import bench_bbox, metrics
 
@@ -49,30 +52,18 @@ class Provider(bench_bbox.Provider):
 
     def __init__(self):
         super().__init__()
-        self.replies, self.spans, lock = [], [], threading.Lock()
-        owner = self
+        self.replies, self.spans = [], []
 
-        class Handler(self.server.RequestHandlerClass):
-            def do_POST(self):
-                self.rfile.read(int(self.headers["Content-Length"]))
-                with lock:
-                    delay, reply = owner.replies[min(len(owner.spans), len(owner.replies) - 1)]
-                    span = [time.monotonic(), None]
-                    owner.spans.append(span)
-                time.sleep(delay / 1000)
-                code, payload = (reply, {"error": {"code": "server_error"}}) if isinstance(reply, int) else (200, reply)
-                data = json.dumps(payload).encode()
-                span[1] = time.monotonic()
-                try:
-                    self.send_response(code)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(data)))
-                    self.end_headers()
-                    self.wfile.write(data)
-                except OSError:
-                    pass  # a cancelled worker has gone
-        self.server.RequestHandlerClass = Handler
-        self.server.daemon_threads = True
+    async def _responses(self, request, provider):
+        await request.read()
+        delay, reply = self.replies[min(len(self.spans), len(self.replies) - 1)]
+        span = [time.monotonic(), None]
+        self.spans.append(span)  # one event loop, so there is no await between the choice and this line
+        await asyncio.sleep(delay / 1000)
+        span[1] = time.monotonic()
+        if isinstance(reply, int):
+            return web.json_response({"error": {"code": "server_error"}}, status=reply)
+        return web.json_response(reply)
 
 
 class Agent:
