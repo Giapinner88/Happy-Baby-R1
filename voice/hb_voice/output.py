@@ -116,7 +116,8 @@ LIMITER_KNEE = 0.7
 
 # PCM is written to the bridge only this far ahead of the estimated play position. The rest waits here, where
 # hold() can pause it without losing a sample and stop_now() can drop it.
-LEAD_S = 0.3
+# A larger lead is safer against gaps when this process is busy, but a held answer stays audible for that long.
+LEAD_S = 0.25
 WRITE_S = 0.1
 HOLD_LIMIT_S = 3.0  # a hold that nobody ends must not leave the robot silent
 STOP_ACK_S = 0.5
@@ -702,7 +703,9 @@ class UnitreeSpeakerBridge(FrameProcessor):
             # the high-level speaker reservation to end.
             self._clear_deferred_audio()
         elif isinstance(frame, LLMFullResponseStartFrame):
-            self._answer_from = self._written + len(self._queue)
+            # One response can have several of these. While its audio is still playing the count goes on.
+            if self._drop_until_next_tts or not (self._queue or self._unplayed_bytes()):
+                self._answer_from = self._written
 
         if direction is FrameDirection.DOWNSTREAM and isinstance(frame, OutputAudioRawFrame):
             if not self._drop_until_next_tts:
