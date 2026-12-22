@@ -71,13 +71,13 @@ _INVITE = r"(?:lại đây|cho (?:mình|tôi|tui|tau|con|cháu|em|bé|ông|bà|a
 _PREFIX = rf"(?:(?:{_LEAD}) )*(?:(?:{_ROBOT}|mình(?= bắt tay\b)) )?(?:có thể )?(?:{_INVITE})?"
 _HEAD = re.compile(rf"{_PREFIX}(?:{_ACTION})\b")
 _POLITE = r"được (?:không|hông|hong|hem|chứ|khum)"
-_PARTICLE = r"đi|nào|nha|nhé|nhe|nghe|nghen|hen|nè|coi|một cái|một phát|chút|cái|mô|với"
+_PARTICLE = r"đi|nào|nha|nhé|nhe|nghe|nghen|hen|nè|coi|một cái|một phát|chút|cái|mô|với|thôi"
 _END = rf"(?:{_PARTICLE}|{_POLITE})(?: (?:con|em|cháu|ạ|{_ROBOT}|{_PARTICLE}))*"
 _RECIPIENT = re.compile(r"\b(?:cho|với|cùng|gửi tặng|gui tang|gởi tới|gửi tới|tặng|gửi|gởi) \w|\b(?:giúp|giùm|dùm|hộ)\b")
 _GROUP_RECIPIENT = re.compile(r"\b(cho|với|cùng) mấy (?=(?:đứa|bé|bạn|em|cháu|người|anh|chị|cô|chú)\b)")
 _ONLINE = re.compile(r"\b(?:(?:trên|lên|qua) (?:mạng|facebook|tiktok|instagram|zalo)|"
                      r"(?:vào|cho|dưới) (?:(?:cái|một) )?(?:bài (?:viết|đăng)|bình luận|story))\b")
-_REFUSAL = r"đừng|chớ|thôi khỏi|khỏi|không cần|không được|chưa cần|thôi"
+_REFUSAL = r"đừng|chớ|thôi khỏi|khỏi|không cần|không được|chưa cần|thôi(?!\s*$)"
 _VETO = re.compile(
     rf"\b(?:{_REFUSAL}|gì|chi|ai|đâu|sao|bao nhiêu|bao lâu|mấy|vậy|hả|à|ư|nhỉ|"
     r"(?:lúc|khi|tay|bên|kiểu|cách|khách|người|món|thế) nào|không|hông|hong|hem|khum|"

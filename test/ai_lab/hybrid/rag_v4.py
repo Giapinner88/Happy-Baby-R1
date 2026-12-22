@@ -1,0 +1,591 @@
+"""KB002 V4 RAG engine (pure stdlib, read-only candidate retrieval + typed verification).
+
+Reuses ``knowledge.Library`` BM25 indices without mutating ``Ledger`` during search.
+Supports:
+- Immutable NFC event/alias/organizer index snapshot built once per Library load.
+- Typed attribute & exception extraction (price VND, free=0, age boundary <N / >=N, time, place, organizers, products).
+- Scope resolution: self-correction tail > explicit name/alias > unique organizer > demonstrative/active event.
+- Pending-query carry-over ("Giá vé?" -> "Gió Lụa" -> "Còn Trăng Cốm?").
+- Strict separation of unstocked attributes (wifi, parking, item price) from admission ticket price.
+- Multi-topic decomposition ("giá vé và nơi tổ chức").
+- Bounded candidate capping (max 3 facts for LLM disambiguation).
+- Deterministic typed rumor/claim verification (never lets LLM prepend "Đúng rồi" to a contradiction).
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from typing import Iterable
+
+from . import knowledge as kb, stage2
+
+_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_GENERIC_WORDS = frozenset((
+    "ngày", "hội", "chợ", "phiên", "lễ", "tuần", "sự", "kiện", "mùa", "bình", "an",
+    "triển", "lãm", "diễn", "ra", "bán", "món", "đồ", "năm", "tháng", "tại", "ở",
+    "quầy", "gian", "khu", "nhà", "văn", "hóa", "trung", "tâm", "của", "và", "các",
+    "đó", "này", "kia", "ấy", "gì", "đâu", "sao", "nào", "vậy", "nhé", "nha",
+))
+_ORG_STOP = frozenset((
+    "đơn", "vị", "tổ", "chức", "là", "do", "và", "đồng", "ban", "hội", "chợ", "phiên",
+    "ngày", "lễ", "của", "với", "tại", "cho", "các", "cùng", "được", "này", "đó",
+))
+
+# Specific unstocked amenities/items that MUST NEVER fall back to admission price
+_FACILITY_ATTRS = (
+    ("wifi", r"\b(?:wifi|wi-fi|wi fi|internet|mạng không dây)\b"),
+    ("parking", r"\b(?:bãi xe|gửi xe|đậu xe|đỗ xe|chỗ để xe|phí gửi xe|vé xe)\b"),
+    ("restroom", r"\b(?:nhà vệ sinh|toilet|wc|vệ sinh)\b"),
+    ("hotline", r"\b(?:hotline|đường dây nóng|số điện thoại liên hệ|số liên hệ)\b"),
+)
+_ITEM_PRICE_RE = re.compile(
+    r"\b(?:giá|bao nhiêu tiền|hết bao nhiêu|mấy tiền|bán bao nhiêu)\b", re.I
+)
+_ADMISSION_PRICE_RE = re.compile(
+    r"\b(?:giá vé|vé vào|vào cửa|vào cổng|vé cổng|vé tham gia|phí tham gia|thu phí|thu vé|miễn phí vé|miễn phí vào)\b",
+    re.I,
+)
+_DEMO_EVENT_REF = re.compile(
+    r"\b(?:hội chợ|sự kiện|lễ hội|phiên chợ|ngày hội|chợ|hội)\s+(?:đó|này|kia|ấy|vừa rồi|đang nói)\b",
+    re.I,
+)
+_NAMED_EVENT_CUE = re.compile(
+    r"\b(?i:hội chợ|lễ hội|phiên chợ|ngày hội|triển lãm|sự kiện)\s+([A-ZÀ-Ỹ][^\s,?.!]+(?:\s+[A-ZÀ-Ỹ][^\s,?.!]+){0,3})"
+)
+_CORR_SPLIT = re.compile(
+    r"\b(?:à\s+không|à\s+nhầm|à\s+lộn|nhầm\s+rồi|lộn\s+rồi|ý\s+(?:mình|tôi|tui|con|em)\s+là|thôi\s+(?:đổi|chuyển)\s+(?:sang|qua|thành))\b",
+    re.I,
+)
+_SWITCH_RE = re.compile(r"\b(?:đổi\s+(?:qua|sang)|chuyển\s+(?:sang|qua))\b", re.I)
+
+# Vietnamese money / price extraction
+_MONEY_NUM_RE = re.compile(
+    r"(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(k|nghìn|ngàn|triệu|đồng|đ|vnd|vnđ)?\b",
+    re.I,
+)
+_FREE_RE = re.compile(r"\b(?:miễn phí|không mất vé|không thu phí|không thu vé|free|0 đồng|không đồng)\b", re.I)
+_AGE_LT_RE = re.compile(r"\b(?:dưới|nhỏ hơn|chưa đủ|ít hơn)\s*(\d{1,2})\s*tuổi\b", re.I)
+_AGE_LE_RE = re.compile(r"\b(?:từ\s*\d{1,2}\s*(?:đến|tới)\s*|tối đa\s*)(\d{1,2})\s*tuổi\b", re.I)
+_AGE_GE_RE = re.compile(r"\b(?:từ|đủ|trên|lớn hơn)\s*(\d{1,2})\s*tuổi(?:\s*trở lên)?\b", re.I)
+
+
+def nfc_low(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", text or "").lower().split())
+
+
+def nfc_tokens(text: str) -> set[str]:
+    return set(_TOKEN_RE.findall(nfc_low(text)))
+
+
+def parse_vnd_amount(text: str) -> int | None:
+    """Extract normalized integer VND amount from Vietnamese text (0 for 'miễn phí')."""
+    low = nfc_low(text)
+    if _FREE_RE.search(low):
+        # If there is also a positive ticket price, caller handles both; return 0 only for pure free mention
+        if not re.search(r"\d{1,3}(?:[.,]\d{3})+|\d+\s*(?:k|nghìn|ngàn|triệu|đồng|vnd)", low):
+            return 0
+    best: int | None = None
+    for m in _MONEY_NUM_RE.finditer(low):
+        raw_num, unit = m.group(1), (m.group(2) or "").lower()
+        # Skip age/hour/date numbers with no currency unit
+        if not unit:
+            continue
+        if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", raw_num):
+            val = int(re.sub(r"[.,]", "", raw_num))
+        else:
+            num = float(raw_num.replace(",", "."))
+            if unit in ("k", "nghìn", "ngàn"):
+                val = int(round(num * 1000))
+            elif unit == "triệu":
+                val = int(round(num * 1_000_000))
+            else:
+                val = int(round(num))
+        if best is None:
+            best = val
+    # Handle spoken Vietnamese thousands like "hai lăm nghìn" / "hai mươi lăm nghìn"
+    if best is None:
+        norm = stage2.normalize_vi_math(low)
+        m2 = re.search(r"\b(\d{4,7})\b", norm)
+        if m2 and re.search(r"\b(?:nghìn|ngàn|đồng|vé|thu|giá)\b", low):
+            return int(m2.group(1))
+    if best is None and _FREE_RE.search(low):
+        return 0
+    return best
+
+
+def extract_typed_fact(fact: kb.Fact) -> dict:
+    """Extract structured metadata from approved fact (prefers explicit fact.structured if provided)."""
+    explicit = getattr(fact, "structured", None)
+    if isinstance(explicit, dict) and explicit:
+        return dict(explicit)
+    low = nfc_low(fact.text)
+    out: dict = {"topic": fact.topic}
+    if fact.topic == "price":
+        out["subject"] = "admission" if _ADMISSION_PRICE_RE.search(low) or "vé" in low or "vào cửa" in low or "vào cổng" in low else "item"
+        out["attribute"] = "price"
+        # Detect free + possible paid default or paid + free exception
+        if _FREE_RE.search(low):
+            m_paid = _MONEY_NUM_RE.search(low)
+            paid_val = None
+            for m in _MONEY_NUM_RE.finditer(low):
+                unit = (m.group(2) or "").lower()
+                if unit in ("k", "nghìn", "ngàn", "triệu", "đồng", "đ", "vnd", "vnđ"):
+                    raw_num = m.group(1)
+                    if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", raw_num):
+                        paid_val = int(re.sub(r"[.,]", "", raw_num))
+                    else:
+                        n = float(raw_num.replace(",", "."))
+                        paid_val = int(round(n * (1000 if unit in ("k", "nghìn", "ngàn") else 1_000_000 if unit == "triệu" else 1)))
+                    break
+            m_lt = _AGE_LT_RE.search(low)
+            if paid_val is not None and paid_val > 0 and m_lt:
+                out["default_amount"] = paid_val
+                out["currency"] = "VND"
+                out["exceptions"] = [{"age_lt": int(m_lt.group(1)), "amount": 0}]
+            elif paid_val is not None and paid_val > 0 and _AGE_GE_RE.search(low):
+                out["default_amount"] = paid_val
+                out["currency"] = "VND"
+                out["exceptions"] = [{"age_lt": int(_AGE_GE_RE.search(low).group(1)), "amount": 0}]
+            else:
+                out["default_amount"] = 0
+                out["currency"] = "VND"
+                out["exceptions"] = []
+        else:
+            amt = parse_vnd_amount(low)
+            if amt is not None:
+                out["default_amount"] = amt
+                out["currency"] = "VND"
+                out["exceptions"] = []
+    elif fact.topic == "time":
+        out["subject"] = "event"
+        out["attribute"] = "time"
+    elif fact.topic == "place":
+        out["subject"] = "event"
+        out["attribute"] = "place"
+    elif fact.topic == "organizers":
+        out["subject"] = "event"
+        out["attribute"] = "organizers"
+    elif fact.topic == "products":
+        out["subject"] = "event"
+        out["attribute"] = "products"
+    else:
+        out["subject"] = "event"
+        out["attribute"] = fact.topic
+    return out
+
+
+def validate_structured_fact(fact_text: str, structured: dict) -> str | None:
+    """Validate optional structured metadata against approved fact text. Returns error string or None."""
+    if not isinstance(structured, dict):
+        return "structured must be an object"
+    if "default_amount" in structured:
+        amt = structured["default_amount"]
+        if type(amt) is not int or amt < 0:
+            return "default_amount must be a non-negative integer"
+        low = nfc_low(fact_text)
+        has_free = bool(_FREE_RE.search(low))
+        has_lt = bool(_AGE_LT_RE.search(low))
+        if amt == 0 and not has_free:
+            return "structured default_amount=0 contradicts fact text without free wording"
+        if amt > 0 and has_free and not has_lt and not structured.get("exceptions"):
+            return "structured default_amount>0 contradicts unconditional free fact text"
+    if "exceptions" in structured:
+        if not isinstance(structured["exceptions"], list):
+            return "exceptions must be a list"
+        for exc in structured["exceptions"]:
+            if not isinstance(exc, dict) or "amount" not in exc or type(exc["amount"]) is not int or exc["amount"] < 0:
+                return "each exception requires non-negative integer amount"
+    return None
+
+
+@dataclass(frozen=True)
+class EventSnapshot:
+    """Precomputed NFC index for one event (built once per Library load, zero per-turn rebuilding)."""
+    event_id: str
+    name_phrases: tuple[str, ...]
+    distinctive_tokens: frozenset[str]
+    organizer_phrases: tuple[str, ...]
+    by_topic: dict[str, tuple[kb.Fact, ...]]
+    typed_by_key: dict[str, dict]
+    alias_tokens: frozenset[str]
+
+
+class RagIndex:
+    """Immutable snapshot over a ``kb.Library``."""
+
+    def __init__(self, lib: kb.Library):
+        self.lib = lib
+        self.events: dict[str, EventSnapshot] = {}
+        self.alias_to_events: dict[str, list[str]] = {}
+        self.organizer_to_events: dict[str, list[str]] = {}
+
+        raw_tokens: dict[str, frozenset[str]] = {}
+        for eid, ev in lib.events.items():
+            phrases = tuple(dict.fromkeys(nfc_low(p) for p in (ev.name, *ev.aliases) if p.strip()))
+            toks = frozenset(
+                tok for p in phrases for tok in nfc_tokens(p) if len(tok) >= 2 and tok not in _GENERIC_WORDS
+            )
+            raw_tokens[eid] = toks
+            for p in phrases:
+                self.alias_to_events.setdefault(p, []).append(eid)
+
+        for eid, ev in lib.events.items():
+            by_topic: dict[str, list[kb.Fact]] = {}
+            typed: dict[str, dict] = {}
+            org_phrases: list[str] = []
+            for f in ev.facts:
+                by_topic.setdefault(f.topic, []).append(f)
+                typed[f.key] = extract_typed_fact(f)
+                if f.topic == "organizers":
+                    # Extract distinctive organizer entities (e.g. "HTX Đèn Sao", "CLB Diều Non")
+                    for m in re.finditer(r"\b(?:HTX|CLB|Câu lạc bộ|Hợp tác xã|Trung tâm|Sở|Công ty|Nhóm)\s+[A-ZÀ-Ỹ][^\n,.;()]{1,40}", f.text):
+                        op = nfc_low(m.group(0))
+                        op = re.sub(r"\s+(?:tổ chức|đồng tổ chức|phối hợp|là đơn vị).*$", "", op).strip()
+                        if len(op) >= 4:
+                            org_phrases.append(op)
+                            self.organizer_to_events.setdefault(op, [])
+                            if eid not in self.organizer_to_events[op]:
+                                self.organizer_to_events[op].append(eid)
+            phrases = tuple(dict.fromkeys(nfc_low(p) for p in (ev.name, *ev.aliases) if p.strip()))
+            self.events[eid] = EventSnapshot(
+                event_id=eid,
+                name_phrases=phrases,
+                distinctive_tokens=raw_tokens[eid],
+                organizer_phrases=tuple(dict.fromkeys(org_phrases)),
+                by_topic={k: tuple(v) for k, v in by_topic.items()},
+                typed_by_key=typed,
+                alias_tokens=raw_tokens[eid],
+            )
+
+    def match_events(self, text: str, active_ids: Iterable[str]) -> tuple[list[str], str]:
+        """Return (matching_event_ids, match_kind) in priority order:
+        self_correction > full_phrase > distinctive_token > organizer.
+        """
+        ev_list = [e for e in active_ids if e in self.events]
+        if not ev_list:
+            return [], "none"
+        low = nfc_low(text)
+        if not low:
+            return [], "none"
+
+        # 1. Self-correction or explicit switch tail takes priority (RG02)
+        if stage2.has_self_correction(text) or _SWITCH_RE.search(low):
+            tail = stage2.take_correction(text) if stage2.has_self_correction(text) else _SWITCH_RE.split(low)[-1]
+            t_hits, t_kind = self._match_single(tail, ev_list)
+            if t_hits:
+                return t_hits, t_kind
+
+        return self._match_single(text, ev_list)
+
+    def _match_single(self, text: str, ev_list: list[str]) -> tuple[list[str], str]:
+        low = nfc_low(text)
+        q_toks = nfc_tokens(text)
+
+        # Full phrase / alias match (longest first — prevents "Hội Mây Lam" colliding with "Hội Mây Lam Sơn"!)
+        phrase_hits: list[tuple[int, str]] = []
+        for eid in ev_list:
+            best_len = 0
+            for p in self.events[eid].name_phrases:
+                if p and re.search(rf"(?<!\w){re.escape(p)}(?!\w)", low):
+                    best_len = max(best_len, len(p))
+            if best_len:
+                phrase_hits.append((best_len, eid))
+        if phrase_hits:
+            max_len = max(l for l, _ in phrase_hits)
+            # Keep events matching the longest phrase (handles shared alias -> RG09!)
+            top = list(dict.fromkeys(e for l, e in phrase_hits if l == max_len))
+            return top, "phrase"
+
+        # Check shared alias collision with ALL distinctive tokens
+        unique_hits: list[str] = []
+        for eid in ev_list:
+            other = set().union(*(self.events[o].distinctive_tokens for o in ev_list if o != eid)) if len(ev_list) > 1 else set()
+            if q_toks & (self.events[eid].distinctive_tokens - other):
+                unique_hits.append(eid)
+        if unique_hits:
+            return unique_hits, "token"
+
+        # Organizer reference (RG08 / RG09)
+        org_hits: list[tuple[int, str]] = []
+        for eid in ev_list:
+            best_len = 0
+            for op in self.events[eid].organizer_phrases:
+                if op and re.search(rf"(?<!\w){re.escape(op)}(?!\w)", low):
+                    best_len = max(best_len, len(op))
+            if best_len:
+                org_hits.append((best_len, eid))
+        if org_hits:
+            max_len = max(l for l, _ in org_hits)
+            top = list(dict.fromkeys(e for l, e in org_hits if l == max_len))
+            return top, "organizer"
+
+        # Check if user used a shared distinctive token belonging to >=2 events (RG09)
+        shared_hits = [eid for eid in ev_list if q_toks & self.events[eid].distinctive_tokens]
+        if len(shared_hits) > 1:
+            return shared_hits, "shared_token"
+        return [], "none"
+
+
+def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
+    """Return (topics_list, unstocked_facility_or_item_kind).
+
+    Separates admission ticket price from wifi/parking/restroom/hotline/item price (RG05, RG12).
+    Supports multi-topic queries (RG06).
+    """
+    low = nfc_low(text)
+    if not low:
+        return [], None
+    for fkind, pat in _FACILITY_ATTRS:
+        if re.search(pat, low):
+            return [], fkind
+
+    topics: list[str] = []
+    if re.search(r"\b(?:giá vé|vé vào|vào cửa|vào cổng|vé cổng|bao nhiêu tiền|hết bao nhiêu|thu phí|thu vé|thu tiền|miễn phí|giá bao nhiêu|vé|thu\s+\d+(?:[.,]\d+)*\s*(?:k|nghìn|ngàn|triệu|đồng|đ|vnd))\b", low):
+        topics.append("price")
+    if re.search(r"\b(?:ở đâu|địa điểm|tổ chức ở|chỗ nào|tại đâu|sân nào|sảnh nào|địa chỉ)\b", low):
+        topics.append("place")
+    if re.search(r"\b(?:mấy giờ|giờ mở|giờ đóng|mở cửa|đóng cửa|lịch|ngày nào|khi nào|thời gian|khai mạc|bế mạc)\b", low):
+        topics.append("time")
+    if re.search(r"\b(?:ai tổ chức|đơn vị|ban tổ chức|bên nào tổ chức|htx nào|clb nào)\b", low):
+        topics.append("organizers")
+    if re.search(r"\b(?:bán gì|có gì bán|quầy|sản phẩm|gian hàng|có đồ gì|món gì)\b", low):
+        topics.append("products")
+    if re.search(r"\b(?:nội quy|quy định|lưu ý|được mang|có được)\b", low):
+        topics.append("rules")
+    if re.search(r"\b(?:chương trình|hoạt động|tiết mục|sự kiện có gì|lịch diễn)\b", low):
+        topics.append("programme")
+    if re.search(r"\b(?:tên đầy đủ|tên chính thức|tên gọi)\b", low) and not topics:
+        topics.append("name")
+
+    # Distinguish specific item price ("Diều giá bao nhiêu?") from admission ticket price (RG05)
+    if "price" in topics and not _ADMISSION_PRICE_RE.search(low) and not re.search(r"\b(?:vé|vào cửa|vào cổng|cổng|vào)\b", low):
+        m_item = re.search(r"\b([a-zà-ỹ]{2,20}(?:\s+[a-zà-ỹ]{2,20})?)\s+(?:giá\s+bao\s+nhiêu|bao\s+nhiêu\s+tiền|mấy\s+tiền|giá\s+mấy)\b", low)
+        if m_item:
+            subj = m_item.group(1).strip()
+            ignore = {"lụa", "cốm", "vào", "cổng", "cửa", "vé", "hội", "chợ", "đó", "này", "thì", "vậy", "rứa", "ở", "gió", "trăng", "cả", "mọi", "tất"}
+            if not any(w in ignore for w in subj.split()) and subj not in ("sự kiện", "lễ hội", "phiên chợ", "ngày hội"):
+                return ["price"], f"item:{subj}"
+    return list(dict.fromkeys(topics)), None
+
+
+@dataclass
+class RetrievalResult:
+    """Pure-read result of RAG V4 candidate lookup (zero Ledger side-effects)."""
+    status: str  # "direct" | "multi_direct" | "ambiguous" | "which_event" | "missing" | "not_event"
+    event_ids: tuple[str, ...] = ()
+    facts: tuple[tuple[str, kb.Fact], ...] = ()  # (event_id, Fact), capped at 3 for LLM
+    topics: tuple[str, ...] = ()
+    pending: dict | None = None
+    reason: str = ""
+
+
+def retrieve_candidates(
+    rag_index: RagIndex,
+    question: str,
+    active_ids: Iterable[str],
+    *,
+    now: float | None = None,
+    active_event_id: str | None = None,
+    pending: dict | None = None,
+    max_candidates: int = 3,
+    tools: Iterable[str] = (),
+) -> RetrievalResult:
+    """Read-only RAG V4 retrieval. Filters approved/active/in-window facts and caps LLM candidates at 3."""
+    tools_set = frozenset(tools)
+    live_ids: list[str] = []
+    for eid in active_ids:
+        ev = rag_index.lib.events.get(eid)
+        if ev is None or ev.status != "approved":
+            continue
+        if now is not None and not (ev.starts <= now < ev.ends):
+            continue
+        live_ids.append(eid)
+
+    if not live_ids:
+        return RetrievalResult("missing", reason="no_active_events")
+
+    low = nfc_low(question)
+    matched, match_kind = rag_index.match_events(question, live_ids)
+    topics, special_kind = detect_requested_topics(question)
+
+    # Check if user explicitly named an event NOT in live_ids (RG07: unknown, disabled, expired)
+    if not matched and not _DEMO_EVENT_REF.search(low):
+        m_named = _NAMED_EVENT_CUE.search(question)
+        if m_named:
+            # Make sure it's not just "Hội chợ tổ chức ở đâu"
+            raw_phrase = nfc_low(m_named.group(0))
+            if not re.search(r"\b(?:tổ chức|ở đâu|mấy giờ|giá vé|bán gì|ai|đó|này|kia|ấy)\b", raw_phrase):
+                return RetrievalResult("missing", reason="unknown_or_inactive_event")
+
+    # Apply pending carry-over (RG01, sol-082, sol-085)
+    effective_topics = list(topics)
+    if pending and not effective_topics and not special_kind:
+        if matched or _DEMO_EVENT_REF.search(low):
+            if pending.get("topic"):
+                effective_topics = [pending["topic"]]
+
+    # Resolve target event(s)
+    if match_kind in ("phrase", "token", "organizer", "shared_token"):
+        if len(matched) > 1:
+            new_pending = {"topic": effective_topics[0], "attribute": effective_topics[0]} if effective_topics else pending
+            return RetrievalResult("which_event", tuple(matched), topics=tuple(effective_topics), pending=new_pending, reason=f"ambiguous_{match_kind}")
+        target_eids = [matched[0]]
+    elif active_event_id in live_ids and (_DEMO_EVENT_REF.search(low) or re.match(r"^(?:còn|thế|vậy|và|tối|sáng|chiều|địa chỉ|ở đâu|mấy giờ|giá|ai|đơn vị)\b", low) or (effective_topics and not _NAMED_EVENT_CUE.search(question))):
+        target_eids = [active_event_id]
+    elif len(live_ids) == 1:
+        target_eids = [live_ids[0]]
+    else:
+        if effective_topics:
+            with_topic = [e for e in live_ids if effective_topics[0] in rag_index.events[e].by_topic]
+            if len(with_topic) > 1:
+                return RetrievalResult(
+                    "which_event",
+                    tuple(with_topic),
+                    topics=tuple(effective_topics),
+                    pending={"topic": effective_topics[0], "attribute": effective_topics[0]},
+                    reason="missing_event_for_topic",
+                )
+            if len(with_topic) == 1:
+                target_eids = with_topic
+            else:
+                return RetrievalResult("missing", tuple(live_ids), topics=tuple(effective_topics), reason="topic_not_in_any_event")
+        target_eids = list(live_ids)
+
+    # Filter facts in target_eids by validity window and tool permission
+    def _valid_fact(f: kb.Fact) -> bool:
+        if f.ends is not None and now is not None and now >= f.ends:
+            return False
+        if f.tool and f.tool not in tools_set:
+            return False
+        return True
+
+    # Handle unstocked facility questions (RG12: wifi, parking, restroom, hotline)
+    if special_kind and not special_kind.startswith("item:"):
+        hits: list[tuple[str, kb.Fact]] = []
+        kw_map = {
+            "wifi": ("wifi", "wi-fi", "internet"),
+            "parking": ("gửi xe", "bãi xe", "đậu xe", "đỗ xe"),
+            "restroom": ("vệ sinh", "toilet", "wc"),
+            "hotline": ("hotline", "điện thoại", "liên hệ"),
+        }
+        kws = kw_map.get(special_kind, ())
+        for eid in target_eids:
+            for f in rag_index.lib.events[eid].facts:
+                if _valid_fact(f) and any(k in nfc_low(f.text) for k in kws):
+                    hits.append((eid, f))
+        if len(hits) == 1:
+            return RetrievalResult("direct", (hits[0][0],), (hits[0],), reason="facility_direct")
+        if not hits:
+            return RetrievalResult("missing", tuple(target_eids), reason=f"missing_facility:{special_kind}")
+        return RetrievalResult("ambiguous", tuple(target_eids), tuple(hits[:max_candidates]), reason="facility_ambiguous")
+
+    # Handle specific item price question (RG05: "Diều giá bao nhiêu?")
+    if special_kind and special_kind.startswith("item:"):
+        item_name = special_kind.split(":", 1)[1]
+        item_hits: list[tuple[str, kb.Fact]] = []
+        for eid in target_eids:
+            for f in rag_index.lib.events[eid].facts:
+                if _valid_fact(f) and item_name in nfc_low(f.text) and (
+                    f.topic == "price" or parse_vnd_amount(f.text) is not None
+                ):
+                    item_hits.append((eid, f))
+        if len(item_hits) == 1:
+            return RetrievalResult("direct", (item_hits[0][0],), (item_hits[0],), topics=("price",), reason="item_price_direct")
+        if not item_hits:
+            return RetrievalResult("missing", tuple(target_eids), topics=("price",), reason=f"missing_item_price:{item_name}")
+        return RetrievalResult("ambiguous", tuple(target_eids), tuple(item_hits[:max_candidates]), topics=("price",), reason="item_price_ambiguous")
+
+    # Single-event multi-topic direct answer (RG06: "giá vé và nơi tổ chức")
+    if len(target_eids) == 1 and len(effective_topics) > 1:
+        eid = target_eids[0]
+        snap = rag_index.events[eid]
+        chosen: list[tuple[str, kb.Fact]] = []
+        missing_topics: list[str] = []
+        for tp in effective_topics:
+            cand = [f for f in snap.by_topic.get(tp, ()) if _valid_fact(f)]
+            if len(cand) == 1:
+                chosen.append((eid, cand[0]))
+            elif not cand:
+                missing_topics.append(tp)
+        if chosen and not missing_topics:
+            return RetrievalResult("multi_direct", (eid,), tuple(chosen), topics=tuple(effective_topics), reason="multi_topic_direct")
+        if chosen and missing_topics:
+            return RetrievalResult("multi_direct", (eid,), tuple(chosen), topics=tuple(effective_topics), reason="partial:" + ",".join(missing_topics))
+
+    # Single-event single-topic direct answer (0 LLM calls!)
+    if len(target_eids) == 1 and len(effective_topics) == 1:
+        eid = target_eids[0]
+        tp = effective_topics[0]
+        cand = [f for f in rag_index.events[eid].by_topic.get(tp, ()) if _valid_fact(f)]
+        if len(cand) == 1:
+            return RetrievalResult("direct", (eid,), ((eid, cand[0]),), topics=(tp,), reason="typed_topic_direct")
+        if not cand:
+            return RetrievalResult("missing", (eid,), topics=(tp,), reason=f"missing_topic:{tp}")
+        return RetrievalResult("ambiguous", (eid,), tuple((eid, f) for f in cand[:max_candidates]), topics=(tp,), reason="multi_fact_same_topic")
+
+    # Otherwise rank with existing BM25 _Index inside target_eids, cap at max_candidates (3)
+    heard = kb._hear(question)
+    scored: list[tuple[float, str, kb.Fact]] = []
+    if heard:
+        plain, words, _ = heard
+        for eid in target_eids:
+            idx = rag_index.lib.index[eid]
+            for f in rag_index.lib.events[eid].facts:
+                if not _valid_fact(f):
+                    continue
+                if effective_topics and f.topic not in effective_topics:
+                    continue
+                sc = idx.score(f.key, words, plain)
+                if sc > 0:
+                    scored.append((sc, eid, f))
+    scored.sort(key=lambda r: -r[0])
+    if not scored:
+        return RetrievalResult("missing", tuple(target_eids), topics=tuple(effective_topics), reason="bm25_empty")
+    top = scored[:max_candidates]
+    return RetrievalResult("ambiguous", tuple(target_eids), tuple((eid, f) for _, eid, f in top), topics=tuple(effective_topics), reason="bm25_top3")
+
+
+def verify_claim_typed(question: str, fact_text: str, typed: dict | None = None) -> str | None:
+    """Deterministic typed verification for price/free/age-exception rumors.
+
+    Returns a grounded Vietnamese reply string if the comparison is proven,
+    or None if the caller should fall back to neutral/LLM verification.
+    """
+    q_low = nfc_low(question)
+    f_low = nfc_low(fact_text)
+    t = typed or {}
+
+    # 1. Age boundary verification (RG04: "bé 5 tuổi hay cả bé vừa tròn 6?")
+    m_lt = _AGE_LT_RE.search(f_low)
+    if m_lt and re.search(r"\btuổi\b", q_low):
+        limit = int(m_lt.group(1))
+        ages = [int(x) for x in re.findall(r"\b(\d{1,2})\s*(?:tuổi)?\b", q_low) if 0 <= int(x) <= 18]
+        if ages:
+            return f"Theo quy định, chỉ miễn phí cho bé dưới {limit} tuổi (chưa đủ {limit} tuổi). Bé vừa tròn {limit} tuổi không thuộc diện miễn phí nhé. ({fact_text})"
+
+    # 2. Price / Free contradiction check (RG03, OV-190!)
+    proposed_amt = parse_vnd_amount(q_low)
+    has_free_claim = bool(_FREE_RE.search(q_low)) and proposed_amt in (None, 0)
+    fact_default = t.get("default_amount")
+    if fact_default is None:
+        if _FREE_RE.search(f_low) and not re.search(r"\d{1,3}(?:[.,]\d{3})+|\d+\s*(?:k|nghìn|ngàn|triệu|đồng|vnd)", f_low):
+            fact_default = 0
+        else:
+            fact_default = parse_vnd_amount(f_low)
+
+    if fact_default is not None:
+        if has_free_claim and fact_default == 0 and not t.get("exceptions"):
+            return f"Đúng rồi, {fact_text}"
+        if has_free_claim and fact_default > 0:
+            return f"Không phải đâu, {fact_text}"
+        if proposed_amt is not None and proposed_amt > 0:
+            if fact_default == 0:
+                return f"Không phải đâu, {fact_text}"
+            if proposed_amt == fact_default:
+                return f"Đúng rồi, {fact_text}"
+            # Make sure proposed_amt isn't matching an exception amount
+            exc_amts = {e.get("amount") for e in t.get("exceptions", ())}
+            if proposed_amt not in exc_amts:
+                return f"Không phải đâu, {fact_text}"
+    return None

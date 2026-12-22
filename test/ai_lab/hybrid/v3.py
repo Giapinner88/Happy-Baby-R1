@@ -53,6 +53,7 @@ class DialogueState:
     last_speech_act: str | None = None
     last_count_unit: str | None = None  # "người" | "ngón"
     support_situation: dict | None = None  # {"kind": str, "source": str, "turn": int}
+    pending_query: dict | None = None  # {"topic": str, "attribute": str} for event follow-ups
     robot_name: str = ROBOT_IDENTITY_TEXT
     turn_notes: list[str] = field(default_factory=list)
 
@@ -64,6 +65,7 @@ class DialogueState:
         self.last_speech_act = None
         self.last_count_unit = None
         self.support_situation = None
+        self.pending_query = None
         self.turn_notes.clear()
 
     def call_user(self) -> str:
@@ -405,12 +407,16 @@ def fast_gesture_id(text: str) -> str | None:
     """0 ms deterministic direct gesture ID when strictly safe and unambiguous."""
     if not text or stage2.asks_gesture_capability(text) or is_single_clause_deferral(text):
         return None
-    tail = re.split(r"[,;]+", text)[-1].strip() or text
-    # Avoid firing on pure storytelling/negation/idioms
-    if stage2.gesture_veto(tail) and stage2.gesture_veto(text):
+    low_full = _nfc_low(text)
+    # Never trigger gesture on reported speech ("chị kể là em vẫy tay")
+    if re.search(r"\b(?:kể là|bảo là|nói là|dặn là)\b", low_full) and "," not in text:
         return None
-    # If question has two clauses with a leading negation ("đừng thả tim, vẫy tay thôi"), inspect positive tail
-    if "," in text and stage2.gesture_veto(tail):
+    tail = re.split(r"[,;]+", text)[-1].strip() or text
+    # Strip polite trailing "thôi" ONLY for veto checking so "vẫy tay thôi" is accepted while "thôi khỏi" stays vetoed
+    tail_chk = re.sub(r"\s+thôi\s*[.?!]*$", "", tail, flags=re.I)
+    if re.search(r"\b(?:bằng lời|đừng|chớ|khỏi|không)\b", _nfc_low(tail_chk)):
+        return None
+    if stage2.gesture_veto(tail_chk) and stage2.gesture_veto(text):
         return None
     gid = gestures.read(tail)
     if gid is None and "," not in text:
@@ -418,6 +424,21 @@ def fast_gesture_id(text: str) -> str | None:
     if gid and gid != "choose":
         return gid
     return None
+
+
+def split_greet_compound(text: str) -> tuple[str | None, str | None]:
+    """Split 'Chào R1, <rest>' into (greet_prefix, rest) when <rest> is a distinct task."""
+    m = re.match(
+        r"^((?:xin\s+)?chào(?:\s+(?:r1|robot|bạn|em|cháu|con))?|hi(?:\s+(?:r1|robot|bạn))?|hello(?:\s+(?:r1|robot|bạn))?)\s*[,;]+\s*(.+)$",
+        (text or "").strip(),
+        re.I,
+    )
+    if not m:
+        return None, None
+    rest = m.group(2).strip()
+    if len(rest) < 3:
+        return None, None
+    return m.group(1).strip(), rest
 
 
 # ---- Tier 2: Compact Orthogonal 7-Domain Router (~260 tokens, 1-2 output tokens!) ----
@@ -622,14 +643,22 @@ def select_fact_in_events(
     llm: Callable[..., str],
     *,
     verify_mode: bool = False,
+    candidates: Iterable[tuple[str, kb.Fact]] | None = None,
 ) -> tuple[str, str | None]:
-    """Select one approved fact ID strictly inside ``candidate_events`` without overriding Qwen with old context."""
+    """Select one approved fact ID strictly inside ``candidate_events`` (bounded to <=3 when candidates supplied)."""
     cand_list = [eid for eid in candidate_events if eid in lib.events]
-    facts = [
-        (f"{eid}/{f.key}", lib.events[eid].name, f.topic, f.text)
-        for eid in cand_list
-        for f in lib.events[eid].facts
-    ]
+    if candidates is not None:
+        facts = [
+            (f"{eid}/{f.key}", lib.events[eid].name, f.topic, f.text)
+            for eid, f in list(candidates)[:3]
+            if eid in lib.events
+        ]
+    else:
+        facts = [
+            (f"{eid}/{f.key}", lib.events[eid].name, f.topic, f.text)
+            for eid in cand_list
+            for f in lib.events[eid].facts
+        ]
     if not facts:
         return "unknown", None
     by_id = {f"F{i}": row for i, row in enumerate(facts, 1)}

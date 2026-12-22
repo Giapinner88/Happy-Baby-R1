@@ -406,6 +406,7 @@ class Fact:
     source: str
     ends: float | None = None  # epoch seconds
     tool: str | None = None
+    structured: dict | None = None  # optional typed attributes/exceptions (RAG V4)
 
 
 @dataclass(frozen=True)
@@ -464,13 +465,21 @@ def parse_time(value, where):
 
 
 def check_fact(data, where):
-    _fields(data, ("key", "topic", "questions", "text", "source"), ("ends", "tool"), where)
+    _fields(data, ("key", "topic", "questions", "text", "source"), ("ends", "tool", "structured"), where)
     if data["topic"] not in TOPICS:
         raise KnowledgeError("%stopic: must be one of %s" % (where, ", ".join(TOPICS)))
+    text = _text(data["text"], where + "text", MAX_TEXT)
+    structured = data.get("structured")
+    if structured is not None:
+        from .rag_v4 import validate_structured_fact
+        err = validate_structured_fact(text, structured)
+        if err:
+            raise KnowledgeError("%sstructured: %s" % (where, err))
     return Fact(_slug(data["key"], where + "key"), data["topic"], _list(data["questions"], where + "questions"),
-                _text(data["text"], where + "text", MAX_TEXT), _text(data["source"], where + "source"),
+                text, _text(data["source"], where + "source"),
                 parse_time(data["ends"], where + "ends") if "ends" in data else None,
-                _text(data["tool"], where + "tool") if "tool" in data else None)
+                _text(data["tool"], where + "tool") if "tool" in data else None,
+                structured)
 
 
 def _facts(value, where):
@@ -618,6 +627,28 @@ class Library:
         vocabulary = [v for index in self.index.values() for v in (index.names, *index.vocabulary.values())]
         self._exact = frozenset().union(*(v[0] for v in vocabulary))
         self._bare = frozenset().union(*(v[1] for v in vocabulary))
+        self._events_dirs = tuple(events)
+        self._general_path = general
+        self._system_path = system
+        from .rag_v4 import RagIndex
+        self.rag_index = RagIndex(self)
+
+    def reload_snapshot(self, events=None, general=None, system=None):
+        """Build and validate a complete new Library snapshot before swapping references atomically."""
+        fresh = Library(
+            events=self._events_dirs if events is None else events,
+            general=self._general_path if general is None else general,
+            system=self._system_path if system is None else system,
+        )
+        self.events = fresh.events
+        self.general = fresh.general
+        self.system = fresh.system
+        self.index = fresh.index
+        self._names = fresh._names
+        self._exact = fresh._exact
+        self._bare = fresh._bare
+        self.rag_index = fresh.rag_index
+        return self
 
     def knows(self, word, plain):
         return word.bare in self._bare if plain else word.exact in self._exact or _heard(word.exact) in self._exact

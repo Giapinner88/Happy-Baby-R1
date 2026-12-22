@@ -135,8 +135,13 @@ def test_v3_fact_verify_contradicts_and_never_falls_back_to_chat(tmp_path):
     store2 = kb.Knowledge(lib, w2.ledger, lambda: max(e.starts for e in lib.events.values()) + 3600)
     store2.activate(list(lib.events))
     w2.d.knowledge = store2
+    # V4 resolves the keyed rumor directly without invoking the LLM (and never calls chat!)
     r2 = w2.ask("Nghe đồn Trăng Cốm thu 50 nghìn phải không?")
-    assert r2.why == "fact_unknown" and not chat_called and "99" not in r2.said[0]
+    assert r2.why == "fact_selected" and "Không phải" in r2.said[0] and "miễn phí" in r2.said[0]
+    assert not chat_called and "99" not in r2.said[0]
+    # Unkeyed rumor that reaches the LLM and receives NOT_EVENT must STILL return fact_unknown (never chat!)
+    r3 = w2.ask("Nghe đồn Trăng Cốm năm nay hoành tráng lắm phải không?")
+    assert r3.why == "fact_unknown" and not chat_called and "99" not in r3.said[0]
 
 
 def test_v3_memory_identity_honorific_and_repeat():

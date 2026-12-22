@@ -19,7 +19,7 @@ from . import arithmetic, gestures, knowledge as kb
 # ---- Self-correction and lost-person safety ----
 
 _SELF_CORR = re.compile(
-    r"\b(?:à\s+không|à\s+quên|à\s+nhầm|à\s+lộn|nhầm\s+rồi|lộn\s+rồi|quên\s+mất|"
+    r"\b(?:à\s+không|à\s+quên|à\s+nhầm|à\s+lộn|à\s+khoan|nhầm\s+rồi|lộn\s+rồi|quên\s+mất|"
     r"ý\s+(?:mình|tui|tôi|con|em)\s+là|sửa\s+lại(?:\s+là)?|"
     r"à\s+thôi\s+hỏi|xin\s+lỗi\s*,\s*(?=của\b)|thôi\s+(?:đổi|chuyển)\s+(?:thành|sang)|"
     r"a\s+khong|a\s+quen|a\s+nham|a\s+lon|nham\s+roi|lon\s+roi|"
@@ -693,7 +693,7 @@ def missing_math_guard(norm_q: str) -> bool:
 # ---- Inline self-correction and deterministic clock arithmetic (pure stdlib) ----
 
 _CORR_MARK = (
-    r"(?:à\s+không|à\s+nhầm|à\s+quên|à\s+lộn|nhầm\s+rồi|lộn\s+rồi|quên\s+mất|"
+    r"(?:à\s+không|à\s+nhầm|à\s+quên|à\s+lộn|à\s+khoan|nhầm\s+rồi|lộn\s+rồi|quên\s+mất|"
     r"ý\s+(?:mình|tui|tôi|con|em)\s+là|sửa\s+lại(?:\s+là)?|"
     r"thôi\s+(?:đổi|chuyển)\s+(?:thành|sang))"
 )
@@ -708,7 +708,7 @@ _UNIT_TAIL = r"(?:\s*(?:%|phần\s+trăm|phút|giờ|tiếng))?"
 def _strip_one_correction(s: str) -> str:
     # Case 1: full repeated binary expression ("8 nhân 9 là mấy à quên 8 nhân 7 là mấy")
     m = re.search(
-        rf"\b(\d+(?:\.\d+)?\s+{_OP_WORD}\s+\d+(?:\.\d+)?){_UNIT_TAIL}\s*,?\s*(?:là\s+mấy\s*)?{_CORR_MARK}\s*,?\s*(\d+(?:\.\d+)?\s+{_OP_WORD}\s+\d+(?:\.\d+)?{_UNIT_TAIL})",
+        rf"\b(\d+(?:\.\d+)?\s+{_OP_WORD}\s+\d+(?:\.\d+)?){_UNIT_TAIL}\s*(?:[,;.…]*)\s*(?:là\s+mấy|bằng)?\s*(?:[,;.…]*)\s*{_CORR_MARK}\s*,?\s*(\d+(?:\.\d+)?\s+{_OP_WORD}\s+\d+(?:\.\d+)?{_UNIT_TAIL})",
         s,
         re.I,
     )
@@ -1288,32 +1288,108 @@ INTENT_SYSTEM = (
 
 
 def follow_calculation(text, past):
-    """Resolve a narrow follow-up against a result actually spoken in this session."""
+    """Resolve a follow-up calculation against the last confirmed calculation result."""
     if past is None:
         return None
-    norm = normalize_vi_math(text)
-    found = re.fullmatch(
-        r"(?:(?:lấy )?kết quả (?:đó|này) |(?:rồi |vậy )?)"
-        r"(cộng|thêm|trừ|nhân|chia)(?: thêm| tiếp| đi| cho| với| lùi){0,2} "
-        r"(đôi|\d+(?:\.\d+)?)( phút)?(?: nữa| đi| lên| thì sao| bằng mấy){0,2}[?.!]*", norm
+    norm = normalize_vi_math(text).strip()
+    low = norm.lower()
+    # Pattern 1: "nhân đôi (kết quả đó)? (lên)? (giúp coi)?"
+    m_double = re.fullmatch(
+        r"(?:(?:nếu|vậy|thế|rồi)\s+)?nhân\s+đôi(?:\s+(?:kết\s+quả|số)(?:\s+(?:đó|này))?)?"
+        r"(?:\s+(?:lên|đi|giúp|giùm|hộ|coi|nhé|nha|nghen|thì\s+sao|bằng\s+mấy))*[?.!]*",
+        low,
     )
-    if not found:
-        return None
-    op, count, minutes = found.groups()
+    if m_double:
+        op, count, minutes = "nhân", "đôi", None
+    else:
+        # Pattern 2: clock follow-up "Nếu lùi lại 20 phút từ lúc đó thì sao?"
+        m_clk = re.fullmatch(
+            r"(?:(?:nếu|vậy|thế|rồi)\s+)?(cộng|thêm|trừ|lùi)(?:\s+(?:thêm|lại|đi|tiếp)){0,2}\s+"
+            r"(\d+(?:\.\d+)?)\s*(phút)(?:\s+(?:từ\s+lúc\s+đó|từ\s+đó|nữa|đi|thì\s+sao|là\s+mấy\s+giờ|mấy\s+giờ))*[?.!]*",
+            low,
+        )
+        if m_clk:
+            op, count, minutes = m_clk.groups()
+        else:
+            # Pattern 3: numeric follow-up ("Đem số đó nhân 4 nghen", "Trừ thêm 6 nữa thì còn nhiêu?", "Chia tiếp cho 3 đi")
+            m_bring = re.fullmatch(
+                r"(?:(?:nếu|vậy|thế|rồi)\s+)?(?:đem|lấy)\s+(?:kết\s+quả|số)(?:\s+(?:đó|này))?\s+"
+                r"(cộng|thêm|trừ|nhân|chia)(?:\s+(?:thêm|tiếp|đi|cho|với|lùi)){0,2}\s+"
+                r"(đôi|\d+(?:\.\d+)?)(?:\s+(phút))?"
+                r"(?:\s+(?:nữa|đi|lên|nhé|nha|nghen|coi|giúp|thì\s+sao|thì\s+còn\s+(?:nhiêu|bao\s+nhiêu|mấy)|bằng\s+mấy|còn\s+(?:nhiêu|mấy)))*[?.!]*",
+                low,
+            )
+            found = m_bring or re.fullmatch(
+                r"(?:(?:nếu|vậy|thế|rồi)\s+)?(?:(?:lấy|đem)\s+(?:kết\s+quả|số)(?:\s+(?:đó|này))?\s+)?"
+                r"(cộng|thêm|trừ|nhân|chia|lùi)(?:\s+(?:thêm|tiếp|đi|cho|với|lùi)){0,2}\s+"
+                r"(đôi|\d+(?:\.\d+)?)(?:\s+(phút))?"
+                r"(?:\s+(?:nữa|đi|lên|nhé|nha|nghen|coi|giúp|thì\s+sao|thì\s+còn\s+(?:nhiêu|bao\s+nhiêu|mấy)|bằng\s+mấy|còn\s+(?:nhiêu|mấy)|(?:của|từ)\s+lúc\s+đó))*[?.!]*",
+                low,
+            )
+            if not found:
+                return None
+            op, count, minutes = found.groups()
     amount = past.value.amount
     n = Fraction(2 if count == "đôi" else count)
     if isinstance(amount, str):
         clock = re.fullmatch(r"(\d{1,2}) giờ(?: (\d{1,2}))?", amount)
-        if clock and minutes and n.denominator == 1 and op in ("cộng", "thêm", "trừ"):
+        if clock and minutes and n.denominator == 1 and op in ("cộng", "thêm", "trừ", "lùi"):
             h, m = clock.groups()
-            offset = int(n) * (-1 if op == "trừ" else 1)
+            offset = int(n) * (-1 if op in ("trừ", "lùi") else 1)
             return arithmetic.Result("time", norm, value=fmt_clock(int(h) * 60 + int(m or 0) + offset))
         return None
     calc = {"cộng": operator.add, "thêm": operator.add, "trừ": operator.sub,
             "nhân": operator.mul, "chia": operator.truediv}
+    if op not in calc:
+        return None
     if op == "chia" and n == 0:
         return arithmetic.Result("expression", norm, refusal="division_by_zero")
     return arithmetic.Result("expression", norm, calc[op](Fraction(amount), n), past.value.unit)
+
+
+def solve_math_v4(text: str):
+    """Deterministic V4 math helpers: quotient+remainder, equal-share division, and inline self-correction."""
+    raw = (text or "").strip()
+    norm = strip_inline_correction(normalize_vi_math(raw))
+    low = norm.lower()
+    # Quotient + remainder: "25 chia 4 được mấy, dư mấy?"
+    m_rem = re.search(r"\b(\d+)\s+chia(?:\s+cho)?\s+(\d+)\b.*\bdư\s+(?:mấy|bao\s+nhiêu)\b", low)
+    if m_rem:
+        a, b = int(m_rem.group(1)), int(m_rem.group(2))
+        if b == 0:
+            return arithmetic.Result("expression", norm, refusal="division_by_zero"), None
+        q, r = divmod(a, b)
+        ev_res = arithmetic.Result("expression", norm, value=Fraction(q))
+        msg = f"{a} chia {b} được {q}, dư {r} nhé!" if r else f"{a} chia {b} được đúng {q}, không dư nhé!"
+        return ev_res, msg
+    # Equal-share division: "Chia đều 35 cái bánh cho 5 bạn thì mỗi bạn được mấy cái?"
+    m_eq = re.search(
+        r"\bchia\s+đều\s+(\d+)\s+(?:cái|chiếc|quả|trái|viên|cuốn|quyển|hộp|phần|cây)?\s*([^\d,?.!]{0,20}?)\s+cho\s+(\d+)\s+(?:bạn|người|em|bé|cháu|nhóm|tổ|phần)\b",
+        low,
+    )
+    if m_eq:
+        total, unit_raw, parts = int(m_eq.group(1)), m_eq.group(2).strip(), int(m_eq.group(3))
+        if parts == 0:
+            return arithmetic.Result("expression", norm, refusal="division_by_zero"), None
+        q_frac = Fraction(total, parts)
+        u_txt = unit_raw.split()[0] if unit_raw else ""
+        if q_frac.denominator == 1:
+            msg = f"Mỗi bạn được {int(q_frac)}" + (f" {u_txt}" if u_txt else "") + " nhé!"
+        else:
+            q, r = divmod(total, parts)
+            msg = f"Chia đều thì mỗi bạn được {q}" + (f" {u_txt}" if u_txt else "") + f", dư {r} nhé!"
+        return arithmetic.Result("expression", norm, value=q_frac), msg
+    # Inline self-correction on simple binary expression: "45 trừ 17 bằng... à khoan, 45 trừ 19 đi."
+    if has_self_correction(raw) or re.search(r"\bà\s+khoan\b", raw.lower()):
+        cleaned = re.sub(r"\s+đi\s*[.?!]*$", "", norm).strip()
+        m_bin = re.search(r"\b(\d+(?:\.\d+)?)\s+(cộng|trừ|nhân|chia)(?:\s+(?:với|cho))?\s+(\d+(?:\.\d+)?)\b", cleaned)
+        if m_bin:
+            a, op, b = Fraction(m_bin.group(1)), m_bin.group(2), Fraction(m_bin.group(3))
+            if op == "chia" and b == 0:
+                return arithmetic.Result("expression", cleaned, refusal="division_by_zero"), None
+            fn = {"cộng": operator.add, "trừ": operator.sub, "nhân": operator.mul, "chia": operator.truediv}[op]
+            return arithmetic.Result("expression", cleaned, value=fn(a, b)), None
+    return None, None
 
 
 def classify_dialogue(text: str, previous: str, llm: Callable[..., str]) -> str:

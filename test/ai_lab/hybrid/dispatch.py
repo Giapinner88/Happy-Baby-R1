@@ -26,7 +26,7 @@ if str(LAB / "router") not in sys.path:
     sys.path.insert(0, str(LAB / "router"))
 import router  # noqa: E402  the lab router of L06: groups, stop words, the tool gate
 
-from . import arithmetic, dialogue, gestures, knowledge as kb, looking, stage2, v3  # noqa: E402
+from . import arithmetic, dialogue, gestures, knowledge as kb, looking, rag_v4, stage2, v3  # noqa: E402
 from .evidence import Evidence, Value  # noqa: E402
 from .claim_check import check  # noqa: E402
 from .memory import Memory  # noqa: E402
@@ -914,6 +914,33 @@ class Dispatcher:
                     return []
                 return await self._rule(reply, dialogue.pick_turn(dialogue.NO_GESTURE_SAY, self.ledger.turn))
 
+        # Compound greeting + task (e.g. "Chào R1, đếm người rồi vẫy tay", "Chào R1, hôm nay mình buồn")
+        greet_pfx, greet_rest = v3.split_greet_compound(question)
+        if greet_pfx and greet_rest:
+            rest_low = router.normal(greet_rest)
+            # "Chào R1, đếm người rồi vẫy tay" -> greet (inline), count, then wave ONCE after count!
+            m_cnt_then_wave = re.match(r"^(.+?)\s+(?:rồi|xong|sau đó)\s+(vẫy(?:\s+tay)?|thả\s+tim|bắt\s+tay).*$", greet_rest, re.I)
+            if m_cnt_then_wave and re.search(r"\b(?:đếm|mấy|bao nhiêu)\b", rest_low):
+                count_part = m_cnt_then_wave.group(1).strip()
+                gest_part = m_cnt_then_wave.group(2).strip()
+                unit = "ngón" if "ngón" in router.normal(count_part) else "người"
+                await self._say(reply, f"Chào {call}!")
+                told_c = await self._count(reply, unit, router.normal(count_part))
+                gid_after = v3.fast_gesture_id(gest_part)
+                if gid_after and "perform_gesture" in self.tools:
+                    await self._wait(reply)
+                    if self._tool(reply, "rules", "perform_gesture", {"gesture_id": gid_after}, words=gest_part):
+                        self.v3_state.last_action = {"kind": "gesture", "id": gid_after}
+                        self.v3_state.last_speech_act = "gesture"
+                return told_c
+            # "Chào R1, giá vé Gió Lụa bao nhiêu?" -> greet + answer event query
+            if active_ids and not re.search(r"\b(?:buồn|vui|mệt|chán|sợ|khóc|nhớ nhà)\b", rest_low):
+                topics_r, spec_r = rag_v4.detect_requested_topics(greet_rest)
+                ev_hits_r, _ = self.knowledge.library.rag_index.match_events(greet_rest, active_ids)
+                if (topics_r or spec_r) and ev_hits_r:
+                    await self._say(reply, f"Chào {call}!")
+                    return await self._answer_v3_event(reply, greet_rest, prev_user, active_ids)
+
         fast_gid = v3.fast_gesture_id(question)
         if fast_gid:
             if "perform_gesture" not in self.tools:
@@ -1049,12 +1076,15 @@ class Dispatcher:
         if group.group != "refusal" and not self.knowledge.asks_event(question) and not v3.grounded_event_match(question, active_ids, self.knowledge.library):
             q_math = re.sub(r"\b(\d{1,2}):(\d{2})\b", r"\1 giờ \2", question)
             follow = stage2.follow_calculation(q_math, self.ledger.recall(kind="calculation"))
-            direct = follow or arithmetic.solve(q_math)
+            v4_res, v4_msg = (None, None) if follow else stage2.solve_math_v4(q_math)
+            direct = follow or v4_res or arithmetic.solve(q_math)
             if direct is not None:
                 self.v3_state.last_speech_act = "math"
                 evidence = arithmetic.to_evidence(self.ledger, direct)
                 reply.why = "sum" if direct.missing is None else "number"
-                return await self._rule(reply, arithmetic.say(direct, turn=self.ledger.turn), [evidence])
+                reply.trace["handler"] = "math_v4" if v4_res else "math_fast"
+                spoken_math = v4_msg if v4_msg else arithmetic.say(direct, turn=self.ledger.turn)
+                return await self._rule(reply, spoken_math, [evidence])
 
         # Pure social fast path (greetings, thanks, farewells — 0 ms, varied wording).
         fast_soc = v3.fast_social_act(question)
@@ -1062,6 +1092,32 @@ class Dispatcher:
             self.v3_state.last_speech_act = fast_soc
             reply.why = "chat"
             return await self._rule(reply, v3.safe_chat_fallback(fast_soc, self.v3_state, self.memory.facts().get("name"), turn=self.ledger.turn))
+
+        # Tier 1D: Direct RAG V4 fast path for unambiguous keyed/pending event queries (0 LLM calls!)
+        rag_corr_ok = stage2.has_self_correction(question) and not re.search(r"\b(?:đừng|không muốn|từ chối|hủy|ngừng|dừng)\b", said)
+        if (group.group != "refusal" or rag_corr_ok) and not re.search(r"\b(?:vẫy|thả tim|bắt tay|tạo dáng|quyết tâm|đưa quà|đếm|mấy người|mấy ngón)\b", said):
+            rag_idx = self.knowledge.library.rag_index
+            topics_q, spec_q = rag_v4.detect_requested_topics(question)
+            if not active_ids:
+                # Deactivated/empty store: explicit known-event or ticket queries must return fact_unknown, not chat
+                lib_hits, _ = rag_idx.match_events(question, tuple(rag_idx.events))
+                if lib_hits and (topics_q or spec_q):
+                    return await self._missing_fact(reply)
+            else:
+                ev_hits_q, _ = rag_idx.match_events(question, active_ids)
+                is_pending_reply = bool(self.v3_state.pending_query and (ev_hits_q or re.search(r"\b(?:còn|thế|vậy)\b", said)))
+                is_event_switch_followup = bool(
+                    self.v3_state.active_event_id in active_ids
+                    and self.v3_state.last_topic
+                    and ev_hits_q
+                    and not topics_q
+                    and not spec_q
+                    and re.match(r"^(?:còn|thế|vậy)\b", said)
+                )
+                has_demo_ref = bool(re.search(r"\b(?:hội chợ|sự kiện|lễ hội|phiên chợ|ngày hội|hội)\s+(?:đó|này|kia|ấy)\b", said))
+                has_item_spec = bool(spec_q and (spec_q.startswith("item:") or spec_q in ("wifi", "parking", "restroom", "hotline")))
+                if (is_pending_reply or is_event_switch_followup or (ev_hits_q and (topics_q or spec_q)) or (has_demo_ref and topics_q) or (has_item_spec and (self.v3_state.active_event_id or ev_hits_q or re.search(r"\b(?:hội|chợ|sự kiện|lễ hội)\b", said))) or ((topics_q or spec_q) and re.search(r"\b(?:vé|vào cửa|vào cổng|hội chợ|lễ hội|phiên chợ|ngày hội|tổ chức|wifi|bãi xe|gửi xe|đậu xe|đơn vị|bán gì|giờ mở|mở cửa|đóng cửa)\b", said))):
+                    return await self._answer_v3_event(reply, question, prev_user, active_ids)
 
         # Tier 2: Coarse 7-domain router (~260 prompt tokens, 1-2 output tokens).
         try:
@@ -1247,29 +1303,125 @@ class Dispatcher:
 
     async def _answer_v3_event(self, reply, question, prev_user, active_ids):
         if not active_ids:
+            self.v3_state.pending_query = None
             return await self._missing_fact(reply)
         verify_mode = v3.is_fact_verify_cue(question)
-        matched = v3.grounded_event_match(question, active_ids, self.knowledge.library)
-        explicit = matched[0] if len(matched) == 1 else None
-        if explicit:
-            cand_events = [explicit]
-        elif not matched and self.v3_state.active_event_id in active_ids and self.v3_state.last_speech_act in ("fact_lookup", "fact_verify") and not re.search(r"\b(?:hội chợ|sự kiện|lễ hội|phiên chợ)\b", question.lower()):
-            cand_events = [self.v3_state.active_event_id]
-        else:
-            cand_events = list(active_ids)
+        rag_idx = self.knowledge.library.rag_index
+        now_wall = self.knowledge.wall_clock()
+        eff_pending = self.v3_state.pending_query
+        if not eff_pending and self.v3_state.last_topic and re.match(r"^(?:còn|thế|vậy)\b", router.normal(question)):
+            ev_hits_f, _ = rag_idx.match_events(question, active_ids)
+            if ev_hits_f:
+                eff_pending = {"topic": self.v3_state.last_topic, "attribute": self.v3_state.last_topic}
 
+        res = rag_v4.retrieve_candidates(
+            rag_idx,
+            question,
+            active_ids,
+            now=now_wall,
+            active_event_id=self.v3_state.active_event_id,
+            pending=eff_pending,
+            max_candidates=3,
+            tools=self.tools,
+        )
+        reply.trace["rag_mode"] = res.status
+        reply.trace["rag_reason"] = res.reason
+        reply.trace["rag_candidates"] = len(res.facts)
+
+        if res.status == "which_event":
+            if res.pending:
+                self.v3_state.pending_query = dict(res.pending)
+            marker = self.knowledge.post_which_event()
+            reply.why = "fact"
+            self.v3_state.last_speech_act = "which_event"
+            if len(res.event_ids) >= 2 and res.reason.startswith("ambiguous_"):
+                names = ", ".join(self.knowledge.library.events[e].name for e in res.event_ids if e in self.knowledge.library.events)
+                if names:
+                    return await self._rule(reply, f"Bạn đang hỏi về sự kiện nào: {names}?", [marker] if marker else [])
+            return await self._rule(reply, self.knowledge.say(marker), [marker] if marker else [])
+
+        if res.status == "missing":
+            self.v3_state.pending_query = None
+            return await self._missing_fact(reply)
+
+        if res.status == "multi_direct":
+            evs, texts, sources = [], [], []
+            last_eid, last_tp = None, None
+            for eid, f in res.facts:
+                fev = self.knowledge.post_fact_key(f"{eid}/{f.key}")
+                if fev is not None and (ftxt := self.knowledge.say(fev)):
+                    evs.append(fev)
+                    texts.append(ftxt)
+                    sources.append(fev.link.source)
+                    last_eid, last_tp = eid, f.topic
+            if not evs:
+                return await self._missing_fact(reply)
+            self.v3_state.active_event_id = last_eid
+            self.v3_state.last_topic = last_tp
+            self.v3_state.pending_query = None
+            self.v3_state.last_speech_act = "fact_lookup"
+            reply.why = "fact_selected"
+            reply.trace["rag_sources"] = sources
+            out_txt = " ".join(texts)
+            if res.reason.startswith("partial:"):
+                out_txt += " Phần thông tin còn lại mình chưa có dữ liệu, bạn hỏi ban tổ chức giúp nhé."
+            return await self._rule(reply, out_txt, evs)
+
+        if res.status == "direct":
+            eid, f = res.facts[0]
+            fid = f"{eid}/{f.key}"
+            # Re-verify live status/version immediately before speaking (RG10)
+            fact_ev = self.knowledge.post_fact_key(fid)
+            if fact_ev is None or not (raw_text := self.knowledge.say(fact_ev)):
+                return await self._missing_fact(reply)
+            self.v3_state.active_event_id = eid
+            self.v3_state.last_topic = f.topic
+            self.v3_state.pending_query = None
+            self.v3_state.last_speech_act = "fact_verify" if verify_mode else "fact_lookup"
+            reply.why = "fact_selected"
+            reply.trace["rag_sources"] = [fact_ev.link.source]
+            if verify_mode:
+                typed = rag_idx.events[eid].typed_by_key.get(f.key) if eid in rag_idx.events else None
+                det = rag_v4.verify_claim_typed(question, raw_text, typed)
+                if det is not None:
+                    return await self._rule(reply, det, [fact_ev])
+                try:
+                    out_text = await asyncio.wait_for(
+                        asyncio.to_thread(v3.verify_fact_claim, question, raw_text, self.v3_llm),
+                        self.first_piece_s,
+                    )
+                    self._alive(reply)
+                    reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
+                except Exception as error:
+                    reply.problems.append(("v3_verify", type(error).__name__))
+                    out_text = f"Theo thông tin mình có thì: {raw_text}"
+                return await self._rule(reply, out_text, [fact_ev])
+            return await self._rule(reply, raw_text, [fact_ev])
+
+        # Ambiguous: send ONLY the top <=3 candidates to Qwen!
+        cand_events = list(dict.fromkeys(eid for eid, _ in res.facts)) or list(active_ids)
         try:
             kind, fid = await asyncio.wait_for(
-                asyncio.to_thread(v3.select_fact_in_events, question, prev_user, cand_events, self.knowledge.library, self.v3_llm, verify_mode=verify_mode),
+                asyncio.to_thread(
+                    v3.select_fact_in_events,
+                    question,
+                    prev_user,
+                    cand_events,
+                    self.knowledge.library,
+                    self.v3_llm,
+                    verify_mode=verify_mode,
+                    candidates=res.facts,
+                ),
                 self.first_piece_s,
             )
+            self._alive(reply)
+            reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
         except Exception as error:
             reply.problems.append(("v3_rag", type(error).__name__))
             kind, fid = "unknown", None
 
         if kind == "not_event":
-            # Safety invariant: rumor checks or questions naming an active event NEVER fall back to free chat!
-            if verify_mode or matched or re.search(r"\b(?:vé|giá|mở cửa|đóng cửa|tổ chức|địa điểm|ở đâu|bán gì|wifi|vệ sinh|gửi xe|đậu xe|hotline)\b", question.lower()):
+            if verify_mode or res.event_ids or re.search(r"\b(?:vé|giá|mở cửa|đóng cửa|tổ chức|địa điểm|ở đâu|bán gì|wifi|vệ sinh|gửi xe|đậu xe|hotline)\b", question.lower()) or reply.why == "look":
                 return await self._missing_fact(reply)
             return await self._answer_v3_chat(reply, question)
         if kind != "fact" or not fid:
@@ -1277,27 +1429,27 @@ class Dispatcher:
 
         peid, pkey = fid.split("/", 1)
         ptopic = next((f.topic for f in self.knowledge.library.events[peid].facts if f.key == pkey), None)
-        if len(cand_events) > 1 and not explicit:
-            others = any(f.topic == ptopic for oe in cand_events if oe != peid for f in self.knowledge.library.events[oe].facts)
-            if others:
-                marker = self.knowledge.post_which_event()
-                reply.why = "fact"
-                self.v3_state.last_speech_act = "which_event"
-                return await self._rule(reply, self.knowledge.say(marker), [marker] if marker else [])
-
         fact_ev = self.knowledge.post_fact_key(fid)
         if fact_ev is None or not (raw_text := self.knowledge.say(fact_ev)):
             return await self._missing_fact(reply)
         self.v3_state.active_event_id = peid
         self.v3_state.last_topic = ptopic
+        self.v3_state.pending_query = None
         self.v3_state.last_speech_act = "fact_verify" if verify_mode else "fact_lookup"
         reply.why = "fact_selected"
+        reply.trace["rag_sources"] = [fact_ev.link.source]
         if verify_mode:
+            typed = rag_idx.events[peid].typed_by_key.get(pkey) if peid in rag_idx.events else None
+            det = rag_v4.verify_claim_typed(question, raw_text, typed)
+            if det is not None:
+                return await self._rule(reply, det, [fact_ev])
             try:
                 out_text = await asyncio.wait_for(
                     asyncio.to_thread(v3.verify_fact_claim, question, raw_text, self.v3_llm),
                     self.first_piece_s,
                 )
+                self._alive(reply)
+                reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
             except Exception as error:
                 reply.problems.append(("v3_verify", type(error).__name__))
                 out_text = f"Theo thông tin mình có thì: {raw_text}"
