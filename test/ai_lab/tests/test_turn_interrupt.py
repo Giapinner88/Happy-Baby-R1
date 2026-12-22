@@ -446,11 +446,13 @@ def test_a_stop_order_while_a_long_answer_is_written(tmp_path):
         await rig.llm.send_client_event(turn_wire.ResponseCreateEvent())
         rig.server.active.outputs = [{"say": "một câu trả lời dài"}]
         rig.server.start_outputs()
+        onset = rig.now
         await rig.say("dừng", 3 * CHUNK_S)
         # The existing response stays paused until cancelled. The stop reply runs normally.
         rig.server.paused = False
         await rig.quiet(4.0)
         assert rig.ran == ["cancel_task"]
+        assert rig.ran_at[0] - onset < 0.9
         rig.unclean = True
     run(rig_for("s3", tmp_path), story)
 
