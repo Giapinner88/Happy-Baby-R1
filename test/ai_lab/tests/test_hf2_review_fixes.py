@@ -89,9 +89,16 @@ def test_fix2_cancel_dead_skips_stop_tools():
             items={"item2": "call2"},
             names={"call2": "approach_object"},
         )
-        wire._asks = [stop_ask, normal_ask]
+        empty_ask = turn_wire._Ask(
+            turn=turn_wire.Turn(),
+            event_id="a3",
+            dead=True,
+            done=False,
+        )
+        wire._asks = [stop_ask, normal_ask, empty_ask]
         await wire._cancel_dead()
         assert not stop_ask.cancelled
+        assert not empty_ask.cancelled
         assert normal_ask.cancelled
         assert len(sent) == 1
 
@@ -157,6 +164,7 @@ def test_fix4_stop_now_ignores_process_lookup_error():
     bridge._mark_bot_stopped = noop
     asyncio.run(bridge.stop_now())
     assert bridge._drop_until_next_tts is True
+    assert bridge._stopping is None
 
 
 def test_fix5_turn_wire_does_not_double_count_dual_delta_streams():

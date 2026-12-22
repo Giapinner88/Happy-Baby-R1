@@ -196,7 +196,7 @@ class TurnWire:
                 [
                     ask
                     for ask in self._asks
-                    if ask.dead and not ask.done and not STOP_TOOLS.intersection(ask.names.values())
+                    if ask.dead and not ask.done and ask.items and not STOP_TOOLS.intersection(ask.names.values())
                 ]
             )
 
