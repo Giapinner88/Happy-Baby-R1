@@ -949,3 +949,11 @@ def test_an_offer_is_bounded(tmp_path):
     given = robot.knowledge.offer("Quy định thế nào vậy?")
     assert 0 < len(given) <= 12
     assert sum(len(e.value.amount) + len(e.value.subject) for e in given) <= 1200
+
+
+def test_a_brand_question_to_the_robot_gets_facts_but_small_talk_does_not(library):
+    robot = Robot(library)
+    assert robot.ask("Bạn là đại sứ của hãng nào?") is None and robot.knowledge.offer("Bạn là đại sứ của hãng nào?", TOOLS)
+    for chat in ("Bạn mấy tuổi?", "Bạn ở đâu?", "Bạn là ai?", "Bạn khỏe không?"):
+        robot.ask(chat)
+        assert robot.knowledge.offer(chat, TOOLS) == []

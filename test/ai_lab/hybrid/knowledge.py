@@ -994,7 +994,8 @@ class Knowledge:
         reference = bool(named) or "event" in marks or "entry" in marks
         topics = {t for _, _, t in _topic_spans(words, marks)}
         topics.update(t for t in ("place", "promotion", "products") if "about " + t in marks)
-        if not reference and (marks.keys() & {"chat", "clock", "counting"} or _is_order(words, plain) and not topics):
+        chat = "chat" in marks and "organizers" not in topics  # "bạn là đại sứ của hãng nào" does ask for a fact
+        if not reference and (chat or marks.keys() & {"clock", "counting"} or _is_order(words, plain) and not topics):
             return []  # about the robot, the time of day, what the camera sees, or a request to act
         # "kể chuyện khủng long đi" asks for a story, "có giờ kể chuyện không" asks about the programme
         told = [i for i, w in enumerate(words) if _find((w,), _TELL, plain, 0)]
