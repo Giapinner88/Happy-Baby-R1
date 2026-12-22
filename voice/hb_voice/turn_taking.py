@@ -407,7 +407,19 @@ class TurnTaker:
     def _ended_at_s(self) -> float:
         if self._verdict is None:
             return self.rules.unknown_s
-        return self.rules.complete_s if self._verdict >= self._judge.threshold else self.rules.incomplete_s
+        threshold = self._judge.threshold
+        if self.rules.prepare_s is not None and getattr(self._judge, "is_duplex", False):
+            # In speculative mode the answer may already be waiting. A marginal
+            # score gives almost no time to resume before playback starts.
+            margin = self._verdict - threshold
+            if margin < -0.10:
+                # Repeated pauses suggest a hesitant speaker. Bound the wait
+                # even when DuplexTurn never recognizes the end of the turn.
+                repeated = self._turn is not None and self._turn.prepared >= 3
+                return max(self.rules.incomplete_s, 2.4 if repeated else 1.65)
+            if margin < 0.10:
+                return self.rules.incomplete_s
+        return self.rules.complete_s if self._verdict >= threshold else self.rules.incomplete_s
 
     def _ended(self) -> bool:
         return self._silence_s >= self._ended_at_s()

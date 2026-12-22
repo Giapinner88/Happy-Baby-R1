@@ -91,6 +91,7 @@ class TurnJudge:
         self._model = self._open(model_path)
         if isinstance(self._model, _DuplexTurn) and not verified:
             raise ValueError(f"DuplexTurn model {model_path} has no pinned SHA-256 or sidecar .json")
+        self.is_duplex = isinstance(self._model, _DuplexTurn)
         self.threshold = float(values.get("threshold", self._model.threshold))
         self.after_s = float(values.get("after_s", self._model.after_s))
         logger.info("Turn model {} threshold={} asked after {} s of silence",
