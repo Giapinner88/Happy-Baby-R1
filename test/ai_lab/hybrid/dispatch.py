@@ -47,6 +47,7 @@ _FAR = re.compile(r"\b(?:km|ki lô mét|kilomet|cây số|từ đây (?:ra|đế
 _UNSAFE_RUN = re.compile(r"\b(?:chạy(?: nhanh| ra| đi)?|ra ngoài|ra cổng|lên cầu thang|qua đường)\b")
 _NOT_COMMAND = re.compile(r"\b(?:kể chuyện|câu chuyện|ví dụ|đừng|thôi khỏi|khỏi|không được|không cần)\b")
 _SCENE_VISION = re.compile(r"\b(?:(?:trên bàn|trước mặt|đang cầm|trên tay).*?(?:cái gì|vật gì|gì)|(?:mặc|áo|váy|quần|giày).*?màu gì|(?:đang )?giơ(?: hai tay| tay)?(?: thế này)?(?: là)? số mấy)\b")
+_PURE_RIDDLE = re.compile(r"\b(?:đố vui|đố mẹo|câu đố)\b")
 _SENTENCE = re.compile(r"(?<=[.!?…])\s+|(?<=[。！？])\s*")
 
 
@@ -79,9 +80,9 @@ class Dispatcher:
     ('tool', name, args). `speak(text)` returns when the piece is accepted by the speaker queue."""
 
     def __init__(self, ledger, knowledge, *, look, models, speak, tools=(), prefer=lambda group: "cloud", look_uses=("local",),
-                 look_s=2.0, first_piece_s=3.0, piece_s=3.0, confirm_s=10.0, voice="approved", select_fact=None):
+                 look_s=2.0, first_piece_s=3.0, piece_s=3.0, confirm_s=10.0, voice="approved", select_fact=None, describe=None):
         self.ledger, self.knowledge, self.look, self.models, self.speak = ledger, knowledge, look, models, speak
-        self.select_fact = select_fact
+        self.select_fact, self.describe = select_fact, describe
         self.tools, self.gate, self.prefer, self.voice = tuple(tools), router.Gate(tools), prefer, voice
         self.look_uses = ("capture", "process", "remember", *look_uses)
         self.look_s, self.first_piece_s, self.piece_s, self.confirm_s = look_s, first_piece_s, piece_s, confirm_s
@@ -252,17 +253,17 @@ class Dispatcher:
         """Answer from evidence alone and return what was told, or None when that is not possible."""
         if allow_gesture and gestures.asks_capability(asked):
             reply.why = "gesture_capability"
-            text = dialogue.GESTURE_READY if "perform_gesture" in self.tools else dialogue.NO_GESTURE
-            return await self._rule(reply, text)
+            pool = dialogue.GESTURE_READY_SAY if "perform_gesture" in self.tools else dialogue.NO_GESTURE_SAY
+            return await self._rule(reply, dialogue.pick_turn(pool, self.ledger.turn))
         if allow_gesture and (gesture := gestures.read(asked)):
             reply.why = "gesture"
             if "perform_gesture" not in self.tools:
-                return await self._rule(reply, dialogue.NO_GESTURE)
+                return await self._rule(reply, dialogue.pick_turn(dialogue.NO_GESTURE_SAY, self.ledger.turn))
             if gesture == "choose":
                 return await self._rule(reply, gestures.CHOOSE)
             await self._wait(reply)
             if not self._tool(reply, "rules", "perform_gesture", {"gesture_id": gesture}, words=asked):
-                return await self._rule(reply, dialogue.NO_GESTURE)
+                return await self._rule(reply, dialogue.pick_turn(dialogue.NO_GESTURE_SAY, self.ledger.turn))
             return []
         said = router.normal(asked)
         counts = self._counts(said)
@@ -296,7 +297,7 @@ class Dispatcher:
             if result:
                 reply.why = "sum"
                 evidence = arithmetic.to_evidence(self.ledger, result)
-                return await self._rule(reply, arithmetic.say(result), [evidence])
+                return await self._rule(reply, arithmetic.say(result, turn=self.ledger.turn), [evidence])
             fact = self.knowledge.ask(asked, tools=self.tools)
             if fact:
                 text = self.knowledge.say(fact)
@@ -310,10 +311,15 @@ class Dispatcher:
         if not _NOT_COMMAND.search(said):
             if _UNSAFE_RUN.search(said):
                 reply.why = "unsafe_motion"
-                return await self._rule(reply, dialogue.NO_RUN)
+                return await self._rule(reply, dialogue.pick_turn(dialogue.NO_RUN_SAY, self.ledger.turn))
+            if _PURE_RIDDLE.search(said) and not re.search(r"\d", said) and not _SCENE_VISION.search(said):
+                reply.why = "riddle"
+                return await self._rule(reply, dialogue.pick_turn(dialogue.RIDDLE_LAUGH, self.ledger.turn))
             if "cloud" not in self.models and _SCENE_VISION.search(said):
+                if self.describe is not None:
+                    return await self._describe(reply, asked)
                 reply.why = "no_scene_vision"
-                return await self._rule(reply, dialogue.NO_SCENE_VISION)
+                return await self._rule(reply, dialogue.pick_turn(dialogue.NO_SCENE_VISION_SAY, self.ledger.turn))
         return None
 
     def _counts(self, said):
@@ -347,7 +353,7 @@ class Dispatcher:
                 break
             applied.append(evidence)
             words.append(arithmetic.change(step))
-        return evidence, dialogue.suppose(evidence, " rồi ".join(words), base)
+        return evidence, dialogue.suppose(evidence, " rồi ".join(words), base, turn=self.ledger.turn)
 
     # answering
     async def _count(self, reply, unit, said=""):
@@ -412,9 +418,31 @@ class Dispatcher:
         talks = group == "action" and "local" in self.models  # chat is only offered when something is left to chat with
         return await self._rule(reply, router.SAY["no_action" if talks else "no_answer"])
 
+    async def _describe(self, reply, question):
+        """Describe objects, colors, or poses using the local VLM when a turn-scoped frame is granted."""
+        reply.why = "describe"
+        await self._wait(reply)
+        grant = "describe-%d" % self.ledger.turn
+        self.ledger.grant(grant, self.look_uses)
+        reply.events.append({"type": "grant", "grant": grant, "destinations": list(self.look_uses)})
+        try:
+            seen, raw_text = await asyncio.wait_for(self.describe(self.ledger, question, grant), self.look_s)
+        except Exception as error:
+            reply.problems.append(("describe", type(error).__name__))
+            seen, raw_text = None, ""
+        self._alive(reply)
+        cleaned = _speakable(raw_text or "")
+        if not cleaned or (seen is not None and seen not in self.ledger.usable()):
+            return await self._rule(reply, dialogue.pick_turn(dialogue.NO_SCENE_VISION_SAY, self.ledger.turn))
+        told = [seen] if seen is not None else []
+        if told:
+            self._evidence(reply, seen)
+        reply.owner, reply.end = "local", "answered"
+        return await self._say(reply, cleaned, told)
+
     async def _missing_fact(self, reply):
         reply.why = "fact_unknown"
-        return await self._rule(reply, dialogue.ASK_STAFF[(self.ledger.turn - 1) % len(dialogue.ASK_STAFF)])
+        return await self._rule(reply, dialogue.pick_turn(dialogue.ASK_STAFF, self.ledger.turn))
 
     async def _select_fact(self, reply, question, group, offered):
         """Treat model output as an ID only. Speech uses the complete approved statement."""

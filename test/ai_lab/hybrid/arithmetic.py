@@ -1412,22 +1412,45 @@ def _amount(value):
     return text.replace("/", " phần ")
 
 
-def say(result):
+_TIME_SAY = (
+    "À, lúc đó sẽ là %s đó bạn.",
+    "Mình nhẩm rồi, tới lúc đó là %s nha.",
+    "Tính ra thì rơi vào %s nè.",
+)
+_REMAIN_SAY = (
+    "Vậy là còn %s nữa thôi nha.",
+    "Tính ra còn %s nữa đó bạn.",
+    "Mình nhẩm thấy còn %s nữa nè.",
+)
+_DURATION_SAY = (
+    "Khoảng đó mất %s nha bạn.",
+    "Tính ra là %s đó.",
+    "Vậy là hết khoảng %s nè.",
+)
+_RESULT_SAY = (
+    "Mình nhẩm ra là %s nha.",
+    "Ồ, tính ra bằng %s đó bạn.",
+    "À, ra %s nè.",
+    "Đáp án là %s nha bạn.",
+)
+
+
+def say(result, turn=None):
     if result.refusal:
         return _REFUSALS[result.refusal]
     if result.missing:
         return _MISSING[result.missing]
     if result.kind == "time":
-        return "Lúc đó là %s nhé." % result.value
+        return "Lúc đó là %s nhé." % result.value if turn is None else _TIME_SAY[turn % len(_TIME_SAY)] % result.value
     words = _show(_amount(result.value), result.unit)
     if result.kind in ("remaining", "duration") and result.unit == "phút" and result.value > 60:
         hours, minutes = divmod(result.value, 60)
         words += ", tức là %d giờ" % hours + (" %d phút" % minutes if minutes else "")
     if result.kind == "remaining":
-        return "Còn %s nữa nhé." % words
+        return "Còn %s nữa nhé." % words if turn is None else _REMAIN_SAY[turn % len(_REMAIN_SAY)] % words
     if result.kind == "duration":
-        return "Là %s nhé." % words
-    return "Kết quả là %s nhé." % words
+        return "Là %s nhé." % words if turn is None else _DURATION_SAY[turn % len(_DURATION_SAY)] % words
+    return "Kết quả là %s nhé." % words if turn is None else _RESULT_SAY[turn % len(_RESULT_SAY)] % words
 
 
 def to_evidence(ledger, result):

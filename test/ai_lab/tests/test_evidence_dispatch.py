@@ -772,3 +772,43 @@ def test_blind_local_never_hallucinates_open_scene_objects_numbers_or_colors():
         assert reply.why == "no_scene_vision"
         assert reply.said == [dialogue.NO_SCENE_VISION]
         assert w.asked == []
+
+
+def test_pure_riddle_laughs_off_naturally_while_math_riddle_is_still_solved():
+    w = event_world("sen-hong", ["Cái chén."])
+    r = w.ask("Đố vui nè: cái gì càng rửa càng bẩn?")
+    assert r.why == "riddle" and r.said[0] in dialogue.RIDDLE_LAUGH
+    assert w.asked == []
+
+
+def test_local_describe_hook_runs_under_grant_and_filters_output():
+    async def run():
+        w = World()
+        w.d.models.pop("cloud", None)
+        grants = []
+
+        async def describe(ledger, question, grant):
+            grants.append(grant)
+            link = ledger.ask("scene", "observation", budget_s=2, grant=grant, frame="f-" + grant)
+            now = ledger.clock()
+            ev = Evidence(link, "observation", "ready", "qwen_vl", Value(1, "ảnh", "mô tả"), now, now + 3)
+            ledger.post(ev)
+            return ev, "**Mình thấy** một chiếc ly đỏ trên bàn! 😊"
+
+        w.d.describe = describe
+        reply = await w.d.answer("Trên bàn trước mặt có cái gì vậy?")
+        assert reply.why == "describe" and reply.owner == "local"
+        assert reply.said == ["Mình thấy một chiếc ly đỏ trên bàn!"]
+        assert grants == ["describe-1"]
+
+    asyncio.run(run())
+
+
+def test_deterministic_math_and_count_replies_rotate_naturally():
+    w = World(sees=[3, 3])
+    s1 = w.ask("Có mấy người?").said[0]
+    s2 = w.ask("Có mấy người?").said[0]
+    assert "3 người" in s1 and "3 người" in s2 and s1 != s2
+    m1 = w.ask("2 cộng 3 bằng mấy?").said[0]
+    m2 = w.ask("4 cộng 1 bằng mấy?").said[0]
+    assert "5" in m1 and "5" in m2 and m1 != m2
