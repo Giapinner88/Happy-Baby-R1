@@ -1,17 +1,22 @@
 import asyncio
 import random
 import statistics
+import sys
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import aiohttp
 import pytest
 
-from ai_modules.vision.grounding_verify import extract_verdict
-from fake_openai.client import verifier_client
-from fake_openai.core import DelayProfile, FakeProvider
-from fake_openai.profiles import lognormal_ms, make_schedule
-from fake_openai.realtime import RealtimeScenario, TurnScript
-from fake_openai.responses import ScriptedResponses
+ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(ROOT / "test" / "ai_lab"), str(ROOT / "assistant" / "app")]
+
+from ai_modules.vision.grounding_verify import extract_verdict  # noqa: E402
+from fake_openai.client import verifier_client  # noqa: E402
+from fake_openai.core import DelayProfile, FakeProvider, PROVIDER_FIELDS  # noqa: E402
+from fake_openai.profiles import lognormal_ms, make_schedule  # noqa: E402
+from fake_openai.realtime import RealtimeScenario, TurnScript  # noqa: E402
+from fake_openai.responses import ScriptedResponses  # noqa: E402
 
 COMMIT = "input_audio_buffer.committed"
 TRANSCRIPT = "conversation.item.input_audio_transcription.completed"
@@ -41,10 +46,50 @@ def test_same_seed_same_schedule():
 
 def test_paired_variants_share_provider_draws():
     row = make_schedule(7, 1, "reference")[0]
-    scenario_a, scenario_b = (RealtimeScenario(TurnScript(0, "", ()), row) for _ in range(2))
-    assert scenario_a.timing is scenario_b.timing
+    drawn = dict(row)
+    state = {"provider": FakeProvider()}
+    scenario_a, scenario_b = (RealtimeScenario(TurnScript(0, text, ()), row) for text in ("a", "b"))
+    for field in PROVIDER_FIELDS:
+        assert scenario_a._ms(state, field) == scenario_b._ms(state, field) == drawn[field]
     with pytest.raises(TypeError):
         row["answer_ms"] = 0
+
+
+@pytest.mark.parametrize("fault", ["timeout", "malformed_json", "disconnect"])
+def test_fault_schedule_rows_reach_realtime(fault):
+    assert fault in {row["fault"] for row in make_schedule(7, 5, "fault")}
+
+    async def run():
+        async with realtime("manual", fault) as (fake, ws):
+            await send(ws, "input_audio_buffer.commit")
+            if fault == "timeout":
+                with pytest.raises(TimeoutError):
+                    await ws.receive(timeout=.1)
+            else:
+                message = await ws.receive(timeout=1)
+                if fault == "malformed_json":
+                    assert message.data == "{"
+                else:
+                    assert message.type == aiohttp.WSMsgType.CLOSE
+            assert fake.count("rt_commit") == 0
+
+    asyncio.run(run())
+
+
+def test_unknown_realtime_fault_is_rejected():
+    with pytest.raises(ValueError):
+        RealtimeScenario(TurnScript(0, "", (), fault="typo"), {})
+
+
+def test_provider_timeout_has_no_retry():
+    async def run():
+        async with provider(responses_handler=ScriptedResponses({"timeout": "timeout"})) as fake:
+            with pytest.raises(TimeoutError):
+                await asyncio.to_thread(verifier_client(fake.http_url), {}, .2)
+            await asyncio.sleep(.3)
+            assert fake.count("http_responses") == 1
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("case", ["match", "mismatch", "unknown", "not_requested", "malformed_json",
@@ -133,7 +178,21 @@ def test_manual_mode_never_auto_commits():
     asyncio.run(run())
 
 
-def test_no_final_transcript_before_commit_and_spans_overlap(monkeypatch):
+def test_no_final_transcript_before_commit():
+    async def run():
+        async with realtime("manual", transcript_ms=0) as (_, ws):
+            await send(ws, "input_audio_buffer.append")
+            await until(ws, "input_audio_buffer.speech_stopped")
+            with pytest.raises(TimeoutError):
+                await ws.receive_json(timeout=.05)
+            await send(ws, "input_audio_buffer.commit")
+            assert (await event(ws))["type"] == COMMIT
+            assert (await event(ws))["type"] == TRANSCRIPT
+
+    asyncio.run(run())
+
+
+def test_provider_spans_overlap_without_double_count(monkeypatch):
     from speed import metrics
 
     marks = []

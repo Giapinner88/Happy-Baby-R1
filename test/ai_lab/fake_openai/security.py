@@ -9,6 +9,7 @@ HOST = "127.0.0.1"
 def validate_environment(env: Mapping[str, str]) -> None:
     for name in ("OPENAI_API_KEY", "ELEVENLABS_API_KEY"):
         if env.get(name) not in (None, "", FAKE_KEY, "sk-offline"):
+            del env  # tracebacks that show arguments must not print the environment
             raise ValueError(f"{name} is forbidden in the offline simulator")
 
 
@@ -19,6 +20,7 @@ def validate_bind(host: str, port: int) -> None:
 
 def validate_authorization(value: str | None) -> None:
     if value not in (None, f"Bearer {FAKE_KEY}"):
+        del value
         raise ValueError("authorization is forbidden in the offline simulator")
 
 

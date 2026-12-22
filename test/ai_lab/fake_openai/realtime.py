@@ -12,6 +12,11 @@ class TurnScript:
     fault: str = "none"
 
 
+_FAULTS = ("none", "timeout", "malformed_json", "disconnect", "late_transcript", "late_commit",
+           "duplicate_event", "cancel_before_commit", "disconnect_after_commit",
+           "tool_before_transcript", "transcript_before_tool")
+
+
 class RealtimeScenario:
     """Use a schedule row or DelayProfile for timing.
 
@@ -23,6 +28,8 @@ class RealtimeScenario:
         self.script = script
         self.timing = timing if hasattr(timing, "get") else vars(timing)
         self.fault = self.timing.get("fault", script.fault)
+        if self.fault not in _FAULTS:
+            raise ValueError("unknown Realtime fault")
         self.tool = self.timing.get("tool")
         if self.tool is None and self.fault in ("tool_before_transcript", "transcript_before_tool"):
             self.tool = {"name": "inspect_camera", "call_id": "call_1", "arguments": "{}"}
@@ -113,6 +120,14 @@ class RealtimeScenario:
         provider = state["provider"]
         if self.fault == "cancel_before_commit":
             await self._cancelled(ws, trace, state)
+            return False
+        if self.fault == "timeout":
+            await asyncio.Future()
+        if self.fault in ("malformed_json", "disconnect"):
+            if self.fault == "malformed_json":
+                await ws.send_str("{")
+            else:
+                await ws.close()
             return False
         delay = self._ms(state, "commit_ms") + (500 if self.fault == "late_commit" else 0)
         committed = {"type": "input_audio_buffer.committed", "item_id": "item_1"}
