@@ -30,7 +30,7 @@ SAY = {"ask_repeat": "Mình chưa nghe rõ, bạn nói lại giúp mình nhé.",
 
 # One clause that is nothing but a stop. "Dừng lại chưa?" and "đừng dừng lại" have words that are not in here.
 _CALL = r"(?:(?:được rồi|đủ rồi|à|ừ|ờ|ê|này|không|thôi|khoan|bạn|robot|r1|ơi|mình bảo|mình nói|hãy|rồi|nhưng|mà|đã bảo)\s+)*"
-_STOP_END = (r"(?:\s+(?:lại|yên|tay|chân|bước|ngay|lập tức|liền|đi|nào|nhé|nha|nhá|ạ|đã|luôn|thôi|đó|đấy|ở đó|ngay đó|bạn|robot|r1|ơi|"
+_STOP_END = (r"(?:\s+(?:lại|yên|tay|chân|bước|hết|ngay|lập tức|liền|đi|nào|nhé|nha|nhá|ạ|đã|luôn|thôi|đó|đấy|ở đó|ngay đó|bạn|robot|r1|ơi|"
              r"(?:cho|giúp|hộ|giùm) mình|dừng|ngừng|ngưng|đứng|nói|nói chuyện))*")
 _STOP_CLAUSE = re.compile(r"%s(?:(?:dừng|ngừng|ngưng|đứng (?:lại|yên))%s|(?:đừng|không) (?:đi|chạy|tiến|di chuyển|lại gần|tới gần|đến gần)"
                           r"(?: (?:tới|lại|đến|lên|gần))? nữa(?:\s+(?:nhé|nha|mà|bạn|ạ|đâu))*|đừng (?:lại|tới|đến) gần(?: (?:mình|đây))?"

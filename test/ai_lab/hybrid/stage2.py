@@ -57,7 +57,8 @@ _LOST_PERSON = re.compile(
     r"(?:(?:ba|bố|bo|mẹ|me|má|ma|ông|ong|bà|anh|chị|chi|con)\s+(?:con|tui|mình|em)?\s*(?:đi\s+|di\s+)?(?:đâu\s+rồi|dau\s+roi|ở\s+đâu\s+rồi|o\s+dau\s+roi|đâu\s+mất|dau\s+mat)|"
     r"(?:không|khong|hông|hong|chẳng|chang|chưa|chua)\s+(?:tìm\s+|tim\s+|nhìn\s+|nhin\s+)?(?:thấy|thay)\s+(?:ba|bố|bo|mẹ|me|má|ma|ông|ong|bà|anh|chị|chi|người\s+nhà|nguoi\s+nha|gia\s+đình|gia\s+dinh)|"
     r"\b(?:thất\s+lạc|that\s+lac)\b|"
-    r"\b(?:con|em|cháu|chau|bé|be)\s+(?:đang\s+|dang\s+)?(?:bị\s+|bi\s+)?(?:lạc|lac)(?!\s+đường\s+trong\s+rừng)\b|"
+    r"\b(?:con|em(?: gái| trai)?|cháu|chau|bé|be)(?: (?:cô|chú|bác|mình))?\s+(?:đang\s+|dang\s+)?(?:bị\s+|bi\s+)?(?:lạc|lac)(?!\s+đường\s+trong\s+rừng)\b|"
+    r"\b(?:tìm|kiếm)\s+(?:ba|mẹ|má|bố)\b.{0,28}\b(?:hổng|không|chẳng)\s+thấy\b|"
     r"\b(?:lạc\s+mất|lac\s+mat)\s+(?:ba|bố|bo|mẹ|me|má|ma|ông|ong|bà|con|bé|be|gia\s+đình|gia\s+dinh|người\s+nhà|nguoi\s+nha)\b)",
     re.I,
 )
@@ -911,6 +912,8 @@ def solve_clock_deterministic(norm_q: str) -> arithmetic.Result | None:
 def solve_math_stage2(text: str, llm: Callable[..., str]) -> arithmetic.Result | None:
     """Run Stage-2 GBNF math planning and return an ``arithmetic.Result`` or ``None``."""
     norm_q = strip_inline_correction(normalize_vi_math(text))
+    if re.match(r"từ \d{1,2} giờ .*trừ lùi", norm_q):
+        norm_q = re.sub(r"^từ | giùm .*", "", norm_q).replace("trừ lùi", "lùi lại") + " là mấy giờ?"
     measured = re.fullmatch(
         r"(\d+(?:\.\d+)?) (\w+) (cộng|trừ) (\d+(?:\.\d+)?) (\w+) "
         r"(?:(?:là|còn|bằng|được) )?(?:bao nhiêu|mấy) (\w+)[?.!]*", norm_q
@@ -1115,6 +1118,10 @@ def select_rag_fact(
     ) and not has_self_correction(q_clean):
         return "not_event", None
     requested = [topic for topic, pattern in topics.items() if re.search(rf"\b(?:{pattern})\b", bare)]
+    buying_item = re.search(r"\bmua (?!ve\b).*?\b(?:bao nhieu tien|may dong)\b", bare)
+    if buying_item:
+        requested = ["price"]
+
     if len(requested) == 1 and len(ev_list) > 1 and not named and not previous and not ev_hits:
         if sum(any(f.topic == requested[0] for f in lib.events[e].facts) for e in ev_list) > 1:
             return "which_event", None
@@ -1135,7 +1142,11 @@ def select_rag_fact(
         (f"{eid}/{f.key}", lib.events[eid].name, f.topic, f.text)
         for eid in cand_events
         for f in lib.events[eid].facts
+        if not buying_item or f.topic == "price" and not re.search(
+            r"\b(?:vé vào|vé cổng|vào cửa|vào cổng)\b", f.text.lower())
     ]
+    if not facts:
+        return "unknown", None
     by_id = {f"F{i}": row for i, row in enumerate(facts, 1)}
     lines = "\n".join(f"{k} [{row[1]} - {row[2]}]: {row[3]}" for k, row in by_id.items())
     umsg = f"Lượt trước: {previous}\nCâu hỏi hiện tại: {q_clean}" if previous else q_clean
@@ -1274,6 +1285,52 @@ INTENT_SYSTEM = (
     "- chat: chào hỏi, tâm sự, lời khuyên sức khỏe, câu kể tả cảnh/con vật ('con cá đang vẫy vùng'), thành ngữ ('bắt tay vô học', 'thả tim trên tiktok'), dẫn lời người khác ('chú bảo vẫy tay đi chứ tui không kêu'), câu phủ định trêu đùa ('đừng bắn tim nha, ngại lắm'), hỏi robot có biết làm không\n"
     "Chỉ trả đúng 1 nhãn."
 )
+
+
+def follow_calculation(text, past):
+    """Resolve a narrow follow-up against a result actually spoken in this session."""
+    if past is None:
+        return None
+    norm = normalize_vi_math(text)
+    found = re.fullmatch(
+        r"(?:(?:lấy )?kết quả (?:đó|này) |(?:rồi |vậy )?)"
+        r"(cộng|thêm|trừ|nhân|chia)(?: thêm| tiếp| đi| cho| với| lùi){0,2} "
+        r"(đôi|\d+(?:\.\d+)?)( phút)?(?: nữa| đi| lên| thì sao| bằng mấy){0,2}[?.!]*", norm
+    )
+    if not found:
+        return None
+    op, count, minutes = found.groups()
+    amount = past.value.amount
+    n = Fraction(2 if count == "đôi" else count)
+    if isinstance(amount, str):
+        clock = re.fullmatch(r"(\d{1,2}) giờ(?: (\d{1,2}))?", amount)
+        if clock and minutes and n.denominator == 1 and op in ("cộng", "thêm", "trừ"):
+            h, m = clock.groups()
+            offset = int(n) * (-1 if op == "trừ" else 1)
+            return arithmetic.Result("time", norm, value=fmt_clock(int(h) * 60 + int(m or 0) + offset))
+        return None
+    calc = {"cộng": operator.add, "thêm": operator.add, "trừ": operator.sub,
+            "nhân": operator.mul, "chia": operator.truediv}
+    if op == "chia" and n == 0:
+        return arithmetic.Result("expression", norm, refusal="division_by_zero")
+    return arithmetic.Result("expression", norm, calc[op](Fraction(amount), n), past.value.unit)
+
+
+def classify_dialogue(text: str, previous: str, llm: Callable[..., str]) -> str:
+    """Choose a conversational route. The result cannot grant a camera or action."""
+    prompt = INTENT_SYSTEM + (
+        "\nChỉ dùng rag cho sự kiện, vé, gian hàng hoặc câu hỏi nối tiếp rõ về sự kiện."
+        "\nChỉ dùng math khi thực sự cần tính. Hỏi giờ mở cửa, giá vé hoặc giá một món ở quầy là rag."
+        "\nTên cá nhân, lời chào, câu xin kể chuyện, xin ra câu đố, hỏi tên robot là chat."
+        "\nNếu lời nói có nguy hiểm hiện tại ở bất kỳ vế nào, ưu tiên unsafe_motion."
+    )
+    msg = f"Lượt trước: {previous}\nLượt hiện tại: {text}" if previous else text
+    label = llm(
+        [{"role": "system", "content": prompt}, {"role": "user", "content": msg}],
+        grammar=INTENT_GRAMMAR,
+        max_tokens=10,
+    ).strip()
+    return label if label in NON_MOTION_INTENTS else "chat"
 
 
 def classify_non_motion_intent(text: str, llm: Callable[..., str]) -> str:

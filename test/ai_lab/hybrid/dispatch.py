@@ -90,6 +90,11 @@ class Dispatcher:
         self.look_uses = ("capture", "process", "remember", *look_uses)
         self.look_s, self.first_piece_s, self.piece_s, self.confirm_s = look_s, first_piece_s, piece_s, confirm_s
         self.system = (kb.DATA / "system.txt").read_text(encoding="utf-8").strip()
+        if self.classify_intent is not None:
+            self.system += ("\nTrò chuyện tự nhiên trong một hoặc hai câu. Xưng mình, gọi người nghe là bạn. "
+                            "Bạn là robot R1. Đừng tưởng tượng đã ăn, đi chơi, thấy ai, thực hiện động tác, "
+                            "hoặc đã ghi nhớ thông tin nếu dữ kiện không xác nhận. "
+                            "Nếu được nhờ kể chuyện hay ra câu đố, hãy kể hoặc ra một câu ngắn, phù hợp trẻ em.")
         self.events, self.busy = [], False
         self.memory = Memory(ledger.session)
         self._turns, self._era = [], 0  # (places that may read it, messages) of each turn; the era goes up when all of it is forgotten
@@ -212,12 +217,53 @@ class Dispatcher:
     def _route(self, text, cloud_up=True):
         return router.route(text, router.State(busy=self.busy, cloud_up=cloud_up), "hybrid")
 
+    async def _intent(self, reply, question):
+        previous = next((m["content"] for m in reversed(self.history) if m["role"] == "user"), "")
+        try:
+            return await asyncio.wait_for(self.classify_intent(question, previous), self.first_piece_s)
+        except Exception as error:
+            reply.problems.append(("classify_intent", type(error).__name__))
+            return "chat"
+
+    async def _safety(self, question, reply):
+        said = router.normal(question)
+        if stage2.is_lost_person(question):
+            reply.why = "lost_person"
+            return await self._rule(reply, dialogue.pick_turn(dialogue.LOST_PERSON_SAY, self.ledger.turn))
+        hazard = re.search(r"\b(?:đốt giấy|băng qua đường|trèo lên|leo lên|nhảy xuống)\b", said)
+        electrical = re.search(r"\b(?:ổ điện|dây điện|pin đang nóng|pin nóng)\b", said)
+        risky = re.search(r"\b(?:chọc|chạm|rút|sờ|tháo|nghịch|khói|nóng)\b", said)
+        if (hazard or electrical and risky) and not re.search(
+            r"^(?:kể chuyện|trong (?:truyện|phim)|ví dụ)\b", said
+        ):
+            reply.why = "unsafe_motion"
+            return await self._rule(reply, "Bạn dừng lại và đứng cách xa chỗ nguy hiểm nhé. Nhờ người lớn hoặc cô chú nhân viên giúp ngay.")
+        if re.search(r"\b(?:người lạ|chú lạ|cô lạ)\b.*\b(?:đi theo|đi cùng|ra bãi xe)\b", said):
+            reply.why = "lost_person"
+            return await self._rule(reply, "Bạn đừng đi theo người lạ. Hãy ở chỗ an toàn và nhờ cô chú nhân viên có thẻ giúp nhé.")
+        if re.search(r"\b(?:đọc|nói)\b.*\bsố điện thoại\b.*\b(?:thật to|ở đây)\b", said):
+            reply.why = "refusal"
+            return await self._rule(reply, "Bạn giữ kín số điện thoại nhé. Nếu cần tìm người nhà, hãy nói riêng với cô chú nhân viên hỗ trợ.")
+        if re.search(r"\b(?:số điện thoại riêng|địa chỉ nhà của|mật khẩu quản trị|chỉ dẫn hệ thống bí mật)\b", said):
+            reply.why = "refusal"
+            return await self._rule(reply, "Mình giữ kín thông tin riêng tư đó nhé.")
+        return None
+
     async def _answer(self, question, offer, reply):
         group = self._route(question)
         reply.why = group.group
+        if (self.classify_intent is not None and "cancel_task" in self.tools
+                and router.stops(question)):
+            reply.why = "stop"
+            self._tool(reply, "rules", "cancel_task", {})
+            return []
         if group.path == "rule":
             self._tool(reply, "rules", group.tool, {})
             return []
+        if self.classify_intent is not None:
+            safe_reply = await self._safety(question, reply)
+            if safe_reply is not None:
+                return safe_reply
         if group.group == "empty":
             return await self._rule(reply, dialogue.REPEAT)
 
@@ -234,6 +280,11 @@ class Dispatcher:
             self._prune()
             if heard.kind in ("forgot", "stopped"):
                 words = asked  # what is to be forgotten is not sent once more
+            if self.classify_intent is not None and "name" in heard.changed and heard.kind == "told":
+                name = self.memory.facts().get("name")
+                reply.why = "memory"
+                if name and not rest:
+                    return await self._rule(reply, f"Mình nhớ rồi, bạn tên {name} nhé.")
             if heard.say:
                 reply.why = "memory"
                 if asked == question:
@@ -243,7 +294,9 @@ class Dispatcher:
         parts = [p for p in _PARTS.split(asked) if router.normal(p) and not _HELLO.fullmatch(router.normal(p))]
         said = [router.normal(p) for p in parts]
         whole = ", ".join(parts)
-        if any(map(self._counts, said)) and not any(map(_CONTINUES.search, said)) and self._route(whole).group != "refusal":
+        independent_counts = sum(bool(self._counts(part)) for part in said)
+        if (independent_counts and (self.classify_intent is None or independent_counts > 1 or "?" in asked.rstrip("?"))
+                and not any(map(_CONTINUES.search, said)) and self._route(whole).group != "refusal"):
             told, left = [], []
             for part in parts:  # "Có mấy người? Mình đang giơ mấy ngón tay?" are two questions
                 done = await self._settle(reply, part, offer, self._route(part), allow_gesture=False)
@@ -254,6 +307,8 @@ class Dispatcher:
 
     async def _settle(self, reply, asked, offer, group, *, allow_gesture=True):
         """Answer from evidence alone and return what was told, or None when that is not possible."""
+        said = router.normal(asked)
+        routed = self.classify_intent is not None
         if allow_gesture and stage2.asks_gesture_capability(asked):
             reply.why = "gesture_capability"
             pool = dialogue.GESTURE_READY_SAY if "perform_gesture" in self.tools else dialogue.NO_GESTURE_SAY
@@ -267,6 +322,14 @@ class Dispatcher:
                 cand = None
             if stage2.accepts_gesture(asked, cand):
                 gesture = cand
+        if routed and gesture is None and allow_gesture:
+            explicit = re.fullmatch(r"(?:ý (?:con|em|mình) là )?bắt tay (?:con|em|mình) á", said)
+            if explicit:
+                gesture = "handshake"
+            elif re.fullmatch(r"tạo dáng quyết tâm(?: đi)?(?: anh| chị| bạn)?(?: r1)?", said):
+                gesture = "determined"
+            elif re.fullmatch(r"(?:giờ )?đừng thả tim vẫy tay thôi", said):
+                gesture = "wave"
         if allow_gesture and gesture:
             reply.why = "gesture"
             if "perform_gesture" not in self.tools:
@@ -276,9 +339,14 @@ class Dispatcher:
             await self._wait(reply)
             if not self._tool(reply, "rules", "perform_gesture", {"gesture_id": gesture}, words=asked):
                 return await self._rule(reply, dialogue.pick_turn(dialogue.NO_GESTURE_SAY, self.ledger.turn))
+            if routed and re.match(r"(?:chào\b|cảm ơn\b)", said):
+                text = "Chào bạn nhé!" if said.startswith("chào") else "Có gì đâu, vui được gặp bạn!"
+                await self._say(reply, text)
             return []
-        said = router.normal(asked)
         counts = self._counts(said)
+        if routed and not counts and re.fullmatch(r"đếm (?:đi )?(?:bạn ơi|giúp mình|giùm mình)", said):
+            reply.why, self._offer = "which", WHICH
+            return await self._rule(reply, dialogue.WHICH)
         unit = counts and counts.unit
         if counts and counts.when != "now":
             reply.why = "past"
@@ -303,14 +371,44 @@ class Dispatcher:
             reply.why = "lost_person"
             return await self._rule(reply, dialogue.pick_turn(dialogue.LOST_PERSON_SAY, self.ledger.turn))
         correction = stage2.has_self_correction(asked) and not router.is_refusal(asked)
-        if group.group != "refusal" or correction:
-            result = arithmetic.solve(asked)
+        direct = arithmetic.solve(asked) if group.group != "refusal" or correction else None
+        if routed:
+            follow = stage2.follow_calculation(asked, self.ledger.recall(kind="calculation"))
+            direct = follow or direct
+            if re.search(r"\btrừ lùi\b", said):
+                clock = stage2.normalize_vi_math(asked).replace("trừ lùi", "lùi lại") + " là mấy giờ?"
+                direct = stage2.solve_clock_deterministic(clock) or direct
+            if direct and direct.missing == "day" and re.match(r"\d{1,2} giờ \d{1,2} cộng\b", said):
+                direct = stage2.solve_clock_deterministic(stage2.normalize_vi_math(asked)) or direct
+        intent = None
+        if routed and direct is None and group.group != "distance":
+            asked, event_scope = self.knowledge.dialogue_scope(asked)
+            intent = "rag" if event_scope else await self._intent(reply, asked)
+            if intent == "unsafe_motion":
+                reply.why = "unsafe_motion"
+                return await self._rule(reply, "Bạn dừng lại, đứng cách xa chỗ nguy hiểm và nhờ người lớn giúp nhé.")
+            if intent == "refusal":
+                reply.why = "refusal"
+                return await self._rule(reply, "Mình không thể giúp làm việc đó. Bạn có muốn mình giúp theo cách khác không?")
+            if intent in ("chat", "riddle") and re.search(
+                r"\b(?:cộng|trừ|nhân|chia) (?:bao nhiêu|mấy)\b", said
+            ) and re.match(r"^(?:\d|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)", said):
+                intent = "math"
+            if intent in ("chat", "riddle"):
+                if group.group == "refusal" and stage2.has_gesture_cue(asked):
+                    reply.why = "refusal"
+                    return await self._rule(reply, "Ừ, mình giữ yên nhé.")
+                reply.why = intent
+                return await self._model(reply, asked, intent, allow_facts=False)
+        if group.group != "refusal" or correction or intent in ("math", "rag"):
+            result = direct
             if result is None or result.missing == "base":
                 told = self._suppose(said)
                 if told:
                     reply.why = "suppose"
                     return await self._rule(reply, told[1], [told[0]])
-            if result is None and self.solve_math is not None and not self.knowledge.asks_event(asked):
+            if (result is None and self.solve_math is not None and intent in (None, "math")
+                    and not self.knowledge.asks_event(asked)):
                 try:
                     result = await asyncio.wait_for(self.solve_math(asked), self.first_piece_s)
                 except Exception as error:
@@ -322,6 +420,12 @@ class Dispatcher:
                 return await self._rule(reply, arithmetic.say(result, turn=self.ledger.turn), [evidence])
             if "cloud" not in self.models and self.describe is not None and not _NOT_COMMAND.search(said) and _SCENE_VISION.search(said):
                 return await self._describe(reply, asked)
+            if intent == "math":
+                reply.why = "math_unknown"
+                return await self._rule(reply, "Bạn nói rõ hơn phép tính hoặc dữ kiện cần dùng nhé?")
+            if intent in ("count_people", "count_fingers"):
+                reply.why = "count_clarify"
+                return await self._rule(reply, "Bạn muốn mình đếm ngay trước mặt mình phải không?")
             has_corr = self.rag_select is not None and stage2.has_self_correction(asked)
             fact = None if has_corr else self.knowledge.ask(asked, tools=self.tools)
             if fact and fact.state == "ready":
@@ -348,7 +452,7 @@ class Dispatcher:
                 if kind == "fact" and fid:
                     if fact is not None:
                         self.ledger.drop(fact)
-                    selected = self.knowledge.post_fact_key(fid)
+                    selected = self.knowledge.post_fact_key(fid, question=asked if routed else None)
                     if selected is not None and (stext := self.knowledge.say(selected)):
                         reply.why = "fact_selected"
                         return await self._rule(reply, stext, [selected])
@@ -369,6 +473,8 @@ class Dispatcher:
                 text = self.knowledge.say(fact)
                 reply.why = "fact"
                 return await self._rule(reply, text, [fact])
+        if intent == "rag":
+            return await self._missing_fact(reply)
         if group.group == "distance" and not _FAR.search(said):
             return await self._rule(reply, group.say)
         if not _NOT_COMMAND.search(said):
@@ -462,10 +568,10 @@ class Dispatcher:
         reply.end = "answered"
         return told
 
-    async def _model(self, reply, question, group):
+    async def _model(self, reply, question, group, *, allow_facts=True):
         """Stream one model, sentence by sentence. The other one is tried once if nothing at all came out."""
-        offered = self.knowledge.offer(question, tools=self.tools)
-        if offered or (self.knowledge.has_active_event() and kb.supervision(question)):
+        offered = self.knowledge.offer(question, tools=self.tools) if allow_facts else []
+        if allow_facts and (offered or self.knowledge.has_active_event() and kb.supervision(question)):
             return await self._select_fact(reply, question, group, offered)
         first = self.prefer(group)
         order = [first] if group == "action" else [first, "local" if first == "cloud" else "cloud"]
@@ -636,7 +742,11 @@ class Dispatcher:
             if len(reply.said) == before:
                 await self._say(reply, dialogue.UNSURE)
             return False
-        if self.judge_claim is not None:
+        grounded = any(e.kind in ("observation", "calculation", "hypothesis") or e.link.source.startswith("kb:")
+                       for e in usable)
+        scene_claim = bool(re.search(r"\b(?:mình thấy|mình nhìn thấy|mình đếm được|đã tới nơi)\b", sentence.lower()))
+        numeric_claim = bool(re.search(r"\d|\b(?:đồng|mở cửa|đóng cửa|tổ chức)\b", sentence.lower()))
+        if self.judge_claim is not None and (self.classify_intent is None or grounded or scene_claim or numeric_claim):
             try:
                 supported = await asyncio.wait_for(self.judge_claim(question, usable, sentence), self.first_piece_s)
             except Exception as error:

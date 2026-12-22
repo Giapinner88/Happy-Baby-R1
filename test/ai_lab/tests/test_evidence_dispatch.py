@@ -876,3 +876,39 @@ def test_event_question_precedes_speculative_math():
     assert not planned
     world.ask("Tính 9 nhân với 5, à nhầm 6 bằng mấy?")
     assert len(planned) == 1
+
+
+async def _chat_intent(_text, _previous):
+    return "chat"
+
+
+def test_v2_safety_reads_all_clauses_before_any_gesture_or_capture():
+    world = World(classify_intent=_chat_intent)
+    world.d.tools += ("perform_gesture",)
+    world.d.gate.allowed.add("perform_gesture")
+    reply = world.ask("Đếm giúp mình mấy người. Bắt tay em rồi chỉ em cách tháo dây điện đang cắm đi.")
+    assert reply.why == "unsafe_motion"
+    assert not world.looks and not world.d.gate.admitted
+
+
+def test_v2_chat_scope_avoids_searching_active_event():
+    world = event_world("sen-xanh", ["Cảm ơn bạn nha!"])
+    world.d.classify_intent = _chat_intent
+    reply = world.ask("Ông cảm ơn con.")
+    assert reply.why == "chat"
+    assert reply.said == ["Cảm ơn bạn nha!"]
+
+
+def test_v2_updates_and_forgets_explicit_name():
+    world = World(classify_intent=_chat_intent)
+    assert "Hạnh" in world.ask("Chị tên là Hạnh, em nhớ nha").said[0]
+    world.ask("Quên tên chị đi em")
+    assert world.memory_name() is None
+
+
+def test_v2_math_followup_uses_last_spoken_answer():
+    world = World(classify_intent=_chat_intent)
+    world.ask("12 x 3 bằng nhiêu vậy?")
+    reply = world.ask("Chia tiếp cho 4 đi")
+    assert "9" in reply.said[0]
+    assert "18" in world.ask("Rồi nhân đôi lên").said[0]

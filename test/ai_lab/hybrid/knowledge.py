@@ -688,6 +688,23 @@ class Knowledge:
     def has_active_event(self):
         return bool(self._running(self.wall_clock()))
 
+    def dialogue_scope(self, question):
+        """Read the current question together with the last approved event reference."""
+        heard = _hear(question)
+        if not heard:
+            return question, False
+        plain, words, marks = heard
+        active = set(self.active_event_ids())
+        if not active or _is_sum(words, question, plain):
+            return question, False
+        if any(eid in active for _, _, eid in self.library.named(words, plain)):
+            return question, True
+        event, topic, _, _, _ = self._recall()
+        follow = topic is not None and bool(_in_sight(words, marks) or "entry" in marks)
+        if event in active and follow:
+            return f"{question} (sự kiện {self.library.events[event].name})", True
+        return question, follow and self._choices is not None
+
     def asks_event(self, question):
         """Keep event lookups away from speculative math planning."""
         heard = _hear(question)
@@ -707,7 +724,7 @@ class Knowledge:
         """Return currently active event IDs in activation order."""
         return tuple(self._active)
 
-    def post_fact_key(self, fact_id):
+    def post_fact_key(self, fact_id, *, question=None):
         """Post an approved active fact by ``event_id/fact_key`` and return its Evidence, or None."""
         if not fact_id or "/" not in fact_id:
             return None
@@ -720,7 +737,11 @@ class Knowledge:
         fact = next((f for f in event.facts if f.key == fkey), None)
         if fact is None:
             return None
-        return self._post_fact(event, fact, reason="curated")
+        result = self._post_fact(event, fact, reason="curated")
+        if result and question and (heard := _hear(question)):
+            plain, words, marks = heard
+            self._remember(eid, fact.topic, words, self._content(words, marks, fact.topic, plain))
+        return result
 
     def post_which_event(self):
         """Post an unclear which_event marker when multiple active events share the topic."""

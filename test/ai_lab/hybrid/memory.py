@@ -23,14 +23,14 @@ SINGLE, MANY = ("name", "address", "topic"), ("likes", "dislikes")
 LABELS = {"name": "tên", "address": "cách gọi", "likes": "thích", "dislikes": "không thích", "topic": "chủ đề đang nói"}
 KINDS = ("new_person", "stopped", "forgot", "told", "ask")  # one sentence may do several, the first one names the result
 
-SELF = r"(?:mình|tôi|tớ|tui|em|con|cháu)"  # "anh" and "chị" are left out, they as often mean somebody else
+SELF = r"(?:mình|tôi|tớ|tui|em|con|cháu|anh|chị|cô|chú|bác|ông|bà)"
 CALL_WORDS = ("anh", "chị", "em", "cô", "chú", "bác", "ông", "bà", "cậu", "thầy", "con", "cháu", "bạn")
 # What may stand before the sentence proper.
 LEAD = re.compile(r"^(?:(?:à không|à nhầm|nhầm rồi|không(?! phải| có)|à mà|à|ừm|ừ|ờ|dạ|vâng|thì|mà|còn|và|nhưng|với lại|thôi|thế|vậy|"
                   r"thật ra|thực ra|xin chào bạn|xin chào|chào bạn|chào|bạn ơi|robot ơi|r1 ơi|hãy|làm ơn|giúp mình)\b[\s]*)+", re.IGNORECASE)
 SPLIT = re.compile(r"([.!?…;,]+)|\s+(?:và|còn|nhưng)\s+(?=(?:mình|tôi|tớ|tui|em|con|cháu|tên|bạn)\b)", re.IGNORECASE)
 # Words after a name that leave the statement a statement.
-TAIL = re.compile(r"^(?:\s*\b(?:nhé|nha|nhen|nghe|ạ|đó|đấy|nè|đây|á|mà|cơ|luôn|chứ không phải(?: là)? \w+|chứ|bạn))*\s*$", re.IGNORECASE)
+TAIL = re.compile(r"^(?:\s*\b(?:nhé|nha|nhen|nghen|nghe|mới đúng|ạ|đó|đấy|nè|đây|á|mà|cơ|luôn|chứ không phải(?: là)? \w+|chứ|bạn))*\s*$", re.IGNORECASE)
 NOT_NAMES = frozenset("gì chi ai không đâu là người phải nào thế vậy đó này kia sao khác mới".split()) - {"chi"}
 QUESTION = re.compile(r"\b(?:gì|nào|sao|ai|đâu|không|chưa|hả|hở|à|chứ|mấy|bao nhiêu)\b")
 OTHERS = re.compile(r"\b(?:bạn|mình|tôi|tớ|tao|mày|anh|chị|em|cô|chú|bác|ông|bà|mẹ|bố|ba|má|cha|thầy|nó|họ|hắn|người|vợ|chồng|"
@@ -43,17 +43,20 @@ CLAUSE_WORDS = re.compile(r"\b(?:nếu|khi|vì|mà|thì|để|được|là|đó|
 PARTICLES = re.compile(r"(?:(?:^|\s+)\b(?:lắm|luôn|nhất|quá|nha|nhé|nhen|ạ|á|nè|nữa|cơ|đấy|rồi|đi)\b)+$")
 
 # Asking, forgetting, a new person. These are matched on the lowered clause after LEAD.
-ME = r"(?:mình|tôi|tớ|tui|em|con|cháu)"
+ME = SELF
 ASK = (
     ("all", rf"(?:có )?(?:còn )?(?:nhớ|biết) (?:được )?(?:những )?gì về {ME}(?: không| nào| thế| vậy)?"),
     ("all", r"(?:có )?(?:còn )?nhớ (?:được )?gì không"),
+    ("name", rf"(?:{ME} )?(?:đố (?:em|anh|bạn) )?{ME} tên (?:gì|chi)"),
+    ("name", rf"{ME} bảo gọi {ME} là gì(?: ấy nhỉ)?"),
+    ("name", rf"đừng quên tên {ME}(?: nha| nhé)?"),
     ("name", rf"(?:có )?(?:còn )?(?:nhớ|biết) tên (?:của )?{ME}(?: là gì)? ?(?:không|chứ|chưa|hả|ko)"),
     ("name", rf"(?:(?:đố )?(?:bạn )?(?:có )?(?:còn )?(?:nhớ|biết|nghĩ|đoán)(?: xem)? )?(?:{ME} tên|tên (?:của )?{ME}) (?:là )?(?:gì|chi)"
              r"(?: (?:nhỉ|không|nào|thế|vậy|ta))*"),
     ("likes", rf"(?:(?:có )?(?:còn )?(?:nhớ|biết|đoán)(?: xem)? )?{ME} (?:không )?(?:thích|ghét) (?:những )?(?:cái )?(?:gì|món gì)"
               r"(?: (?:nhỉ|không|nào|thế|vậy|ta))*"),
 )
-END = r"(?: (?:đi|nhé|nha|nghe|giúp mình|giùm mình|hộ mình|ạ|luôn|nữa|hết))*"
+END = r"(?: (?:đi|nhé|nha|nghe|em|con|giúp mình|giùm mình|hộ mình|ạ|luôn|nữa|hết))*"
 STOP_ALL = rf"(?:đừng có|đừng|không cần|chớ) (?:ghi )?(?:nhớ|lưu)(?: lại)? (?:bất cứ )?(?:gì|cái gì|điều gì|chuyện gì|thông tin gì)(?: hết)?(?: (?:về|của) {ME})?{END}"
 STOP_NAME = rf"(?:đừng có|đừng|không cần|chớ) (?:ghi )?(?:nhớ|lưu)(?: lại)? tên (?:của )?{ME}{END}"
 FORGET_ALL = (rf"(?:mình muốn bạn )?(?:quên|xóa|xoá) (?:hết|tất cả|toàn bộ|mọi thứ|mọi chuyện)(?: đi)?"
@@ -459,6 +462,10 @@ def _corrected(text, name):
 def _parse(text, name=None):
     """([[a clause as said, what it says to the memory, is it more than an opening word]], names taken back).
     A frame cancels statements, never a request."""
+    text = text or ""
+    text = re.sub(rf"^(?:ủa |à )?{SELF} nói (?:nhầm|lộn)[, ]+(?={SELF} tên\b)", "", text, flags=re.I)
+    text = re.sub(rf"^({SELF} tên(?: là)? \w+(?: \w+){{0,3}}?), (?:em )?nhớ\b.*$", r"\1", text, flags=re.I)
+    text = re.sub(rf"^({SELF} tên(?: là)? \w+(?: \w+){{0,3}}?), nhớ giùm\b.*$", r"\1", text, flags=re.I)
     text, slipped = _corrected(" ".join(unicodedata.normalize("NFC", text or "").split()), name)
     parts, sentence, frame, role = [], [], False, False
     for whole, clause, asks, ends in _clauses(text):
