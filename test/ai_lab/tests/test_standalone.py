@@ -23,7 +23,7 @@ from test_evidence_dispatch import World  # noqa: E402  the same fake camera, mo
 
 # Every file of hybrid/ is in one of these lists, so that a new one cannot slip in unchecked.
 RUNTIME = ("__init__.py", "arithmetic.py", "budget.py", "claim_check.py", "dialogue.py", "dispatch.py", "evidence.py", "eyes.py",
-           "filler.py", "gestures.py", "knowledge.py", "looking.py", "memory.py", "numbers_vi.py", "perception.py", "trace.py", "vlm.py")
+           "filler.py", "gestures.py", "knowledge.py", "looking.py", "memory.py", "numbers_vi.py", "perception.py", "trace.py", "stage2.py", "vlm.py")
 # Offline tools and judges. They have no need of a particular machine either, so they are held to the same rule.
 TOOLS_CHECKED = ("knowledge_import.py", "metrics.py", "oracle.py", "splits.py", "vision_split.py")
 EXEMPT = {"arithmetic_bench.py": "benchmark", "blind_bench.py": "benchmark", "knowledge_bench.py": "benchmark",

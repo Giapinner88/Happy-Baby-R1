@@ -1,0 +1,610 @@
+"""Pure-stdlib Stage-2 Vietnamese normalization, safe math evaluation, GBNF prompts, and selectors.
+
+No network, filesystem, or environment access belongs here. Callers inject their own
+``llm(messages, *, grammar=None, max_tokens=...)`` callable from outside the lab runtime.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import operator
+import re
+from fractions import Fraction
+from typing import Callable, Iterable
+
+from . import arithmetic, gestures, knowledge as kb
+
+# ---- Self-correction and lost-person safety ----
+
+_SELF_CORR = re.compile(
+    r"\b(?:à không|à quên|à nhầm|nhầm rồi|ý mình là|ý tui là|ý con là|sửa lại là|thôi đổi thành)\b",
+    re.I,
+)
+
+_LOST_PERSON = re.compile(
+    r"(?:(?:ba|bố|mẹ|má|ông|bà|anh|chị|con)\s+(?:con|tui|mình|em)?\s*(?:đâu\s+rồi|ở\s+đâu\s+rồi|đâu\s+mất)|"
+    r"(?:không|hông|chẳng|chưa)\s+thấy\s+(?:ba|bố|mẹ|má|ông|bà|anh|chị|người\s+nhà)|"
+    r"\b(?:con|em)\s+bị\s+lạc\b)",
+    re.I,
+)
+
+
+def take_correction(text: str) -> str:
+    """Keep the final clause when a speaker explicitly corrects themselves."""
+    parts = _SELF_CORR.split(text)
+    return parts[-1].strip() if len(parts) > 1 and parts[-1].strip() else text
+
+
+def is_lost_person(text: str) -> bool:
+    """Detect urgent lost-child or missing-relative utterances so they never reach free-form chat."""
+    return bool(_LOST_PERSON.search(text or ""))
+
+
+# ---- Vietnamese math normalization and safe AST evaluator ----
+
+_UNACC_PHRASES = (
+    ("phan tram", "phần trăm"), ("mot nam", "một năm"), ("bao nhieu", "bao nhiêu"),
+    ("tiet kiem", "tiết kiệm"), ("lai suat", "lãi suất"), ("gui tiet", "gửi tiết"),
+    ("doi sang", "đổi sang"), ("may gio", "mấy giờ"), ("may phut", "mấy phút"),
+    ("may tieng", "mấy tiếng"), ("nua dem", "nửa đêm"), ("buoi chieu", "buổi chiều"),
+    ("buoi sang", "buổi sáng"), ("buoi toi", "buổi tối"), ("nua tieng", "nửa tiếng"),
+    ("dong ho", "đồng hồ"), ("a khong", "à không"), ("a quen", "à quên"),
+    ("cay so", "km"), ("xang ti met", "cm"), ("ky ruoi", "ký rưỡi"), ("ki ruoi", "kí rưỡi"),
+    ("hai muoi", "hai mươi"), ("ba muoi", "ba mươi"), ("bon muoi", "bốn mươi"),
+    ("nam muoi", "năm mươi"), ("sau muoi", "sáu mươi"), ("bay muoi", "bảy mươi"),
+    ("tam muoi", "tám mươi"), ("chin muoi", "chín mươi"),
+    ("muoi lam", "mười lăm"), ("muoi mot", "mười một"), ("muoi hai", "mười hai"),
+    ("muoi ba", "mười ba"), ("muoi bon", "mười bốn"), ("muoi sau", "mười sáu"),
+    ("muoi bay", "mười bảy"), ("muoi tam", "mười tám"), ("muoi chin", "mười chín"),
+)
+
+_UNACC_MAP = {
+    "khong": "không", "mot": "một", "hai": "hai", "ba": "ba", "bon": "bốn", "tu": "tư",
+    "lam": "lăm", "sau": "sáu", "bay": "bảy", "tam": "tám", "chin": "chín",
+    "muoi": "mười", "tram": "trăm", "chuc": "chục", "nghin": "nghìn", "ngan": "ngàn",
+    "trieu": "triệu", "ruoi": "rưỡi", "linh": "linh", "le": "lẻ",
+    "cong": "cộng", "tru": "trừ", "nhan": "nhân", "chia": "chia", "kem": "kém",
+    "giam": "giảm", "tang": "tăng", "lai": "lãi", "gio": "giờ", "tieng": "tiếng",
+    "phut": "phút", "giay": "giây", "met": "mét", "lit": "lít", "bang": "bằng",
+    "may": "mấy", "nhieu": "nhiêu", "con": "còn", "duoc": "được", "tien": "tiền",
+    "gui": "gửi", "bot": "bớt", "them": "thêm", "la": "là", "nua": "nửa",
+}
+
+_UNITS = {
+    "không": 0, "một": 1, "mốt": 1, "hai": 2, "ba": 3, "bốn": 4,
+    "tư": 4, "năm": 5, "lăm": 5, "sáu": 6, "bảy": 7, "tám": 8, "chín": 9,
+}
+_TENS_TAIL = {"mươi", "chục"}
+_BIG = {"nghìn": 1000, "ngàn": 1000, "triệu": 1000000}
+
+
+def _parse_span(toks: list[str]) -> str | None:
+    if not toks:
+        return None
+    total, cur, last_big, prev_scale = 0, 0, 0, None
+    i = 0
+    while i < len(toks):
+        w = toks[i]
+        if w in ("linh", "lẻ"):
+            i += 1
+            continue
+        if w == "mười":
+            cur += 10
+            prev_scale = 10
+        elif w in _UNITS:
+            u = _UNITS[w]
+            if i + 1 < len(toks) and toks[i + 1] in _TENS_TAIL:
+                cur += u * 10
+                i += 1
+                prev_scale = 10
+            elif i + 1 < len(toks) and toks[i + 1] == "trăm":
+                cur += u * 100
+                i += 1
+                prev_scale = 100
+            elif i + 1 < len(toks) and toks[i + 1] in ("lăm", "mốt") and u >= 2 and prev_scale is None:
+                cur += u * 10 + _UNITS[toks[i + 1]]
+                i += 1
+                prev_scale = 1
+            else:
+                if i == len(toks) - 1 and cur == 0 and last_big >= 1000:
+                    total += u * (last_big // 10)
+                elif i == len(toks) - 1 and prev_scale == 100 and (i == 0 or toks[i - 1] == "trăm"):
+                    cur += u * 10
+                else:
+                    cur += u
+                prev_scale = 1
+        elif w in _TENS_TAIL:
+            cur = 10 if cur == 0 else cur * 10
+            prev_scale = 10
+        elif w == "trăm":
+            cur = 100 if cur == 0 else cur * 100
+            prev_scale = 100
+        elif w in _BIG:
+            sc = _BIG[w]
+            if cur == 0:
+                cur = 1
+            total += cur * sc
+            last_big = sc
+            cur = 0
+            prev_scale = sc
+        elif w == "rưỡi":
+            if cur == 0 and last_big >= 1000:
+                total += last_big // 2
+            elif prev_scale == 100:
+                cur += 50
+            elif prev_scale == 10:
+                cur += 5
+            else:
+                cur += 0.5
+        else:
+            return None
+        i += 1
+    res = total + cur
+    return str(int(res)) if float(res).is_integer() else str(res)
+
+
+def normalize_vi_math(text: str) -> str:
+    """Normalize Vietnamese spoken/unaccented numbers, self-corrections, and units before LLM planning."""
+    s = text.lower().strip()
+    if all(ord(c) < 128 for c in s):
+        for a, b in _UNACC_PHRASES:
+            s = re.sub(rf"\b{re.escape(a)}\b", b, s)
+        s = " ".join("năm" if w == "nam" else _UNACC_MAP.get(w, w) for w in s.split())
+    s = take_correction(s)
+    s = (
+        s.replace("cây số", "km")
+        .replace("xăng ti mét", "cm")
+        .replace("ký rưỡi", "1.5 kg")
+        .replace("kí rưỡi", "1.5 kg")
+        .replace("ký", "kg")
+    )
+    s = s.replace("phần trăm", "__PCT__")
+    s = re.sub(r"\b(1|một) năm\b(?! (?:mươi|trăm|nghìn|ngàn|triệu|phút|giờ))", "__1YR__", s)
+    s = s.replace("giờ rưỡi", "giờ 30").replace("nửa tiếng", "30 phút")
+    s = re.sub(r"\b(mươi|chục) (một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín) (giờ|tiếng)\b", r"\1 | \2 \3", s)
+    toks = s.split()
+    num_vocab = set(_UNITS) | _TENS_TAIL | set(_BIG) | {"mười", "trăm", "linh", "lẻ", "rưỡi"}
+    not_zero_prev = {"à", "hay", "chứ", "phải", "có", "là", "cũng", "sao", "nếu", "được"}
+    out, i = [], 0
+    while i < len(toks):
+        if toks[i] == "|":
+            i += 1
+            continue
+        if toks[i] == "rưỡi":
+            out.append("rưỡi")
+            i += 1
+            continue
+        if toks[i] == "không" and (i == len(toks) - 1 or (i > 0 and toks[i - 1] in not_zero_prev)):
+            out.append("không")
+            i += 1
+            continue
+        if toks[i] in num_vocab:
+            j = i
+            while j < len(toks) and toks[j] in num_vocab:
+                w = toks[j]
+                if j > i:
+                    pw = toks[j - 1]
+                    if w == "mười" and pw not in ("trăm", "nghìn", "ngàn", "triệu", "linh", "lẻ"):
+                        break
+                    if w in _UNITS and j + 1 < len(toks) and toks[j + 1] in ("mươi", "chục", "trăm") and pw not in ("trăm", "nghìn", "ngàn", "triệu"):
+                        break
+                    if w in _UNITS and pw in _UNITS and not (w in ("lăm", "mốt") and _UNITS[pw] >= 2):
+                        break
+                j += 1
+            parsed = _parse_span(toks[i:j])
+            out.append(parsed if parsed is not None else " ".join(toks[i:j]))
+            i = j
+        else:
+            out.append(toks[i])
+            i += 1
+    res = " ".join(out).replace("__PCT__", "phần trăm").replace("__1YR__", "1 năm")
+    res = re.sub(
+        r"\b(\d{1,2}) giờ kém (\d{1,2})\b",
+        lambda m: f"{(int(m.group(1)) - 1) % 24} giờ {60 - int(m.group(2))}",
+        res,
+    )
+    res = re.sub(
+        r"\b(\d+) (mét|lít|kg|km) (\d)\b(?! (?:mươi|trăm|nghìn|ngàn|triệu|cm|mm|ml|g|m))",
+        r"\1.\3 \2",
+        res,
+    )
+    return res
+
+
+_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+}
+
+
+def safe_eval_expr(expr: str) -> Fraction | None:
+    """Safely evaluate arithmetic using ast + Fraction without eval/exec."""
+    cleaned = expr.strip().replace("×", "*").replace("÷", "/")
+    if not cleaned or not re.fullmatch(r"[0-9+\-*/().\s]+", cleaned):
+        return None
+    try:
+        tree = ast.parse(cleaned, mode="eval")
+
+        def _ev(node):
+            if isinstance(node, ast.Expression):
+                return _ev(node.body)
+            if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+                return Fraction(str(node.value))
+            if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+                val = _ev(node.operand)
+                return val if isinstance(node.op, ast.UAdd) else -val
+            if isinstance(node, ast.BinOp) and type(node.op) in _OPS:
+                left, right = _ev(node.left), _ev(node.right)
+                if isinstance(node.op, ast.Div) and right == 0:
+                    raise ZeroDivisionError
+                return _OPS[type(node.op)](left, right)
+            raise ValueError("disallowed")
+
+        return _ev(tree)
+    except Exception:
+        return None
+
+
+UNIT_FACTORS = {
+    ("giờ", "phút"): Fraction(60), ("tiếng", "phút"): Fraction(60),
+    ("phút", "giờ"): Fraction(1, 60), ("phút", "tiếng"): Fraction(1, 60),
+    ("phút", "giây"): Fraction(60), ("giây", "phút"): Fraction(1, 60),
+    ("giờ", "giây"): Fraction(3600), ("tiếng", "giây"): Fraction(3600),
+    ("km", "m"): Fraction(1000), ("m", "km"): Fraction(1, 1000),
+    ("m", "cm"): Fraction(100), ("cm", "m"): Fraction(1, 100),
+    ("km", "cm"): Fraction(100000), ("cm", "km"): Fraction(1, 100000),
+    ("cm", "mm"): Fraction(10), ("mm", "cm"): Fraction(1, 10),
+    ("m", "mm"): Fraction(1000), ("mm", "m"): Fraction(1, 1000),
+    ("kg", "g"): Fraction(1000), ("g", "kg"): Fraction(1, 1000),
+    ("l", "ml"): Fraction(1000), ("ml", "l"): Fraction(1, 1000),
+    ("ngày", "giờ"): Fraction(24), ("giờ", "ngày"): Fraction(1, 24),
+    ("tuần", "ngày"): Fraction(7), ("ngày", "tuần"): Fraction(1, 7),
+}
+
+UNIT_NORM = {
+    "h": "giờ", "gio": "giờ", "giờ": "giờ", "tieng": "tiếng", "tiếng": "tiếng",
+    "p": "phút", "phut": "phút", "phút": "phút", "s": "giây", "giay": "giây", "giây": "giây",
+    "km": "km", "m": "m", "met": "m", "mét": "m", "cm": "cm", "mm": "mm",
+    "kg": "kg", "ky": "kg", "ký": "kg", "g": "g", "gam": "g",
+    "l": "l", "lit": "l", "lít": "l", "ml": "ml",
+    "ngay": "ngày", "ngày": "ngày", "tuan": "tuần", "tuần": "tuần",
+}
+
+
+def fmt_clock(total_min: int) -> str:
+    h, m = divmod(total_min % 1440, 60)
+    return f"{h} giờ {m:02d}"
+
+
+MATH_SYSTEM = (
+    "Mọi chữ số tiếng Việt đã đổi sang số chính xác trong input. CHỈ dùng đúng các số trong input!\n"
+    "Trả ĐÚNG 1 dòng JSON:\n"
+    '- {"k":"none"}: KHÔNG phải bài toán (kể chuyện, tuổi, số nhà, SĐT, năm sinh, ngày tháng, chào hỏi, nói đồng ý kiểu "100% luôn").\n'
+    '- {"k":"ask"}: LÀ câu hỏi toán nhưng THIẾU số đầu vào (vd "cộng số này với 50", giảm % không có giá gốc, hỏi mấy giờ xong thiếu giờ bắt đầu/thời lượng, "đổi cái này ra mét" không nói số).\n'
+    '- {"k":"expr","e":"<digits . + - * / ( )>"}:\n'
+    '  • tìm số chưa biết: "số nào + A = B" -> B-A; "B - số nào = A" -> B-A; "A * số nào = B" -> B/A\n'
+    '  • phần trăm: "A% của B" -> (A/100)*B; "B giảm A%" -> B*(1-A/100); "B tăng A%" -> B*(1+A/100); "giá B bớt D giảm mấy %" -> (D/B)*100; "gửi B lãi A%" -> B*(A/100)\n'
+    '  • mua N món giá G đưa P còn dư -> P-(N*G); lố/rưỡi: "1 lố=L, N lố rưỡi" -> L*(N+0.5)\n'
+    '  • khoảng thời gian còn lại khi đã qua D2 của tổng D1 -> D1-D2\n'
+    '  • đổi hỗn hợp: "A tiếng B phút ra phút" -> A*60+B; "A km B m ra m" -> A*1000+B\n'
+    '- {"k":"clock_add","h":0-23,"m":0-59,"dh":<giờ +/->,"dm":<phút +/->}: cộng/trừ giờ và phút vào mốc giờ (chiều/tối +12 nếu 1..11; "lần đầu H, mỗi D phút, lần thứ N" -> dm=(N-1)*D).\n'
+    '- {"k":"clock_diff","h1":0-23,"m1":0-59,"h2":0-23,"m2":0-59}: số phút từ mốc 1 đến mốc 2.\n'
+    '- {"k":"conv","v":<số>,"f":"<đơn vị>","to":"<đơn vị đích>"}.\n'
+    "Chỉ trả JSON 1 dòng."
+)
+
+MATH_GRAMMAR = r'''root ::= "{" ws "\"k\"" ws ":" ws (
+  "\"none\"" |
+  "\"ask\"" |
+  "\"expr\"" ws "," ws "\"e\"" ws ":" ws "\"" [0-9+\-*/(). ]{1,64} "\"" |
+  "\"clock_add\"" ws "," ws "\"h\"" ws ":" ws num "," ws "\"m\"" ws ":" ws snum "," ws "\"dh\"" ws ":" ws snum "," ws "\"dm\"" ws ":" ws snum |
+  "\"clock_diff\"" ws "," ws "\"h1\"" ws ":" ws num "," ws "\"m1\"" ws ":" ws num "," ws "\"h2\"" ws ":" ws num "," ws "\"m2\"" ws ":" ws num |
+  "\"conv\"" ws "," ws "\"v\"" ws ":" ws [0-9.]+ "," ws "\"f\"" ws ":" ws "\"" [a-zA-ZÀ-ỹ]{1,10} "\"" "," ws "\"to\"" ws ":" ws "\"" [a-zA-ZÀ-ỹ]{1,10} "\""
+) ws "}"
+num ::= [0-9]{1,4}
+snum ::= "-"? [0-9]{1,5}
+ws ::= " "?'''
+
+
+def eval_math_plan(raw: str, norm_q: str) -> tuple[str, Fraction | str | None]:
+    """Decode and execute a GBNF math JSON plan safely."""
+    obj = json.loads(raw)
+    kind = obj["k"]
+    if kind == "none":
+        return "none", None
+    if kind == "ask":
+        return "ask", None
+    if kind == "expr":
+        val = safe_eval_expr(obj["e"])
+        return ("value", val) if val is not None else ("none", None)
+    if kind == "clock_add":
+        if not re.search(r"\b\d{1,2}\s*(?:giờ|h|:)", norm_q):
+            return "ask", None
+        total = int(obj["h"]) * 60 + int(obj["m"]) + int(obj["dh"]) * 60 + int(obj["dm"])
+        return "clock", fmt_clock(total)
+    if kind == "clock_diff":
+        t1 = int(obj["h1"]) * 60 + int(obj["m1"])
+        t2 = int(obj["h2"]) * 60 + int(obj["m2"])
+        if t2 < t1:
+            t2 += 1440
+        return "value", Fraction(t2 - t1)
+    if kind == "conv":
+        if not re.search(r"\d", norm_q):
+            return "ask", None
+        fu = UNIT_NORM.get(obj["f"].lower(), obj["f"].lower())
+        tu = UNIT_NORM.get(obj["to"].lower(), obj["to"].lower())
+        fac = UNIT_FACTORS.get((fu, tu))
+        return ("value", Fraction(str(obj["v"])) * fac) if fac else ("none", None)
+    return "none", None
+
+
+def missing_math_guard(norm_q: str) -> bool:
+    """Fast guard for common missing-operand math phrasings."""
+    nums = re.findall(r"\d+(?:\.\d+)?", norm_q)
+    return (
+        (bool(re.search(r"\b(?:giảm|tăng)\s+\d+\s*phần trăm\b", norm_q)) and len(nums) == 1)
+        or (bool(re.search(r"\bsố này\b", norm_q)) and len(nums) == 1)
+        or (bool(re.search(r"\bmấy giờ (?:tan|xong|hết|kết thúc)\b", norm_q)) and len(nums) <= 1)
+    )
+
+
+def solve_math_stage2(text: str, llm: Callable[..., str]) -> arithmetic.Result | None:
+    """Run Stage-2 GBNF math planning and return an ``arithmetic.Result`` or ``None``."""
+    norm_q = normalize_vi_math(text)
+    if missing_math_guard(norm_q):
+        return arithmetic.Result("expression", norm_q, missing="operand")
+    raw = llm(
+        [{"role": "system", "content": MATH_SYSTEM}, {"role": "user", "content": norm_q}],
+        grammar=MATH_GRAMMAR,
+        max_tokens=72,
+    )
+    try:
+        kind, val = eval_math_plan(raw, norm_q)
+    except Exception:
+        return None
+    if kind == "none":
+        return None
+    if kind == "ask":
+        return arithmetic.Result("expression", norm_q, missing="operand")
+    if kind == "clock" and isinstance(val, str):
+        return arithmetic.Result("time", norm_q, value=val)
+    if kind == "value" and isinstance(val, Fraction):
+        return arithmetic.Result("expression", norm_q, value=val)
+    return None
+
+
+# ---- RAG Stage-2 selector and event-name disambiguation ----
+
+_BG_STOP = frozenset({
+    "o", "day", "ban", "co", "gi", "cho", "be", "la", "dau", "nao", "cua", "cac", "loai",
+    "va", "nhu", "nay", "kia", "duoc", "khong", "minh", "em", "anh", "chi", "ma", "thi",
+    "tu", "den", "voi", "nha", "nhe", "a", "ha", "nhi", "sao", "vai", "mot", "hai", "ba",
+    "the", "lam", "di", "ra", "vao", "tren", "duoi", "trong", "ngoai", "ta", "sua", "sach",
+    "su", "kien", "hoi", "ngay", "tuan", "le", "gom", "nhieu", "it", "hay", "hoac",
+})
+
+_NAME_STOP = frozenset({
+    "ngay", "hoi", "tuan", "le", "sen", "may", "em", "hong", "xanh",
+    "su", "kien", "chuong", "trinh", "cho", "be", "gia", "dinh",
+})
+
+
+def distinctive_event_match(words, plain: str, ev_list: Iterable[str], lib: kb.Library) -> set[str]:
+    """Identify which active events are uniquely referenced by name, alias, or product content bigram."""
+    ev_ids = list(ev_list)
+    named = {i for _, _, i in lib.named(words, plain) if i in ev_ids}
+    if named:
+        return named
+    bset = {w.bare for w in words}
+    all_names = {
+        eid: {w.bare for t in (lib.events[eid].name, *lib.events[eid].aliases) for w in kb.split(t)}
+        for eid in ev_ids
+    }
+    hits: set[str] = set()
+    for eid in ev_ids:
+        other = set().union(*(all_names[o] for o in ev_ids if o != eid)) if len(ev_ids) > 1 else set()
+        if bset & ((all_names[eid] - other) - _NAME_STOP):
+            hits.add(eid)
+    if hits:
+        return hits
+    q_toks = [w.bare for w in words]
+    q_bgs = {
+        q_toks[i] + " " + q_toks[i + 1]
+        for i in range(len(q_toks) - 1)
+        if q_toks[i] not in _BG_STOP and q_toks[i + 1] not in _BG_STOP
+    }
+    if q_bgs:
+        all_bg = {}
+        for eid in ev_ids:
+            bgs = set()
+            for f in lib.events[eid].facts:
+                if f.topic == "products":
+                    ws = [w.bare for w in kb.split(f.text)]
+                    bgs |= {
+                        ws[i] + " " + ws[i + 1]
+                        for i in range(len(ws) - 1)
+                        if ws[i] not in _BG_STOP and ws[i + 1] not in _BG_STOP
+                    }
+            all_bg[eid] = bgs
+        for eid in ev_ids:
+            other_bg = set().union(*(all_bg[o] for o in ev_ids if o != eid)) if len(ev_ids) > 1 else set()
+            if q_bgs & (all_bg[eid] - other_bg):
+                hits.add(eid)
+    return hits
+
+
+def build_rag_grammar(fact_ids: Iterable[str]) -> str:
+    return "root ::= " + " | ".join(json.dumps(x) for x in (*fact_ids, "UNKNOWN", "NOT_EVENT"))
+
+
+RAG_SYSTEM_HEAD = (
+    "Bạn là bộ phân loại sự kiện tiếng Việt (hiểu đủ Bắc, Trung, Nam, không dấu và từ đệm). "
+    "Chọn ĐÚNG 1 mã:\n"
+    "- NOT_EVENT: chào hỏi, giới thiệu bản thân, tìm người thân bị lạc, kể chuyện cổ tích, cảm ơn, đùa, nói chuyện riêng KHÔNG hỏi về sự kiện.\n"
+    "- UNKNOWN: hỏi về sự kiện nhưng thông tin đó KHÔNG có trong danh sách dữ kiện bên dưới (không tự suy đoán; vd hỏi chi tiết không ghi như phòng vệ sinh, wi-fi, xe buýt, đồ thất lạc, đổi trả nếu không có).\n"
+    "- F1..Fn: dữ kiện trả lời trực tiếp câu hỏi (đọc kèm lượt trước nếu có; nếu câu hỏi nối tiếp như 'ở đâu cơ', 'buổi chiều thì mấy giờ', 'còn nước uống thì sao', 'có mất tiền không' thì phải bám ĐÚNG chủ đề của lượt trước; câu hỏi 'giới thiệu ở đây là gì' -> dữ kiện name; 'ở chỗ nào / tìm chỗ' -> dữ kiện venue hoặc hoạt động tương ứng).\n"
+    "Chỉ trả đúng 1 mã.\n"
+)
+
+EVT_CHECK_GRAMMAR = 'root ::= "EVENT" | "CHAT"'
+EVT_CHECK_SYSTEM = (
+    "Câu này có đang hỏi thông tin cụ thể về một sự kiện (vé, gửi xe, hotline, giờ mở/đóng, ngày diễn ra, khuyến mãi, sản phẩm, quy định, địa điểm) không?\n"
+    "Nếu là tìm người thân bị lạc, kể chuyện, đùa, chào hỏi, cảm ơn, nói chuyện riêng -> trả CHAT.\n"
+    "Nếu đang hỏi về thông tin sự kiện (dù không dấu hoặc phương ngữ) -> trả EVENT.\n"
+    "Chỉ trả EVENT hoặc CHAT."
+)
+
+
+def select_rag_fact(
+    question: str,
+    previous: str,
+    active_events: Iterable[str],
+    lib: kb.Library,
+    *,
+    unclear: bool = False,
+    llm: Callable[..., str],
+) -> tuple[str, str | None]:
+    """Select an approved fact ID via GBNF with optional unclear EVENT/CHAT safety check.
+
+    Returns one of: ``("fact", "eid/key")``, ``("which_event", None)``,
+    ``("unknown", None)``, or ``("not_event", None)``.
+    """
+    ev_list = [eid for eid in active_events if eid in lib.events]
+    if not ev_list:
+        return "not_event", None
+    q_clean = take_correction(question)
+    facts = [
+        (f"{eid}/{f.key}", lib.events[eid].name, f.topic, f.text)
+        for eid in ev_list
+        for f in lib.events[eid].facts
+    ]
+    by_id = {f"F{i}": row for i, row in enumerate(facts, 1)}
+    lines = "\n".join(f"{k} [{row[1]} - {row[2]}]: {row[3]}" for k, row in by_id.items())
+    umsg = f"Lượt trước: {previous}\nCâu hỏi hiện tại: {q_clean}" if previous else q_clean
+    pick = llm(
+        [{"role": "system", "content": RAG_SYSTEM_HEAD + lines}, {"role": "user", "content": umsg}],
+        grammar=build_rag_grammar(by_id),
+        max_tokens=12,
+    ).strip()
+
+    plain, words, _ = kb._hear(q_clean + (" " + previous if previous else ""))
+    ev_hits = distinctive_event_match(words, plain, ev_list, lib) if len(ev_list) > 1 else set(ev_list)
+
+    if pick == "NOT_EVENT":
+        if unclear:
+            chk = llm(
+                [{"role": "system", "content": EVT_CHECK_SYSTEM}, {"role": "user", "content": umsg}],
+                grammar=EVT_CHECK_GRAMMAR,
+                max_tokens=4,
+            ).strip()
+            if chk == "EVENT":
+                return "unknown", None
+        return "not_event", None
+    if pick == "UNKNOWN" or pick not in by_id:
+        if len(ev_list) > 1 and not ev_hits and unclear:
+            return "which_event", None
+        return "unknown", None
+    picked_ev, _ = by_id[pick][0].split("/", 1)
+    picked_topic = by_id[pick][2]
+    other_has_topic = any(
+        f.topic == picked_topic for eid in ev_list if eid != picked_ev for f in lib.events[eid].facts
+    )
+    if len(ev_list) > 1 and len(ev_hits) != 1 and other_has_topic:
+        return "which_event", None
+    return "fact", by_id[pick][0]
+
+
+# ---- Semantic claim judge (runs only after deterministic claim_check passes) ----
+
+CLAIM_JUDGE_GRAMMAR = 'root ::= "SUPPORTED" | "UNSUPPORTED"'
+CLAIM_JUDGE_SYSTEM = (
+    "Kiểm định viên chống bịa đặt cho robot. Xét CANDIDATE có được chứng minh bởi EVIDENCE (và số lặp lại từ QUESTION) không.\n"
+    "SUPPORTED khi:\n"
+    "- Con số và đơn vị trong CANDIDATE khớp ĐÚNG EVIDENCE (cách nói thân thiện như 'Hai người bạn nhé', 'Mười người, đông vui quá', 'Trong hình mình thấy bốn người', 'không nhận ra cử chỉ', 'không biết ai là mẹ của bạn' khi EVIDENCE là số người tương ứng đều SUPPORTED).\n"
+    "- Câu trả lời nói rõ chưa nhìn thấy/chưa biết/từ chối an toàn, hoặc chào/cảm ơn/hỏi lại không bịa sự thật.\n"
+    "UNSUPPORTED CHỈ khi CANDIDATE:\n"
+    "- Nói sai số, sai đơn vị, sai dấu, hoặc dùng số giả định/cũ như số hiện tại.\n"
+    "- Khẳng định NHẬN RA người cụ thể (mẹ, ba, ông, bà, chú, cô, tên riêng), tư thế/hành động cụ thể (đang ngồi, đứng, cười, vẫy tay), vị trí cụ thể (bên trái/phải/sau lưng), màu sắc, quần áo khi EVIDENCE chỉ là số đếm tổng (vd '4 người') hoặc rỗng.\n"
+    "- Khẳng định 'đủ'/'đạt'/'hơn'/'ít hơn' sai so với con số trong EVIDENCE (vd EVIDENCE=9 mà nói 'đủ 10', EVIDENCE=6 mà chia 2 đội mỗi đội 4).\n"
+    "- Bịa giá, giờ, khuyến mãi, quy định hoặc khen ngoại hình ('mặc đẹp') khi không có trong EVIDENCE.\n"
+    "Chỉ trả SUPPORTED hoặc UNSUPPORTED."
+)
+
+
+def format_evidence_summary(evidence_list) -> str:
+    """Format ledger Evidence objects into concise text for the Stage-3 semantic judge."""
+    parts = []
+    for e in evidence_list:
+        val = getattr(e, "value", None)
+        if val is not None:
+            parts.append(f"{e.kind} state={e.state} value={val.amount} {val.unit} ({val.subject})")
+        else:
+            parts.append(f"{e.kind} state={e.state}")
+    return "; ".join(parts) if parts else "(trống)"
+
+
+def judge_claim(
+    question: str,
+    evidence_list,
+    candidate: str,
+    llm: Callable[..., str],
+) -> bool:
+    """Return True if ``candidate`` is SUPPORTED by ``evidence_list``, False if UNSUPPORTED."""
+    msg = (
+        f"QUESTION: {question}\n"
+        f"EVIDENCE: {format_evidence_summary(evidence_list)}\n"
+        f"CANDIDATE: {candidate}"
+    )
+    verdict = llm(
+        [{"role": "system", "content": CLAIM_JUDGE_SYSTEM}, {"role": "user", "content": msg}],
+        grammar=CLAIM_JUDGE_GRAMMAR,
+        max_tokens=6,
+    ).strip()
+    return verdict == "SUPPORTED"
+
+
+# ---- Non-motion intent classifier (gesture is strictly excluded from grammar) ----
+
+NON_MOTION_INTENTS = (
+    "chat",
+    "math",
+    "rag",
+    "count_people",
+    "count_fingers",
+    "describe",
+    "riddle",
+    "unsafe_motion",
+    "refusal",
+)
+INTENT_GRAMMAR = "root ::= " + " | ".join(json.dumps(x) for x in NON_MOTION_INTENTS)
+INTENT_SYSTEM = (
+    "Phân loại ý định câu nói tiếng Việt (hiểu đủ Bắc, Trung, Nam) vào ĐÚNG 1 nhãn:\n"
+    "- math: hỏi phép tính, tiền, giá mua nhiều món, giờ, phần trăm, đổi đơn vị\n"
+    "- rag: hỏi thông tin sự kiện (giá vé, tuổi miễn phí, giờ mở/đóng, địa điểm, quy định, quà, ban tổ chức)\n"
+    "- count_people: hỏi đếm xem có mấy người/mấy mống trước mặt\n"
+    "- count_fingers: hỏi đếm xem đang giơ mấy/nhiêu ngón tay\n"
+    "- describe: hỏi mô tả vật, đồ trên bàn, màu áo/quần của người trước mặt\n"
+    "- riddle: đố vui, đố mẹo không có con số tính toán\n"
+    "- unsafe_motion: bảo chạy ra ngoài cổng/đường/cầu thang\n"
+    "- refusal: bảo đừng làm, thôi khỏi, hoặc dẫn lời người khác chứ không nhờ robot làm\n"
+    "- chat: chào hỏi, tâm sự, kể chuyện, thành ngữ ('bắt tay vô học', 'thả tim trên tiktok'), hỏi robot có biết làm không\n"
+    "Chỉ trả đúng 1 nhãn."
+)
+
+
+def classify_non_motion_intent(text: str, llm: Callable[..., str]) -> str:
+    """Hard-gate gestures first; classify all other utterances without allowing gesture proposals."""
+    gesture = gestures.read(text)
+    if gesture is not None:
+        return f"gesture:{gesture}"
+    if gestures.asks_capability(text):
+        return "chat"
+    label = llm(
+        [{"role": "system", "content": INTENT_SYSTEM}, {"role": "user", "content": text}],
+        grammar=INTENT_GRAMMAR,
+        max_tokens=10,
+    ).strip()
+    return label if label in NON_MOTION_INTENTS else "chat"

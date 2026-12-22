@@ -26,7 +26,7 @@ if str(LAB / "router") not in sys.path:
     sys.path.insert(0, str(LAB / "router"))
 import router  # noqa: E402  the lab router of L06: groups, stop words, the tool gate
 
-from . import arithmetic, dialogue, gestures, knowledge as kb, looking  # noqa: E402
+from . import arithmetic, dialogue, gestures, knowledge as kb, looking, stage2  # noqa: E402
 from .claim_check import check  # noqa: E402
 from .memory import Memory  # noqa: E402
 from .numbers_vi import find  # noqa: E402
@@ -80,9 +80,11 @@ class Dispatcher:
     ('tool', name, args). `speak(text)` returns when the piece is accepted by the speaker queue."""
 
     def __init__(self, ledger, knowledge, *, look, models, speak, tools=(), prefer=lambda group: "cloud", look_uses=("local",),
-                 look_s=2.0, first_piece_s=3.0, piece_s=3.0, confirm_s=10.0, voice="approved", select_fact=None, describe=None):
+                 look_s=2.0, first_piece_s=3.0, piece_s=3.0, confirm_s=10.0, voice="approved",
+                 select_fact=None, describe=None, solve_math=None, judge_claim=None, classify_intent=None, rag_select=None):
         self.ledger, self.knowledge, self.look, self.models, self.speak = ledger, knowledge, look, models, speak
         self.select_fact, self.describe = select_fact, describe
+        self.solve_math, self.judge_claim, self.classify_intent, self.rag_select = solve_math, judge_claim, classify_intent, rag_select
         self.tools, self.gate, self.prefer, self.voice = tuple(tools), router.Gate(tools), prefer, voice
         self.look_uses = ("capture", "process", "remember", *look_uses)
         self.look_s, self.first_piece_s, self.piece_s, self.confirm_s = look_s, first_piece_s, piece_s, confirm_s
@@ -287,6 +289,9 @@ class Dispatcher:
         if counts:
             reply.why, self._offer = "which", WHICH
             return await self._rule(reply, dialogue.WHICH)
+        if stage2.is_lost_person(asked):
+            reply.why = "lost_person"
+            return await self._rule(reply, dialogue.pick_turn(dialogue.LOST_PERSON_SAY, self.ledger.turn))
         if group.group != "refusal":
             result = arithmetic.solve(asked)
             if result is None or result.missing == "base":
@@ -294,16 +299,55 @@ class Dispatcher:
                 if told:
                     reply.why = "suppose"
                     return await self._rule(reply, told[1], [told[0]])
+            if result is None and self.solve_math is not None:
+                try:
+                    result = await asyncio.wait_for(self.solve_math(asked), self.first_piece_s)
+                except Exception as error:
+                    reply.problems.append(("solve_math", type(error).__name__))
+                    result = None
             if result:
                 reply.why = "sum"
                 evidence = arithmetic.to_evidence(self.ledger, result)
                 return await self._rule(reply, arithmetic.say(result, turn=self.ledger.turn), [evidence])
+            if "cloud" not in self.models and self.describe is not None and not _NOT_COMMAND.search(said) and _SCENE_VISION.search(said):
+                return await self._describe(reply, asked)
             fact = self.knowledge.ask(asked, tools=self.tools)
-            if fact:
+            if fact and fact.state == "ready":
                 text = self.knowledge.say(fact)
-                if kb.supervision(asked) and fact.state == "ready" and not kb.supervision(text or ""):
+                if kb.supervision(asked) and not kb.supervision(text or ""):
                     self.ledger.drop(fact)
                     return await self._missing_fact(reply)
+                reply.why = "fact"
+                return await self._rule(reply, text, [fact])
+            if self.rag_select is not None and self.knowledge.has_active_event():
+                unclear = fact is not None and fact.state == "unclear"
+                try:
+                    kind, fid = await asyncio.wait_for(self.rag_select(asked, unclear=unclear), self.first_piece_s)
+                except Exception as error:
+                    reply.problems.append(("rag_select", type(error).__name__))
+                    kind, fid = "not_event", None
+                if kind == "fact" and fid:
+                    if fact is not None:
+                        self.ledger.drop(fact)
+                    selected = self.knowledge.post_fact_key(fid)
+                    if selected is not None and (stext := self.knowledge.say(selected)):
+                        reply.why = "fact_selected"
+                        return await self._rule(reply, stext, [selected])
+                elif kind == "which_event":
+                    if fact is not None:
+                        self.ledger.drop(fact)
+                    marker = self.knowledge.post_which_event()
+                    reply.why = "fact"
+                    return await self._rule(reply, self.knowledge.say(marker), [marker] if marker else [])
+                elif kind == "unknown":
+                    if fact is not None:
+                        self.ledger.drop(fact)
+                    return await self._missing_fact(reply)
+                elif fact is not None:
+                    self.ledger.drop(fact)
+                    fact = None
+            if fact:
+                text = self.knowledge.say(fact)
                 reply.why = "fact"
                 return await self._rule(reply, text, [fact])
         if group.group == "distance" and not _FAR.search(said):
@@ -571,6 +615,17 @@ class Dispatcher:
             if len(reply.said) == before:
                 await self._say(reply, dialogue.UNSURE)
             return False
+        if self.judge_claim is not None:
+            try:
+                supported = await asyncio.wait_for(self.judge_claim(question, usable, sentence), self.first_piece_s)
+            except Exception as error:
+                reply.problems.append(("claim_judge", type(error).__name__))
+                supported = True
+            if not supported:
+                reply.problems.append((sentence, ["claim_judge"]))
+                if len(reply.said) == before:
+                    await self._say(reply, dialogue.UNSURE)
+                return False
         await self._say(reply, sentence, _named(sentence, [e for e in given if e in usable]))
         return True
 

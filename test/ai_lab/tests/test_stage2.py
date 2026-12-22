@@ -1,0 +1,180 @@
+"""Unit tests for Stage-2 pure-stdlib helpers and optional Dispatcher hooks."""
+import asyncio
+import sys
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+
+LAB = Path(__file__).resolve().parents[1]
+sys.path[:0] = [p for p in (str(LAB / "router"), str(LAB)) if p not in sys.path]
+from hybrid import arithmetic, dialogue, knowledge as kb, stage2  # noqa: E402
+from hybrid.evidence import Evidence, Ledger, Link, Value  # noqa: E402
+from test_evidence_dispatch import World  # noqa: E402
+
+
+def test_take_correction_and_lost_person():
+    assert stage2.take_correction("hội sữa à nhầm hội sách mở mấy giờ") == "hội sách mở mấy giờ"
+    assert stage2.take_correction("ba trăm à không năm trăm trừ hai") == "năm trăm trừ hai"
+    assert stage2.take_correction("cho mình hỏi giá vé") == "cho mình hỏi giá vé"
+    assert stage2.is_lost_person("ba con đâu rồi con không thấy ba")
+    assert stage2.is_lost_person("em bị lạc mẹ rồi")
+    assert not stage2.is_lost_person("giá vé vào cửa bao nhiêu")
+
+
+def test_normalize_vi_math_unaccented_units_and_guards():
+    assert "250" in stage2.normalize_vi_math("hai tram nam muoi cong ba tram bay muoi lam")
+    assert "375" in stage2.normalize_vi_math("hai tram nam muoi cong ba tram bay muoi lam")
+    assert "1.5 kg" in stage2.normalize_vi_math("mua hai goi voi ky ruoi")
+    assert "km" in stage2.normalize_vi_math("ba cay so doi ra met")
+    assert "cm" in stage2.normalize_vi_math("doi ra xang ti met")
+    assert "phần trăm" in stage2.normalize_vi_math("giam hai muoi phan tram")
+    assert "1 năm" in stage2.normalize_vi_math("lai suat sau phan tram mot nam")
+    assert "6 giờ 50" in stage2.normalize_vi_math("bảy giờ kém mười")
+    assert "5.4 mét" in stage2.normalize_vi_math("năm mét tư")
+    assert "à không" not in stage2.normalize_vi_math("một trăm à không hai trăm")
+    assert "200" in stage2.normalize_vi_math("một trăm à không hai trăm")
+    assert stage2.normalize_vi_math("tính không").endswith("không")
+
+
+def test_safe_eval_expr_and_eval_math_plan():
+    assert stage2.safe_eval_expr("(250 + 375) * 2") == Fraction(1250)
+    assert stage2.safe_eval_expr("10 / 4") == Fraction(5, 2)
+    assert stage2.safe_eval_expr("1 / 0") is None
+    assert stage2.safe_eval_expr("__import__('os').system('echo hi')") is None
+    assert stage2.safe_eval_expr("True + 1") is None
+
+    assert stage2.eval_math_plan('{"k":"none"}', "hello") == ("none", None)
+    assert stage2.eval_math_plan('{"k":"ask"}', "cộng số này với 50") == ("ask", None)
+    assert stage2.eval_math_plan('{"k":"expr","e":"100-37"}', "100 - 37") == ("value", Fraction(63))
+    assert stage2.eval_math_plan('{"k":"clock_add","h":10,"m":50,"dh":0,"dm":25}', "10 giờ 50 cộng 25 phút") == (
+        "clock",
+        "11 giờ 15",
+    )
+    assert stage2.eval_math_plan('{"k":"clock_add","h":10,"m":0,"dh":1,"dm":0}', "cộng 1 tiếng") == ("ask", None)
+    assert stage2.eval_math_plan('{"k":"clock_diff","h1":9,"m1":15,"h2":10,"m2":5}', "từ 9 giờ 15 đến 10 giờ 5") == (
+        "value",
+        Fraction(50),
+    )
+    assert stage2.eval_math_plan('{"k":"conv","v":2.5,"f":"kg","to":"g"}', "2.5 kg ra g") == ("value", Fraction(2500))
+    assert stage2.eval_math_plan('{"k":"conv","v":2,"f":"kg","to":"g"}', "đổi ra gam") == ("ask", None)
+
+
+def test_intent_grammar_forbids_gesture_and_hard_gates_gestures():
+    assert "gesture" not in stage2.NON_MOTION_INTENTS
+    assert "gesture" not in stage2.INTENT_GRAMMAR
+    calls = []
+
+    def fake_llm(messages, *, grammar=None, max_tokens=10):
+        calls.append(grammar)
+        return "chat"
+
+    assert stage2.classify_non_motion_intent("cho tui bắt tay làm quen nha", fake_llm) == "gesture:handshake"
+    assert stage2.classify_non_motion_intent("bạn có biết vẫy tay không?", fake_llm) == "chat"
+    assert calls == []
+    assert stage2.classify_non_motion_intent("bắt tay vô học đi con ơi", fake_llm) == "chat"
+    assert len(calls) == 1 and "gesture" not in calls[0]
+
+
+def test_distinctive_event_match_filters_generic_bigrams():
+    lib = kb.Library(events=(kb.DATA / "samples",))
+    plain, words, _ = kb._hear("ở đây bán cái gì dzậy")
+    assert stage2.distinctive_event_match(words, plain, ("may-em", "sen-hong"), lib) == set()
+    plain2, words2, _ = kb._hear("truyện tô màu bán ở đâu")
+    assert stage2.distinctive_event_match(words2, plain2, ("may-em", "sen-hong"), lib) == {"sen-hong"}
+
+
+def test_select_rag_fact_handles_two_active_and_unclear_event_check():
+    lib = kb.Library(events=(kb.DATA / "samples",))
+    # Ambiguous topic across two active events -> which_event
+    res = stage2.select_rag_fact(
+        "mấy giờ đóng cửa",
+        "",
+        ("may-em", "sen-hong"),
+        lib,
+        llm=lambda msgs, **kw: "F5",  # may-em/hours (topic=time exists in sen-hong too)
+    )
+    assert res == ("which_event", None)
+
+    # NOT_EVENT + unclear=True triggers EVT_CHECK -> upgrades EVENT to unknown
+    seq = iter(["NOT_EVENT", "EVENT"])
+    res2 = stage2.select_rag_fact(
+        "số hotline của hội sách là mấy",
+        "",
+        ("sen-hong",),
+        lib,
+        unclear=True,
+        llm=lambda msgs, **kw: next(seq),
+    )
+    assert res2 == ("unknown", None)
+
+    # NOT_EVENT + unclear=True + CHAT stays not_event
+    seq2 = iter(["NOT_EVENT", "CHAT"])
+    res3 = stage2.select_rag_fact(
+        "ba con đâu rồi",
+        "",
+        ("sen-hong",),
+        lib,
+        unclear=True,
+        llm=lambda msgs, **kw: next(seq2),
+    )
+    assert res3 == ("not_event", None)
+
+
+def test_judge_claim_and_dispatcher_hooks():
+    led = Ledger("j")
+    ev = Evidence(Link("j", 1, 0, "e0", "cam"), "observation", "ready", "cam", Value(3, "người", "trước mặt"), 0.0, 100.0)
+    assert stage2.judge_claim("mấy người?", [ev], "Có ba người nhé.", lambda m, **k: "SUPPORTED") is True
+    assert stage2.judge_claim("mẹ đâu?", [ev], "Mẹ bạn đứng bên trái.", lambda m, **k: "UNSUPPORTED") is False
+
+    async def run():
+        # 1. Lost person safety guard never hits free-form model
+        w = World()
+        reply = await w.d.answer("ba con đâu rồi con không thấy ba")
+        assert reply.why == "lost_person"
+        assert reply.owner == "rules"
+        assert "nhân viên" in reply.said[0]
+
+        # 2. Optional solve_math Stage-2 fallback
+        w2 = World()
+
+        async def fake_math(text):
+            return arithmetic.Result("expression", "250+375", value=Fraction(625))
+
+        w2.d.solve_math = fake_math
+        reply2 = await w2.d.answer("hai tram nam muoi cong ba tram bay muoi lam la bao nhieu")
+        assert reply2.why == "sum"
+        assert "625" in reply2.said[0]
+
+        # 3. Optional judge_claim blocks semantically unsupported reply
+        w3 = World()
+        w3.d.models.pop("cloud", None)
+
+        async def fake_judge(question, usable, sentence):
+            return False
+
+        w3.d.judge_claim = fake_judge
+        w3.d.models["local"] = lambda messages, tools=(): _one_sentence("Mẹ bạn đang đứng cười bên trái.")
+        reply3 = await w3.d.answer("chuyện gì thế")
+        assert reply3.said == [dialogue.UNSURE]
+        assert any("claim_judge" in str(p) for p in reply3.problems)
+
+        # 4. Optional rag_select forwards unclear/missed event questions
+        w4 = World()
+        lib = kb.Library(events=(kb.DATA / "samples",))
+        w4.d.knowledge = kb.Knowledge(lib, w4.d.ledger, wall_clock=lambda: lib.events["sen-hong"].starts + 3600)
+        w4.d.knowledge.activate(["sen-hong"])
+
+        async def fake_rag(question, *, unclear=False):
+            return "fact", "sen-hong/ticket"
+
+        w4.d.rag_select = fake_rag
+        reply4 = await w4.d.answer("vô chỗ đọc sách ni mất nhiêu tiền dzậy")
+        assert reply4.why == "fact_selected"
+        assert "30.000" in reply4.said[0]
+
+    asyncio.run(run())
+
+
+async def _one_sentence(text):
+    yield ("text", text)

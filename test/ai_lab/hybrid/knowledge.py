@@ -688,6 +688,29 @@ class Knowledge:
     def has_active_event(self):
         return bool(self._running(self.wall_clock()))
 
+    def active_event_ids(self):
+        """Return currently active event IDs in activation order."""
+        return tuple(self._active)
+
+    def post_fact_key(self, fact_id):
+        """Post an approved active fact by ``event_id/fact_key`` and return its Evidence, or None."""
+        if not fact_id or "/" not in fact_id:
+            return None
+        eid, fkey = fact_id.split("/", 1)
+        if eid not in self._active:
+            return None
+        event = self.library.events.get(eid)
+        if event is None:
+            return None
+        fact = next((f for f in event.facts if f.key == fkey), None)
+        if fact is None:
+            return None
+        return self._post_fact(event, fact, reason="curated")
+
+    def post_which_event(self):
+        """Post an unclear which_event marker when multiple active events share the topic."""
+        return self._post("kb", "which_event")
+
     def _running(self, now):
         events = (self.library.events[i] for i in self._active)
         return [e for e in events if e.starts <= now < e.ends]

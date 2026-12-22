@@ -152,3 +152,8 @@ def past(value, turn=0, unclear=False):
 
 def look_again(unit):
     return _LOOK_AGAIN[unit]
+
+LOST_PERSON_SAY = (
+    "Đừng lo nhé, bạn đứng yên ở đây một chút rồi gọi cô chú nhân viên gần nhất giúp tìm người nhà nha.",
+    "Mình không biết người nhà bạn đang ở đâu, bạn ở nguyên chỗ an toàn và nhờ nhân viên ban tổ chức hỗ trợ nhé.",
+)
