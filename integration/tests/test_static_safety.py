@@ -477,8 +477,10 @@ class StaticSafetyTest(unittest.TestCase):
     def test_voice_speaking_is_never_released_without_an_owner(self):
         """The idle task holds its slot until after the flag is really down."""
         output = (HB_ROOT / "voice" / "hb_voice" / "output.py").read_text()
+        self.assertIn("if self._remaining_s() <= 0:", output)
+        self.assertIn("if self._pump_task and self._queue:", output)
         self.assertIn(
-            "if self._playback_deadline + self._playback_tail_s <= time.monotonic():",
+            "return self._playback_deadline + self._playback_tail_s - time.monotonic()",
             output,
         )
         self.assertIn("finally:\n            self._voice_idle_task = None", output)
