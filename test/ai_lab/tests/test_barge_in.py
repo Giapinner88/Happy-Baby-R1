@@ -77,8 +77,8 @@ class DetectorTest(unittest.TestCase):
                 states = listen(barge, self.robot, mic, Echo(delay_ms=180, level_db=level))
                 self.assertNotIn("person", states[: onset // BLOCK])
                 heard = states.index("person") * BLOCK / RATE - 15
-                self.assertLess(heard, 0.4)
-                self.assertIn("maybe", states)
+                self.assertLess(heard, 0.75)  # the speaker is held long before
+                self.assertLess(states.index("maybe") * BLOCK / RATE - 15, 0.25)
                 audio = np.frombuffer(barge.take_audio(), np.int16).astype(float)
                 # Everything from the first sound to the last block is there, after at least half of the preroll.
                 self.assertGreaterEqual(len(audio) / RATE, len(states) * BLOCK / RATE - 15 + PREROLL_S / 2)
@@ -87,14 +87,21 @@ class DetectorTest(unittest.TestCase):
                 likeness = np.corrcoef(audio[-back:][: 2 * RATE], mic[onset : onset + 2 * RATE])[0, 1]
                 self.assertGreater(likeness, 0.9)
 
-    def test_short_sound_goes_back_to_none(self):
-        barge = BargeIn("external", LoudnessVad())
-        mic = self.quiet[: 5 * RATE].copy()
-        mic[3 * RATE : 3 * RATE + 2000] += voice(0.125, 9)
-        states = listen(barge, np.zeros_like(self.robot), mic)
-        self.assertIn("maybe", states)
-        self.assertNotIn("person", states)
-        self.assertEqual(states[-1], "none")
+    def test_short_sound(self):
+        """A click, a listener sound, a word like "dừng", and no classifier to tell them apart."""
+        for seconds, score, person in ((0.05, -9, False), (0.3, 9, False), (0.3, -9, True), (0.3, None, True)):
+            with self.subTest(seconds=seconds, score=score):
+                barge = BargeIn("external", LoudnessVad(), lambda x: score)
+                if score is None:
+                    barge._listener = None
+                mic = self.quiet[: 5 * RATE].copy()
+                n = int(seconds * RATE)
+                mic[3 * RATE : 3 * RATE + n] += (np.random.default_rng(2).standard_normal(n) * 2000).astype(np.int16)
+                states = listen(barge, np.zeros_like(self.robot), mic)
+                self.assertIn("maybe", states)
+                self.assertEqual("person" in states, person)
+                if person:
+                    self.assertLess(states.index("person") * BLOCK / RATE - 3, seconds + 0.25)
 
     def test_reset_starts_over(self):
         barge = BargeIn("external", LoudnessVad())
