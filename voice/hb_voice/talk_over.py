@@ -25,6 +25,7 @@ WORD_ENDS_S = 0.1  # word times start at the first word, the sound a little earl
 
 # Sounds of a listener. "dừng", "thôi" and "khoan" are just as short and must never be in here.
 _STOP_WORDS = frozenset("dừng ngừng ngưng khoan đừng thôi hủy huỷ".split())
+_LISTENING_PHRASES = frozenset({"ừ hử", "ừ hừ", "ừ đúng rồi", "dạ đúng rồi", "đúng rồi"})
 _LISTENING = frozenset("ừ ừm ừa ờ ờm à ạ ồ ô dạ vâng ok oke okay uh um hm hmm mm".split())
 
 
@@ -44,7 +45,7 @@ def nothing_said(text: str, robot: str, heard: str) -> bool:
         return True
     if set(said) & _STOP_WORDS:
         return False
-    if said in (["ừ", "hử"], ["ừ", "hừ"]) or all(word in _LISTENING for word in said):
+    if " ".join(said) in _LISTENING_PHRASES or all(word in _LISTENING for word in said):
         return not heard.rstrip().endswith("?")  # otherwise it is an answer
     return len(said) >= 3 and f" {' '.join(said)} " in f" {' '.join(words(heard))} "
 

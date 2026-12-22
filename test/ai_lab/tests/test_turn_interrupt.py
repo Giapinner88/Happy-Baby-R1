@@ -124,7 +124,7 @@ def test_a_stop_order_over_the_answer(tmp_path):
     run(rig_for("s3", tmp_path), story)
 
 
-@pytest.mark.parametrize("sound", ["", "vâng", "ừ hử"])
+@pytest.mark.parametrize("sound", ["", "vâng", "ừ hử", "ừ, đúng rồi"])
 def test_a_sound_without_words_does_not_end_the_answer(sound, tmp_path):
     async def story(rig):
         await talking(rig, sound_s=3.0)
@@ -522,6 +522,7 @@ def test_listener_sounds_and_echo_do_not_swallow_stop_words():
     assert nothing_said("vâng", "mình kể tiếp nhé", "mình kể")
     assert nothing_said("ừ hử", "mình kể tiếp nhé", "mình kể")
     assert not nothing_said("ừ hử", "bạn đồng ý không?", "bạn đồng ý không?")
+    assert not nothing_said("ừ đúng rồi", "bạn đồng ý không?", "bạn đồng ý không?")
     assert not nothing_said("dừng lại ngay", "tôi sẽ dừng lại ngay", "tôi")
     assert not nothing_said("dừng lại ngay", "tôi sẽ dừng lại ngay", "tôi sẽ dừng lại ngay")
     assert not nothing_said("mình kể tiếp", "xin chào mình kể tiếp", "xin chào")
