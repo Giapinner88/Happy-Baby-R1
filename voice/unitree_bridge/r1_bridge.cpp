@@ -27,9 +27,12 @@ constexpr int kMicPort = 5555;
 constexpr int kSampleRate = 16000;
 constexpr int kBytesPerSample = 2;
 constexpr int kMaxAudioChunkBytes = 96000;  // Unitree example uses 3 seconds at 16 kHz mono.
-constexpr int kSpeakerFlushMs = 120;
+// The writer paces the PCM (output.py), so it goes on at once: what waits here cannot be paused.
+constexpr size_t kSpeakerChunkBytes = 3200;  // 0.1 s
+constexpr int kSpeakerFlushMs = 20;
 
 std::atomic<bool> g_running{true};
+std::atomic<bool> g_stop_playback{false};
 
 enum class MicPayloadMode {
   kRaw,
@@ -41,11 +44,15 @@ void HandleSignal(int) {
   g_running = false;
 }
 
+void HandleStopPlayback(int) {
+  g_stop_playback = true;
+}
+
 void Usage(const char* argv0) {
   std::cerr
       << "Usage:\n"
       << "  " << argv0
-      << " speaker <network_interface> [app_name] [volume_0_100]\n"
+      << " speaker <network_interface> [app_name] [volume_0_100]   (SIGUSR1 stops the playback)\n"
       << "  " << argv0
       << " mic <network_interface> [seconds] [group_ip] [port] [raw|rtp|rtp-l16be]\n";
 }
@@ -112,7 +119,7 @@ int SpeakerMode(const std::string& network_interface, const std::string& app_nam
     }
   }
 
-  const std::string stream_id =
+  std::string stream_id =
       std::to_string(unitree::common::GetCurrentTimeMillisecond());
   std::vector<uint8_t> read_buffer(kSampleRate * kBytesPerSample / 10);
   std::vector<uint8_t> pending;
@@ -152,7 +159,19 @@ int SpeakerMode(const std::string& network_interface, const std::string& app_nam
     pollfd pfd{};
     pfd.fd = STDIN_FILENO;
     pfd.events = POLLIN | POLLHUP;
-    int poll_ret = poll(&pfd, 1, 50);
+    int poll_ret = poll(&pfd, 1, pending.empty() ? 50 : kSpeakerFlushMs);
+
+    // SIGUSR1: forget everything that was not played. The writer sends nothing new before "stopped".
+    if (g_stop_playback.exchange(false)) {
+      while (poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN) &&
+             read(STDIN_FILENO, read_buffer.data(), read_buffer.size()) > 0) {
+      }
+      pending.clear();
+      client.PlayStop(app_name);
+      stream_id = std::to_string(unitree::common::GetCurrentTimeMillisecond());
+      std::cerr << "r1_bridge speaker stopped" << std::endl;
+      continue;
+    }
 
     if (poll_ret > 0 && (pfd.revents & POLLIN)) {
       ssize_t got = read(STDIN_FILENO, read_buffer.data(), read_buffer.size());
@@ -160,10 +179,8 @@ int SpeakerMode(const std::string& network_interface, const std::string& app_nam
         pending.insert(pending.end(), read_buffer.begin(), read_buffer.begin() + got);
         last_audio_at = std::chrono::steady_clock::now();
 
-        while (pending.size() >= kMaxAudioChunkBytes) {
-          std::vector<uint8_t> chunk(pending.begin(), pending.begin() + kMaxAudioChunkBytes);
-          send_chunk(chunk);
-          pending.erase(pending.begin(), pending.begin() + kMaxAudioChunkBytes);
+        if (pending.size() >= kSpeakerChunkBytes) {
+          flush_pending();
         }
       } else {
         flush_pending();
@@ -347,6 +364,7 @@ int main(int argc, char const* argv[]) {
   std::string network_interface = argv[2];
 
   if (mode == "speaker") {
+    signal(SIGUSR1, HandleStopPlayback);
     int volume = -1;
     if (argc >= 5 && !ParseInt(argv[4], "speaker volume", volume)) return 1;
     return SpeakerMode(network_interface, argc >= 4 ? argv[3] : "pipecat", volume);
