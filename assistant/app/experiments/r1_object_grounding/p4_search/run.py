@@ -35,7 +35,12 @@ def main():
     p.add_argument('--candidate-index',type=int,choices=(0,1))
     p.add_argument('--cancel-file',type=Path)
     p.add_argument('--output-dir',type=Path,required=True)
+    p.add_argument('--perception-workers',type=int,choices=(0,1,2),default=0,help='Warm worker processes for the views of a live search; 0: one pipeline.py per view')
+    p.add_argument('--perception-ready-timeout-s',type=float,default=10)
+    p.add_argument('--perception-view-timeout-s',type=float,default=120)
     a=p.parse_args()
+    if not 1<=a.perception_ready_timeout_s<=30:p.error('--perception-ready-timeout-s must be 1..30')
+    if not 5<=a.perception_view_timeout_s<=120:p.error('--perception-view-timeout-s must be 5..120')
     if a.resume_run and a.candidate_index is None:p.error('--resume-run requires --candidate-index')
     if not a.replay and not a.resume_run and not os.environ.get('OPENAI_API_KEY','').strip():
         p.error('OPENAI_API_KEY is missing on workstation; no robot commands sent. Export it before live search.')
@@ -65,7 +70,7 @@ def main():
                                 'runtime_root_override':str(a.runtime_root.resolve()) if a.runtime_root else None,
                                 'bbox_config_override':str(a.bbox_config.resolve()) if a.bbox_config else None})
     (out/'command.txt').write_text(shlex.join([sys.executable,*sys.argv])+'\n')
-    sources=([HERE/'hardware/workstation_bridge.py',HERE/'hardware/robot_agent.py',HERE/'hardware/SearchYawReceiver.hpp',HERE/'hardware/prepare_owner.py'] if a.robot else [])+[v for v in [a.vision_config,a.bbox_config] if v]+[HERE/n for n in ['run.py','search.py','backends.py','feedback.py']]+[a.config,a.replay or a.adapter_argv]
+    sources=([HERE/'hardware/workstation_bridge.py',HERE/'hardware/robot_agent.py',HERE/'hardware/SearchYawReceiver.hpp',HERE/'hardware/prepare_owner.py'] if a.robot else [])+[v for v in [a.vision_config,a.bbox_config] if v]+[HERE/n for n in ['run.py','search.py','backends.py','feedback.py']]+[a.config,a.replay or a.adapter_argv]+([HERE/'perception_worker.py'] if a.perception_workers else [])
     snapshot=out/'source_snapshot';snapshot.mkdir()
     for i,f in enumerate(sources):(snapshot/(str(i)+'_'+f.name)).write_bytes(f.read_bytes())
     save('source_sha256.json',{str(f.resolve()):hashlib.sha256(f.read_bytes()).hexdigest() for f in sources})
@@ -87,7 +92,14 @@ def main():
     handlers={}
     for sig in [signal.SIGINT,signal.SIGTERM]:
         handlers[sig]=signal.signal(sig,lambda *_:cancelled.__setitem__(0,True))
+    pool=None
     try:
+        if a.perception_workers and not a.replay and not a.resume_run:
+            # Warmed while the arms rest and the head turns; the search does not wait for it.
+            from perception_worker import ViewPool,settings_from_args
+            pool=ViewPool(a.perception_workers,settings_from_args(args),a.perception_ready_timeout_s,
+                          a.perception_view_timeout_s,cancelled=b.cancelled)
+            pool.start();b.pool=pool
         with (out/'events.jsonl').open('w') as log:
             def emit(event):log.write(json.dumps({'round':round_index+1,**event},ensure_ascii=False)+'\n');log.flush()
             episodes=[];query=a.query;round_index=0
@@ -132,6 +144,8 @@ def main():
         save('result.json',result);print(json.dumps({'output_dir':str(out),**result},ensure_ascii=False,indent=2))
         return 1 if result['status']=='failed' else 0
     finally:
+        if pool:
+            pool.close();save('perception_workers.json',pool.stats)
         for sig,handler in handlers.items():signal.signal(sig,handler)
 
 

@@ -72,7 +72,8 @@ def progress_snapshot(active):
 def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
                bbox_config=None, vision_config=None, output_root,
                head_only=False, body_turns=1, body_step_deg=None,
-               batch_head_capture=False, python_executable=None, cancel_event=None, face_only=False):
+               batch_head_capture=False, python_executable=None, cancel_event=None, face_only=False,
+               perception_workers=0, worker_ready_timeout_s=10, worker_view_timeout_s=120):
     """Execute bounded P4; result.json is authoritative even if CLI exits nonzero."""
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= 180:
         return {'status': 'rejected', 'answer': 'Yêu cầu tìm vật chưa rõ.'}
@@ -123,6 +124,10 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
         command.extend(['--body-step-deg',str(body_step_deg)])
     if batch_head_capture:command.append('--batch-head-capture')
     if face_only:command.append('--face-only')
+    if perception_workers:
+        command.extend(['--perception-workers',str(perception_workers),
+                        '--perception-ready-timeout-s',str(worker_ready_timeout_s),
+                        '--perception-view-timeout-s',str(worker_view_timeout_s)])
     global ACTIVE
     try:
         process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL,

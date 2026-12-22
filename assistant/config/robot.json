@@ -28,6 +28,10 @@
     "body_step_deg": 180,
     "approach_search": true,
     "relocate_rounds": 2,
-    "relocate_time_s": 150
+    "relocate_time_s": 150,
+    "worker_enabled": false,
+    "worker_count": 2,
+    "worker_ready_timeout_s": 10,
+    "worker_view_timeout_s": 120
   }
 }

@@ -27,6 +27,16 @@ def load(path):
                  "approach_python", "unitree_sdk_python_root", "unitree_python_site"):
         if not isinstance(config.get(name), str) or not Path(config[name]).is_absolute():
             raise ValueError("absolute path required: " + name)
+    search = config.get("search")
+    if search is not None:
+        if not isinstance(search, dict) or type(search.get("worker_enabled", False)) is not bool:
+            raise ValueError("invalid search.worker_enabled")
+        if type(search.get("worker_count", 2)) is not int or search.get("worker_count", 2) not in (1, 2):
+            raise ValueError("invalid search.worker_count")
+        for name, default, low, high in (("worker_ready_timeout_s", 10, 1, 30), ("worker_view_timeout_s", 120, 5, 120)):
+            value = search.get(name, default)
+            if type(value) not in (int, float) or not low <= value <= high:
+                raise ValueError("invalid search." + name)
     return config
 
 

@@ -125,14 +125,14 @@ class PipelineBackend:
     """
     def __init__(self,transport,output_dir,pipeline_args=None):
         self.transport=transport;self.out=Path(output_dir);self.index=0
-        self.args=pipeline_args or [];self.plans={}
+        self.args=pipeline_args or [];self.plans={};self.pool=None  # perception_worker.ViewPool, set by run.py
         self.perception_lock=threading.Lock()
     def __getattr__(self,name):return getattr(self.transport,name)
     def capture_view(self):
         captured=self.transport.rpc('capture')
         directory=Path(captured['capture_dir']).resolve()
         capture=json.loads((directory/'capture.json').read_text())
-        captured['image_sha256']=capture['image_sha256']
+        captured['image_sha256']=capture['image_sha256'];self._number(captured)
         return captured
     def observe(self,query):
         return self.process_view(query,self.capture_view())
@@ -140,18 +140,18 @@ class PipelineBackend:
         import sys
         started=time.monotonic()
         directory=Path(captured['capture_dir']).resolve()
-        with self.perception_lock:
-            self.index+=1;index=self.index
+        index=captured.get('view_id') or self._next_view()
         out=self.out/('view_%03d'%index)
         script=Path(__file__).resolve().parents[2]/'r1_target_control/pipeline.py'
         cmd=[sys.executable,str(script),'--capture-dir',str(directory),
              '--query',query,'--output-dir',str(out),*self.args]
-        try:
-            process=subprocess.run(cmd,text=True,capture_output=True,timeout=120)
+        try:  # None: a warm worker has written `out` and its log
+            process=None if self._process_in_worker(directory,query,out,captured,index) else subprocess.run(cmd,text=True,capture_output=True,timeout=120)
         except subprocess.TimeoutExpired:
             raise TimeoutError('vision pipeline timeout') from None
-        (self.out/('view_%03d.log'%index)).write_text(process.stdout+process.stderr)
-        if process.returncode:raise RuntimeError('vision pipeline failed; inspect view log')
+        if process:
+            (self.out/('view_%03d.log'%index)).write_text(process.stdout+process.stderr)
+            if process.returncode:raise RuntimeError('vision pipeline failed; inspect view log')
         proposal=json.loads((out/'bbox/result.json').read_text())
         observation=json.loads((out/'bbox/observation.json').read_text())
         # Link adapter pose to the same image consumed by the vision pipeline.
@@ -292,6 +292,32 @@ class PipelineBackend:
         if not isinstance(result,dict) or result.get('status') in ('failed','cancelled'):
             raise RuntimeError('target execution failed after body turn')
         return result
+
+    def _number(self,captured):
+        """With a pool, number views in capture order, not in the order their threads start."""
+        if self.pool is not None:captured['view_id']=self._next_view()
+    def _next_view(self):
+        with self.perception_lock:
+            self.index+=1;return self.index
+
+    def _process_in_worker(self,directory,query,out,captured,index):
+        """True when a warm worker wrote `out`; False leaves this view to the pipeline subprocess."""
+        pool=self.pool
+        if pool is None:return False
+        import sys
+        from perception_worker import PoolNotReady
+        try:
+            reply=pool.process({'v':1,'op':'process_view','task_id':self.out.name,'view_id':index,
+                'capture_dir':str(directory),'output_dir':str(out),'query':query,
+                'capture_sha256':captured.get('image_sha256'),'captured_at_s':captured.get('captured_at_s')})
+        except PoolNotReady as exc:
+            pool.stats['not_ready']+=1;self.pool=None;pool.close()
+            print('perception pool not used: %s'%exc,file=sys.stderr,flush=True)
+            return False
+        (self.out/('view_%03d.log'%index)).write_text(reply['log'])
+        if reply['error_code']=='capture_changed':raise ValueError('staged capture changed before perception')
+        if not reply['ok']:raise RuntimeError('vision pipeline failed; inspect view log')
+        return True
 
 
 def withdrawn(bbox):
