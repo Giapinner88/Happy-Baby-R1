@@ -14,6 +14,22 @@ import uuid
 from .config import load
 
 
+def start_yolo(config):
+    """Keep YOLO on the GPU between searches. Without this process every search loads it again or uses the CPU."""
+    try:
+        search = config["search"]
+        if not search.get("front_gate_enabled"):
+            return None
+        model = Path(json.loads(Path(search["front_gate_config"]).read_text())["yolo_model_path"])
+        if not model.with_suffix(".engine").is_file():
+            return None
+        script = Path(config["app_root"]) / "experiments/r1_object_grounding/p4_search/yolo_engine.py"
+        return subprocess.Popen([config["search_python"], str(script), "serve", str(model)], stdin=subprocess.PIPE)
+    except (OSError, KeyError, ValueError) as error:
+        print("YOLO process did not start: %r" % error, file=sys.stderr, flush=True)
+        return None
+
+
 def serve(config):
     from .bundle import verify
     from .backends import RobotBackends
@@ -25,6 +41,7 @@ def serve(config):
     fcntl.flock(instance, fcntl.LOCK_EX | fcntl.LOCK_NB)
     coordinator = Coordinator(config, RobotBackends(config))
     server = make_server(coordinator)
+    yolo = start_yolo(config)
     stopping = threading.Event()
 
     def watchdog():
@@ -50,6 +67,8 @@ def serve(config):
         if record and record["thread"]:
             record["thread"].join(timeout=5)
         server.server_close()
+        if yolo:
+            yolo.stdin.close()      # it ends by itself
         instance.close()
 
 

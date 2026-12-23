@@ -101,6 +101,7 @@ def main():
             transport=AgentBackend(port,a.cancel_file,c['adapter_timeout_s'])
         else:transport=ProcessBackend(argv,a.cancel_file,c['adapter_timeout_s'])
         args=['--vision-config',str(a.vision_config.resolve())] if a.vision_config else []
+        if fg_pipeline and hasattr(fg_pipeline.detector,'warm_gpu'):fg_pipeline.detector.warm_gpu()
         if a.runtime_root:args+=['--runtime-root',str(a.runtime_root.resolve())]
         if a.bbox_config:args+=['--bbox-config',str(a.bbox_config.resolve())]
         pool=ViewPool(a.perception_workers,settings_from_args(args),a.perception_ready_timeout_s,a.perception_view_timeout_s)

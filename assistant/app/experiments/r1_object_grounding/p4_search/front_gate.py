@@ -21,6 +21,7 @@ import math
 from pathlib import Path
 import re
 import socket
+import sys
 import threading
 import time
 import unicodedata
@@ -421,6 +422,9 @@ class Yolo26Detector:
         self.threads = int(threads)
 
     def _get_session(self):
+        gpu = _SESSION_CACHE.get((self.model_path, "gpu"))
+        if gpu is not None:
+            return gpu
         key = (self.model_path, self.threads)
         with _CACHE_LOCK:
             session = _SESSION_CACHE.get(key)
@@ -434,6 +438,33 @@ class Yolo26Detector:
                                            providers=["CPUExecutionProvider"])
             _SESSION_CACHE[key] = session
             return session
+
+    def warm_gpu(self) -> threading.Thread:
+        """Use the GPU: the process hb_assistant keeps ready, else load the engine here in the background, about 3 s.
+
+        Views that come earlier, and robots without an engine, use the CPU: the same answer, ten times slower.
+        The thread is not a daemon, because leaving Python while CUDA starts can crash the process.
+        """
+        def load():
+            import numpy as np
+            import yolo_engine
+            try:
+                _SESSION_CACHE[(self.model_path, "gpu")] = yolo_engine.RemoteSession(self.model_path)
+                return
+            except (OSError, ValueError, AttributeError):       # not running; no Unix sockets on Windows
+                pass
+            try:
+                engine = yolo_engine.engine_for(self.model_path)
+                if engine is None:
+                    return
+                session = yolo_engine.EngineSession(engine)
+                session.run(None, {"pixel_values": np.zeros((1, 3, SIZE, SIZE), np.float32)})  # the first run is slow
+                _SESSION_CACHE[(self.model_path, "gpu")] = session
+            except Exception as error:  # GPU trouble must not end the search
+                print(f"YOLO stays on the CPU, the GPU engine failed: {error}", file=sys.stderr, flush=True)
+        thread = threading.Thread(target=load, name="yolo-gpu")
+        thread.start()
+        return thread
 
     def detect(self, image_bgr, target_class: str, *, image_id: str, turn_id: str,
                score_threshold: float = 0.25, max_candidates: int = 5) -> list[dict]:
@@ -472,8 +503,12 @@ class Yolo26Detector:
         resized = cv2.resize(image_bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
         canvas[top:top + nh, left:left + nw] = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
         tensor = (canvas.transpose(2, 0, 1)[None].astype(np.float32)) / 255.0
-        session = self._get_session()
-        raw, boxes = session.run(None, {"pixel_values": tensor})
+        try:
+            raw, boxes = self._get_session().run(None, {"pixel_values": tensor})
+        except OSError as error:        # the YOLO process ended: the rest of this search uses the CPU
+            print(f"YOLO goes back to the CPU: {error}", file=sys.stderr, flush=True)
+            _SESSION_CACHE.pop((self.model_path, "gpu"), None)
+            raw, boxes = self._get_session().run(None, {"pixel_values": tensor})
         vals = raw[0].max(axis=1)
         cls_ids = raw[0].argmax(axis=1)
         scores = 1.0 / (1.0 + np.exp(-np.clip(vals, -50.0, 50.0)))
