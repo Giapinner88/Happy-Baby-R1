@@ -1,0 +1,27 @@
+{
+  "_doc": "Grounding latency vs accuracy on saved robot views (2026-12-18). Each variant overrides the production bbox config; 'baseline' reruns it unchanged to give the noise floor. Run 20261218T193947: effort_minimal rejected (HTTP 400); effort_none added afterwards.",
+  "production_config": "../p2_bbox_baseline/config.json",
+  "views_glob": "/home/unitree/hb_assistant/runs/search/*_voice/view_*",
+  "max_views": 10,
+  "repeats": 1,
+  "variants": {
+    "baseline": {},
+    "detail_low": {
+      "image_detail": "low"
+    },
+    "edge_768": {
+      "image_max_edge": 768
+    },
+    "effort_minimal": {
+      "reasoning_effort": "minimal"
+    },
+    "effort_none": {
+      "reasoning_effort": "none"
+    }
+  },
+  "accept": {
+    "min_decision_agreement": 0.9,
+    "max_median_center_error_deg": 2.0,
+    "max_p90_center_error_deg": 5.0
+  }
+}

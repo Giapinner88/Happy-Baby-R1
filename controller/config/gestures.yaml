@@ -102,8 +102,11 @@ gesture_voice_cool_pose_slot: 7
 gesture_voice_determined_slot: 8
 gesture_voice_give_gift_slot: 4
 
-# START là toggle cạnh nhấn cho teleop H4/legacy; trong LOCOMOTION hành xử như nhau
-# ở R2+A và R2+X (hai phím chỉ chọn policy). Xem teleop_lock_base bên dưới.
+# START là toggle cạnh nhấn cho teleop H4/legacy. Mặc định CHỈ bật được ở R2+X:
+# ở R2+A START bị từ chối (phát voice_teleop_refused) để tìm/chỉ/đi tới bằng giọng nói,
+# vốn chỉ chạy ở R2+A, không bao giờ gặp teleop. true = cho bật cả ở R2+A như trước.
+# Tắt bằng START luôn được. Xem teleop_lock_base bên dưới.
+teleop_walk_mode_enabled: false
 # Quest có thể vào trước hoặc sau.
 # teleop_enabled: false = không mở socket teleop.
 teleop_enabled: true

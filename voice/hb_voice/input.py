@@ -61,6 +61,14 @@ SILENT_PEAK_CEILING = 32
 # open this long, so the quiet consonants and trailing syllables of a sentence
 # are not chopped out of the middle of a turn.
 HANDS_FREE_HANGOVER_S = 1.5
+# After the hangover closes the gate behind real speech, keep feeding OpenAI
+# digital silence (zeros) until its server VAD ends the turn, at most this long.
+# Semantic VAD only ends a turn on silence it actually receives; with the gate
+# shut it received nothing and the turn stayed open until the next sound
+# (2026-12-14 11:21:57 -> 11:23:15: "tìm và bước tới cái bình cứu hỏa" waited
+# 78 s for "Xin chào bạn").  Zeros carry no speech, so they cannot open a turn.
+# 9 s covers the longest semantic-VAD wait (eagerness low, ~8 s).
+HANDS_FREE_SILENCE_TAIL_S = 9.0
 # Chunks held back while the gate is closed and flushed the moment it opens.
 # Speech onsets are soft, so without a pre-roll the first syllable is lost.
 # One chunk is ~85-128 ms depending on the source, so three is ~0.3-0.4s.
@@ -180,12 +188,32 @@ class UnitreeMicBridge(FrameProcessor):
         )
         self._hands_free_audible_since = 0.0
         self._hands_free_warned_at = 0.0
+        self._hands_free_spoke = False
+        self._hands_free_tail_until = 0.0
+        self._hands_free_tail_saw_open = False
+        self._server_turn_open: Callable[[], bool] | None = None
+        # Sources whose hands-free audio goes through the noise gate; the PTT speech
+        # floor (min_speech_peak on a whole turn) applies to every source regardless.
+        self._hands_free_gate_sources = {ALSA_SOURCE, ROBOT_MIC_SOURCE}
         if self._gate:
             self._gate.add_callback(self._on_gate_change)
 
     def set_turn_commit_barrier(self, barrier: TurnCommitBarrier) -> None:
         """Install a callback that drains downstream audio before PTT commit."""
         self._turn_commit_barrier = barrier
+
+    def set_hands_free_noise_gate(self, mode: str) -> None:
+        """off | robot_mic | all.  robot_mic: only the body mic (servo noise) is gated;
+        a clean external mic streams straight to Semantic VAD, silence included."""
+        sources = {"off": set(), "robot_mic": {ROBOT_MIC_SOURCE}, "all": {ALSA_SOURCE, ROBOT_MIC_SOURCE}}
+        if mode not in sources:
+            raise ValueError(f"invalid hands-free noise gate mode {mode!r}")
+        self._hands_free_gate_sources = sources[mode]
+        logger.info("Hands-free noise gate: {} (gated sources: {})", mode, sorted(sources[mode]) or "none")
+
+    def set_server_turn_probe(self, probe: Callable[[], bool]) -> None:
+        """Install a check for "OpenAI saw speech_started and not yet speech_stopped"."""
+        self._server_turn_open = probe
 
     def set_turn_discard_hook(self, hook: TurnDiscardHook) -> None:
         """Install a callback that drops audio already sent to the Realtime API."""
@@ -230,10 +258,56 @@ class UnitreeMicBridge(FrameProcessor):
             snapshot = self._gate.snapshot
             await self._on_gate_change(snapshot, snapshot)
 
+    async def commit_interrupted_hands_free_turn(self) -> None:
+        """Finish a hands-free turn that F1 cut off mid-sentence.
+
+        Only valid once the session is back in manual (PTT) turn mode: the
+        Realtime service then answers this frame exactly like a Select release,
+        committing the audio OpenAI already buffered and requesting a response,
+        while the user aggregator closes the turn it opened on speech_started.
+        """
+        await self.push_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        logger.info(
+            "Hands-free was switched off mid-turn; committed the words already heard"
+        )
+
     def _reset_hands_free_gate(self) -> None:
         self._hands_free_open_until = 0.0
         self._hands_free_preroll.clear()
         self._hands_free_audible_since = 0.0
+        self._end_silence_tail()
+
+    def _end_silence_tail(self) -> None:
+        self._hands_free_spoke = False
+        self._hands_free_tail_until = 0.0
+        self._hands_free_tail_saw_open = False
+
+    def _silence_tail_frame(
+        self, frame: InputAudioRawFrame, now: float
+    ) -> InputAudioRawFrame | None:
+        """Digital silence standing in for `frame` while OpenAI still holds a turn open.
+
+        Runs for HANDS_FREE_SILENCE_TAIL_S after the gate closes behind speech, and
+        ends early once the server turn has been seen open and then closed.
+        """
+        if self._hands_free_spoke:
+            self._hands_free_spoke = False
+            self._hands_free_tail_until = now + HANDS_FREE_SILENCE_TAIL_S
+            self._hands_free_tail_saw_open = False
+            logger.info("Hands-free gate closed after speech; sending silence until OpenAI ends the turn")
+        if now >= self._hands_free_tail_until:
+            return None
+        if self._server_turn_open is not None:
+            if self._server_turn_open():
+                self._hands_free_tail_saw_open = True
+            elif self._hands_free_tail_saw_open:
+                self._end_silence_tail()
+                return None
+        return InputAudioRawFrame(
+            audio=bytes(len(frame.audio)),
+            sample_rate=frame.sample_rate,
+            num_channels=frame.num_channels,
+        )
 
     def _warn_if_gate_is_deafening_us(self, peak: int, now: float) -> None:
         """Report a floor that is throwing away sound loud enough to be speech."""
@@ -271,12 +345,14 @@ class UnitreeMicBridge(FrameProcessor):
         Observed on the robot 2026-08-05: five assistant turns with no user
         transcript, plus `active response in progress` from the Realtime API.
         """
-        if not self._min_speech_peak:
+        if not self._min_speech_peak or self._source_name not in self._hands_free_gate_sources:
             return [frame]
 
         now = time.monotonic()
         peak = pcm16_peak(audio)
         if peak >= self._min_speech_peak:
+            self._hands_free_spoke = True
+            self._hands_free_tail_until = 0.0
             was_closed = now >= self._hands_free_open_until
             self._hands_free_open_until = now + HANDS_FREE_HANGOVER_S
             self._hands_free_audible_since = 0.0
@@ -290,7 +366,8 @@ class UnitreeMicBridge(FrameProcessor):
             return [frame]
         self._warn_if_gate_is_deafening_us(peak, now)
         self._hands_free_preroll.append(frame)
-        return []
+        silence = self._silence_tail_frame(frame, now)
+        return [silence] if silence is not None else []
 
     @property
     def health_ready(self) -> bool:

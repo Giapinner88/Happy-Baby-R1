@@ -22,10 +22,11 @@ Giữ `SELECT` trên tay cầm, nói một câu, rồi nhả.
 
 | Bạn nói (ví dụ)                     | Robot làm                                                                                             | Robot trả lời (ví dụ)                           |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
-| "Đi tới bình cứu hỏa"              | Quét đầu ±25°, chưa thấy thì quay thân 180°; quay về phía vật; đi tới khi mép thân cách vật khoảng 30 cm | "Tới nơi rồi nè." / "Mình tới gần rồi."     |
+| "Đi tới bình cứu hỏa"              | Quét đầu ±25°, chưa thấy thì quay thân 180°; quay về phía vật; đi tới khi mép thân cách vật khoảng 90 cm | "Tới nơi rồi nè." / "Mình tới gần rồi."     |
 | "Đi tới bình nước" (có hai bình) | Hỏi lại, bạn trả lời "bên trái"/"bên phải"                                                    | "Bạn muốn bình bên trái hay bên phải?"       |
 | (vật bị dời khi robot đang đi)     | Nhìn lại, tìm lại, đổi hướng, đi tới chỗ mới (tối đa 2 lần)                             | "Mình tìm lại được rồi, tới nơi rồi nè." |
-| "Tìm và chỉ vào số 9"              | Quét tìm rồi chỉ tay                                                                               | "Nó ở đằng kia nè."                            |
+| "Tìm số 9" / "Tìm và chỉ vào số 9" | Quét đầu ±25°, chưa thấy thì quay thân; rồi chỉ tay                                    | "Nó ở đằng kia nè."                            |
+| "Chỉ vào số 9" (không nói "tìm")   | Chỉ tay ngay theo ảnh trước mặt; không quét đầu, không quay thân                                  | "Nó ở đằng kia nè." / "Mình chưa thấy nó ở phía trước. Bạn nói tìm và chỉ để mình quay tìm nhé." |
 | "Bạn thấy gì trước mặt?"          | Chụp một ảnh và mô tả                                                                            | Mô tả ngắn                                       |
 | "Vẫy tay"                              | Cử chỉ có sẵn của HB                                                                              |                                                     |
 | "Dừng lại"                            | Hủy tác vụ đang chạy                                                                              | "Mình dừng rồi."                                 |
@@ -111,7 +112,7 @@ sudo bash ~/HB/integration/scripts/install_assistant.sh enable --operator-ready
 
 - **Khi đang đi, robot không nhìn đường, không phát hiện người hay vật cản.** Khu vực phải trống, luôn có người giữ
   E-stop. Không dùng gần trẻ em khi chưa có kiểm chứng riêng.
-- Giới hạn mặc định (`assistant/config/approach.json`): đi 0.16 m/s, quay 0.2 rad/s, dừng khi tâm thân cách vật khoảng 0,55 m (mép thân cách khoảng 30 cm; `standoff_m`, nhỏ nhất 0,43 m), tổng
+- Giới hạn mặc định (`assistant/config/approach.json`): đi 0.16 m/s, quay 0.2 rad/s, dừng khi tâm thân cách vật khoảng 1,0 m (mép thân cách khoảng 75 cm; `standoff_m`, nhỏ nhất 0,43 m), tổng
   quãng lệnh 3 m mỗi tác vụ, mỗi đoạn kế hoạch tối đa 0.5 m, tối đa 2 lần tìm lại trong 150 s.
 - Quãng đi tính theo tích phân lệnh. Trong 5 đoạn thẳng 0.25–0.55 m, đo thước được 0.875–1.01 lần. Chưa đo trên quãng
   dài, sàn khác, hoặc khi quay.
@@ -120,6 +121,50 @@ sudo bash ~/HB/integration/scripts/install_assistant.sh enable --operator-ready
 - Chưa chọn được "vật gần nhất" khi có nhiều vật giống nhau (chọn vật thấy trước, hoặc hỏi lại).
 - Độ chính xác chỉ tay chưa được xác nhận bằng đo.
 - Ngày 21/11 có một lần owner thu hồi quyền đi giữa chừng (`status=12`) chưa rõ nguyên nhân.
+
+### 5.1 Profile đi tới vật (thử nghiệm, 14/12/2026)
+
+`approach_profile` trong `approach.json` chọn cách đi; mỗi tác vụ đọc lại file nên không cần restart:
+
+```bash
+sudo bash ~/HB/integration/scripts/install_assistant.sh profile baseline   # hoặc A, B (cần DISARMED)
+```
+
+- `baseline`: như trước.
+- `A` (chỉ phần mềm, cách bước giữ nguyên): hỏi OpenAI song song lúc GPU khởi động; ghi yaw odometry vào
+  `control.jsonl`; bỏ vòng xác nhận khi đã dừng trong `standoff_m + 0.1 m` (1,1 m với `standoff_m` 1,0);
+  `not_found` ngay sau khi dừng trong `below_view_max_m` = 0,75 m (tuyệt đối, theo tầm camera: bình cứu hỏa chạm
+  mép dưới ảnh ở 0,54 m) được báo là đã tới. Với `standoff_m` 1,0 robot dừng xa hơn nên quy tắc này không kích hoạt.
+- `B` = A + đi vòng cung thay cho quay tại chỗ khi lệch ≤ 0.3 rad (độ cong chọn để cuối mỗi đoạn robot quay mặt
+  về phía vật), giữ hướng bằng odometry khi đi mù, đoạn đi
+  tối đa 0.8 m (thay 0.5 m), quay tại chỗ dừng theo yaw đo được. **Thay đổi chuyển động: chưa có bằng chứng phần cứng.**
+  Chỉ thử trong khu vực trống, có người giữ E-stop.
+
+Mỗi lần chạy ghi `resolved_config.json` (có `approach_profile_applied`), `startup_timing.json` (thời gian GPU, ảnh
+mồi, OpenAI) và `control.jsonl` (`odom_yaw_rad`, `align_measured_rad`, `arc_curvature_1pm`, `remaining_m`). So sánh
+các profile trên cùng vị trí xuất phát và cùng vật, ít nhất 3 lần mỗi profile. Đo: tổng thời gian, số vòng, số lần
+quay tại chỗ, khoảng cách thật tới vật bằng thước, và lời báo cuối. Test: `integration/tests/test_assistant_approach_profiles.py`.
+
+**Mất dấu vật (A và B, 14/12/2026).** Trước đây tracker mất dấu (`appearance_mismatch`, thường lúc phanh) thì khóa
+luôn, robot đi tiếp đoạn mù rồi có thể báo "tới rồi". A/B xử lý 3 lớp:
+
+1. Tracker tìm lại tối đa 3 s quanh khung cuối, so mẫu **màu** ở 7 cỡ (vật to dần khi lại gần), chỉ nhận khi đỉnh
+   khớp ≥ 0,65 và hơn đỉnh thứ hai ≥ 0,1 (`tracker.reacquire_*`). Không phải nhận dạng theo tên.
+2. Vẫn mất khi đã đứng yên: pha `REGROUND`, robot đứng yên hỏi OpenAI lại theo tên ngay trong vòng (tối đa 1 lần,
+   15 s). Hai vật cùng tên: chọn cái gần khung cũ nếu cái kia xa gấp đôi, không thì hỏi lại người dùng.
+3. Không bao giờ đi đoạn mù sau khi mất dấu (`blind_after_loss: false`); dừng và để vòng sau nhận diện lại.
+
+Điểm của vật tìm lại (lớp 1 hoặc 2) chỉ được dùng nếu khớp lần nhìn trước: tầm trong
+[`remaining_m` − 0,35 m, tầm lần nhìn + 0,35 m] và góc lệch trong 0,35 rad (đã trừ yaw odometry). Không khớp sau
+REGROUND thì dừng, báo đã thấy vật giống ở chỗ khác (`reground_inconsistent`), không tự đổi đích.
+
+Bằng chứng (thăm dò, chưa phải phần cứng): trên 24 ảnh mất dấu thật của 3 vòng ngày 14/12, lớp 1 nhận 19, đúng cả
+19 (so với vùng đỏ), từ chối 5 ảnh của vòng có ảnh mồi ở 2,2 m; 72 ms mỗi lần tìm trên CPU robot. Tái lập:
+`python3 assistant/app/experiments/r1_object_grounding/p6_robot_local/replay_reacquire.py --config
+assistant/config/approach.json --profile B --runs <runs/approach/...> --red-gt --output report.json`. Log mới:
+`reground_N.jpg/.json` trong thư mục vòng, `tracker_lost_gN/`, và trong `control.jsonl`: `reground_request`,
+`tracker_generation`, `reacquisitions_seen`, `gate_rejections`. Test: `integration/tests/test_assistant_target_loss.py`
+(phần tracker cần OpenCV, chạy bằng `python3 -m pytest`).
 
 ## 6. Giọng ElevenLabs
 

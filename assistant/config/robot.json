@@ -28,6 +28,7 @@
     "body_step_deg": 180,
     "approach_search": true,
     "relocate_rounds": 2,
-    "relocate_time_s": 150
+    "relocate_time_s": 150,
+    "point_announce_delay_s": 1.4
   }
 }

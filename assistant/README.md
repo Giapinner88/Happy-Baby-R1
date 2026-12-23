@@ -144,6 +144,11 @@ Chưa có chuỗi tự quét toàn phòng rồi đi hoặc tránh người/vật
 Trên stack HB, tìm/chỉ và đi tới cần R2+A và **START tắt** (START là quyền của Quest;
 trợ lý dùng cổng riêng 5561, xem `docs/teleop.md`). START bật thì `hb_assistant` trả
 `teleop_on`; nhấn START để tắt rồi yêu cầu lại.
+Câu "Nó ở đằng kia nè" được nói lúc tay đang chỉ: `backends.PointAnnouncer` đặt
+`progress.early_answer` khi sự kiện `LOOK_AND_POINT` đứng yên `search.point_announce_delay_s`
+(mặc định 1.4 s, đo 2026-12-08: đưa tay ~2.5 s, giữ 2.4 s, voice trễ ~0.9 s); tác vụ vẫn thu
+tay rồi mới kết thúc. Nếu thất bại sau khi đã nói, kết quả ghi `early_answer_contradicted`.
+Test `integration/tests/test_assistant_point_announce.py`.
 Đầu không bám góc đích sẽ dừng tác vụ trước bước chụp ảnh; đó không phải lỗi
 người dùng giữ vật không ổn định.
 

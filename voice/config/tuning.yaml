@@ -59,6 +59,13 @@ input:
   # Đặt 0 để tắt (quay lại hành vi cũ: im lặng cũng gửi đi).
   min_speech_peak: 500
 
+  # Cổng chặn ồn ở chế độ rảnh tay (F1) áp cho mic nào:
+  #   robot_mic = chỉ mic thân robot (PC1, hút tiếng servo); mic ngoài BOYALINK gửi thẳng,
+  #               kể cả khoảng lặng, nên OpenAI tự biết khi nào người nói xong.
+  #   all       = cả mic ngoài (như trước 14/12/2026); off = không chặn mic nào.
+  # Ngày 14/12/2026 cổng chặn mic ngoài làm lượt nói treo 78 s, tới khi có tiếng nói mới.
+  hands_free_noise_gate: "robot_mic"
+
   # auto: mic ngoài PC2=near_field, mic tích hợp PC1=far_field.
   # Có thể đặt rõ near_field/far_field/off khi cần tuning.
   noise_reduction: "auto"

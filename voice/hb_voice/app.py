@@ -140,10 +140,29 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         # there is.  Off until hands-free mode is confirmed applied.
         self._server_creates_responses = False
         self._suppress_context_response = False
+        # A hands-free turn OpenAI opened (speech_started) and has not closed
+        # (speech_stopped).  F1 switching to PTT disables server VAD, so the
+        # closing event never arrives and Pipecat would keep the user "speaking"
+        # - holding back tool results - until hands-free is re-enabled.
+        self._open_server_turn = False
 
     def set_server_creates_responses(self, enabled: bool) -> None:
         """Track whether the live session has OpenAI creating turns for us."""
         self._server_creates_responses = enabled
+
+    def take_open_server_turn(self) -> bool:
+        """Return whether a server-VAD turn is open, and forget it."""
+        open_turn = self._open_server_turn
+        self._open_server_turn = False
+        return open_turn
+
+    async def _handle_evt_speech_started(self, evt):
+        self._open_server_turn = True
+        await super()._handle_evt_speech_started(evt)
+
+    async def _handle_evt_speech_stopped(self, evt):
+        self._open_server_turn = False
+        await super()._handle_evt_speech_stopped(evt)
 
     async def _handle_evt_session_updated(self, evt):
         await super()._handle_evt_session_updated(evt)
@@ -408,7 +427,13 @@ async def run_bot(
                 return False
 
             try:
-                if not requested:
+                # F1 turned hands-free off while OpenAI was hearing a turn: the
+                # mic is already closed, so that turn would never end. Commit
+                # what was said instead of clearing it (see below).
+                commit_open_turn = (
+                    not requested and vad_ready and llm.take_open_server_turn()
+                )
+                if not requested and not commit_open_turn:
                     await llm.send_client_event(InputAudioBufferClearEvent())
                 if requested != vad_ready or force:
                     await llm.process_frame(
@@ -434,6 +459,11 @@ async def run_bot(
                     "Conversation VAD is now {}",
                     "enabled" if vad_ready else "disabled",
                 )
+                if commit_open_turn:
+                    # The session is now in manual turn mode, so this takes the
+                    # PTT-release path: commit the buffered audio, ask for an
+                    # answer, and close the local user turn.
+                    await mic_processor.commit_interrupted_hands_free_turn()
                 return True
             except Exception as error:
                 vad_ready = False
@@ -683,6 +713,9 @@ async def run_bot(
         logger.info("Discarded PTT turn audio was cleared from the Realtime buffer")
 
     mic_processor.set_turn_discard_hook(drop_uncommitted_turn_audio)
+    # Hands-free: keep sending silence after speech only while OpenAI's turn is open.
+    mic_processor.set_server_turn_probe(lambda: llm._open_server_turn)
+    mic_processor.set_hands_free_noise_gate(config.hands_free_noise_gate)
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):

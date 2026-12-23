@@ -15,10 +15,15 @@ def main():
     p.add_argument('--interface',default='eth10')
     p.add_argument('--domain',type=int,default=0)
     p.add_argument('--timeout-s',type=float,default=5.)
-    p.add_argument('--rpc-timeout-s',type=float,default=.5)
+    p.add_argument('--rpc-timeout-s',type=float,default=1.5)
+    p.add_argument('--rpc-attempts',type=int,default=3)
+    p.add_argument('--rpc-retry-gap-s',type=float,default=.3)
+    p.add_argument('--state-after-rpc-s',type=float,default=1.)
     p.add_argument('--output-dir',type=Path,required=True)
     a=p.parse_args()
     if a.timeout_s<=0 or a.rpc_timeout_s<=0 or a.domain<0:p.error('invalid timeouts/domain')
+    if not 1<=a.rpc_attempts<=5 or not 0<=a.rpc_retry_gap_s<=2 or not 0<a.state_after_rpc_s<=5:
+        p.error('invalid RPC retry settings')
     from unitree_sdk2py.core.channel import ChannelFactoryInitialize,ChannelSubscriber
     from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
     from unitree_sdk2py.go2.video.video_client import VideoClient
@@ -46,11 +51,23 @@ def main():
         if time.monotonic()>deadline:raise RuntimeError('no LowState; no image/state record produced')
         time.sleep(.01)
     client=VideoClient();client.SetTimeout(a.rpc_timeout_s);client.Init()
-    start=time.monotonic();utc=datetime.now(timezone.utc).isoformat()
-    code,data=client.GetImageSample();end=time.monotonic()
-    payload=bytes(data) if data is not None else b''
-    if code!=0 or not payload.startswith(b'\xff\xd8') or not payload.rstrip(b'\0').endswith(b'\xff\xd9'):
-        raise RuntimeError('camera did not return a complete JPEG; no retry')
+    # VideoHub replies can arrive later than the RPC timeout while LowState and
+    # other DDS traffic load the robot (2026-12-14: code 3104 at 0.5 s). Retry in
+    # this process; every attempt gets its own timestamps, only the last
+    # complete JPEG is kept and paired with state samples.
+    attempts=[]
+    for attempt in range(a.rpc_attempts):
+        if attempt:time.sleep(a.rpc_retry_gap_s)
+        start=time.monotonic();utc=datetime.now(timezone.utc).isoformat()
+        code,data=client.GetImageSample();end=time.monotonic()
+        payload=bytes(data) if data is not None else b''
+        complete=code==0 and payload.startswith(b'\xff\xd8') and payload.rstrip(b'\0').endswith(b'\xff\xd9')
+        attempts.append({'code':code,'bytes':len(payload),'duration_s':round(end-start,4),'complete_jpeg':complete})
+        if complete:break
+    else:
+        raise RuntimeError('camera did not return a complete JPEG after %d RPC attempt(s): %s'
+                           % (len(attempts),json.dumps(attempts)))
+    deadline=end+a.state_after_rpc_s
     while time.monotonic()<deadline:
         with lock:after=bool(samples) and samples[-1]['received_monotonic_s']>=end
         if after:break
@@ -68,6 +85,7 @@ def main():
         'state_after_rpc':after[0] if after else None,
         'state_rpc_proxy_gap_s':abs(nearest['received_monotonic_s']-midpoint),
         'state_sample_count':len(states),'interface':a.interface,
+        'rpc_timeout_s':a.rpc_timeout_s,'rpc_attempts':attempts,
         'limit':'Receiver timestamps only, not synchronized exposure; camera buffering unknown. Waist roll slot availability depends on model.'}
     out=a.output_dir;out.mkdir(parents=True,exist_ok=False)
     (out/'frame.jpg').write_bytes(payload)

@@ -29,6 +29,8 @@ def _doing(action, query="", gesture=None):
         return GESTURE_PHRASES.get(gesture, "làm động tác này")
     if action == "find_and_point":
         return f"tìm {query}".strip() if query else "tìm đồ vật"
+    if action == "point":
+        return f"chỉ {query}".strip() if query else "chỉ đồ vật"
     if action == "approach":
         return f"đi tới {query}".strip() if query else "đi tới chỗ đó"
     if action == "inspect_camera":
@@ -64,6 +66,11 @@ def busy_answer(active_task, action, query="", gesture=None):
     """What to say when `action` is refused because `active_task` is still running."""
     current = _doing(active_task.get("action"), active_task.get("query", ""),
                      active_task.get("gesture_id"))
+    if (active_task.get("progress") or {}).get("phase") == "pointing":
+        # Already found and pointing; the arm is on its way back.
+        current = f"chỉ {active_task.get('query', '')}".strip()
+        if action in ("find_and_point", "point") and query == active_task.get("query", ""):
+            return f"Mình đang {current} đây nè!"
     requested = _doing(action, query, gesture)
     if requested == current:
         return f"Mình đang {current} đây nè!"
@@ -126,7 +133,7 @@ class Coordinator:
         if not isinstance(payload, dict):
             return 400, {"status": "invalid_request"}
         action = payload.get("action")
-        if action not in ("gesture", "find_and_point", "approach"):
+        if action not in ("gesture", "find_and_point", "point", "approach"):
             return 400, {"status": "unknown_action"}
         request_id = payload.get("request_id")
         if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", request_id):
@@ -140,7 +147,7 @@ class Coordinator:
         if action == "gesture" and gesture not in GESTURES:
             return 400, {"status": "unknown_gesture"}
         signature = (action, query.strip(), gesture)
-        if action in ("find_and_point", "approach"):
+        if action in ("find_and_point", "point", "approach"):
             teleop = teleop_start_state(self.config.get("owner_status", OWNER_STATUS))
             if teleop != "off":
                 template = TELEOP_ON_ANSWER if teleop == "on" else TELEOP_UNKNOWN_ANSWER

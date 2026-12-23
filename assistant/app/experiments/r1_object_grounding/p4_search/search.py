@@ -31,6 +31,10 @@ def validate_config(c):
         raise ValueError('invalid recenter_attempts')
     step=c.get('recenter_step_deg',60)
     if type(step) not in (int,float) or not math.isfinite(step) or not 0<step<=90:raise ValueError('invalid recenter_step_deg')
+    face=c.get('face_tolerance_deg',5)
+    if type(face) not in (int,float) or not math.isfinite(face) or not 0<face<=15:raise ValueError('invalid face_tolerance_deg')
+    hold=c.get('turn_reached_samples',3)
+    if type(hold) is not int or not 1<=hold<=10:raise ValueError('invalid turn_reached_samples')
     if not 0 <= c['overlap_fraction'] < 1 or not 0 <= c['confirm_iou_min'] <= 1:
         raise ValueError('invalid overlap/IoU')
     for k in ['head_yaws_deg','body_offsets_deg']:
@@ -41,6 +45,15 @@ def validate_config(c):
     step=c['usable_hfov_deg']*(1-c['overlap_fraction'])
     if any(b-a>step for a,b in zip(sorted(c['head_yaws_deg']),sorted(c['head_yaws_deg'])[1:])):
         raise ValueError('head scan leaves gaps under configured FOV')
+
+
+def in_place_config(c):
+    """Point mode ('chỉ vào X', 2026-12-18): one view with the head centred, no scan, no body turn.
+
+    A target outside the head/arm range ends as needs_body_turn instead of turning the body; the user asks
+    'tìm và chỉ' (full search) for that.
+    """
+    return dict(c,head_yaws_deg=[0],enable_body=False,recenter_attempts=0,in_place=True)
 
 
 def iou(a,b):
@@ -119,13 +132,21 @@ class Search:
         command=actual+max(-180,min(180,delta))
         if self.travel+abs(command-actual)>self.c['max_body_travel_deg']:
             raise TimeoutError('body travel budget')
-        self.log('BODY_TURN_COMMAND',from_heading_deg=actual,target_heading_deg=command)
+        # Arrival window: 4.5 deg, but at most half the turn, and held for turn_reached_samples fresh samples.
+        # On 2026-12-14 a 7.7 deg facing turn "arrived" on one sample of the +-1.7 deg standing sway and stopped
+        # after 0.45 deg (13:51:29 and 13:51:54); a single sample inside 4.5 deg was enough before.
+        window=min(4.5,max(1.5,abs(command-actual)/2))
+        hold=self.c.get('turn_reached_samples',3)
+        self.log('BODY_TURN_COMMAND',from_heading_deg=actual,target_heading_deg=command,reach_window_deg=window)
         self.b.move_body(command)
-        began=self.b.now();reached=False
+        began=self.b.now();reached=False;inside=0;last=None
         while self.b.now()-began<=self.c['body_command_timeout_s']:
             s=self.state()
-            if abs(s['body_heading_deg']-command)<=4.5:
-                reached=True;break
+            if s['time_s']!=last:
+                last=s['time_s']
+                inside=inside+1 if abs(s['body_heading_deg']-command)<=window else 0
+                if inside>=hold:
+                    reached=True;break
             self.b.sleep(self.c['poll_s'])
         self.b.stop()
         stationary=self.settle(0,None)
@@ -250,6 +271,8 @@ class Search:
         self.b.rest_arms();self.b.move_head(0)
         body=self.settle(0,None)['body_heading_deg']
         delta=(heading-body+180)%360-180
+        # Approach hand-off only: a residual within face_tolerance_deg is left to the approach (profile B arcs up
+        # to 0.3 rad, older profiles align in place), so small facing turns, the ones the gait sway defeats, are skipped.
         if abs(delta)>self.c.get('face_tolerance_deg',5):
             if not self.c['enable_body']:raise Finished('needs_body_turn','Đã thấy vật nhưng cần bật xoay thân để quay về phía vật.')
             body=self.turn_body(body+delta)

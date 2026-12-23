@@ -5,6 +5,7 @@
 #   bash install_assistant.sh check                        # as unitree: files, envs, depth model, policy pin, owner, voice hook
 #   sudo bash install_assistant.sh enable --operator-ready  # DISARMED + supported: render config, start
 #   sudo bash install_assistant.sh disable                 # DISARMED: back to hb_local_approach / object_search voice
+#   sudo bash install_assistant.sh profile baseline|A|B    # DISARMED: approach profile for the next task (no restart)
 # Self-contained: everything runs from /home/unitree/HB (code, venv, depth model) plus HB's own services; it does not
 # use /home/unitree/r1_assistant and refuses to enable while that experimental stack is active.
 # enable: hb_high_level accepts nonzero approach commands (R1_APPROACH_PORT/ALLOW_NONZERO in stack.env),
@@ -134,7 +135,7 @@ PY
     PYTHONDONTWRITEBYTECODE=1 R1_ASSISTANT_VOICE=1 R1_P5_VOICE_ENABLED=0 \
         PYTHONPATH="$APP/overlay:$APP/runtime:$HB_ROOT/voice" "$HB_ROOT/voice/.venv/bin/python" -c \
         "from hb_voice.vision_tools import VisionToolController; c=VisionToolController(network_interface='lo'); \
-assert {'find_and_point','approach_object','cancel_task','task_status'} <= {t.name for t in c.tools}" \
+assert {'find_and_point','point_at_object','approach_object','cancel_task','task_status'} <= {t.name for t in c.tools}" \
         || die "voice extension check failed"
     echo "assistant check OK"
 }
@@ -213,11 +214,37 @@ disable() {
     echo "assistant disabled"
 }
 
+# Select the approach profile in the rendered config. Profiles come from the repo copy (so a newer deploy's
+# definitions apply); every other key of $ETC/approach.json, including the execute permissions, is kept.
+# hb_assistant reads approach.json per task, so the next approach uses it without a restart.
+profile() {
+    need_root profile
+    disarmed
+    [[ -f "$ETC/approach.json" ]] || die "$ETC/approach.json missing: run enable first"
+    python3 - "$APP/config/approach.json" "$ETC/approach.json" "${1:-}" <<'PY'
+import json, os, sys
+src, dst, name = sys.argv[1], sys.argv[2], sys.argv[3]
+profiles = json.load(open(src)).get("approach_profiles", {})
+if name != "baseline" and name not in profiles:
+    sys.exit("install_assistant: unknown profile %r (choose baseline or %s)" % (name, ", ".join(k for k in profiles if not k.startswith("_"))))
+config = json.load(open(dst))
+config["approach_profiles"] = profiles
+config["approach_profile"] = name
+tmp = dst + ".tmp"
+with open(tmp, "w") as handle:
+    json.dump(config, handle, indent=2, ensure_ascii=False); handle.write("\n"); handle.flush(); os.fsync(handle.fileno())
+os.replace(tmp, dst)
+print("approach_profile=%s (next approach task)" % name)
+PY
+    sync
+}
+
 case "${1:-check}" in
     check) check ;;
     enable) shift; enable "$@" ;;
     disable) disable ;;
+    profile) shift; profile "$@" ;;
     prepare) prepare ;;
     pin) [[ "$EUID" -ne 0 ]] || die "run pin as the robot user, not root"; pin_policy ;;
-    *) die "usage: install_assistant.sh prepare | pin | check | enable --operator-ready | disable" ;;
+    *) die "usage: install_assistant.sh prepare | pin | check | enable --operator-ready | disable | profile baseline|A|B" ;;
 esac

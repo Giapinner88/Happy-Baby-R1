@@ -2,12 +2,15 @@
 
 Pins the selected instance ID. LK + forward/backward + RANSAC + fixed
 appearance checks gate updates. Optional bounded flow recovery preserves the
-last verified frame; hard failures still latch until explicit reselection.
+last verified frame; hard failures latch until explicit reselection, unless the
+optional bounded colour-template re-acquisition (reacquire_max_s > 0) finds a
+unique match near the last box first.
 The depth support is an inset bbox proxy, NOT semantic segmentation.
 """
 import math
 import cv2
 import numpy as np
+from ai_modules.vision.reacquire_settings import reacquire_settings
 
 
 class FeatureTarget:
@@ -36,9 +39,13 @@ class FeatureTarget:
             raise ValueError('invalid depth inset')
         self.previous = cv2.cvtColor(reference, cv2.COLOR_BGR2GRAY)
         self.template = self.previous[y0:y1, x0:x1].copy()
+        # Colour copies are used only by re-acquisition: on 24 real lost frames (2026-12-14, red extinguisher on a dark
+        # floor) the colour NCC peak was on the object 24/24 vs 21/24 in grey; tracking itself stays grey.
+        self.seed_template_color = reference[y0:y1, x0:x1].copy();self.template_color = self.seed_template_color
         xx, yy = np.meshgrid(np.arange(x0, x1), np.arange(y0, y1))
         self.template_coordinates = np.stack((xx, yy, np.ones_like(xx)), axis=-1).astype(np.float32)
         self.cumulative = np.eye(3)
+        self.last_search = None
         if self.template.std() < 2:
             raise ValueError('reference object lacks texture')
         self.corners = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], np.float32)
@@ -66,6 +73,15 @@ class FeatureTarget:
         self.seed_template=self.template.copy();self.frames_since_refresh=0;self.refreshes=0
         # Treat a single geometry-gate failure as recoverable (bounded by recovery_max_frames/recovery_max_s).
         self.recover_geometry=bool(config.get('recover_geometry',False))
+        # Optional bounded re-acquisition (0 = off, original latch). After a tracking failure that is not an input
+        # fault, search a window around the last verified box for the seed/current template at a few scales
+        # (the object grows while the robot approaches). Accept only a unique NCC peak; identity is still a local
+        # appearance match, NOT semantic re-ID, and the controller gates the re-acquired range/bearing against
+        # its own prediction before it uses the point. Gives up (latches) after reacquire_max_s.
+        self.reacquire_s,self.reacquire_score,self.reacquire_margin,self.reacquire_pad,self.reacquire_scales=reacquire_settings(config)
+        self.seed_origin=(x0,y0);self.seed_size=(x1-x0,y1-y0)
+        self.reacquire_since=None;self.reacquire_reason=None;self.reacquisitions=0
+        self.generation=int(config.get('seed_generation',0))
 
     def features(self, gray, mask):
         return cv2.goodFeaturesToTrack(gray, maxCorners=self.config['max_features'],
@@ -86,7 +102,109 @@ class FeatureTarget:
         return {'status': 'lost', 'reason': reason, 'target_id': self.config['target_id'],
                 'navigation_ready': False, **diagnostic}, None
 
+    REACQUIRABLE=('appearance_mismatch','geometry_gate','affine_estimation_failed','insufficient_consistent_features',
+                  'insufficient_features_after_update','forward_flow_failed','backward_flow_failed')
+
     def observe(self, image, stamp, now, quality_ok=True):
+        if self.reacquire_since is not None:
+            result,mask=self._reacquire_step(image,stamp,now,quality_ok)
+        else:
+            saved=(self.previous,self.points,self.corners,self.cumulative,self.last_stamp,self.box)
+            result,mask=self._observe_recovering(image,stamp,now,quality_ok)
+            # A time gap is re-acquirable (recovery holds the last verified stamp, so slow frames during a
+            # recovery end in one); a frame older than the last verified one is not.
+            gap=(result.get('reason')=='out_of_order_or_gap' and saved[4] is not None and math.isfinite(stamp)
+                 and stamp>saved[4])
+            if (self.reacquire_s>0 and result['status']=='lost' and (result.get('reason') in self.REACQUIRABLE or gap)
+                    and math.isfinite(stamp)):
+                # Do not latch yet: keep the last verified frame/box and search for the object.
+                self.previous,self.points,self.corners,self.cumulative,self.last_stamp,self.box=saved
+                self.lost=False;self.reacquire_since=stamp;self.reacquire_reason=result['reason']
+                result=dict(result,status='recovering',reacquire='started')
+        result.setdefault('reacquisitions',self.reacquisitions);result.setdefault('seed_generation',self.generation)
+        return result,mask
+
+    def _reacquire_step(self, image, stamp, now, quality_ok):
+        c=self.config
+        if not math.isfinite(stamp) or stamp-self.reacquire_since>self.reacquire_s:
+            reason=self.reacquire_reason;self.reacquire_since=None
+            return self.fail(reason,reacquire_exhausted=True)
+        base={'status':'recovering','reason':self.reacquire_reason,'reacquire':'searching','target_id':c['target_id'],
+              'navigation_ready':False,'reacquire_age_s':stamp-self.reacquire_since}
+        if not quality_ok or not math.isfinite(now) or not 0<=now-stamp<=c['max_age_s']:return base,None
+        gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)
+        if gray.shape!=self.previous.shape:
+            self.reacquire_since=None;return self.fail('image_size_changed')
+        found=self.search(image)
+        if found is None:return dict(base,reacquire_best_score=self.last_search),None
+        (x0,y0,x1,y1),score,margin=found
+        k=(x1-x0)/self.seed_size[0]
+        cumulative=np.array([[k,0.,x0-k*self.seed_origin[0]],[0.,k,y0-k*self.seed_origin[1]],[0.,0.,1.]])
+        corners=np.array([[x0,y0],[x1,y0],[x1,y1],[x0,y1]],np.float32)
+        saved=self.corners;self.corners=corners
+        points=self.features(gray,self.mask(gray.shape,inset=0.))
+        if points is None or len(points)<c['min_features']:
+            self.corners=saved;return dict(base,reacquire_best_score=score,reacquire_features=0 if points is None else len(points)),None
+        self.points,self.cumulative,self.previous,self.last_stamp,self.box=points,cumulative,gray,stamp,(x0,y0,x1,y1)
+        self.last_input_stamp=stamp;self.recovery_count=0;self.recovery_start=None
+        self.frames_since_refresh=0;self.reacquire_since=None;self.reacquisitions+=1
+        depth_mask=self.mask(gray.shape).astype(bool)
+        return {'status':'tracked','reacquired':True,'reacquire_score':score,'reacquire_margin':margin,
+                'reacquired_after_reason':self.reacquire_reason,'target_id':c['target_id'],'bbox_xyxy_pixels':list(self.box),
+                'feature_count':int(len(self.points)),'template_score':score,'template_refreshes':self.refreshes,
+                'mask_pixels':int(depth_mask.sum()),'mask_kind':'bbox_interior_proxy_not_segmentation',
+                'identity_basis':'local_template_reacquisition_not_semantic_reidentification',
+                'navigation_ready':False},depth_mask
+
+    def search(self, image):
+        """Best unique colour-template match near the last verified box: (box, score, margin) or None.
+
+        Coarse-to-fine (robot CPU, 2026-12-14: 389 ms at full resolution): all scales on a half-resolution window,
+        uniqueness from that response, then the winning template/scale refined at full resolution in a small window.
+        """
+        self.last_search=None
+        h,w=image.shape[:2];x0,y0,x1,y1=self.box
+        size=max(x1-x0,y1-y0);pad=int(max(self.reacquire_pad,1.5*size))
+        wx0,wy0,wx1,wy1=max(0,x0-pad),max(0,y0-pad),min(w,x1+pad),min(h,y1+pad)
+        base=(x1-x0)/self.seed_size[0]
+        factor=.5 if min(x1-x0,y1-y0)>=24 else 1.
+        window=image[wy0:wy1,wx0:wx1]
+        small=cv2.resize(window,None,fx=factor,fy=factor,interpolation=cv2.INTER_AREA) if factor<1 else window
+        best=None
+        for index,template in enumerate((self.template_color,self.seed_template_color)):
+            for scale in self.reacquire_scales:
+                tw=self.seed_size[0]*base*scale;th=self.seed_size[1]*base*scale
+                sw,sh=int(round(tw*factor)),int(round(th*factor))
+                if sw<8 or sh<8 or sw>=small.shape[1] or sh>=small.shape[0]:continue
+                resized=cv2.resize(template,(sw,sh),interpolation=cv2.INTER_AREA)
+                if resized.std()<2:continue
+                response=cv2.matchTemplate(small,resized,cv2.TM_CCOEFF_NORMED)
+                _,score,_,(u,v)=cv2.minMaxLoc(response)
+                if not math.isfinite(score):continue
+                if best is None or score>best[0]:best=(score,u,v,sw,sh,response,index,scale)
+        if best is None:return None
+        coarse,u,v,sw,sh,response,index,scale=best
+        # Uniqueness: the strongest peak at least one template size away must be clearly weaker.
+        suppressed=response.copy()
+        suppressed[max(0,v-sh):v+sh+1,max(0,u-sw):u+sw+1]=-1.
+        second=float(suppressed.max()) if suppressed.size else -1.
+        margin=float(coarse)-second
+        # Full-resolution refinement around the coarse peak with the winning template, scale +-5 %.
+        template=(self.template_color,self.seed_template_color)[index]
+        cx,cy=wx0+u/factor,wy0+v/factor;refined=None
+        for step in (.95,1.,1.05):
+            tw=int(round(self.seed_size[0]*base*scale*step));th=int(round(self.seed_size[1]*base*scale*step))
+            rx0,ry0=max(0,int(cx)-8),max(0,int(cy)-8);rx1,ry1=min(w,int(cx)+tw+8),min(h,int(cy)+th+8)
+            if tw<8 or th<8 or rx1-rx0<=tw or ry1-ry0<=th:continue
+            fine=cv2.matchTemplate(image[ry0:ry1,rx0:rx1],cv2.resize(template,(tw,th),interpolation=cv2.INTER_AREA),cv2.TM_CCOEFF_NORMED)
+            _,score,_,(fu,fv)=cv2.minMaxLoc(fine)
+            if math.isfinite(score) and (refined is None or score>refined[0]):refined=(score,rx0+fu,ry0+fv,tw,th)
+        if refined is None:return None
+        score,bx,by,tw,th=refined;self.last_search=float(score)
+        if score<self.reacquire_score or margin<self.reacquire_margin:return None
+        return (int(bx),int(by),int(bx+tw),int(by+th)),float(score),margin
+
+    def _observe_recovering(self, image, stamp, now, quality_ok=True):
         if not self.recovery_frames:return self._observe(image,stamp,now,quality_ok)
         if self.lost:return self._observe(image,stamp,now,quality_ok)
         if self.last_input_stamp is not None and (not math.isfinite(stamp) or stamp<=self.last_input_stamp):
@@ -183,6 +301,9 @@ class FeatureTarget:
         self.frames_since_refresh += 1
         if self.refresh_score and score >= self.refresh_score and self.frames_since_refresh >= 3:
             self.template = patch.copy();self.frames_since_refresh = 0;self.refreshes += 1
+            if self.reacquire_s > 0:
+                self.template_color = cv2.remap(image, mapped[..., 0].astype(np.float32), mapped[..., 1].astype(np.float32),
+                                                cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
         return {'status': 'tracked', 'seed_template_score': seed_score, 'template_refreshes': self.refreshes, 'target_id': c['target_id'], 'bbox_xyxy_pixels': list(self.box),
                 'feature_count': int(len(self.points)), 'inlier_ratio': ratio,
                 'template_score': score, 'scale_step': scale, 'centre_step_px': shift,

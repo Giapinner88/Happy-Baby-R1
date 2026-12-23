@@ -10,12 +10,16 @@ from urllib import error, request
 INSTRUCTIONS = """
 # Tác vụ thống nhất
 - Trò chuyện bình thường bằng tiếng Việt. Chỉ gọi công cụ khi đúng yêu cầu.
-- Tìm/chỉ vật: find_and_point. Đi tới/tiến lại gần vật: approach_object (tự tìm,
-  quay về phía vật rồi đi tới; không gọi find_and_point trước).
+- "Chỉ vào X"/"chỉ cho tôi X" (KHÔNG có chữ "tìm"): point_at_object. Robot chỉ tay ngay theo
+  ảnh trước mặt, không quay đầu tìm, không quay người. Nếu kết quả là chưa thấy hoặc phải quay
+  người thì nói đúng câu trong answer; không tự gọi find_and_point.
+- "Tìm X", "tìm và chỉ vào X", "X ở đâu": find_and_point (quay đầu tìm, quay người nếu cần,
+  rồi chỉ). Đi tới/tiến lại gần vật: approach_object (tự tìm, quay về phía vật rồi đi tới;
+  không gọi find_and_point trước).
 - query giữ nguyên tên vật và đặc điểm người dùng nói, không dịch, không đổi sang vật khác.
-  Chỉ chọn một vật mỗi tác vụ; không gọi inspect_camera trước hai công cụ này.
+  Chỉ chọn một vật mỗi tác vụ; không gọi inspect_camera trước các công cụ tìm/chỉ/đi tới.
 - Khi công cụ hỏi lại, hỏi đúng câu đó. Với tìm/chỉ, gửi câu trả lời trái/phải,
-  to/nhỏ lại find_and_point; không đổi vật nếu người dùng chưa yêu cầu.
+  to/nhỏ lại đúng công cụ vừa hỏi; không đổi vật nếu người dùng chưa yêu cầu.
 - Camera/ảnh chỉ dùng khi người dùng vừa nói rõ yêu cầu (nhìn, mô tả, tìm, chỉ, đi tới).
   Không tự đề nghị hay tự chụp ảnh khi chỉ nghe tiếng động, câu lửng hoặc không có lời
   yêu cầu; không gọi inspect_camera để "xem thử". Công cụ trả not_requested thì chỉ nói
@@ -44,7 +48,7 @@ CONSENT_TTL_S = 60.0
 # transcript .145). With no unused transcript yet, wait this long for it before refusing.
 CONSENT_WAIT_S = 3.0
 AFFIRM = {"có", "ừ", "ừm", "ok", "okay", "vâng", "dạ", "đồng", "rồi"}
-GATED = ("inspect_camera", "find_and_point", "approach_object")
+GATED = ("inspect_camera", "find_and_point", "point_at_object", "approach_object")
 
 
 def note_transcript(text):
@@ -160,6 +164,11 @@ async def invoke(params, action):
         began = time.monotonic()
         while time.monotonic() - began < 320:
             state = await asyncio.to_thread(call, "/status", {"task_id": task_id})
+            early = (state.get("progress") or {}).get("early_answer") if state.get("active") else None
+            if isinstance(early, dict):
+                # Speak while the arm still points; the task finishes retracting on its own.
+                await params.result_callback(spoken(dict(early, task_id=task_id)))
+                return
             if not state.get("active") or state.get("status") == "fault":
                 await params.result_callback(spoken(dict(state.get("result", state), task_id=task_id)))
                 return
@@ -184,6 +193,10 @@ async def invoke(params, action):
 
 async def find(params):
     await invoke(params, "find_and_point")
+
+
+async def point(params):
+    await invoke(params, "point")
 
 
 async def approach(params):
@@ -213,7 +226,7 @@ def install():
     if getattr(controller, "_r1_assistant_installed", False):
         return
     original_tools = controller.tools.fget
-    replaced = {"find_and_point", "cancel_find", "approach_object", "cancel_approach",
+    replaced = {"find_and_point", "point_at_object", "cancel_find", "approach_object", "cancel_approach",
                 "approach_status", "cancel_task", "task_status"}
 
     def tools(self):
@@ -224,8 +237,9 @@ def install():
                                     required=tool.required, handler=gated(tool.handler))
                      if tool.name in GATED and tool.handler is not None else tool for tool in available]
         for name, description, handler, properties, required in (
-            ("find_and_point", "Tìm và chỉ một vật; có thể hỏi lại nếu nhiều vật phù hợp.", find, query, ["query"]),
-            ("approach_object", "Tìm vật, quay về phía vật rồi đi tới khi mép thân còn cách vật khoảng 30 cm; nếu vật bị dời chỗ thì tự tìm lại và đổi hướng. Đích ước lượng chưa xác nhận khoảng cách thực.", approach, query, ["query"]),
+            ("find_and_point", "Tìm rồi chỉ một vật (người dùng nói tìm, tìm và chỉ, ở đâu): quay đầu tìm, quay người nếu cần; có thể hỏi lại nếu nhiều vật phù hợp.", find, query, ["query"]),
+            ("point_at_object", "Chỉ tay ngay vào một vật đang ở trước mặt (người dùng nói chỉ vào, không nói tìm): chỉ dùng ảnh hiện tại, không quay đầu tìm, không quay người; có thể hỏi lại nếu nhiều vật phù hợp.", point, query, ["query"]),
+            ("approach_object", "Tìm vật, quay về phía vật rồi đi tới khi mép thân còn cách vật khoảng 90 cm; nếu vật bị dời chỗ thì tự tìm lại và đổi hướng. Đích ước lượng chưa xác nhận khoảng cách thực.", approach, query, ["query"]),
             ("cancel_task", "Yêu cầu dừng ngay tác vụ robot đang thực hiện.", cancel, {}, []),
             ("task_status", "Đọc kết quả hoặc tiến độ tác vụ khi người dùng hỏi.", status, {}, []),
         ):

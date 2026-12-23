@@ -5,9 +5,60 @@ import json
 from pathlib import Path
 import socket
 import sys
+import threading
 import time
 import uuid
 
+POINT_STATES = ("LOOK_AND_POINT", "FAST_RECENTER_POINT")
+FOUND_ANSWER = "Nó ở đằng kia nè."
+# Measured 2026-12-08 on 4 successful runs: LOOK_AND_POINT -> STOP 7.7-8.1 s, i.e. ~2.5 s arm ramp,
+# 2.4 s hold, ~2.5 s retract; tool result -> first robot audio 0.87-0.96 s (+0.2 s status poll).
+# Announcing 1.4 s after the point event puts the voice at ~2.5 s, when the arm arrives, and lets
+# the errors raised at the start of execute_target (unreachable head, policy, START) surface first.
+DEFAULT_POINT_ANNOUNCE_DELAY_S = 1.4
+
+
+class PointAnnouncer:
+    """Decide when to say the find answer while the arm is still pointing.
+
+    Due once the newest search event has been a point event for `delay_s` (wall time seen by
+    this process). Any later event (out of head range, recenter, STOP) cancels the pending
+    announcement; a new point event starts a fresh wait. Fires at most once.
+    """
+
+    def __init__(self, delay_s):
+        self.delay_s = float(delay_s)
+        self.pending = None  # (index of point event, monotonic time it was first seen)
+        self.fired = False
+
+    def update(self, states, now_s):
+        if self.fired or not states:
+            return False
+        index = len(states) - 1
+        if states[-1] not in POINT_STATES:
+            self.pending = None
+            return False
+        if self.pending is None or self.pending[0] != index:
+            self.pending = (index, now_s)
+        if now_s - self.pending[1] >= self.delay_s:
+            self.fired = True
+            return True
+        return False
+
+
+def read_event_states(path):
+    """States of a search's events.jsonl; a partly written last line is ignored."""
+    states = []
+    try:
+        lines = Path(path).read_text().splitlines()
+    except OSError:
+        return states
+    for line in lines:
+        try:
+            states.append(json.loads(line)["state"])
+        except (ValueError, KeyError, TypeError):
+            continue
+    return states
 
 
 class RobotBackends:
@@ -62,11 +113,27 @@ class RobotBackends:
                     return {"status": "cancelled" if cancel.is_set() else "completed",
                             "owner": state, "answer": "Cử chỉ đã kết thúc."}
                 cancel.wait(self.config["poll_s"]) if not cancel.is_set() else time.sleep(self.config["poll_s"])
-        if action == "find_and_point":
-            result = self._search(task, cancel, face_only=False)
+        if action in ("find_and_point", "point"):
+            done = threading.Event()
+            announced = threading.Event()
+            watcher = threading.Thread(target=self._announce_pointing,
+                                       args=(task, done, announced, progress), daemon=True)
+            watcher.start()
+            try:
+                # point ('chỉ vào X'): the current view only, no head scan or body turn.
+                result = self._search(task, cancel, face_only=False, in_place=action == "point")
+            finally:
+                done.set()
+                watcher.join(timeout=1.0)
             if result.get("status") == "found":
-                result["answer"] = "Nó ở đằng kia nè."
+                result["answer"] = FOUND_ANSWER
                 result["pointing_accuracy_verified"] = False
+            if announced.is_set():
+                result["early_answer_sent"] = True
+                if result.get("status") != "found":
+                    # Rare: the arm was already pointing when execution failed (E-stop, waist
+                    # envelope, stream loss). The voice has spoken; keep the contradiction visible.
+                    result["early_answer_contradicted"] = True
             return result
         if action == "approach":
             return self._approach(task, cancel, progress)
@@ -76,6 +143,10 @@ class RobotBackends:
     CAMERA_GOAL = ("estimated_visual_goal", "goal_reached_kinematic")
     LOST_TARGET = ("look_once alignment not converged", "initial visual measurement timeout", "target_lost_latched",
                    "visual recheck timeout")
+    # Profile A/B target-loss handling (VisualSegments blind_after_loss false / reground): the robot stopped where it
+    # lost the object instead of walking on blind. The next round grounds again from there (no search turn, and never
+    # the confirm-skip shortcut, because the stop is not an arrival estimate).
+    REGROUP = ("target_lost_stopped", "reground_failed")
 
     def _face(self, task, cancel, progress):
         """P4 search in face-only mode, then release the search owner so approach can take the APV."""
@@ -120,7 +191,14 @@ class RobotBackends:
         """
         settings = self.config.get("search", {})
         execute = self.config["mode"] == "execute"
-        config = json.loads(Path(self.config["approach_config"]).read_text())
+        # approach_profile (baseline | A | B) is read per task, so switching needs no service restart.
+        config = importlib.import_module("runtime").apply_profile(
+            json.loads(Path(self.config["approach_config"]).read_text()))
+        arrival = config.get("arrival") or {}
+        standoff = config["planner"]["controller"]["standoff_m"]
+        below_view_m = arrival.get("below_view_max_m")  # absolute: camera geometry, not standoff
+        skip_confirm_m = None if arrival.get("skip_confirm_margin_m") is None else standoff + arrival["skip_confirm_margin_m"]
+        previous_remaining = None
         if config["execute"] != execute:
             raise ValueError("assistant/approach mode mismatch")
         search = execute and settings.get("approach_search", False)
@@ -152,8 +230,33 @@ class RobotBackends:
                 answer = "Mình tìm lại được rồi, tới nơi rồi nè." if moved else "Tới nơi rồi nè."
                 return dict(state, status="estimated_goal", camera_confirmed=True, object_moved=moved,
                             physical_arrival_verified=False, answer=answer)
+            if reason == "reground_inconsistent":
+                # A re-grounded object did not match where the lost one should be: never switch target silently.
+                return dict(state, status="failed", object_moved=moved, target_switch_refused=True,
+                            answer=state.get("answer") or "Mình dừng lại cho chắc, bạn bảo lại mình nhé.")
             lost = kind == "NOT_FOUND" or reason in self.LOST_TARGET
+            regroup = reason in self.REGROUP
             done_by_estimate = reason == "estimated_goal_dead_reckoned"
+            remaining = state.get("remaining_m")
+            remaining = float(remaining) if isinstance(remaining, (int, float)) else None
+            state["profile"] = config.get("approach_profile_applied", "baseline")
+            if done_by_estimate and skip_confirm_m is not None and remaining is not None and remaining <= skip_confirm_m:
+                # Profile A: a dead-reckoned stop already at the standoff skips the confirming round, whose camera
+                # usually cannot see a low object this close (2026-12-14: round 3 grounded not_found 0.54 m from it).
+                return dict(state, status="estimated_goal", camera_confirmed=False, confirm_skipped=True,
+                            object_moved=moved, physical_arrival_verified=False, answer="Mình tới gần rồi.")
+            if reason == "reground_not_found":
+                # Same-round re-grounding found nothing where the robot stands: this round's remaining is the evidence.
+                previous_remaining = remaining
+            if (kind == "NOT_FOUND" and below_view_m is not None and previous_remaining is not None
+                    and previous_remaining <= below_view_m):
+                # The previous round stopped (dead reckoning) within below_view_max_m of the object, where a low
+                # object leaves the bottom of the image: most likely below view, not gone. Inactive when the
+                # standoff keeps the robot farther away than that.
+                return dict(state, status="estimated_goal", camera_confirmed=False, target_below_view_assumed=True,
+                            object_moved=moved, physical_arrival_verified=False,
+                            answer="Mình tới gần rồi, nó ở ngay trước mặt mình nè.")
+            previous_remaining = remaining if (done_by_estimate or regroup) else None
             exhausted = (len(rounds) > relocations or budget - used_total < .3
                          or time.monotonic() - began > settings.get("relocate_time_s", 150.))
             if "owner ACK rejected" in str(reason):
@@ -161,11 +264,14 @@ class RobotBackends:
                 # emergency stop). Never reopen it automatically: that would override the operator.
                 return dict(state, status="failed", owner_revoked=True,
                             answer="Mình dừng lại vì tay cầm vừa lấy lại quyền điều khiển. Bạn nói lại khi sẵn sàng nhé.")
-            if exhausted or not (lost or done_by_estimate):
+            if exhausted or not (lost or done_by_estimate or regroup):
                 if done_by_estimate:
                     return dict(state, status="estimated_goal", camera_confirmed=False, object_moved=moved,
                                 physical_arrival_verified=False,
                                 answer="Mình tới gần rồi.")
+                if regroup:
+                    return dict(state, status="not_found", object_moved=moved,
+                                answer="Mình mất dấu nó giữa đường nên dừng lại, bạn chỉ lại giúp mình nhé.")
                 if kind == "NOT_FOUND" or lost:
                     return dict(state, status="not_found", object_moved=moved,
                                 answer="Mình không thấy nó nữa, bạn chỉ lại giúp mình nhé.")
@@ -182,7 +288,21 @@ class RobotBackends:
             # After a dead-reckoned stop the next round's fresh grounding confirms the goal or follows the object.
 
 
-    def _search(self, task, cancel, face_only):
+    def _announce_pointing(self, task, done, announced, progress):
+        """Publish the find answer on progress while the arm points, before it retracts."""
+        delay = self.config.get("search", {}).get("point_announce_delay_s", DEFAULT_POINT_ANNOUNCE_DELAY_S)
+        announcer = PointAnnouncer(delay)
+        while not done.wait(0.05):
+            active = getattr(self.search, "ACTIVE", None) if self.search else None
+            if not active:
+                continue
+            if announcer.update(read_event_states(active["output"] / "events.jsonl"), time.monotonic()):
+                announced.set()
+                progress({"phase": "pointing",
+                          "early_answer": {"status": "found", "answer": FOUND_ANSWER}})
+                return
+
+    def _search(self, task, cancel, face_only, in_place=False):
         # This stdlib orchestrator launches image processing in its own env.
         self.search = importlib.import_module("experiments.r1_object_grounding.p5_voice_search.server")
         if cancel.is_set():
@@ -199,7 +319,7 @@ class RobotBackends:
                 head_only=settings["head_only"], body_turns=settings["body_turns"],
                 body_step_deg=settings["body_step_deg"], batch_head_capture=True,
                 python_executable=self.config["search_python"], cancel_event=cancel,
-                face_only=face_only)
+                face_only=face_only, in_place=in_place)
 
     def cancel(self, task):
         if self.config["mode"] == "shadow":
@@ -217,7 +337,7 @@ class RobotBackends:
                 from experiments.r1_object_grounding.p6_onboard.local_bridge import call_agent
                 return call_agent({"method": "release"}, timeout_s=2)
             return {"status": "cancel_requested"}
-        if task["action"] == "find_and_point":
+        if task["action"] in ("find_and_point", "point"):
             active = self.search.ACTIVE if self.search else None
             if active:
                 active["cancel"].touch()

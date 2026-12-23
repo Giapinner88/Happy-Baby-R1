@@ -66,7 +66,8 @@ class Sensor:
         self.target_ready=target_ready
         self.config=config;self.slot=slot;self.poses=poses;self.cancel=cancel;self.error=None;self.history=[]
         cmd=['/usr/bin/python3','-u',str(ROOT/config['sensor_worker']),'--interface',config['interface'],'--rpc-timeout-s',str(config['capture_rpc_timeout_s']),'--split-pose','--state-enabled']
-        if not config.get('visual_segments',{}).get('enabled'):
+        segments=config.get('visual_segments',{})
+        if not segments.get('enabled') or segments.get('odom_yaw'):
             cmd+=['--odom-enabled','--odom-topic','rt/lf/odommodestate']
         self.child=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log)
         try:
@@ -175,6 +176,71 @@ def matched_pose(header,poses,cancel,timeout_s=.12):
 OWNER_STATUS='/run/hb/status.env'
 
 
+def latest_odom_yaw(value):
+    """Newest (yaw_rad, receive_monotonic_s) in a poses-slot payload, or None. Read-only diagnostics/steering input."""
+    try:history=json.loads(value)
+    except (TypeError,ValueError):return None
+    best=None
+    for item in history if isinstance(history,list) else []:
+        for pose in ((item or {}).get('odom_sync') or {}).get('poses') or []:
+            yaw,stamp=pose.get('yaw_rad'),pose.get('stamp')
+            if type(yaw) in (int,float) and type(stamp) in (int,float) and math.isfinite(yaw) and math.isfinite(stamp):
+                if best is None or stamp>best[1]:best=(float(yaw),float(stamp))
+    return best
+
+
+class LatchedTracker:
+    """Stand-in when a re-seed cannot start a tracker (no texture/features): reports a latched loss."""
+    def __init__(self,generation,reason):self.generation=generation;self.reason=reason
+    def observe(self,image,stamp,now,quality_ok=True):
+        return {'status':'lost_latched','reason':self.reason,'seed_generation':self.generation,'navigation_ready':False},None
+
+
+def reseeded_tracker(factory,config,image,box,generation):
+    try:
+        if image is None:raise ValueError('re-seed image unreadable')
+        return factory(dict(config,seed_generation=generation),image,box)
+    except ValueError as exc:
+        return LatchedTracker(generation,'reseed_failed: '+str(exc))
+
+
+def choose_reground_box(proposal,width,height,last_box):
+    """(xyxy box or None, why) for a same-round re-grounding proposal.
+
+    selected -> its box. ask with two candidates -> the one nearest the last tracked box, only when the other is at
+    least twice as far (robot stood still since); otherwise ambiguous. Anything else -> not_found. The controller
+    still gates the measured range/bearing of the chosen box against its own prediction.
+    """
+    from ai_modules.vision.openai_grounding import pixel_box
+    decision=proposal.get('decision')
+    if decision=='selected':return pixel_box(proposal['bbox'],width,height)['xyxy'],'selected'
+    if decision=='ask':
+        candidates=proposal.get('candidates') or []
+        if len(candidates)==2 and last_box:
+            cx,cy=(last_box[0]+last_box[2])/2,(last_box[1]+last_box[3])/2
+            boxes=[pixel_box(c['bbox'],width,height)['xyxy'] for c in candidates]
+            d=[math.hypot((b[0]+b[2])/2-cx,(b[1]+b[3])/2-cy) for b in boxes]
+            i=0 if d[0]<=d[1] else 1
+            if 2*d[i]<=d[1-i]:return boxes[i],'nearest_of_two'
+        return None,'ambiguous'
+    return None,'not_found'
+
+
+REGROUND_ANSWERS={
+    'reground_ambiguous':'Mình thấy hai vật giống nhau ở đó, bạn muốn mình tới cái nào?',
+    'reground_not_found':'Mình không còn thấy vật đó trước mặt nữa.',
+    'reground_inconsistent':'Mình mất dấu vật và thấy một vật giống vậy ở chỗ khác nên dừng lại cho chắc. Bạn bảo lại mình nhé.',
+}
+
+
+def ground_seed(jpeg,image_size,query,config):
+    """OpenAI grounding of the seed image; returns (proposal, seconds)."""
+    from ai_modules.vision.openai_grounding import build_request,query_openai,extract_proposal
+    started=time.monotonic()
+    request=build_request(jpeg,query,image_size,config['grounding'])
+    return extract_proposal(query_openai(request,config['grounding_timeout_s'])),time.monotonic()-started
+
+
 def read_owner_status(path=OWNER_STATUS):
     """Key=value snapshot of the owner's status file (diagnostic only; never gates motion)."""
     try:
@@ -210,13 +276,20 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
         seed=None
         while not cancel.is_set() and seed is None:seed=seed_box.read(timeout=.1)
         if seed is None:return
-        box=json.loads(seed[1])
+        seed_sequence=seed[0];box=json.loads(seed[1]);generation=0
         tracker=FeatureTarget(config['tracker'],cv2.imread(str(seed_path)),box)
         if config['parallel_tracking']:tracking_pool=ThreadPoolExecutor(max_workers=1)
         window=RangeWindow(config['temporal']);body=CameraFrames(config['body'],ROOT);odom=TargetOdom(config['odom'])
         previous=0;next_depth_at=0.
         recent=collections.deque(maxlen=8);lost_dumped=False   # last JPEGs, saved once if the tracker is lost (diagnosis)
         while not cancel.is_set():
+            reseed=seed_box.read(seed_sequence)
+            if reseed is not None:
+                # Same-round re-grounding (VisualSegments REGROUND): new tracker generation from a fresh image.
+                seed_sequence=reseed[0];request=json.loads(reseed[1])
+                generation=request['generation'];window=RangeWindow(config['temporal'])
+                lost_dumped=False;recent.clear()
+                tracker=reseeded_tracker(FeatureTarget,config['tracker'],cv2.imread(request['path']),request['box'],generation)
             if time.monotonic()<next_depth_at:
                 cancel.wait(min(.1,next_depth_at-time.monotonic()));continue
             value=frames.read(previous,.1)
@@ -253,10 +326,10 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                     lambda:tracker.observe(image,stamp,time.monotonic()),depth_frame,tracking_pool,skip_depth=tracking_only)
                 event.update(tracker=track,**timing)
                 recent.append((sequence,stamp,jpeg))
-                if track.get('status')=='lost' and not lost_dumped:
+                if (track.get('status')=='lost' or track.get('reacquire')=='started') and not lost_dumped:
                     lost_dumped=True
                     try:
-                        folder=Path(seed_path).parent/'tracker_lost';folder.mkdir(exist_ok=True)
+                        folder=Path(seed_path).parent/('tracker_lost' if not generation else 'tracker_lost_g%d'%generation);folder.mkdir(exist_ok=True)
                         for number,time_s,data in recent:(folder/('seq%05d_%.3f.jpg'%(number,time_s))).write_bytes(data)
                         (folder/'tracker.json').write_text(json.dumps({'sequence':sequence,'tracker':track,'frames':[n for n,_,_ in recent]},default=str))
                     except Exception:pass   # diagnostics must never affect control
@@ -404,10 +477,20 @@ class Manager:
             log=(out/'sensor.log').open('w')
             seed=out/'seed.jpg';startup=time.monotonic()
             worker=ctx.Process(target=perception,args=(self.config,frames,poses,observations,self.cancel,str(seed),seed_box,ready,task_id,target_ready));worker.start()
-            wait_model_ready(worker,ready,self.cancel,self.config['gpu_ready_timeout_s'],observations)
-            atomic(out/'gpu_ready.json',{'ready':True,'warmup_runs':self.config['gpu_warmup_runs'],'startup_s':time.monotonic()-startup,'ready_monotonic_s':time.monotonic()})
+            # fast_startup (profile A): camera seed and OpenAI grounding run while the GPU loads and warms up,
+            # instead of after it. Same seed, same grounding; only the order of startup work changes.
+            fast=self.config.get('fast_startup',False);timing={'fast_startup':fast};grounding_future=None
+            def seed_capture():
+                started=time.monotonic()
+                header,jpeg=wait_seed_frame(frames,self.cancel,max_age_s=self.config.get('max_input_age_s',self.config['tracker']['max_age_s']))
+                timing['seed_wait_s']=time.monotonic()-started;return header,jpeg
+            def gpu_ready():
+                wait_model_ready(worker,ready,self.cancel,self.config['gpu_ready_timeout_s'],observations)
+                timing['gpu_ready_s']=time.monotonic()-startup
+                atomic(out/'gpu_ready.json',{'ready':True,'warmup_runs':self.config['gpu_warmup_runs'],'startup_s':time.monotonic()-startup,'ready_monotonic_s':time.monotonic()})
+            if not fast:gpu_ready()
             sensor=Sensor(self.config,frames,poses,self.cancel,log,target_ready,capture_now)
-            header,jpeg=wait_seed_frame(frames,self.cancel,max_age_s=self.config.get('max_input_age_s',self.config['tracker']['max_age_s']))
+            header,jpeg=seed_capture()
             import cv2
             import numpy as np
             seed=out/'seed.jpg';seed.write_bytes(jpeg)
@@ -415,9 +498,15 @@ class Manager:
             if image is None:raise ValueError('invalid seed')
             # Explicit test seed is CLI-only, unavailable through voice HTTP.
             box=payload.get('_test_bbox')
+            if box is None and fast:
+                grounding_pool=ThreadPoolExecutor(max_workers=1)
+                grounding_future=grounding_pool.submit(ground_seed,jpeg,(image.shape[1],image.shape[0]),query,self.config)
+                grounding_pool.shutdown(wait=False)
+            if fast:gpu_ready()
             if box is None:
-                request=build_request(jpeg,query,(image.shape[1],image.shape[0]),self.config['grounding'])
-                proposal=extract_proposal(query_openai(request,self.config['grounding_timeout_s']))
+                if grounding_future is not None:proposal,timing['grounding_s']=grounding_future.result()
+                else:proposal,timing['grounding_s']=ground_seed(jpeg,(image.shape[1],image.shape[0]),query,self.config)
+                timing['startup_total_s']=time.monotonic()-startup;atomic(out/'startup_timing.json',timing)
                 atomic(out/'grounding.json',proposal)
                 if proposal.get('decision')!='selected':
                     result_state='NEEDS_CLARIFICATION' if proposal.get('decision')=='ask' else 'NOT_FOUND'
@@ -431,17 +520,24 @@ class Manager:
             from observation_policy import ObservationPolicy
             recovery=ObservationPolicy(self.config['observation_recovery'])
             previous=0;event=None;began=time.monotonic();next_tick=began
+            reground_future=None;reground_handled=0;generation=0;last_box=list(box);clarification=None
             # Look-once: perception faults hand control to dead reckoning in VisualSegments instead of ending the task.
             look_once=hybrid is not None and hybrid.look_once;perception_fault_sent=False;worker_fault=False
             owner_trace=collections.deque(maxlen=60);trace_tick=0
             with (out/'control.jsonl').open('w') as trace, (out/'observations.jsonl').open('w') as diagnostic:
                 while time.monotonic()-began<self.config['task_duration_s']:
                     now=time.monotonic();value=observations.read(previous);incoming=None
+                    if hybrid is not None:
+                        pose_value=poses.read()
+                        odom=latest_odom_yaw(pose_value[1]) if pose_value else None
+                        if odom is not None:hybrid.feed_odom(*odom)
                     if value is not None:
                         previous,data=value;incoming=json.loads(data)
                         diagnostic.write(json.dumps(incoming)+'\n')
                         if incoming.get('task_id')!=task_id:raise ValueError('old task result')
                         if incoming.get('error') and not look_once:raise ValueError(incoming['error'])
+                        tracked=incoming.get('tracker') or {}
+                        if tracked.get('status')=='tracked' and tracked.get('bbox_xyxy_pixels'):last_box=tracked['bbox_xyxy_pixels']
                     if sensor.error:
                         if not look_once:raise ValueError(sensor.error)
                         if not perception_fault_sent:incoming={'error':'sensor: '+str(sensor.error)};perception_fault_sent=True
@@ -451,6 +547,35 @@ class Manager:
                     status=hybrid.update(incoming,now,self.cancel.is_set()) if hybrid is not None else recovery.limit(engine.update(event,now,self.cancel.is_set()))
                     if hybrid is not None and status['capture_epoch']!=capture_epoch:
                         capture_epoch=status['capture_epoch'];capture_now.set()
+                    if hybrid is not None and status.get('reground_request') and status['reground_request']>reground_handled and reground_future is None:
+                        # Robot is stationary (REGROUND, zero commands keep flowing); ground the query on a fresh frame.
+                        number=status['reground_request']
+                        def reground_job(number=number):
+                            started=time.monotonic()
+                            _,frame=wait_seed_frame(frames,self.cancel,max_age_s=self.config.get('max_input_age_s',self.config['tracker']['max_age_s']))
+                            path=out/('reground_%d.jpg'%number);path.write_bytes(frame)
+                            decoded=cv2.imdecode(np.frombuffer(frame,dtype=np.uint8),cv2.IMREAD_COLOR)
+                            if decoded is None:raise ValueError('invalid re-ground frame')
+                            proposal,seconds=ground_seed(frame,(decoded.shape[1],decoded.shape[0]),query,self.config)
+                            return proposal,path,(decoded.shape[1],decoded.shape[0]),seconds,time.monotonic()-started
+                        pool=ThreadPoolExecutor(max_workers=1);reground_future=pool.submit(reground_job);pool.shutdown(wait=False)
+                        reground_handled=number
+                    if reground_future is not None and reground_future.done():
+                        record={'request':reground_handled,'last_box':last_box}
+                        try:
+                            proposal,path,(width,height),record['grounding_s'],record['total_s']=reground_future.result()
+                            record['proposal']=proposal
+                            chosen,record['choice']=choose_reground_box(proposal,width,height,last_box)
+                            if chosen is not None:
+                                generation+=1;record['generation']=generation;record['box']=chosen
+                                seed_box.publish(json.dumps({'box':chosen,'generation':generation,'path':str(path)}).encode())
+                                hybrid.reground_result('reseeded',generation)
+                            else:
+                                if record['choice']=='ambiguous':clarification=proposal.get('clarification')
+                                hybrid.reground_result(record['choice'])
+                        except Exception as exc:
+                            record['error']=repr(exc);hybrid.reground_result('failed')
+                        atomic(out/('reground_%d.json'%reground_handled),record);reground_future=None
                     status.update(task_id=task_id,mode='execute' if self.config['execute'] else 'shadow',ack=None,
                                   control_compute_s=time.perf_counter()-computed,
                                   measurement_stamp_monotonic_s=status.get('measurement_stamp_monotonic_s',(event or {}).get('local_requested_monotonic_s')),
@@ -489,7 +614,12 @@ class Manager:
                     if apv is not None and trace_tick%2==0:owner_trace.append((round(time.monotonic(),3),status.get('phase'),read_owner_status()))
                     with self.lock:self.status=status
                     trace.write(json.dumps(status)+'\n')
-                    if status['state'] in ('ABORTED','DONE'):reason=status['reason'];break
+                    if status['state'] in ('ABORTED','DONE'):
+                        reason=status['reason']
+                        if reason=='reground_ambiguous':result_state='NEEDS_CLARIFICATION'
+                        elif reason=='reground_not_found':result_state='NOT_FOUND'
+                        if reason in REGROUND_ANSWERS:answer=(clarification if reason=='reground_ambiguous' and clarification else REGROUND_ANSWERS[reason])
+                        break
                     if not worker.is_alive():
                         if not look_once:raise ValueError('inference worker stopped')
                         worker_fault=True
@@ -513,7 +643,10 @@ class Manager:
                 if worker.is_alive():worker.terminate();worker.join(timeout=1)
                 if worker.is_alive():worker.kill();worker.join()
             if log is not None:log.close()
-            result={'state':result_state,'task_id':task_id,'reason':reason,'mode':'execute' if self.config['execute'] else 'shadow','motion_requests_sent':apv.nonzero_sent_count if apv else 0,'motion_requests_acknowledged':commands,'forward_requests_sent':apv.forward_sent_count if apv else 0,'yaw_requests_sent':apv.yaw_sent_count if apv else 0,'stop':stop_result,'physical_arrival_verified':False,'answer':answer or 'Tác vụ đã kết thúc; chưa xác nhận đã tới vật.'}
+            last=locals().get('status') or {}
+            result={'state':result_state,'task_id':task_id,'reason':reason,
+                    'remaining_m':last.get('remaining_m'),'total_commanded_m':last.get('total_commanded_m'),
+                    'look_distance_m':last.get('look_distance_m'),'last_visual_range_m':last.get('visual_range_m'),'mode':'execute' if self.config['execute'] else 'shadow','motion_requests_sent':apv.nonzero_sent_count if apv else 0,'motion_requests_acknowledged':commands,'forward_requests_sent':apv.forward_sent_count if apv else 0,'yaw_requests_sent':apv.yaw_sent_count if apv else 0,'stop':stop_result,'physical_arrival_verified':False,'answer':answer or 'Tác vụ đã kết thúc; chưa xác nhận đã tới vật.'}
             try:atomic(out/'result.json',result)
             except OSError as exc:result['persistence_error']=repr(exc)
             with self.lock:
@@ -534,7 +667,51 @@ def build_navigation(config):
     return TurnThenApproach(config['execution'],config['orientation'],preview=not config['execute']) if config['orientation']['enabled'] else None
 
 
+PROFILE_KEYS={'fast_startup','arrival','visual_segments','tracker'}
+
+
+def apply_profile(config):
+    """Return config with the overrides of config['approach_profile'] merged in (baseline = no overrides).
+
+    Profiles live in config['approach_profiles'] so the rendered /etc/hb/assistant/approach.json carries them;
+    only keys in PROFILE_KEYS may be overridden (never execute/corridor/speed permissions; tracker keys only change
+    how a lost target is searched for, not motion limits).
+    """
+    name=config.get('approach_profile','baseline')
+    result=json.loads(json.dumps(config))
+    if name=='baseline':
+        result['approach_profile_applied']='baseline';return result
+    overrides=(config.get('approach_profiles') or {}).get(name)
+    if not isinstance(overrides,dict):raise ValueError('unknown approach_profile '+repr(name))
+    for key,value in overrides.items():
+        if key not in PROFILE_KEYS:raise ValueError('approach profile may not override '+key)
+        if isinstance(value,dict) and isinstance(result.get(key),dict):result[key]=dict(result[key],**value)
+        else:result[key]=value
+    result['approach_profile_applied']=name
+    return result
+
+
+def validate_arrival(config):
+    if type(config.get('fast_startup',False)) is not bool:raise ValueError('invalid fast_startup flag')
+    arrival=config.get('arrival') or {}
+    if not isinstance(arrival,dict):raise ValueError('invalid arrival block')
+    # skip_confirm_margin_m is a margin above planner.controller.standoff_m (follows a standoff change);
+    # below_view_max_m is absolute: where a low object leaves the bottom of the image does not move with standoff.
+    value=arrival.get('skip_confirm_margin_m')
+    if value is not None and (type(value) not in (int,float) or not 0<=value<=.6):raise ValueError('invalid arrival skip_confirm_margin_m')
+    value=arrival.get('below_view_max_m')
+    if value is not None and (type(value) not in (int,float) or not 0<value<=1.5):raise ValueError('invalid arrival below_view_max_m')
+    segments=config.get('visual_segments',{})
+    if type(segments.get('odom_yaw',False)) is not bool:raise ValueError('invalid odom_yaw flag')
+    if (segments.get('heading_hold_gain',0) or segments.get('odom_align')) and not segments.get('odom_yaw'):
+        raise ValueError('heading hold / odometry align require visual_segments.odom_yaw')
+
+
 def validate_config(config):
+    validate_arrival(config)
+    if config['tracker'].get('backend','features')=='features':
+        from ai_modules.vision.reacquire_settings import reacquire_settings
+        reacquire_settings(config['tracker'])
     # Shadow is deployment default; execute requires both configuration and owner opt-in.
     if type(config['execute']) is not bool or config['camera_hz']>20 or not 1<=config['camera_hz']:raise ValueError('invalid runtime config')
     if type(config.get('tracking_only_after_pin',False)) is not bool:raise ValueError('invalid tracking-only flag')
@@ -567,7 +744,7 @@ def validate_config(config):
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--config',type=Path,required=True);p.add_argument('--test-query');p.add_argument('--test-bbox',type=int,nargs=4);a=p.parse_args()
-    config=json.loads(a.config.read_text())
+    config=apply_profile(json.loads(a.config.read_text()))
     validate_config(config)
     instance=open(config['instance_lock'],'a')
     fcntl.flock(instance,fcntl.LOCK_EX|fcntl.LOCK_NB)

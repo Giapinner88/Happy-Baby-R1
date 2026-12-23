@@ -88,7 +88,7 @@ def main():
     p = sub.add_parser("serve")
     p.add_argument("--config", type=Path, required=True)
     p = sub.add_parser("request", help="Exercise the same API used by voice")
-    p.add_argument("action", choices=("gesture", "find_and_point", "approach", "status", "cancel"))
+    p.add_argument("action", choices=("gesture", "find_and_point", "point", "approach", "status", "cancel"))
     p.add_argument("--query", default="")
     p.add_argument("--gesture-id")
     p.add_argument("--request-id", default=None)

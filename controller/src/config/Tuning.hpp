@@ -291,6 +291,7 @@ struct Tuning {
     std::string voice_zero_torque      = "";  // L2+Y: xả lực hoàn toàn (kZeroTorque)
     std::string voice_teleop_on        = "";  // START cạnh nhấn: bật teleop (rỗng = không phát)
     std::string voice_teleop_off       = "";  // START cạnh nhấn: tắt teleop
+    std::string voice_teleop_refused   = "";  // START bị từ chối (vd. R2+A khi teleop chỉ ở R2+X)
 
     // Giữ combo tay cầm bao lâu (giây) thì mới kích hoạt các động tác nguy hiểm
     // (L2+X nằm/đứng dậy, L2+Trái ngồi ghế) — chống bấm nhầm.
@@ -430,6 +431,10 @@ struct Tuning {
     // Trong walk_policy (R2+A), khi teleop ARMED thì bỏ qua cần analog
     // (vx/vy/yaw = 0). teleop_policy (R2+X) luôn cho phép vừa đi vừa teleop.
     bool  teleop_lock_base        = true;
+    // false: START chỉ bật teleop ở R2+X (teleop_policy); ở R2+A (walk_policy) bị từ chối,
+    // để tìm/chỉ/đi tới bằng giọng nói (chỉ chạy ở R2+A) không bao giờ gặp teleop.
+    // Tắt teleop bằng START luôn được. Không ảnh hưởng H4 ZERO TORQUE.
+    bool  teleop_walk_mode_enabled = false;
     // Cần Quest điều khiển base trong LOCOMOTION khi teleop H4 đang ACTIVE (START +
     // giữ cò deadman). Cần R3 khác 0 luôn được ưu tiên. Giá trị chuẩn hóa [-1, 1]
     // được nhân với giới hạn slow/fast như cần R3. Bị bỏ qua khi teleop_lock_base.

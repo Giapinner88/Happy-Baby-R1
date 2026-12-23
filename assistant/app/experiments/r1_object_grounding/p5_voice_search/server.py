@@ -72,7 +72,8 @@ def progress_snapshot(active):
 def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
                bbox_config=None, vision_config=None, output_root,
                head_only=False, body_turns=1, body_step_deg=None,
-               batch_head_capture=False, python_executable=None, cancel_event=None, face_only=False):
+               batch_head_capture=False, python_executable=None, cancel_event=None, face_only=False,
+               in_place=False):
     """Execute bounded P4; result.json is authoritative even if CLI exits nonzero."""
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= 180:
         return {'status': 'rejected', 'answer': 'Yêu cầu tìm vật chưa rõ.'}
@@ -123,6 +124,7 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
         command.extend(['--body-step-deg',str(body_step_deg)])
     if batch_head_capture:command.append('--batch-head-capture')
     if face_only:command.append('--face-only')
+    if in_place:command.append('--in-place')
     global ACTIVE
     try:
         process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL,
@@ -162,6 +164,10 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
         failed_answer=('Mình đã xoay về phía mục tiêu nhưng cơ thể chưa ổn định để chụp và chỉ tay.'
                        if any(word in reason for word in ('waist yaw','motion did not settle','stale state'))
                        else 'Chưa hoàn tất tìm và chỉ vật; cần xem kết quả thử nghiệm.')
+        if 'body turn did not make sufficient progress' in reason:
+            failed_answer='Mình thấy vật rồi nhưng chưa xoay người về phía nó được. Bạn nhờ lại mình nhé.'
+        if 'camera did not return a complete JPEG' in reason:
+            failed_answer='Camera của mình chưa trả ảnh nên chưa tìm được. Bạn nhờ lại mình sau vài giây nhé.'
         if 'head target not tracking' in reason:
             failed_answer=('Đầu robot chưa quay theo lệnh nên chưa chụp được ảnh để chỉ. '
                            'Hãy kiểm tra quyền điều khiển tay và đầu bằng nút START trong chế độ R2+A; '
@@ -176,6 +182,12 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
             'cancelled': 'Mình dừng rồi.',
             'failed': failed_answer,
         }
+        if in_place:
+            # 'chỉ vào X' looked only straight ahead; a full search is the user's 'tìm và chỉ'.
+            answers.update({
+                'not_found_in_observed_views': 'Mình chưa thấy nó ở phía trước. Bạn nói tìm và chỉ để mình quay tìm nhé.',
+                'needs_body_turn': 'Nó nằm lệch sang bên quá, mình phải quay người mới chỉ được. Bạn nói tìm và chỉ giúp mình nhé.',
+            })
         return {'status': status, 'answer': answers.get(status, 'Tìm kiếm không có kết quả hợp lệ.'),
                 'run': str(output), 'observations': result.get('observations', 0),
                 'cached_candidates':len(PENDING['candidates']) if status=='needs_clarification' and PENDING else 0,

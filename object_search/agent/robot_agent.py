@@ -55,6 +55,22 @@ def check_runtime_processes(runtime_root,proc_root=Path('/proc')):
     return {'owner_pid':owners[0][0],'owner':str(expected)}
 
 
+def rest_window_s(current_q,target_q,cfg):
+    """How long rest_arms gives the owner before the search continues.
+
+    Arms and head already at the rest pose (every joint within rest_at_pose_tolerance_rad): a short
+    window (rest_at_pose_command_s), because nothing has to move; the following head settle and the
+    capture pose check still measure the encoders. Otherwise the full rest_command_s (2026-12-18: the
+    fixed 1.0 s was 1.4 s of every 'chỉ vào' request).
+    """
+    full=cfg.get('rest_command_s',1.0)
+    tolerance=cfg.get('rest_at_pose_tolerance_rad',.05)
+    if len(current_q)!=len(target_q) or not all(math.isfinite(v) for v in list(current_q)+list(target_q)):
+        return full,False
+    at_pose=max(abs(a-b) for a,b in zip(current_q,target_q))<=tolerance
+    return (min(full,cfg.get('rest_at_pose_command_s',.2)),True) if at_pose else (full,False)
+
+
 def require_walk_search_mode(path=Path('/run/hb/status.env'), now_s=None):
     """R2+A only: never compete with the R2+X Quest/teleop UDP sender."""
     try:
@@ -199,14 +215,16 @@ class Agent:
             # succeeded. Give the owner a short command window, then continue
             # regardless of residual arm error. Pointing still uses the strict
             # encoder tracking check in execute_target below.
-            self.set_joints(j)
+            target=self.set_joints(j)
+            window,at_pose=rest_window_s(self.reader.latest()['q'],target,self.cfg)
             began=time.monotonic()
-            while time.monotonic()-began<self.cfg.get('rest_command_s',1.0):
+            while time.monotonic()-began<window:
                 if self.abort.is_set():raise InterruptedError('target cancelled')
                 self.last_rpc=time.monotonic()
                 if self.last_error:raise RuntimeError(self.last_error)
                 time.sleep(.03)
-            return {'status':'rest_commanded_without_tracking_gate'}
+            return {'status':'rest_commanded_without_tracking_gate','already_at_rest_pose':at_pose,
+                    'command_window_s':window}
         if method=='move_head':
             self.set_joints({'head_yaw_joint':math.radians(params['yaw_deg'])});return None
         if method=='move_body':
@@ -225,7 +243,10 @@ class Agent:
             self.reader.require_safe_waist(self.reader.latest())
             # Each retry records a new RPC/image/state pair; never re-use the
             # timestamp or encoder sample of an unsuccessful JPEG request.
+            # capture_observation.py already retries the VideoHub RPC in-process;
+            # space these outer retries so a short DDS-load burst can pass.
             for attempt in range(3):
+                if attempt:time.sleep(1.)
                 directory='/tmp/r1_p4_capture_'+uuid.uuid4().hex
                 process=subprocess.run([sys.executable,str(HERE/'capture_observation.py'),'--interface',self.a.interface,'--output-dir',directory],capture_output=True,text=True,timeout=10)
                 if not process.returncode:break

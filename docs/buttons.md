@@ -69,7 +69,7 @@ Huỷ điệu: **L2+Lên**.
 
 | Việc | Phím |
 | --- | --- |
-| Cấp / thu quyền teleop | **START** (một lần, ở R2+A, R2+X hoặc zero-torque) |
+| Cấp / thu quyền teleop | **START** (một lần, ở R2+X hoặc zero-torque; ở R2+A bị từ chối, nghe âm "tắt teleop") |
 | Quest: tay + đầu chạy theo | giữ **cò phải** Quest (deadman) |
 | Quest: đi bằng cần | cần trái = tiến/lùi + ngang, cần phải ←→ = xoay (khi đang giữ cò) |
 | Quest: đổi passthrough ↔ camera robot | **A** trên tay cầm phải Quest |
@@ -86,12 +86,12 @@ Nhấn START lần nữa để tắt là dùng lại được ngay; service tele
 | --- | --- |
 | Nói (push-to-talk) | giữ **SELECT**, nói, nhả |
 | Ngắt lượt robot đang nói | double **SELECT** |
-| Rảnh tay (auto) bật/tắt | double **F1** (hoặc double **A**) |
+| Rảnh tay (auto) bật/tắt | double **F1** (tắt giữa câu thì robot chốt và trả lời phần đã nghe). Double **A** không phải phím này: nó bật/tắt cử chỉ tay tự động khi robot nói |
 | Đổi mic (mic ngoài ↔ mic thân robot) | **F2** (một lần) |
 | Bật/tắt chế độ preset | giữ riêng **L1** 3 s |
 | Phát preset | giữ **L1** + Lên / Phải / Xuống / Trái |
 
 ## Trình tự chuẩn
 
-Treo/đỡ robot → bật nguồn → **L2+R2** → giữ **R1+R2** → **L2+Lên** → đặt xuống đất → **R2+A** hoặc **R2+X** → (**START** nếu dùng teleop) → điệu / động tác / tìm vật → **L2+Trái** khi xong.
+Treo/đỡ robot → bật nguồn → **L2+R2** → giữ **R1+R2** → **L2+Lên** → đặt xuống đất → **R2+A** (tìm vật) hoặc **R2+X** → (**START** nếu dùng teleop, chỉ ở R2+X) → điệu / động tác / tìm vật → **L2+Trái** khi xong.
 Luôn có người giữ E-stop (**L2+B**).

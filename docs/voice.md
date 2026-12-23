@@ -139,6 +139,9 @@ loa robot. Không nhấn nhanh hai lần; đây là push-to-talk kiểu giữ đ
 - Loa nhỏ: đặt `audio.response_volume_percent: 100` trước, sau đó tăng
   `audio.response_gain` (tối đa `2.0`; trên `1.0` là khuếch đại có nén đỉnh). Rè
   hoặc robot tự trả lời tiếng loa của mình khi rảnh tay thì giảm lại.
+- Rảnh tay (F1) mà robot chỉ trả lời khi có tiếng nói tiếp theo: kiểm tra
+  `input.hands_free_noise_gate`. Mặc định `robot_mic`: chỉ mic thân robot qua cổng chặn ồn, mic ngoài
+  (BOYALINK) gửi thẳng cả khoảng lặng để OpenAI biết khi nào người nói xong (sự cố 14/12/2026: chờ 78 s).
 - Trễ trước khi nói: dùng `eleven_flash_v2_5`, trả lời ngắn trong
   `voice/config/prompt.txt`, đồng thời kiểm tra độ trễ mạng tới cả OpenAI và
   ElevenLabs.
@@ -240,6 +243,28 @@ có hai `hb_voice`, `bot.py` hoặc runtime thử nghiệm cùng chạy:
 ```bash
 pgrep -af 'hb_voice|bot.py|r1_bridge'
 ```
+
+Ngoại lệ có chủ đích: double-click F1 tắt auto **giữa lúc OpenAI đang nghe một
+câu** thì voice chuyển sang giữ nút rồi gửi `UserStoppedSpeakingFrame` một lần,
+như nhả Select, để chốt phần đã nghe và trả lời. Log:
+`Hands-free was switched off mid-turn; committed the words already heard`. Trước
+2026-12-08 lượt đó treo tới khi bật lại auto (đo được 70 s).
+
+### Câu bị cắt giữa chừng, kết quả tìm/camera đến muộn
+
+Do mạng robot mất gói (đo 2026-12-08: máy trạm cắm dây 35/35 câu ổn, robot qua
+Wi-Fi 7/35 câu treo cùng lúc). ElevenLabs gửi một đoạn tiếng rồi im, Pipecat
+bỏ câu sau 3 s (`force-completing slot`). `hb_voice/tts.py` xử lý thêm:
+
+- `ElevenLabs context ... stalled: no final message after N audio chunk(s)`:
+  phát hiện treo, kết nối lại ngay (tối đa 1 lần/10 s) thay vì chờ keepalive
+  20–40 s (`keepalive ping timeout`, `retrying its own connection`).
+- `Resumed TTS frame processing so queued tool results are not held`: câu treo
+  trước khi có tiếng; mở lại hàng đợi để kết quả tool không bị giữ tới lần ngắt
+  lời sau (trước đây có lần 74 s).
+
+Câu bị mất **không** được nói lại. Giảm số lần treo là việc của mạng (5 GHz hoặc
+dây), không phải tuning.
 
 ### Robot tự nói một mình, giọng đổi giữa câu
 

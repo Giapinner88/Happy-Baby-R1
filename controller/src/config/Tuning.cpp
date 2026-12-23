@@ -187,6 +187,7 @@ void Tuning::Apply(const std::string& key, const std::string& value, bool& known
     else if (key == "voice_zero_torque")      voice_zero_torque = value;
     else if (key == "voice_teleop_on")        voice_teleop_on = value;
     else if (key == "voice_teleop_off")       voice_teleop_off = value;
+    else if (key == "voice_teleop_refused")   voice_teleop_refused = value;
     else if (key.size() > 12 && key.substr(0, 12) == "voice_mimic_") {
         int idx = std::stoi(key.substr(12)) - 1; // voice_mimic_1 -> idx 0
         if (idx < 0 || idx >= kMaxDances) throw std::runtime_error("dance/voice slot must be 1..7; migrate old 2..8 config");
@@ -282,6 +283,7 @@ void Tuning::Apply(const std::string& key, const std::string& value, bool& known
     else if (key == "teleop_max_rate_rad_s")   teleop_max_rate_rad_s = f();
     else if (key == "teleop_head_rate_limit_rad_s") teleop_head_rate_limit_rad_s = f();
     else if (key == "teleop_lock_base")       teleop_lock_base = ToBool(value);
+    else if (key == "teleop_walk_mode_enabled") teleop_walk_mode_enabled = ToBool(value);
     else if (key == "teleop_quest_base_enabled") teleop_quest_base_enabled = ToBool(value);
     else if (key == "teleop_quest_base_deadzone") teleop_quest_base_deadzone = f();
     else if (key == "teleop_lock_others_enabled") teleop_lock_others_enabled = ToBool(value);

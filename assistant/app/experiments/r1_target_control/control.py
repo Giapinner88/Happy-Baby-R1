@@ -88,10 +88,27 @@ def interpolate(start,end,t,duration):
     return [a+(b-a)*blend for a,b in zip(start,end)]
 
 
+_URDF_TREES={}
+
+
+def _urdf_tree(urdf):
+    """Parsed URDF, reused while the file is unchanged (path, mtime, size).
+
+    The head and arm solvers call load_chain for every Jacobian sample: 305 parses (0.67 s of a 1.55 s
+    plan) on the robot on 2026-12-18. The parsed tree is only read below, never modified.
+    """
+    path=Path(urdf).resolve();stat=path.stat()
+    key=(str(path),stat.st_mtime_ns,stat.st_size)
+    tree=_URDF_TREES.get(key)
+    if tree is None:
+        _URDF_TREES.clear();tree=_URDF_TREES[key]=ET.parse(path)
+    return tree
+
+
 def load_chain(urdf,names):
     """URDF revolute chain as xyz, origin R, unit axis and physical limits."""
     import numpy as np
-    tree=ET.parse(urdf);chain=[];previous_child=None
+    tree=_urdf_tree(urdf);chain=[];previous_child=None
     for name in names:
         j=tree.find(f".//joint[@name='{name}']")
         if j is None:raise ValueError(f'missing URDF joint {name}')

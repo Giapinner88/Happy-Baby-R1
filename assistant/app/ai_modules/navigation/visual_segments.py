@@ -62,10 +62,50 @@ class VisualSegments:
         self.look_distance=None;self.look_total=0.;self.vision_lost=None
         if self.look_once:
             if type(self.look_once_fraction) not in (int,float) or not 0<self.look_once_fraction<=1.:raise ValueError('invalid look_once_fraction')
-            if type(self.look_once_max_m) not in (int,float) or not 0<self.look_once_max_m<=.5:raise ValueError('invalid look_once_max_m')
+            if type(self.look_once_max_m) not in (int,float) or not 0<self.look_once_max_m<=1.:raise ValueError('invalid look_once_max_m')
             if type(self.look_once_overhead_m) not in (int,float) or not 0<=self.look_once_overhead_m<=.4:raise ValueError('invalid look_once_overhead_m')
             if type(self.look_once_frames) is not int or not 1<=self.look_once_frames<=9:raise ValueError('invalid look_once_frames')
             if type(self.align_tol) not in (int,float) or not 0<=self.align_tol<=self.gait['arc_heading_rad']:raise ValueError('invalid look_once_align_tolerance_rad')
+        # Profile B options (exploratory, default off = baseline behaviour):
+        # arc_steering: a look within arc_heading_rad starts a blind segment on a constant-curvature arc
+        #   (wz = vx * curvature) instead of stopping to turn in place. The curvature makes the robot face the
+        #   target at the end of the planned travel L, which matters with a large standoff (1.15 m, then 1.0 m on 2026-12-14):
+        #   small-angle, target at (D, y) = d(cos b, sin b): lateral kL^2/2 + heading kL*(D-L) = y
+        #   => k = y / (L (D - L/2)). An arc through the target would leave a bearing of b - kL/2 at the stop.
+        # heading_hold_gain: during a blind segment, wz += gain * (planned yaw - measured odometry yaw).
+        # odom_align: an in-place ALIGN ends on measured odometry yaw instead of the command integral.
+        # Odometry yaw is the vendor IMU/odom yaw (frame_verified false); only its change is used.
+        self.arc_steering=config.get('arc_steering',False);self.heading_hold_gain=config.get('heading_hold_gain',0.)
+        self.odom_align=config.get('odom_align',False);self.odom_max_age=config.get('odom_max_age_s',.3)
+        if type(self.arc_steering) is not bool or type(self.odom_align) is not bool:raise ValueError('invalid visual segments steering flags')
+        if type(self.heading_hold_gain) not in (int,float) or not 0<=self.heading_hold_gain<=3.:raise ValueError('invalid heading_hold_gain')
+        if type(self.odom_max_age) not in (int,float) or not 0<self.odom_max_age<=.5:raise ValueError('invalid odom_max_age_s')
+        if (self.arc_steering or self.heading_hold_gain>0 or self.odom_align) and not self.look_once:raise ValueError('steering options require look_once')
+        # Longer blind segments are allowed only with heading hold: without it the gait drift seen on
+        # 2026-12-14 (bearing 0.12 -> 0.46 rad over 0.74 m) pushes the target out of view.
+        if self.look_once and self.look_once_max_m>(1. if self.heading_hold_gain>0 else .5):raise ValueError('invalid look_once_max_m')
+        self.odom=None;self.arc_kappa=0.;self.segment_yaw0=None;self.align_yaw0=None;self.align_measured=None
+        self.heading_hold_degraded=False
+        # Target-loss handling (2026-12-14, default off = baseline: dead reckoning continues blind segments).
+        # reacquire_gate_m/_rad: a point from a re-acquired or re-grounded tracker is used only if its range lies in
+        #   [remaining - gate, look distance + gate] (the command integral over-states travel, so the object can only
+        #   be farther than remaining_m, never beyond the last look) and its bearing is within gate_rad of the last
+        #   look's bearing corrected by the odometry yaw change.
+        # blind_after_loss false: a lost target never starts another blind segment.
+        # reground: stand still (phase REGROUND) and let the runtime ground the query again in the same round;
+        #   at most reground_max times, each bounded by reground_timeout_s.
+        self.gate_m=config.get('reacquire_gate_m',.35);self.gate_rad=config.get('reacquire_gate_rad',.35)
+        self.blind_after_loss=config.get('blind_after_loss',True);self.reground=config.get('reground',False)
+        self.reground_max=config.get('reground_max',1);self.reground_timeout=config.get('reground_timeout_s',15.)
+        if type(self.gate_m) not in (int,float) or not .1<=self.gate_m<=1.:raise ValueError('invalid reacquire_gate_m')
+        if type(self.gate_rad) not in (int,float) or not .05<=self.gate_rad<=.8:raise ValueError('invalid reacquire_gate_rad')
+        if type(self.blind_after_loss) is not bool or type(self.reground) is not bool:raise ValueError('invalid target-loss flags')
+        if type(self.reground_max) is not int or not 0<=self.reground_max<=3:raise ValueError('invalid reground_max')
+        if type(self.reground_timeout) not in (int,float) or not 3<=self.reground_timeout<=25:raise ValueError('invalid reground_timeout_s')
+        if self.reground and (not self.look_once or self.blind_after_loss):raise ValueError('reground requires look_once and blind_after_loss false')
+        self.reacq_seen=0;self.gen_seen=0;self.min_generation=0;self.pending_gate=None
+        self.look_bearing=None;self.look_yaw=None;self.reground_count=0;self.reground_request=None;self.reground_outcome=None
+        self.gate_rejections=0
 
     def reset_segment_stats(self):
         self.stats={'ramp_s':0.,'ramp_commanded_m':0.,'above_gait_s':0.,'above_gait_commanded_m':0.,
@@ -81,7 +121,24 @@ class VisualSegments:
 
     def start_segment(self,now):
         self.transition('ADVANCE',now);self.segment_started=now;self.segment_m=0.;self.segment_index+=1
-        self.reset_segment_stats()
+        self.reset_segment_stats();self.segment_yaw0=self.odom_yaw(now)
+
+    def feed_odom(self,yaw,stamp):
+        """Latest vendor odometry yaw (rad, CCW) and its receive time on the control clock."""
+        if type(yaw) in (int,float) and type(stamp) in (int,float) and math.isfinite(yaw) and math.isfinite(stamp):
+            self.odom=(float(yaw),float(stamp))
+
+    def odom_yaw(self,now):
+        if self.odom is None or not 0<=now-self.odom[1]<=self.odom_max_age:return None
+        return self.odom[0]
+
+    @staticmethod
+    def wrap(angle):return math.atan2(math.sin(angle),math.cos(angle))
+
+    def remaining_m(self):
+        """Distance left from the last look, minus commands since; command integral, not measured travel."""
+        if self.look_distance is None:return None
+        return self.look_distance-(self.total_m-self.look_total)
 
     def collect_look(self,now,after=None):
         """Add the newest distinct fresh stationary measurement; return (median_distance, median_bearing) once K are held, else None."""
@@ -97,15 +154,18 @@ class VisualSegments:
 
     def begin_look_once(self,look,now):
         distance,bearing=look
-        if self.align_tol>0 and abs(bearing)>self.align_tol and distance>self.controller['standoff_m']+self.controller['goal_tolerance_m']:
+        arc=self.arc_steering and abs(bearing)<=self.gait['arc_heading_rad']
+        if not arc and self.align_tol>0 and abs(bearing)>self.align_tol and distance>self.controller['standoff_m']+self.controller['goal_tolerance_m']:
             if self.align_count>=3:
                 if abs(bearing)>self.gait['arc_heading_rad']:self.terminal=('ABORTED','look_once alignment not converged');return
             else:
                 self.look_buf=[];self.look_distance=distance;self.align_target=bearing;self.yaw_done=0.;self.align_count+=1
-                self.blind=True;self.transition('ALIGN',now);return
+                self.blind=True;self.transition('ALIGN',now);self.align_yaw0=self.odom_yaw(now);self.align_measured=None;return
         try:self.plan_m=self.plan_look_once(distance,bearing)
         except ValueError as exc:self.terminal=('ABORTED',str(exc));return
         self.look_buf=[];self.look_distance=distance;self.look_total=self.total_m
+        self.look_bearing=bearing;self.look_yaw=self.odom_yaw(now)
+        self.arc_kappa=self.face_target_curvature(distance,bearing) if self.arc_steering and self.plan_m is not None else 0.
         if self.plan_m is None:self.terminal=('DONE','estimated_visual_goal')
         else:self.blind=True;self.start_segment(now)
 
@@ -116,7 +176,43 @@ class VisualSegments:
         remaining=self.look_distance-(self.total_m-self.look_total)
         plan=min(self.look_once_max_m,self.look_once_fraction*(remaining-self.controller['standoff_m'])-self.look_once_overhead_m)
         if plan<self.look_once_min_plan_m:self.terminal=('DONE','estimated_goal_dead_reckoned');return
-        self.plan_m=plan;self.look_distance=remaining;self.look_total=self.total_m;self.blind=True;self.start_segment(now)
+        self.plan_m=plan;self.look_distance=remaining;self.look_total=self.total_m;self.arc_kappa=0.;self.blind=True;self.start_segment(now)
+
+    def after_loss(self,now,why):
+        """Target lost while stationary: stop at the goal, re-ground in place, stop, or (baseline) dead-reckon on."""
+        self.vision_lost=self.vision_lost or why;self.look_buf=[]
+        if self.look_distance is None:self.terminal=('ABORTED',why);return
+        remaining=self.remaining_m()
+        plan=min(self.look_once_max_m,self.look_once_fraction*(remaining-self.controller['standoff_m'])-self.look_once_overhead_m)
+        if plan<self.look_once_min_plan_m:self.terminal=('DONE','estimated_goal_dead_reckoned');return
+        if str(self.vision_lost).startswith('reground target inconsistent'):self.terminal=('ABORTED','reground_inconsistent');return
+        if self.reground and self.reground_count<self.reground_max:
+            self.reground_count+=1;self.reground_request=self.reground_count;self.reground_outcome=None
+            self.vx=self.wz=0.;self.transition('REGROUND',now);return
+        if not self.blind_after_loss:self.terminal=('ABORTED','target_lost_stopped');return
+        self.dead_reckon(now,why)
+
+    def reground_result(self,status,generation=None):
+        """Runtime outcome of a REGROUND request: reseeded (with tracker generation), not_found, ambiguous or failed."""
+        if status not in ('reseeded','not_found','ambiguous','failed'):raise ValueError('invalid reground outcome')
+        if status=='reseeded' and (type(generation) is not int or generation<=self.min_generation):raise ValueError('invalid reseed generation')
+        self.reground_outcome={'status':status,'generation':generation}
+
+    def gate(self,distance,bearing,now):
+        """True if a re-acquired/re-grounded point agrees with the prediction from the last look."""
+        if self.look_distance is None:return True
+        if not self.remaining_m()-self.gate_m<=distance<=self.look_distance+self.gate_m:return False
+        if self.look_bearing is None:return True
+        expected=self.look_bearing;yaw=self.odom_yaw(now)
+        if yaw is not None and self.look_yaw is not None:expected-=self.wrap(yaw-self.look_yaw)
+        return abs(self.wrap(bearing-expected))<=self.gate_rad
+
+    def face_target_curvature(self,distance,bearing):
+        """Arc curvature (1/m, CCW positive) that faces the target after plan_m + ramp/brake travel."""
+        travel=self.plan_m+self.look_once_overhead_m
+        ahead=distance*math.cos(bearing)-travel/2
+        if travel<=0 or ahead<=.1:return 0.
+        return distance*math.sin(bearing)/(travel*ahead)
 
     def plan_look_once(self,distance,bearing):
         """Planned commanded length from one look; None means no motion is warranted."""
@@ -140,6 +236,8 @@ class VisualSegments:
         if not event:return
         if event.get('error'):raise ValueError(event['error'])
         track=event.get('tracker') or {};body=event.get('body_frame_proposal') or {}
+        generation=track.get('seed_generation',0)
+        if type(generation) is int and generation<self.min_generation:return   # events of a replaced tracker
         if track.get('status')=='lost_latched':raise ValueError('target_lost_latched')
         if not ((event.get('capture') or {}).get('ok') is True and track.get('status')=='tracked'
                 and range_ready(event.get('temporal',{})) and body.get('status')=='diagnostic_proposal'
@@ -156,6 +254,17 @@ class VisualSegments:
         if self.identity is not None and identity!=self.identity:raise ValueError('target identity changed')
         if self.last_stamp is not None and stamp<self.last_stamp:raise ValueError('out of order visual frame')
         if stamp==self.last_stamp:return
+        reacquisitions=track.get('reacquisitions',0)
+        if type(generation) is int and generation>self.gen_seen:
+            self.gen_seen=generation;self.reacq_seen=reacquisitions if type(reacquisitions) is int else 0;self.pending_gate='reground'
+        elif type(reacquisitions) is int and reacquisitions>self.reacq_seen:
+            self.reacq_seen=reacquisitions;self.pending_gate=self.pending_gate or 'reacquire'
+        if self.pending_gate:
+            x,y,_=point
+            if not self.gate(math.hypot(x,y),math.atan2(y,x),now):
+                self.gate_rejections+=1
+                raise ValueError(self.pending_gate+' target inconsistent with last look')
+            self.pending_gate=None
         self.identity=identity;self.last_stamp=stamp
         self.measurement={'stamp':stamp,'sequence':event.get('sequence'),'point':list(point)}
         if self.early_measurement is None and self.transition_stamp is not None and stamp>=self.transition_stamp and self.phase in ('BRAKE','RECHECK'):
@@ -182,7 +291,7 @@ class VisualSegments:
             if self.total_m>=self.config['max_total_commanded_m']:raise ValueError('commanded distance budget')
         except ValueError as exc:self.terminal=('ABORTED',str(exc))
         recovering=(event or {}).get('tracker') or {}
-        if not self.terminal and not self.blind and recovering.get('status')=='recovering' and self.phase not in ('ACQUIRE','RECHECK'):
+        if not self.terminal and not self.blind and recovering.get('status')=='recovering' and self.phase not in ('ACQUIRE','RECHECK','REGROUND'):
             self.vx=self.wz=0.;self.transition('RECHECK',now)
         fresh=self.measurement is not None and 0<=now-self.measurement['stamp']<=self.max_age
         distance=bearing=None
@@ -202,6 +311,10 @@ class VisualSegments:
                 elif now-self.phase_start>=self.config['recheck_timeout_s']:self.terminal=('ABORTED','initial visual measurement timeout')
             elif self.phase=='ALIGN':
                 remaining=abs(self.align_target)-abs(self.yaw_done)
+                yaw=self.odom_yaw(now) if self.odom_align and self.align_yaw0 is not None else None
+                if yaw is not None:
+                    self.align_measured=self.wrap(yaw-self.align_yaw0)
+                    remaining=abs(self.align_target)-math.copysign(1.,self.align_target)*self.align_measured
                 stop_yaw=self.wz*self.wz/(2*self.gait['max_yaw_accel_radps2'])
                 if remaining<=stop_yaw or now-self.phase_start>=self.config['max_drive_s']:self.transition('BRAKE',now)
             elif self.phase=='ADVANCE':
@@ -212,16 +325,26 @@ class VisualSegments:
                     self.vx=self.wz=0.;self.transition('RECHECK',now);reason='visual_expired_zero_command'
                 elif goal or self.segment_progress()>=self.config['segment_commanded_m'] or now-self.segment_started>=self.config['max_drive_s']:
                     self.transition('BRAKE',now)
+            elif self.phase=='REGROUND':
+                outcome=self.reground_outcome
+                if outcome is None:
+                    if now-self.phase_start>=self.reground_timeout:self.terminal=('ABORTED','reground_failed')
+                elif outcome['status']=='reseeded':
+                    # Fresh grounding seeded a new tracker generation: take K stationary looks from it (gated).
+                    self.min_generation=outcome['generation'];self.vision_lost=None;self.measurement=None
+                    self.look_buf=[];self.reground_request=None;self.reground_outcome=None
+                    self.transition('RECHECK',now)
+                else:self.terminal=('ABORTED','reground_'+outcome['status'])
             elif self.phase=='RECHECK':
                 if self.max_segments is not None and self.segment_index>=self.max_segments:
                     self.terminal=('DONE','segment_trial_complete')
                 elif self.look_once:
                     look=None if self.vision_lost else self.collect_look(now,after=self.zero_since)
                     if look is not None:self.begin_look_once(look,now)
-                    elif self.vision_lost:self.dead_reckon(now,self.vision_lost)
+                    elif self.vision_lost:self.after_loss(now,self.vision_lost)
                     elif now-self.phase_start>=self.config['recheck_timeout_s']:
                         if self.look_buf:self.look_once_frames_short=len(self.look_buf);self.begin_look_once(self.median_buf(),now)
-                        else:self.dead_reckon(now,'visual recheck timeout')
+                        else:self.after_loss(now,'visual recheck timeout')
                 elif fresh and self.measurement['stamp']>self.zero_since:
                     if goal:self.terminal=('DONE','estimated_visual_goal')
                     else:self.start_segment(now)
@@ -234,7 +357,15 @@ class VisualSegments:
             self.wz=self.slew(self.wz,target,self.gait['max_yaw_accel_radps2']*dt)
         elif self.phase=='ADVANCE':
             state='APPROACH'
-            if self.blind:desired_v,desired_w=self.gait['max_v_mps'],0.  # blind segment: straight, no stale bearing
+            if self.blind:
+                # Baseline: straight, no stale bearing. Profile B: arc feedforward + odometry heading hold.
+                desired_v,desired_w=self.gait['max_v_mps'],self.vx*self.arc_kappa
+                if self.heading_hold_gain>0:
+                    yaw=self.odom_yaw(now)
+                    if yaw is not None and self.segment_yaw0 is not None:
+                        desired_w+=self.heading_hold_gain*self.wrap(self.segment_yaw0+self.arc_kappa*self.segment_m-yaw)
+                    else:self.heading_hold_degraded=True
+                desired_w=max(-self.gait['max_w_radps'],min(self.gait['max_w_radps'],desired_w))
             else:
                 aligned=abs(bearing)<=self.gait['arc_heading_rad']
                 desired_v=self.gait['max_v_mps'] if aligned else 0.
@@ -260,9 +391,16 @@ class VisualSegments:
                 'segment_index':self.segment_index,'segment_commanded_m':self.segment_m,
                 'total_commanded_m':self.total_m,'segment_basis':self.segment_basis,'freshness_limit_s':self.max_age,
                 'gait_threshold_mps':self.gait_threshold,'look_once':self.look_once,'blind_advance':self.blind,'plan_m':self.plan_m,'look_once_overhead_m':self.look_once_overhead_m,'look_once_frames':self.look_once_frames,'look_distance_m':getattr(self,'look_distance',None),'align_target_rad':self.align_target,'yaw_commanded_rad':self.yaw_done,'align_count':self.align_count,'vision_lost':self.vision_lost,'segment_command_profile':dict(self.stats),'distance_source':'command_integral_not_measured_steps',
+                'remaining_m':self.remaining_m(),'arc_curvature_1pm':self.arc_kappa,'odom_yaw_rad':self.odom_yaw(now),
+                'odom_age_s':None if self.odom is None else now-self.odom[1],'segment_yaw0_rad':self.segment_yaw0,
+                'align_measured_rad':self.align_measured,'heading_hold_degraded':self.heading_hold_degraded,
                 'capture_epoch':self.capture_epoch,'transition_stamp_s':self.transition_stamp,
                 'transition_image_sequence':self.early_sequence,'transition_measurement':self.early_measurement,
                 'zero_command_since_s':self.zero_since,
+                'reground_request':self.reground_request,'reground_count':self.reground_count,
+                'tracker_generation':self.min_generation,'reacquisitions_seen':self.reacq_seen,
+                'pending_gate':self.pending_gate,'gate_rejections':self.gate_rejections,
+                'blind_after_loss':self.blind_after_loss,
                 'stationary_verified':False,'position_source':'live_camera_body_point'}
 
     @staticmethod

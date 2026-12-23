@@ -109,6 +109,8 @@ class VoiceConfig:
     camera_max_jpeg_bytes: int
     camera_prefetch_ttl_s: float
     gate_socket: Path = DEFAULT_GATE_SOCKET
+    # off | robot_mic | all: which mic sources go through the hands-free noise gate.
+    hands_free_noise_gate: str = "robot_mic"
 
     @classmethod
     def load(cls, tuning_path: str | Path | None = None) -> "VoiceConfig":
@@ -232,6 +234,11 @@ class VoiceConfig:
         _range("input.gain_db", input_gain_db, -12.0, 12.0)
         min_speech_peak = _integer(input_config, "min_speech_peak", path)
         _range("input.min_speech_peak", min_speech_peak, 0, 8000)
+        hands_free_noise_gate = str(input_config.get("hands_free_noise_gate", "robot_mic"))
+        if hands_free_noise_gate not in {"off", "robot_mic", "all"}:
+            raise VoiceConfigError(
+                f"input.hands_free_noise_gate={hands_free_noise_gate!r}: use off, robot_mic or all"
+            )
         mic_source = _text(input_config, "source", path)
         if mic_source not in {"r1_multicast", "alsa_usb"}:
             raise VoiceConfigError(
@@ -402,6 +409,7 @@ class VoiceConfig:
             echo_tail_robot_s=echo_tail_robot_s,
             input_gain_db=input_gain_db,
             min_speech_peak=min_speech_peak,
+            hands_free_noise_gate=hands_free_noise_gate,
             noise_reduction=noise_reduction,
             audio_debug=audio_debug,
             mic_source=mic_source,

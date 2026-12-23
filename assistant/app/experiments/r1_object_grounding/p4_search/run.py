@@ -9,7 +9,7 @@ import shlex
 import signal
 import sys
 from backends import Replay,FeedbackReplay,ProcessBackend,AgentBackend,PipelineBackend
-from search import Finished,Search,validate_config
+from search import Finished,Search,in_place_config,validate_config
 
 HERE=Path(__file__).resolve().parent
 
@@ -30,6 +30,7 @@ def main():
     p.add_argument('--interactive',action='store_true',help='Ask clarification in terminal and continue, up to 3 rounds')
     p.add_argument('--head-only',action='store_true')
     p.add_argument('--face-only',action='store_true',help='When found: rest arms, centre head, turn body to the target heading; no pointing')
+    p.add_argument('--in-place',action='store_true',help='Point mode: one centred-head view, no head scan, no body turn')
     p.add_argument('--batch-head-capture',action='store_true',help='Capture all three head views before processing; one selected view is enough')
     p.add_argument('--resume-run',type=Path,help='Reuse two candidate boxes and capture from a prior clarification')
     p.add_argument('--candidate-index',type=int,choices=(0,1))
@@ -50,6 +51,9 @@ def main():
     if a.head_only:c['enable_body']=False
     if a.batch_head_capture:c['batch_head_capture']=True
     if a.face_only:c['face_only']=True
+    if a.in_place:
+        if a.face_only:p.error('--in-place points; it cannot be combined with --face-only')
+        c=in_place_config(c)
     validate_config(c)
     out=a.output_dir.resolve();out.mkdir(parents=True,exist_ok=False)
     def save(name,value):(out/name).write_text(json.dumps(value,ensure_ascii=False,indent=2)+'\n')
