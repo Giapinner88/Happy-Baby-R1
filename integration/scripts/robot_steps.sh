@@ -7,6 +7,8 @@
 # không chạy). Voice/integration/presets restart với ignore-dependencies để không
 # bao giờ kéo hb_high_level lên qua Wants=.
 set -euo pipefail
+# This changes the original version on the robot. HB_new uses hb-switch instead (docs/side-by-side.md).
+[[ "$(readlink -f "${BASH_SOURCE[0]:-}")" != /home/unitree/HB_new/* ]] || { echo "robot_steps.sh would change the original version; use hb-switch" >&2; exit 2; }
 
 DEST="${HB_DEST:?HB_DEST is required}"
 STATUS="${HB_STATUS_FILE:-/run/hb/status.env}"

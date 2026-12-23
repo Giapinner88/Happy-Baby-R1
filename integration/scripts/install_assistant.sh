@@ -23,7 +23,10 @@ LEGACY_MODEL="${LEGACY_DAC_MODEL:-/home/unitree/r1_local_approach/models/dac01}"
 APPROACH_PYTHON="${APPROACH_PYTHON:-$VENV/bin/python}"
 RUN_USER="${RUN_USER:-unitree}"
 die() { echo "install_assistant: $*" >&2; exit 1; }
-need_root() { [[ "$EUID" -eq 0 ]] || die "$1 requires sudo"; }
+need_root() {    # only enable and disable, which change the original's units
+    [[ "$(readlink -f "${BASH_SOURCE[0]}")" != /home/unitree/HB_new/* ]] || die "$1 would change the original version; use hb-switch"
+    [[ "$EUID" -eq 0 ]] || die "$1 requires sudo"
+}
 disarmed() {
     grep -qx 'high_armed=0' /run/hb/status.env 2>/dev/null || die "owner must be DISARMED and the robot supported per SOP"
 }
@@ -164,11 +167,12 @@ PY
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$APP/app/experiments/r1_object_grounding/p4_search" "$HB_ROOT/object_search/.venv/bin/python" -c \
         'import sys, front_gate; front_gate.Yolo26Detector(sys.argv[1])._get_session()' "$APP/models/yolo26n/yolo.onnx" \
         || die "YOLO does not load in the object_search venv (onnxruntime); run install_object_search.sh as unitree"
+    [[ -f "$APP/models/yolo26n/yolo.engine" ]] || echo "note: no yolo.engine, YOLO runs on the CPU (docs/side-by-side.md)" >&2
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HB_ROOT/voice" "$HB_ROOT/voice/.venv/bin/python" -c \
         'import sys; from hb_voice.turn_judge import TurnJudge; assert TurnJudge(sys.argv[1]).complete(bytes(32000)) is not None' \
         "$APP/models/duplexturn-nano/duplexturn_nano_eou_int8.onnx" >/dev/null || die "the turn model does not run in the voice venv"
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HB_ROOT/voice" "$HB_ROOT/voice/.venv/bin/python" -c \
-        'from hb_voice.local_talk import LocalTalk; LocalTalk(None)' >/dev/null || die "KB002 or a file in voice/config/events does not load"
+        'from hb_voice.local_talk import LocalTalk; LocalTalk()' >/dev/null || die "KB002 or a file in voice/config/events does not load"
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$APP/runtime:$APP/app" "$APPROACH_PYTHON" -c \
         'import r1_assistant.service, r1_assistant.backends; from r1_assistant.config import load; load("'"$APP"'/config/robot.json")' \
         || die "assistant runtime does not import"

@@ -10,6 +10,8 @@ if [[ "$EUID" -ne 0 ]]; then
     if [[ ! -x "$APP/.venv/bin/python" ]]; then
         python3 -m venv "$APP/.venv"
     fi
+    # Ubuntu 20.04 creates the venv with pip 20.0, which does not see the ARM build of onnxruntime 1.19.
+    "$APP/.venv/bin/python" -m pip install --upgrade "pip>=23,<26"
     "$APP/.venv/bin/python" -m pip install -r "$APP/experiments/r1_object_grounding/p6_onboard/requirements-py38.txt"
 else
     [[ -x "$APP/.venv/bin/python" ]] || { echo "Build the venv as unitree first" >&2; exit 1; }
@@ -19,6 +21,8 @@ if [[ "${1:-}" != "--install-units" ]]; then
     echo "Runtime prepared. Pass --install-units to render services after reviewing existing drop-ins."
     exit 0
 fi
+# This changes the original version on the robot. HB_new uses hb-switch instead (docs/side-by-side.md).
+[[ "$(readlink -f "${BASH_SOURCE[0]:-}")" != /home/unitree/HB_new/* ]] || { echo "--install-units would change the original version; use hb-switch" >&2; exit 2; }
 [[ "$EUID" -eq 0 ]] || { echo "--install-units requires sudo" >&2; exit 1; }
 if [[ -e /etc/systemd/system/r1-p6-search.service.d/body-turn.conf ]]; then
     echo "Legacy body-turn.conf overrides canonical ExecStart; move it aside after review." >&2

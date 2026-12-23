@@ -9,6 +9,10 @@
   hb-switch status                          which version runs
   sudo hb-switch uninstall                  remove the hbnew_* units (HB_new and /etc/hb_new stay)
 
+Quest teleop (hbnew_teleop_*) is installed when the original version has it and HB_new holds teleop/. It runs
+the teleop code of HB_new with the original's Python env (outside HB, read-only in the service) and private copies
+of runtime.env, the certificate and the key in /etc/hb_new/teleop.
+
 The original tree (/home/unitree/HB), /etc/hb and the original units are never written. The new units see
 HB_new as /home/unitree/HB and /etc/hb_new as /etc/hb (systemd BindPaths), so absolute paths in code and
 config need no edits. Only one version may own the motors:
@@ -50,7 +54,9 @@ SAVED = RUN / "hb_switch_old_units"
 STATUS = RUN / "hb" / "status.env"
 GUARD = "hb-switch-guard.conf"
 
-# template -> new unit, in start order. Quest teleop and the retired r1-p6-search stay with the original version.
+# template -> new unit, in start order. The retired r1-p6-search stays with the original version.
+# Quest templates live in teleop/systemd and are optional, see teleop_missing().
+TELEOP = {"hb_teleop_cert": "hbnew_teleop_cert", "hb_teleop_runtime": "hbnew_teleop_runtime"}
 UNITS = {
     "hb_integration": "hbnew_integration",
     "hb_high_level": "hbnew_high_level",
@@ -59,6 +65,7 @@ UNITS = {
     "hb_assistant": "hbnew_assistant",
     "hb_voice": "hbnew_voice",
     "hb_voice_presets": "hbnew_voice_presets",
+    **TELEOP,
 }
 # Everything of the original version that can use the motors, microphone, speaker, camera or a shared port, or that
 # starts such a unit (Quest wants hb_high_level). Stop order: clients first, the motor owner last.
@@ -66,6 +73,8 @@ OLD_UNITS = ["hb-stack.target"] + [name + ".service" for name in (
     "hb_teleop_runtime", "hb_voice", "hb_voice_presets", "hb_assistant", "hb_local_approach", "r1-p6-search",
     "hb_qwen", "r1-p5-agent", "hb_high_level", "hb_integration")]
 NEW_UNITS = [name + ".service" for name in UNITS.values()]
+TELEOP_UNITS = [name + ".service" for name in TELEOP.values()]
+TELEOP_ETC = "/etc/hb/teleop/"      # as the services see it
 
 
 class SwitchError(RuntimeError):
@@ -114,14 +123,16 @@ def controllers():
     return found
 
 
-def disarmed():
-    """True only for a fresh status that says DISARMED; a frozen or missing file is not proof."""
+def disarmed(since=0.0):
+    """True only for a fresh status that says DISARMED; a frozen or missing file is not proof.
+    since (monotonic seconds) rejects a status left by the version that was just stopped."""
     try:
         status = dict(line.split("=", 1) for line in STATUS.read_text(encoding="utf-8", errors="replace").splitlines() if "=" in line)
-        age_ms = time.monotonic() * 1000 - float(status["updated_monotonic_ms"])
+        updated_ms = float(status["updated_monotonic_ms"])
+        age_ms = time.monotonic() * 1000 - updated_ms
     except (OSError, KeyError, ValueError):
         return False
-    return (0 <= age_ms < 2000 and status.get("high_alive") == "1" and status.get("high_armed") == "0"
+    return (0 <= age_ms < 2000 and updated_ms >= since * 1000 and status.get("high_alive") == "1" and status.get("high_armed") == "0"
             and status.get("high_state", "").startswith("DISARMED"))
 
 
@@ -161,13 +172,17 @@ def render(name, text, iface):
     text = text.split("[Install]")[0].rstrip() + "\n"       # never started at boot
     text = text.replace("[Unit]\n", "[Unit]\nConditionPathExists=%s\n" % FLAG, 1)
     text = re.sub(r"(?m)^Description=", "Description=[HB_new] ", text)
-    tree = "BindReadOnlyPaths" if "ProtectHome=read-only" in text else "BindPaths"
+    tree = "BindReadOnlyPaths" if "ProtectHome=read-only" in text or name == "hb_teleop_cert" else "BindPaths"
     extra = ["%s=%s:%s" % (tree, NEW, OLD), "BindReadOnlyPaths=%s:%s" % (NEW_ETC, OLD_ETC),
              "Environment=HB_HIGH_UNIT=%s.service" % UNITS["hb_high_level"]]
     if name == "hb_assistant":
         extra.append("BindPaths=%s:%s" % (RUNS_NEW, RUNS))
     if name == "hb_voice":
         extra.append("ReadWritePaths=-/run/hb-approach")    # camera lease shared with the assistant
+    if name == "hb_teleop_runtime":
+        extra.append("Environment=HB_TELEOP_CERT_UNIT=%s.service" % TELEOP["hb_teleop_cert"])
+    if name == "hb_teleop_cert":        # the only unit that writes config: the new version's certificate
+        extra.append("BindPaths=%s:%s" % (NEW_ETC / "teleop", OLD_ETC / "teleop"))
     text = text.replace("[Service]\n", "[Service]\n" + "\n".join(extra) + "\n", 1)
     left = re.search(r"@[A-Z_]+@", text)
     if left:
@@ -218,19 +233,107 @@ def install_etc():
     write(NEW_ETC / "assistant_enabled", "")
 
 
+# --------------------------------------------------------------------- Quest
+
+
+def env_values(path):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
+
+
+def teleop_env():
+    """The new version's runtime.env if it exists, else the original's."""
+    new = NEW_ETC / "teleop/runtime.env"
+    return new if new.exists() else OLD_ETC / "teleop/runtime.env"
+
+
+def teleop_missing():
+    """Why Quest cannot be installed in the new version, or None."""
+    preflight = NEW / "teleop/scripts/robot_runtime_preflight.sh"
+    if not preflight.exists():
+        return "%s/teleop is not copied" % NEW
+    if "HB_TELEOP_CERT_UNIT" not in preflight.read_text(encoding="utf-8"):
+        return "%s/teleop is older than this script; copy the code again" % NEW
+    if not teleop_env().exists():
+        return "the original version has no Quest install (%s/teleop/runtime.env)" % OLD_ETC
+    env = env_values(teleop_env())
+    for key in ("HB_TELEOP_RUNTIME_CERT_FILE", "HB_TELEOP_RUNTIME_KEY_FILE"):
+        if not env.get(key, TELEOP_ETC).startswith(TELEOP_ETC):
+            return "%s in %s is outside %s, so it cannot be kept apart" % (key, teleop_env(), TELEOP_ETC)
+    return None
+
+
+def install_teleop():
+    """Private runtime.env, certificate and key, so the Quest keeps the certificate it already accepted.
+    Existing files are kept. The originals are only read."""
+    user = pwd.getpwnam(RUN_USER)
+    target = NEW_ETC / "teleop"
+    target.mkdir(exist_ok=True)
+    target.chmod(0o755)
+    env = target / "runtime.env"
+    if not env.exists():
+        write(env, (OLD_ETC / "teleop/runtime.env").read_text(encoding="utf-8"), 0o640)
+        os.chown(str(env), -1, user.pw_gid)
+    pair = ("cert.pem", "key.pem")
+    if not all((target / name).exists() for name in pair) and all((OLD_ETC / "teleop" / name).exists() for name in pair):
+        for name in pair:       # a missing pair is generated by hbnew_teleop_cert
+            write(target / name, (OLD_ETC / "teleop" / name).read_text(encoding="utf-8"), 0o600)
+            os.chown(str(target / name), user.pw_uid, user.pw_gid)
+    # The runtime unit needs this folder: it is its only writable place in the tree.
+    for path in (NEW / "teleop/logs", NEW / "teleop/logs/robot_runtime"):
+        path.mkdir(exist_ok=True)
+        os.chown(str(path), user.pw_uid, user.pw_gid)
+
+
+def installed_units():
+    return [unit for unit in NEW_UNITS if (UNIT_DIR / unit).exists()]
+
+
+def check_teleop(base):
+    """Find a Quest problem while the running version is still up."""
+    env = env_values(NEW_ETC / "teleop/runtime.env")
+    python = env.get("HB_TELEOP_RUNTIME_PYTHON", "")
+    if not os.access(python, os.X_OK):
+        raise SwitchError("Quest Python is missing: %s" % (python or "HB_TELEOP_RUNTIME_PYTHON is not set"))
+    if TESTING:
+        return
+    interface_name = env.get("HB_TELEOP_RUNTIME_HOST_INTERFACE", "wlan0")
+    address = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", interface_name, "scope", "global"],
+                             stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
+    if not address:
+        raise SwitchError("Quest needs an IPv4 address on %s; the running version was not touched" % interface_name)
+    paths = "%s/teleop/src:%s/teleop/third_party/xr_teleoperate/teleop/televuer/src:%s" % (
+        OLD, OLD, env.get("HB_TELEOP_RUNTIME_SDK_PYTHONPATH", ""))
+    # Read-only home and no byte code: the Python env belongs to the original version.
+    command = base + ["-p", "ProtectHome=read-only", "-p", "PrivateTmp=yes", "-E", "PYTHONDONTWRITEBYTECODE=1",
+                      "-E", "MPLCONFIGDIR=/tmp", "-E", "PYTHONPATH=" + paths, python, "-c",
+                      "import numpy, aiohttp, vuer, televuer, casadi, pinocchio, unitree_sdk2py"]
+    if subprocess.run(command).returncode:
+        raise SwitchError("Quest imports failed for the new version; the running version was not touched")
+
+
 def install():
     if FLAG.exists():
         raise SwitchError("the new version is running; run 'hb-switch old' first")
     if not (NEW / "integration/systemd").is_dir():
         raise SwitchError("%s is missing; copy the code first" % NEW)
     iface = interface()
-    units = {new: render(old, (NEW / "integration/systemd" / (old + ".service.in")).read_text(encoding="utf-8"), iface)
-             for old, new in UNITS.items()}
+    no_quest = teleop_missing()
+    units = {new: render(old, (NEW / ("teleop" if old in TELEOP else "integration") / "systemd" /
+                               (old + ".service.in")).read_text(encoding="utf-8"), iface)
+             for old, new in UNITS.items() if not (no_quest and old in TELEOP)}
     install_etc()
     user = pwd.getpwnam(RUN_USER)
     for path in (RUNS_NEW, RUNS_NEW / "runs"):
         path.mkdir(exist_ok=True)
         os.chown(str(path), user.pw_uid, user.pw_gid)
+    if no_quest:
+        for unit in TELEOP_UNITS:
+            if (UNIT_DIR / unit).exists():
+                (UNIT_DIR / unit).unlink()
+        say("Quest is NOT installed in the new version: " + no_quest)
+    else:
+        install_teleop()
     for name, text in units.items():
         write(UNIT_DIR / (name + ".service"), text)
     systemctl("daemon-reload")
@@ -254,15 +357,18 @@ def uninstall():
 
 def check():
     """The new tree's own checks, seen through the same redirect as its services. Sends no motor command."""
+    quest = any((UNIT_DIR / unit).exists() for unit in TELEOP_UNITS)
     for unit in NEW_UNITS:
-        if not (UNIT_DIR / unit).exists():
+        if (quest or unit not in TELEOP_UNITS) and not (UNIT_DIR / unit).exists():
             raise SwitchError("%s is not installed; run 'hb-switch install'" % unit)
-    if TESTING:
-        return
     base = ["systemd-run", "--wait", "--pipe", "--quiet", "--collect", "-p", "User=" + RUN_USER,
             "-p", "SupplementaryGroups=audio", "-p", "BindPaths=%s:%s" % (NEW, OLD),
             "-p", "BindReadOnlyPaths=%s:%s" % (NEW_ETC, OLD_ETC), "-p", "EnvironmentFile=%s/stack.env" % NEW_ETC,
             "-E", "HB_HIGH_UNIT=%s.service" % UNITS["hb_high_level"], "-E", "HB_ROOT=" + str(OLD)]
+    if quest:
+        check_teleop(base)
+    if TESTING:
+        return
     for script in (["preflight.sh", "all"], ["install_assistant.sh", "check"]):
         if subprocess.run(base + ["/bin/bash", str(OLD / "integration/scripts" / script[0])] + script[1:]).returncode:
             raise SwitchError("%s failed for the new version; the running version was not touched" % script[0])
@@ -315,17 +421,20 @@ def qwen_ready():
 
 
 def start_new():
-    for unit in NEW_UNITS:
+    """Quest is held to the same rule as the other units: if it does not stay up, the switch is undone."""
+    units = installed_units()
+    since = time.monotonic()
+    for unit in units:
         systemctl("start", unit)
         if not running(unit):
             raise SwitchError("%s did not start; see: journalctl -u %s" % (unit, unit))
         if unit.startswith("hbnew_high_level"):
-            wait(disarmed, 60, "the new controller does not report DISARMED")
+            wait(lambda: disarmed(since), 10 if TESTING else 60, "the new controller does not report DISARMED")
         elif unit.startswith("hbnew_qwen"):
             wait(qwen_ready, 120, "the vision model does not answer; see: journalctl -u hbnew_qwen")
-    before = {unit: show(unit, "MainPID") for unit in NEW_UNITS}
+    before = {unit: show(unit, "MainPID") for unit in units}
     time.sleep(1 if TESTING else 8)     # longer than every RestartSec=: a restart loop shows as a new PID
-    bad = [unit for unit in NEW_UNITS if show(unit, "ActiveState") != "active" or show(unit, "MainPID") != before[unit]]
+    bad = [unit for unit in units if show(unit, "ActiveState") != "active" or show(unit, "MainPID") != before[unit]]
     if bad:
         raise SwitchError("does not stay up: " + " ".join(bad))
 
@@ -335,8 +444,9 @@ def start_old():
     stop(NEW_UNITS)
     unblock_old()
     units = SAVED.read_text().split() if SAVED.exists() else ["hb-stack.target"]
+    since = time.monotonic()
     systemctl("start", *units)
-    wait(disarmed, 90, "the original controller does not report DISARMED; see: journalctl -u hb_high_level")
+    wait(lambda: disarmed(since), 90, "the original controller does not report DISARMED; see: journalctl -u hb_high_level")
     down = [unit for unit in units if not running(unit)]
     if down:
         raise SwitchError("the original version runs, but these units are down: " + " ".join(down))
@@ -368,7 +478,8 @@ def to_new():
         say("going back to the original version")
         start_old()
         raise SwitchError("the original version runs again")
-    say("the NEW version runs, DISARMED. Quest is off. A reboot returns to the original version")
+    quest = "on" if set(TELEOP_UNITS) <= set(installed_units()) else "off (not installed)"
+    say("the NEW version runs, DISARMED. Quest is %s. A reboot returns to the original version" % quest)
 
 
 def to_old():

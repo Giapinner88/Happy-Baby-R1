@@ -25,7 +25,8 @@ degraded() { printf '%s[RUNTIME PREFLIGHT] DEGRADED%s %s\n' "$RED" "$RESET" "$*"
 
 # Check dependencies inside this service so transient boot failures reach its
 # Restart=on-failure policy, rather than leaving a cancelled dependency job.
-for dependency in hb_high_level.service hb_teleop_cert.service; do
+# hb_switch.py sets these two names for HB_new. The original units do not set them.
+for dependency in "${HB_HIGH_UNIT:-hb_high_level.service}" "${HB_TELEOP_CERT_UNIT:-hb_teleop_cert.service}"; do
     if systemctl is-active --quiet "$dependency"; then
         ok "dependency=$dependency"
     else

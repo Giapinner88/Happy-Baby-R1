@@ -7,6 +7,8 @@
 # start/stop/restart at any time: it never writes rt/lowcmd, and its loopback
 # stream ending is the fail-closed path in run_r1 (same as a deadman release).
 set -euo pipefail
+# This changes the original version on the robot. HB_new uses hb-switch instead (docs/side-by-side.md).
+[[ "$(readlink -f "${BASH_SOURCE[0]:-}")" != /home/unitree/HB_new/* ]] || { echo "stack_ctl.sh would change the original version; use hb-switch" >&2; exit 2; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATUS="${HB_STATUS_FILE:-/run/hb/status.env}"

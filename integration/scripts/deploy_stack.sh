@@ -12,6 +12,8 @@
 #   công cụ     integration/{scripts,systemd,config} + ./hb: chép, không restart gì.
 # Màn hình: mỗi bước một dòng ✓/✗/⚠; log đầy đủ ở $HB_DEPLOY_LOG_DIR.
 set -euo pipefail
+# This changes the original version on the robot. HB_new uses hb-switch instead (docs/side-by-side.md).
+[[ "$(readlink -f "${BASH_SOURCE[0]:-}")" != /home/unitree/HB_new/* ]] || { echo "deploy_stack.sh would change the original version; use hb-switch" >&2; exit 2; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HB_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"

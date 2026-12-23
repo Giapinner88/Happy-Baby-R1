@@ -504,6 +504,21 @@ class StaticSafetyTest(unittest.TestCase):
         self.assertIn("speaker is preempted", output)
         self.assertIn("play_mode_cue(applied and new.conv_mode)", app)
 
+    def test_scripts_that_change_the_original_refuse_to_run_from_hb_new(self):
+        changes = re.compile(r"systemctl (?:--\S+ )*[\"$]?(?:start|stop|restart|enable|disable)\b|> \"?/etc/|conda create|cert\.pem\"?\}")
+        read_only = {"copy_hb_new.sh", "health_check.sh", "preflight.sh", "robot_runtime_preflight.sh", "run_robot_teleop.sh"}
+        found = set()
+        for folder in ("integration/scripts", "teleop/scripts", "object_search/runtime"):
+            for path in (HB_ROOT / folder).glob("*.sh"):
+                text = path.read_text(encoding="utf-8")
+                if path.name in read_only or not changes.search(text):
+                    continue
+                found.add(path.name)
+                self.assertIn("!= /home/unitree/HB_new/* ]]", text, path)
+        for name in ("activate_services.sh", "install_services.sh", "install_assistant.sh", "install_object_search.sh", "stack_ctl.sh",
+                     "robot_steps.sh", "install_robot_runtime.sh", "bootstrap_robot_runtime.sh", "refresh_robot_cert.sh", "runtime_mode.sh"):
+            self.assertIn(name, found)
+
 
 if __name__ == "__main__":
     unittest.main()

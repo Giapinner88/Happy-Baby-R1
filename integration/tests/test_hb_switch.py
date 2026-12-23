@@ -15,6 +15,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "integration/scripts/hb_switch.py"
 TEMPLATES = ROOT / "integration/systemd"
+TELEOP_TEMPLATES = ROOT / "teleop/systemd"
+PREFLIGHT = ROOT / "teleop/scripts/robot_runtime_preflight.sh"
+
+
+def source_of(name):
+    folder = TELEOP_TEMPLATES if name in hb_switch.TELEOP else TEMPLATES
+    return (folder / (name + ".service.in")).read_text(encoding="utf-8")
 spec = importlib.util.spec_from_file_location("hb_switch", str(SCRIPT))
 hb_switch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hb_switch)
@@ -22,8 +29,7 @@ spec.loader.exec_module(hb_switch)
 
 class RenderTest(unittest.TestCase):
     def setUp(self):
-        self.units = {new: hb_switch.render(old, (TEMPLATES / (old + ".service.in")).read_text(encoding="utf-8"), "eth10")
-                      for old, new in hb_switch.UNITS.items()}
+        self.units = {new: hb_switch.render(old, source_of(old), "eth10") for old, new in hb_switch.UNITS.items()}
 
     def test_no_new_unit_names_an_original_unit(self):
         for name, text in self.units.items():
@@ -46,7 +52,7 @@ class RenderTest(unittest.TestCase):
 
     def test_sandbox_of_the_templates_is_kept(self):
         for old, new in hb_switch.UNITS.items():
-            source = (TEMPLATES / (old + ".service.in")).read_text(encoding="utf-8")
+            source = source_of(old)
             for key in ("ProtectHome", "ProtectSystem", "NoNewPrivileges", "PrivateTmp", "MemoryMax"):
                 self.assertEqual(re.findall("(?m)^%s=.*$" % key, source), re.findall("(?m)^%s=.*$" % key, self.units[new]))
 
@@ -54,6 +60,36 @@ class RenderTest(unittest.TestCase):
         known = {unit.rsplit(".", 1)[0] for unit in hb_switch.OLD_UNITS}
         for path in TEMPLATES.glob("*.in"):
             self.assertIn(path.name.rsplit(".", 2)[0], known)
+        # The original certificate unit is left alone: it uses no motor or port.
+        for path in TELEOP_TEMPLATES.glob("*.in"):
+            self.assertIn(path.name.rsplit(".", 2)[0], known | {"hb_teleop_cert"})
+
+    def test_quest_uses_its_own_certificate_and_the_new_controller(self):
+        cert, runtime = self.units["hbnew_teleop_cert"], self.units["hbnew_teleop_runtime"]
+        self.assertIn("BindPaths=/etc/hb_new/teleop:/etc/hb/teleop\n", cert)
+        self.assertIn("BindReadOnlyPaths=/home/unitree/HB_new:/home/unitree/HB\n", cert)
+        self.assertIn("BindReadOnlyPaths=/home/unitree/HB_new:/home/unitree/HB\n", runtime)
+        self.assertIn("EnvironmentFile=/etc/hb_new/teleop/runtime.env\n", runtime)
+        self.assertIn("Environment=HB_HIGH_UNIT=hbnew_high_level.service\n", runtime)
+        self.assertIn("Environment=HB_TELEOP_CERT_UNIT=hbnew_teleop_cert.service\n", runtime)
+        self.assertRegex(runtime, r"(?m)^Wants=.*hbnew_teleop_cert\.service hbnew_high_level\.service$")
+
+    @unittest.skipUnless(os.name == "posix", "needs bash")
+    def test_preflight_waits_for_the_units_of_its_own_version(self):
+        with tempfile.TemporaryDirectory() as folder:
+            fake = Path(folder) / "systemctl"
+            fake.write_text("#!/bin/sh\nexit 1\n")
+            fake.chmod(0o755)
+            base = {"PATH": folder + os.pathsep + os.environ["PATH"], "HOME": folder}
+            for extra, names in (({}, ("hb_high_level", "hb_teleop_cert")),
+                                 ({"HB_HIGH_UNIT": "hbnew_high_level.service",
+                                   "HB_TELEOP_CERT_UNIT": "hbnew_teleop_cert.service"},
+                                  ("hbnew_high_level", "hbnew_teleop_cert"))):
+                done = subprocess.run(["bash", str(PREFLIGHT)], env=dict(base, **extra), stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, universal_newlines=True, timeout=30)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                for name in names:
+                    self.assertIn("dependency=%s.service not ready" % name, done.stdout)
 
 
 def user_manager():
@@ -64,7 +100,8 @@ def user_manager():
                       stderr=subprocess.DEVNULL).returncode or subprocess.run(["pgrep", "-x", "run_r1"],
                                                                              stdout=subprocess.DEVNULL).returncode == 0:
         return False
-    listed = subprocess.run(["systemctl", "--user", "list-unit-files", "--no-legend"] + hb_switch.OLD_UNITS + hb_switch.NEW_UNITS,
+    listed = subprocess.run(["systemctl", "--user", "list-unit-files", "--no-legend", "hb_teleop_cert.service"]
+                            + hb_switch.OLD_UNITS + hb_switch.NEW_UNITS,
                             stdout=subprocess.PIPE, universal_newlines=True).stdout
     return not listed.strip()
 
@@ -96,6 +133,12 @@ class SwitchTest(unittest.TestCase):
         (self.etc / "hb").mkdir(parents=True)
         (self.etc / "hb/stack.env").write_text("SECRET=keep\nR1_APPROACH_ALLOW_NONZERO=0\n")
         (self.home / "hb_assistant").mkdir(parents=True)
+        (self.etc / "hb/teleop").mkdir()
+        (self.etc / "hb/teleop/runtime.env").write_text(
+            "MARK=HB\nHB_TELEOP_RUNTIME_PYTHON=/bin/true\nHB_TELEOP_RUNTIME_CERT_FILE=/etc/hb/teleop/cert.pem\n"
+            "HB_TELEOP_RUNTIME_KEY_FILE=/etc/hb/teleop/key.pem\n")
+        (self.etc / "hb/teleop/cert.pem").write_text("CERT\n")
+        (self.etc / "hb/teleop/key.pem").write_text("keep-key\n")
         for tree in ("HB", "HB_new"):
             base = self.home / tree
             (base / "bin").mkdir(parents=True)
@@ -103,21 +146,26 @@ class SwitchTest(unittest.TestCase):
             (base / "bin/integration").write_text("#!/bin/bash\nT=%s\n" % self.t + INTEGRATION.split("\n", 1)[1])
             (base / "bin/integration").chmod(0o755)
             (base / "name").write_text(tree)
+            (base / "teleop/logs/robot_runtime").mkdir(parents=True)
         self.old_tree = self.snapshot(self.home / "HB")
         self.old_etc = self.snapshot(self.etc / "hb")
         new = self.home / "HB_new"
-        for name in ("integration/systemd", "integration/scripts", "assistant/config", "controller/config"):
+        shutil.rmtree(str(new / "teleop"))      # as copied: install must create the log folder
+        for name in ("integration/systemd", "integration/scripts", "assistant/config", "controller/config",
+                     "teleop/systemd", "teleop/scripts"):
             (new / name).mkdir(parents=True)
+        shutil.copy(str(PREFLIGHT), str(new / "teleop/scripts"))
         shutil.copy(str(ROOT / "integration/scripts/config_reader.sh"), str(new / "integration/scripts"))
         (new / "controller/config/tuning.yaml").write_text("network_interface: eth9\n")
         (new / "assistant/config/robot.json").write_text('{"mode": "shadow"}')
         (new / "assistant/config/approach.json").write_text('{"planner": {"corridor": {}}, "gait_approach": {}}')
         (new / "assistant/config/adapter_argv.json").write_text("[]")
-        for name in list(hb_switch.UNITS) + ["hb_teleop_runtime"]:
+        for name in hb_switch.UNITS:
             template = self.template(name)
-            (new / "integration/systemd" / (name + ".service.in")).write_text(template)
+            self.template_path(name).write_text(template)
             if name != "hb_qwen":
-                (self.units / (name + ".service")).write_text(template.replace("@HB_ROOT@", str(self.home / "HB")))
+                (self.units / (name + ".service")).write_text(
+                    template.replace("@HB_ROOT@", str(self.home / "HB")).replace("=/etc/hb/", "=%s/" % (self.etc / "hb")))
         (self.units / "hb-stack.target").write_text(
             "[Unit]\nWants=" + " ".join(n + ".service" for n in hb_switch.UNITS if n not in ("hb_qwen", "hb_assistant")))
         self.old_units = self.snapshot(self.units)
@@ -132,19 +180,32 @@ class SwitchTest(unittest.TestCase):
         self.ctl("start", "hb-stack.target", "hb_assistant", "hb_teleop_runtime")
         self.until(lambda: "DISARMED" in self.status_text())
 
+    def template_path(self, name):
+        folder = "teleop" if name in hb_switch.TELEOP else "integration"
+        return self.home / "HB_new" / folder / "systemd" / (name + ".service.in")
+
     def template(self, name):
+        if name == "hb_teleop_cert":        # writes beside the certificate, as refresh_robot_cert.sh does
+            return "[Unit]\nDescription=x\n[Service]\nType=oneshot\nRemainAfterExit=yes\nPrivateUsers=yes\n" \
+                   "ExecStart=/bin/bash -c 'cat @HB_ROOT@/name >%s/etc/hb/teleop/refreshed'\n" % self.t
+        if name == "hb_teleop_runtime":     # sandboxed like the real unit: only the log folder of the tree is writable
+            return "[Unit]\nDescription=x\nWants=hb_teleop_cert.service hb_high_level.service\n" \
+                   "After=hb_teleop_cert.service hb_high_level.service\n[Service]\nPrivateUsers=yes\n" \
+                   "ProtectHome=read-only\nProtectSystem=strict\nReadWritePaths=%s @HB_ROOT@/teleop/logs\n" \
+                   "EnvironmentFile=/etc/hb/teleop/runtime.env\n" \
+                   "ExecStart=/bin/bash -c 'cp @HB_ROOT@/name %s/saw-%s; echo \"$MARK\" >%s/mark; " \
+                   "cp @HB_ROOT@/name @HB_ROOT@/teleop/logs/robot_runtime/ran && exec sleep 600'\n" \
+                   "Restart=on-failure\nRestartSec=0.3\n" % (self.t, self.t, name, self.t)
         command = {"hb_integration": "@HB_ROOT@/bin/integration", "hb_high_level": "@HB_ROOT@/bin/run_r1 600"}.get(
             name, "/bin/bash -c 'cp @HB_ROOT@/name %s/saw-%s; exec sleep 600'" % (self.t, name))
         wants = "" if name == "hb_integration" else "Wants=hb_integration.service\n"
-        if name == "hb_teleop_runtime":
-            wants = "Wants=hb_high_level.service\n"
         if name == "r1-p5-agent":
             wants = "Requires=hb_high_level.service\nAfter=hb_high_level.service\n"
         return "[Unit]\nDescription=x\n%s[Service]\nPrivateUsers=yes\nExecStart=%s\nRestart=on-failure\n" \
                "RestartSec=0.3\n\n[Install]\nWantedBy=default.target\n" % (wants, command)
 
     def tearDown(self):
-        names = [n + ".service" for n in hb_switch.UNITS] + hb_switch.NEW_UNITS + ["hb_teleop_runtime.service", "hb-stack.target"]
+        names = [n + ".service" for n in hb_switch.UNITS] + hb_switch.NEW_UNITS + ["hb-stack.target"]
         self.ctl("stop", *names)
         for name in names:
             if (self.units / name).exists():
@@ -186,7 +247,7 @@ class SwitchTest(unittest.TestCase):
         done = subprocess.run(["python3", str(SCRIPT), command, "--operator-ready"], env=self.env, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, universal_newlines=True, timeout=120)
         self.assertEqual(done.returncode == 0, ok, done.stdout)
-        self.assertNotIn("keep", done.stdout.replace("are kept", ""))      # the secret's value
+        self.assertNotIn("keep", done.stdout.replace("are kept", ""))      # the secrets' values
         return done.stdout
 
     def assert_original_runs(self):
@@ -197,8 +258,13 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(len(hb_switch.controllers()), 1)
 
     def assert_original_files_untouched(self):
-        self.assertEqual(self.snapshot(self.home / "HB"), self.old_tree)
-        self.assertEqual(self.snapshot(self.etc / "hb"), self.old_etc)
+        log = "teleop/logs/robot_runtime/ran"      # the only write: the original Quest's own log
+        now_tree = self.snapshot(self.home / "HB")
+        self.assertEqual(now_tree.pop(log, b"HB"), b"HB")
+        self.assertEqual(now_tree, {k: v for k, v in self.old_tree.items() if k != log})
+        now_etc = self.snapshot(self.etc / "hb")
+        self.assertEqual(now_etc.pop("teleop/refreshed", b"HB"), b"HB")     # written only by the original's cert unit
+        self.assertEqual(now_etc, self.old_etc)
         now = self.snapshot(self.units)
         self.assertEqual({k: now.get(k) for k in self.old_units}, self.old_units)
 
@@ -215,6 +281,7 @@ class SwitchTest(unittest.TestCase):
             self.until(lambda: (self.t / "saw-hb_voice").read_text() == "HB_new")
             self.assertEqual(len(hb_switch.controllers()), 1)
             self.assertFalse(self.active("hb_high_level"))
+            self.assertTrue(self.active("hbnew_teleop_runtime"))
             before = self.pid("hbnew_high_level")
             self.ctl("start", "hb-stack.target", "hb_teleop_runtime", "hb_assistant")
             self.ctl("restart", "hb_high_level", "r1-p5-agent")
@@ -227,6 +294,60 @@ class SwitchTest(unittest.TestCase):
         self.assertFalse(self.active("hbnew_high_level"))
         self.ctl("start", "hbnew_high_level")
         self.assertFalse(self.active("hbnew_high_level"))       # refused in the original mode
+        self.assert_original_files_untouched()
+
+    def test_quest_follows_the_selected_version(self):
+        self.assertNotIn("NOT installed", self.switch("install"))
+        private = self.etc / "hb_new/teleop"
+        self.assertEqual((private / "key.pem").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((private / "cert.pem").read_text(), "CERT\n")
+        env = private / "runtime.env"
+        env.write_text(env.read_text().replace("MARK=HB", "MARK=HB_new"))
+        self.switch("install")                  # keeps the operator's runtime.env
+        self.assertIn("Quest is on", self.switch("new"))
+        self.until(lambda: (self.t / "mark").read_text() == "HB_new\n")
+        self.assertTrue(self.active("hbnew_teleop_runtime"))
+        self.assertFalse(self.active("hb_teleop_runtime"))
+        self.until(lambda: (self.home / "HB_new/teleop/logs/robot_runtime/ran").read_text() == "HB_new")
+        self.assertEqual((private / "refreshed").read_text(), "HB_new")
+        self.assertEqual((self.etc / "hb/teleop/refreshed").read_text(), "HB")
+        (self.t / "mark").unlink()
+        self.switch("old")
+        self.until(lambda: (self.t / "mark").read_text() == "HB\n")
+        self.assert_original_runs()
+        self.assertFalse(self.active("hbnew_teleop_runtime"))
+        self.assertFalse(self.active("hbnew_teleop_cert"))
+
+    def test_broken_quest_returns_to_the_original(self):
+        for name in ("hb_teleop_cert", "hb_teleop_runtime"):
+            good = self.template_path(name).read_text()
+            self.template_path(name).write_text(re.sub("ExecStart=.*", "ExecStartPre=/bin/false\nExecStart=/bin/true", good))
+            self.switch("install")
+            self.assertIn("the original version runs again", self.switch("new", ok=False))
+            self.assert_original_runs()
+            self.template_path(name).write_text(good)
+        self.switch("install")
+        env = self.etc / "hb_new/teleop/runtime.env"
+        env.write_text(env.read_text().replace("/bin/true", "/nonexistent/python"))
+        before = self.pid("hb_high_level")
+        self.assertIn("Quest Python is missing", self.switch("new", ok=False))
+        self.assertEqual(self.pid("hb_high_level"), before)     # found before anything was stopped
+
+    def test_without_quest_in_the_original_the_new_version_runs_without_it(self):
+        self.switch("install")
+        self.assertTrue((self.units / "hbnew_teleop_runtime.service").exists())
+        env = self.etc / "hb_new/teleop/runtime.env"
+        good = env.read_text()
+        env.write_text(good.replace("=/etc/hb/teleop/key.pem", "=/somewhere/key.pem"))
+        self.assertIn("outside /etc/hb/teleop/", self.switch("install"))
+        env.unlink()
+        (self.etc / "hb/teleop/runtime.env").rename(self.t / "aside")
+        self.assertIn("Quest is NOT installed", self.switch("install"))
+        self.assertFalse((self.units / "hbnew_teleop_runtime.service").exists())
+        self.assertIn("Quest is off", self.switch("new"))
+        (self.t / "aside").rename(self.etc / "hb/teleop/runtime.env")
+        self.switch("old")
+        self.assert_original_runs()
         self.assert_original_files_untouched()
 
     def test_armed_or_stale_status_changes_nothing(self):

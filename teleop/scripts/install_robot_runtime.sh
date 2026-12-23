@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Install/enable the robot-local WebXR runtime service.
 set -euo pipefail
+# This changes the original version on the robot. HB_new uses hb-switch instead (docs/side-by-side.md).
+[[ "$(readlink -f "${BASH_SOURCE[0]:-}")" != /home/unitree/HB_new/* ]] || { echo "install_robot_runtime.sh would change the original version; use hb-switch" >&2; exit 2; }
 
 [[ "${EUID}" -eq 0 ]] || { echo "Run with sudo" >&2; exit 1; }
 START=0

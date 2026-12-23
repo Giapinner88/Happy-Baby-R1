@@ -4,6 +4,8 @@
 # assist_udp_port (5561), Quest on teleop_udp_port (5560), and run_r1 arbitrates
 # (Quest with START + trigger > search > gesture). Search mode leaves Quest alone.
 set -euo pipefail
+# This changes the original version on the robot. HB_new uses hb-switch instead (docs/side-by-side.md).
+[[ "$(readlink -f "${BASH_SOURCE[0]:-}")" != /home/unitree/HB_new/* ]] || { echo "runtime_mode.sh would change the original version; use hb-switch" >&2; exit 2; }
 mode="${1:-}"
 case "$mode" in search|quest|check) ;; *) echo "Usage: sudo bash $0 search|quest|check" >&2; exit 2;; esac
 [[ "$EUID" -eq 0 ]] || { echo "Run this script with sudo" >&2; exit 1; }

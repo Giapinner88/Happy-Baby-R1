@@ -2,6 +2,8 @@
 # Install the ARM64 userspace needed by the robot-local WebXR runtime.
 # Runs as the normal robot user; it never touches motors or systemd.
 set -euo pipefail
+# This changes the original version on the robot. HB_new uses hb-switch instead (docs/side-by-side.md).
+[[ "$(readlink -f "${BASH_SOURCE[0]:-}")" != /home/unitree/HB_new/* ]] || { echo "bootstrap_robot_runtime.sh would change the original version; use hb-switch" >&2; exit 2; }
 
 PREFIX="${HB_TELEOP_MINIFORGE_ROOT:-$HOME/.local/share/hb/teleop/miniforge3}"
 ENV_NAME="${HB_TELEOP_RUNTIME_ENV:-hb_teleop}"

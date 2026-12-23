@@ -377,6 +377,14 @@ cmd_record() {
 
 COMMAND="${1:-help}"
 [[ $# -gt 0 ]] && shift
+# HB_new runs beside the original version. These commands would change the original's units, Python env or files.
+if [[ "$HB_ROOT" == /home/unitree/HB_new ]]; then
+    case "$COMMAND" in
+        deploy|rollback|pull|field|install|start|stop|restart)
+            die "'$COMMAND' sẽ tác động tới bản gốc; trong HB_new hãy dùng hb-switch (docs/side-by-side.md)" ;;
+    esac
+fi
+
 case "$COMMAND" in
     deploy)                  cmd_deploy "$@" ;;
     diff|rollback)           need_dev "$COMMAND"; exec "$OPS/deploy_stack.sh" "$COMMAND" ;;

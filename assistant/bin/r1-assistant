@@ -4,4 +4,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'runtime'))
 from r1_assistant.cli import main
 if __name__ == '__main__':
+    if str(Path(__file__).resolve()).startswith('/home/unitree/HB_new/') and {'install', 'rollback', 'setup-env'} & set(sys.argv):
+        sys.exit('this would change the original version; use hb-switch (docs/side-by-side.md)')
     main()

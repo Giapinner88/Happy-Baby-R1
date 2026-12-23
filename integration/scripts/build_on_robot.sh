@@ -137,6 +137,8 @@ fi
 if includes voice || includes presets; then
     UV_BIN="${UV_BIN:-$HOME/.local/bin/uv}"
     [[ -x "$UV_BIN" ]] || { echo "uv not found: $UV_BIN" >&2; exit 1; }
+    # Real copies: with hard links HB and HB_new would share the same library files on disk.
+    export UV_LINK_MODE=copy
     run_build_stage "voice_environment" "$UV_BIN" sync --frozen --project "$HB_ROOT/voice"
 fi
 
