@@ -20,6 +20,8 @@ from typing import Iterable
 
 from . import knowledge as kb, stage2
 
+VI_UPPER = "".join(chr(c) for c in range(0x0041, 0x1EFA) if chr(c).isupper())
+_VI_UPPER_CC = "[" + VI_UPPER + "]"
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _GENERIC_WORDS = frozenset((
     "ngày", "hội", "chợ", "phiên", "lễ", "tuần", "sự", "kiện", "mùa", "bình", "an",
@@ -53,7 +55,7 @@ _DEMO_EVENT_REF = re.compile(
     re.I,
 )
 _NAMED_EVENT_CUE = re.compile(
-    r"\b(?i:hội chợ|lễ hội|phiên chợ|ngày hội|triển lãm|sự kiện)\s+([A-ZÀ-Ỹ][^\s,?.!]+(?:\s+[A-ZÀ-Ỹ][^\s,?.!]+){0,3})"
+    rf"\b(?i:hội chợ|lễ hội|phiên chợ|ngày hội|triển lãm|sự kiện)\s+({_VI_UPPER_CC}[^\s,?.!]+(?:\s+{_VI_UPPER_CC}[^\s,?.!]+){{0,3}})"
 )
 _CORR_SPLIT = re.compile(
     r"\b(?:à\s+không|à\s+nhầm|à\s+lộn|nhầm\s+rồi|lộn\s+rồi|ý\s+(?:mình|tôi|tui|con|em)\s+là|thôi\s+(?:đổi|chuyển)\s+(?:sang|qua|thành))\b",
@@ -241,7 +243,7 @@ class RagIndex:
                 typed[f.key] = extract_typed_fact(f)
                 if f.topic == "organizers":
                     # Extract distinctive organizer entities (e.g. "HTX Đèn Sao", "CLB Diều Non")
-                    for m in re.finditer(r"\b(?:HTX|CLB|Câu lạc bộ|Hợp tác xã|Trung tâm|Sở|Công ty|Nhóm)\s+[A-ZÀ-Ỹ][^\n,.;()]{1,40}", f.text):
+                    for m in re.finditer(rf"\b(?:HTX|CLB|Câu lạc bộ|Hợp tác xã|Trung tâm|Sở|Công ty|Nhóm)\s+{_VI_UPPER_CC}[^\n,.;()]{{1,40}}", f.text):
                         op = nfc_low(m.group(0))
                         op = re.sub(r"\s+(?:tổ chức|đồng tổ chức|phối hợp|là đơn vị).*$", "", op).strip()
                         if len(op) >= 4:
@@ -353,7 +355,7 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
         topics.append("place")
     if re.search(r"\b(?:mấy giờ|giờ mở|giờ đóng|mở cửa|đóng cửa|lịch|ngày nào|khi nào|thời gian|khai mạc|bế mạc)\b", low):
         topics.append("time")
-    if re.search(r"\b(?:ai tổ chức|đơn vị|ban tổ chức|bên nào tổ chức|htx nào|clb nào)\b", low):
+    if re.search(r"\b(?:ai\s+(?:đứng\s+ra\s+)?tổ\s+chức|đơn\s+vị|ban\s+tổ\s+chức|(?:bên|cơ\s+quan|nhóm|đội)\s+nào\s+(?:đứng\s+ra\s+)?tổ\s+chức|htx\s+nào|clb\s+nào)\b", low):
         topics.append("organizers")
     if re.search(r"\b(?:bán gì|có gì bán|đồ gì bán|bán hông|quầy lưu niệm|quầy bán|sản phẩm|gian hàng bán|có đồ gì|món gì)\b", low):
         topics.append("products")
@@ -385,6 +387,7 @@ class RetrievalResult:
     pending: dict | None = None
     reason: str = ""
     matched_explicit: bool = False
+    in_event_scope: bool = False
 
 
 def retrieve_candidates(
@@ -435,15 +438,15 @@ def retrieve_candidates(
     # Resolve target event(s)
     if match_kind in ("phrase", "token", "organizer", "shared_token"):
         if len(matched) > 1:
-            new_pending = {"topic": effective_topics[0], "attribute": effective_topics[0]} if effective_topics else pending
-            return RetrievalResult("which_event", tuple(matched), topics=tuple(effective_topics), pending=new_pending, reason=f"ambiguous_{match_kind}")
+            new_pending = {"topic": effective_topics[0], "subject": "event", "attribute": effective_topics[0], "event_ids": list(matched)} if effective_topics else (dict(pending) if pending else None)
+            return RetrievalResult("which_event", tuple(matched), topics=tuple(effective_topics), pending=new_pending, reason=f"ambiguous_{match_kind}", matched_explicit=True, in_event_scope=True)
         target_eids = [matched[0]]
     elif active_event_id in live_ids and (_DEMO_EVENT_REF.search(low) or re.match(r"^(?:còn|thế|vậy|và|tối|sáng|chiều|địa chỉ|ở đâu|mấy giờ|giá|ai|đơn vị)\b", low) or (effective_topics and not _NAMED_EVENT_CUE.search(question))):
         target_eids = [active_event_id]
     elif len(live_ids) == 1:
         # Check if query contains a capitalized multi-word proper noun (not at sentence start alone) that does NOT match the sole active event!
         sole = rag_index.events[live_ids[0]]
-        for m_pn in re.finditer(r"(?<!^)(?<![.?!]\s)\b([A-ZÀ-Ỹ][^\s,?.!]+(?:\s+[A-ZÀ-Ỹ][^\s,?.!]+)+)\b", question):
+        for m_pn in re.finditer(rf"(?<!^)(?<![.?!]\s)\b({_VI_UPPER_CC}[^\s,?.!]+(?:\s+{_VI_UPPER_CC}[^\s,?.!]+)+)\b", question):
             pn = nfc_low(m_pn.group(1))
             if pn in ("việt nam", "hà nội", "sài gòn"):
                 continue
@@ -460,7 +463,7 @@ def retrieve_candidates(
                     "which_event",
                     tuple(with_topic),
                     topics=tuple(effective_topics),
-                    pending={"topic": effective_topics[0], "attribute": effective_topics[0]},
+                    pending={"topic": effective_topics[0], "subject": "admission" if effective_topics[0] == "price" else "event", "attribute": effective_topics[0], "event_ids": list(with_topic)},
                     reason="missing_event_for_topic",
                 )
             if len(with_topic) == 1:
@@ -532,20 +535,38 @@ def retrieve_candidates(
         if chosen and missing_topics:
             return RetrievalResult("multi_direct", (eid,), tuple(chosen), topics=tuple(effective_topics), reason="partial:" + ",".join(missing_topics))
 
-    # Single-event single-topic direct answer (0 LLM calls!)
+    # Single-event single-topic direct answer (0 LLM calls!), gated by fast RAM BM25 cross-check!
+    in_scope = bool(matched or (active_event_id in live_ids and target_eids == [active_event_id]))
     if len(target_eids) == 1 and len(effective_topics) == 1:
         eid = target_eids[0]
         tp = effective_topics[0]
         cand = [f for f in rag_index.events[eid].by_topic.get(tp, ()) if _valid_fact(f)]
         if len(cand) == 1:
-            return RetrievalResult("direct", (eid,), ((eid, cand[0]),), topics=(tp,), reason="typed_topic_direct", matched_explicit=bool(matched))
+            # Check if a specific sub-entity fact (e.g. policy/activity/photo/lost-child) clearly outscores generic event topic!
+            heard_chk = kb._hear(question)
+            if heard_chk and tp in ("place", "time") and not (pending and not topics):
+                pl_c, ws_c, _ = heard_chk
+                idx_c = rag_index.lib.index[eid]
+                # Score excluding the event name words so generic event mentions don't inflate dia-chi
+                tp_score = idx_c.score(cand[0].key, ws_c, pl_c)
+                bm_all = []
+                for f_all in rag_index.lib.events[eid].facts:
+                    if not _valid_fact(f_all):
+                        continue
+                    sc_all = idx_c.score(f_all.key, ws_c, pl_c)
+                    bm_all.append((sc_all, eid, f_all))
+                bm_all.sort(key=lambda r: -r[0])
+                if bm_all and bm_all[0][2].key != cand[0].key and bm_all[0][0] > tp_score * 1.15 and bm_all[0][0] >= 1.5:
+                    top_bm = tuple((e2, f2) for sc2, e2, f2 in bm_all[:max_candidates] if sc2 > 0)
+                    return RetrievalResult("ambiguous", (eid,), top_bm, topics=(tp,), reason="bm25_override_topic", matched_explicit=bool(matched), in_event_scope=in_scope)
+            return RetrievalResult("direct", (eid,), ((eid, cand[0]),), topics=(tp,), reason="typed_topic_direct", matched_explicit=bool(matched), in_event_scope=in_scope)
         if not cand:
             return RetrievalResult("missing", (eid,), topics=(tp,), reason=f"missing_topic:{tp}", matched_explicit=bool(matched))
         if tp == "products" and re.search(r"\bbán\b", low):
             merch = [f for f in cand if (getattr(f, "structured", None) or {}).get("subject") == "merchandise" or re.search(r"\bbán\b", nfc_low(f.text))]
             if len(merch) == 1:
                 return RetrievalResult("direct", (eid,), ((eid, merch[0]),), topics=(tp,), reason="products_merch_direct", matched_explicit=bool(matched))
-        return RetrievalResult("ambiguous", (eid,), tuple((eid, f) for f in cand[:max_candidates]), topics=(tp,), reason="multi_fact_same_topic", matched_explicit=bool(matched))
+        return RetrievalResult("ambiguous", (eid,), tuple((eid, f) for f in cand[:max_candidates]), topics=(tp,), reason="multi_fact_same_topic", matched_explicit=bool(matched), in_event_scope=in_scope)
 
     # Otherwise rank with existing BM25 _Index inside target_eids, cap at max_candidates (3)
     heard = kb._hear(question)
@@ -562,12 +583,22 @@ def retrieve_candidates(
                 sc = idx.score(f.key, words, plain)
                 if sc > 0:
                     scored.append((sc, eid, f))
+    if not scored and effective_topics and len(target_eids) == 1 and heard:
+        plain, words, _ = heard
+        eid = target_eids[0]
+        idx = rag_index.lib.index[eid]
+        for f in rag_index.lib.events[eid].facts:
+            if not _valid_fact(f):
+                continue
+            sc = idx.score(f.key, words, plain)
+            if sc > 0:
+                scored.append((sc, eid, f))
     scored.sort(key=lambda r: -r[0])
     if not scored:
         st_empty = "missing" if (matched or effective_topics) else "not_event"
         return RetrievalResult(st_empty, tuple(target_eids), topics=tuple(effective_topics), reason="bm25_empty", matched_explicit=bool(matched))
     top = scored[:max_candidates]
-    return RetrievalResult("ambiguous", tuple(target_eids), tuple((eid, f) for _, eid, f in top), topics=tuple(effective_topics), reason="bm25_top3", matched_explicit=bool(matched))
+    return RetrievalResult("ambiguous", tuple(target_eids), tuple((eid, f) for _, eid, f in top), topics=tuple(effective_topics), reason="bm25_top3", matched_explicit=bool(matched), in_event_scope=bool(matched or active_event_id in target_eids))
 
 
 def verify_claim_typed(question: str, fact_text: str, typed: dict | None = None) -> str | None:
@@ -614,7 +645,7 @@ def verify_claim_typed(question: str, fact_text: str, typed: dict | None = None)
                 return f"Không phải đâu, {fact_text}"
     # 3. Named-entity contradiction check for organizers / place rumors ("có phải Sở Công Thương không?")
     if re.search(r"\b(?:có phải|phải không|đúng không|tưởng|tổ chức ở)\b", q_low):
-        m_org = re.search(r"(?:có phải|tưởng)\s+((?:Sở|Bộ|Công ty|HTX|CLB|Trung tâm|Công viên|Nhà văn hóa|Sân|Sảnh)\s+[A-ZÀ-Ỹ][^.,?!;]{1,35})", question)
+        m_org = re.search(rf"(?:có phải|tưởng)\s+((?:Sở|Bộ|Công ty|HTX|CLB|Trung tâm|Công viên|Nhà văn hóa|Sân|Sảnh)\s+{_VI_UPPER_CC}[^.,?!;]{{1,35}})", question)
         if m_org:
             proposed = nfc_low(m_org.group(1))
             proposed = re.sub(r"\s+(?:không|phải|chứ|hả|ạ|nhỉ|đúng).*$", "", proposed).strip()

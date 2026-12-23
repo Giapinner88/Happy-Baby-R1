@@ -83,7 +83,7 @@ class Dispatcher:
 
     def __init__(self, ledger, knowledge, *, look, models, speak, tools=(), prefer=lambda group: "cloud", look_uses=("local",),
                  look_s=2.0, first_piece_s=3.0, piece_s=3.0, confirm_s=10.0, voice="approved",
-                 select_fact=None, describe=None, solve_math=None, judge_claim=None, classify_intent=None, rag_select=None, select_gesture=None, v3_llm=None, person_store=None, face_capture=None, face_lookup_timeout_s=0.30):
+                 select_fact=None, describe=None, solve_math=None, judge_claim=None, classify_intent=None, rag_select=None, select_gesture=None, v3_llm=None, person_store=None, face_capture=None, face_lookup_timeout_s=0.30, turn_budget_s=None):
         self.ledger, self.knowledge, self.look, self.models, self.speak = ledger, knowledge, look, models, speak
         self.select_fact, self.describe = select_fact, describe
         self.solve_math, self.judge_claim, self.classify_intent, self.rag_select = solve_math, judge_claim, classify_intent, rag_select
@@ -92,6 +92,8 @@ class Dispatcher:
         self.person_store = person_store
         self.face_capture = face_capture
         self.face_lookup_timeout_s = face_lookup_timeout_s
+        self.turn_budget_s = turn_budget_s
+        self._turn_deadline = None
         self._seen_enroll_rids = set()
         self.v3_state = v3.DialogueState()
         self.tools, self.gate, self.prefer, self.voice = tuple(tools), router.Gate(tools), prefer, voice
@@ -954,7 +956,7 @@ class Dispatcher:
             elif pe["step"] == "await_name":
                 nm = info.get("name")
                 if not nm:
-                    m_bare = re.fullmatch(r"([A-ZÀ-Ỹ][^\s,?.!]{1,20}(?:\s+[A-ZÀ-Ỹ][^\s,?.!]{1,20})?)[.!]*", (question or "").strip())
+                    m_bare = re.fullmatch(r"([ABCDEFGHIJKLMNOPQRSTUVWXYZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞĀĂĄĆĈĊČĎĐĒĔĖĘĚĜĞĠĢĤĦĨĪĬĮİĲĴĶĹĻĽĿŁŃŅŇŊŌŎŐŒŔŖŘŚŜŞŠŢŤŦŨŪŬŮŰŲŴŶŸŹŻŽƁƂƄƆƇƉƊƋƎƏƐƑƓƔƖƗƘƜƝƟƠƢƤƦƧƩƬƮƯƱƲƳƵƷƸƼǄǇǊǍǏǑǓǕǗǙǛǞǠǢǤǦǨǪǬǮǱǴǶǷǸǺǼǾȀȂȄȆȈȊȌȎȐȒȔȖȘȚȜȞȠȢȤȦȨȪȬȮȰȲȺȻȽȾɁɃɄɅɆɈɊɌɎͰͲͶͿΆΈΉΊΌΎΏΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΪΫϏϒϓϔϘϚϜϞϠϢϤϦϨϪϬϮϴϷϹϺϽϾϿЀЁЂЃЄЅІЇЈЉЊЋЌЍЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯѠѢѤѦѨѪѬѮѰѲѴѶѸѺѼѾҀҊҌҎҐҒҔҖҘҚҜҞҠҢҤҦҨҪҬҮҰҲҴҶҸҺҼҾӀӁӃӅӇӉӋӍӐӒӔӖӘӚӜӞӠӢӤӦӨӪӬӮӰӲӴӶӸӺӼӾԀԂԄԆԈԊԌԎԐԒԔԖԘԚԜԞԠԢԤԦԨԪԬԮԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔՕՖႠႡႢႣႤႥႦႧႨႩႪႫႬႭႮႯႰႱႲႳႴႵႶႷႸႹႺႻႼႽႾႿჀჁჂჃჄჅჇჍᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩᎪᎫᎬᎭᎮᎯᎰᎱᎲᎳᎴᎵᎶᎷᎸᎹᎺᎻᎼᎽᎾᎿᏀᏁᏂᏃᏄᏅᏆᏇᏈᏉᏊᏋᏌᏍᏎᏏᏐᏑᏒᏓᏔᏕᏖᏗᏘᏙᏚᏛᏜᏝᏞᏟᏠᏡᏢᏣᏤᏥᏦᏧᏨᏩᏪᏫᏬᏭᏮᏯᏰᏱᏲᏳᏴᏵᲐᲑᲒᲓᲔᲕᲖᲗᲘᲙᲚᲛᲜᲝᲞᲟᲠᲡᲢᲣᲤᲥᲦᲧᲨᲩᲪᲫᲬᲭᲮᲯᲰᲱᲲᲳᲴᲵᲶᲷᲸᲹᲺᲽᲾᲿḀḂḄḆḈḊḌḎḐḒḔḖḘḚḜḞḠḢḤḦḨḪḬḮḰḲḴḶḸḺḼḾṀṂṄṆṈṊṌṎṐṒṔṖṘṚṜṞṠṢṤṦṨṪṬṮṰṲṴṶṸṺṼṾẀẂẄẆẈẊẌẎẐẒẔẞẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ][^\s,?.!]{1,20}(?:\s+[ABCDEFGHIJKLMNOPQRSTUVWXYZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞĀĂĄĆĈĊČĎĐĒĔĖĘĚĜĞĠĢĤĦĨĪĬĮİĲĴĶĹĻĽĿŁŃŅŇŊŌŎŐŒŔŖŘŚŜŞŠŢŤŦŨŪŬŮŰŲŴŶŸŹŻŽƁƂƄƆƇƉƊƋƎƏƐƑƓƔƖƗƘƜƝƟƠƢƤƦƧƩƬƮƯƱƲƳƵƷƸƼǄǇǊǍǏǑǓǕǗǙǛǞǠǢǤǦǨǪǬǮǱǴǶǷǸǺǼǾȀȂȄȆȈȊȌȎȐȒȔȖȘȚȜȞȠȢȤȦȨȪȬȮȰȲȺȻȽȾɁɃɄɅɆɈɊɌɎͰͲͶͿΆΈΉΊΌΎΏΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΪΫϏϒϓϔϘϚϜϞϠϢϤϦϨϪϬϮϴϷϹϺϽϾϿЀЁЂЃЄЅІЇЈЉЊЋЌЍЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯѠѢѤѦѨѪѬѮѰѲѴѶѸѺѼѾҀҊҌҎҐҒҔҖҘҚҜҞҠҢҤҦҨҪҬҮҰҲҴҶҸҺҼҾӀӁӃӅӇӉӋӍӐӒӔӖӘӚӜӞӠӢӤӦӨӪӬӮӰӲӴӶӸӺӼӾԀԂԄԆԈԊԌԎԐԒԔԖԘԚԜԞԠԢԤԦԨԪԬԮԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔՕՖႠႡႢႣႤႥႦႧႨႩႪႫႬႭႮႯႰႱႲႳႴႵႶႷႸႹႺႻႼႽႾႿჀჁჂჃჄჅჇჍᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩᎪᎫᎬᎭᎮᎯᎰᎱᎲᎳᎴᎵᎶᎷᎸᎹᎺᎻᎼᎽᎾᎿᏀᏁᏂᏃᏄᏅᏆᏇᏈᏉᏊᏋᏌᏍᏎᏏᏐᏑᏒᏓᏔᏕᏖᏗᏘᏙᏚᏛᏜᏝᏞᏟᏠᏡᏢᏣᏤᏥᏦᏧᏨᏩᏪᏫᏬᏭᏮᏯᏰᏱᏲᏳᏴᏵᲐᲑᲒᲓᲔᲕᲖᲗᲘᲙᲚᲛᲜᲝᲞᲟᲠᲡᲢᲣᲤᲥᲦᲧᲨᲩᲪᲫᲬᲭᲮᲯᲰᲱᲲᲳᲴᲵᲶᲷᲸᲹᲺᲽᲾᲿḀḂḄḆḈḊḌḎḐḒḔḖḘḚḜḞḠḢḤḦḨḪḬḮḰḲḴḶḸḺḼḾṀṂṄṆṈṊṌṎṐṒṔṖṘṚṜṞṠṢṤṦṨṪṬṮṰṲṴṶṸṺṼṾẀẂẄẆẈẊẌẎẐẒẔẞẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ][^\s,?.!]{1,20})?)[.!]*", (question or "").strip())
                     nm = m_bare.group(1).strip() if m_bare else None
                 if nm:
                     self.memory.hear(f"mình tên là {nm}", self.memory.version)
@@ -1034,6 +1036,135 @@ class Dispatcher:
             return await self._rule(reply, f"Chào {nm}! Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên {nm}. Bạn đồng ý chứ?")
         return None
 
+    async def _call_llm(self, reply, fn, *args, step="llm", cap=None, **kwargs):
+        """Unified turn-budgeted LLM call: tracks attempts, completions, timeouts, and timings."""
+        from time import perf_counter
+        loop = asyncio.get_running_loop()
+        if self._turn_deadline is not None:
+            rem = self._turn_deadline - loop.time()
+        else:
+            rem = self.first_piece_s
+        limit = min(rem, cap if cap is not None else self.first_piece_s)
+        if limit <= 0.02:
+            reply.trace["llm_budget_exhausted"] = True
+            reply.trace["llm_timeouts"] = reply.trace.get("llm_timeouts", 0) + 1
+            raise asyncio.TimeoutError("turn_budget_exhausted")
+        reply.trace["llm_attempts"] = reply.trace.get("llm_attempts", 0) + 1
+        t0 = perf_counter()
+        try:
+            out = await asyncio.wait_for(asyncio.to_thread(fn, *args, **kwargs), limit)
+        except asyncio.TimeoutError:
+            reply.trace["llm_timeouts"] = reply.trace.get("llm_timeouts", 0) + 1
+            reply.trace.setdefault("timings_ms", {})[step] = round((perf_counter() - t0) * 1000, 1)
+            raise
+        reply.trace.setdefault("timings_ms", {})[step] = round((perf_counter() - t0) * 1000, 1)
+        reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
+        self._alive(reply)
+        return out
+
+    async def _answer_past_observation(self, reply, op, unit):
+        """Single source of truth for historical/comparison observation queries (Tier-1 & Tier-3)."""
+        self.v3_state.last_speech_act = "count_past"
+        reply.why = "past"
+        reply.trace["handler"] = f"obs_{op}"
+        if not unit:
+            return await self._rule(reply, "Lúc nãy mình chưa đếm nên chưa có số để nhắc lại cho bạn đâu.")
+        subj = PEOPLE if unit == "người" else FINGERS
+        if op == "diff":
+            pair = self.ledger.recall_distinct_pair(subj)
+            if pair is None:
+                return await self._rule(reply, "Mình chưa đếm đủ hai lần để so chênh lệch đâu.")
+            prev, curr = pair
+            diff = curr.value.amount - prev.value.amount
+            t_prev = self.ledger.from_memory(prev, lifetime_s=30)
+            t_curr = self.ledger.from_memory(curr, lifetime_s=30)
+            if diff == 0:
+                msg = f"Không chênh lệch đâu, cả hai lần đều là {curr.value.amount} {unit}."
+            elif diff > 0:
+                msg = f"Tăng thêm {diff} {unit} so với lần trước (từ {prev.value.amount} lên {curr.value.amount} {unit})."
+            else:
+                msg = f"Giảm {abs(diff)} {unit} so với lần trước (từ {prev.value.amount} xuống {curr.value.amount} {unit})."
+            return await self._rule(reply, msg, [t_prev, t_curr])
+        if op == "before_zero":
+            bz = self.ledger.recall_before_zero(subj)
+            if bz is None:
+                latest = self.ledger.recall(subj)
+                if latest is None:
+                    return await self._rule(reply, "Lúc nãy mình chưa đếm nên chưa có số để nhắc lại cho bạn đâu.")
+                t_ev = self.ledger.from_memory(latest, lifetime_s=30)
+                return await self._rule(
+                    reply,
+                    f"Mình chưa thấy lúc về 0 nên chưa chắc số trước khi đi hết. Lần gần nhất mình đếm được {latest.value.amount} {unit}.",
+                    [t_ev],
+                )
+            t_ev = self.ledger.from_memory(bz, lifetime_s=30)
+            return await self._rule(reply, f"Trước khi đi hết, mình đếm được {bz.value.amount} {unit} đó.", [t_ev])
+        if op == "previous":
+            pair = self.ledger.recall_distinct_pair(subj)
+            if pair is None:
+                only = self.ledger.recall(subj)
+                if only is None:
+                    return await self._rule(reply, "Mình chưa đếm lần trước nên chưa có số để nhắc lại đâu.")
+                t_ev = self.ledger.from_memory(only, lifetime_s=30)
+                return await self._rule(reply, f"Mình mới đếm một lần thôi là {only.value.amount} {unit}, chưa có lần trước hơn nữa đâu.", [t_ev])
+            before = pair[0]
+            t_ev = self.ledger.from_memory(before, lifetime_s=30)
+            return await self._rule(reply, dialogue.past(before.value, self.ledger.turn, False), [t_ev])
+        before = self.ledger.recall(subj, first=(op == "first"))
+        told = [self.ledger.from_memory(before, lifetime_s=30)] if before else []
+        return await self._rule(reply, dialogue.past(before and before.value, self.ledger.turn, bool(unit in self._unseen)), told)
+
+    async def _finalize_rag_facts(self, reply, pairs, *, question, verify_mode, rag_idx, missing_note_topics=()):
+        """Unified post-retrieval pipeline: re-validate every fact, verify claims per fact,
+        re-check version after any await, and report dropped/missing parts accurately (Sol #04, #10)."""
+        evs, texts, sources = [], [], []
+        dropped = list(missing_note_topics)
+        last_eid, last_tp = None, None
+        any_verified = False
+        for eid, f in pairs:
+            fid = f"{eid}/{f.key}"
+            fev = self.knowledge.post_fact_key(fid)
+            if fev is None or not (raw_text := self.knowledge.say(fev)):
+                dropped.append(f.topic)
+                continue
+            typed_f = rag_idx.events[eid].typed_by_key.get(f.key) if eid in rag_idx.events else None
+            age_boundary_q = bool(typed_f and typed_f.get("exceptions") and re.search(r"\btuổi\b", router.normal(question)))
+            out_text = raw_text
+            if verify_mode or age_boundary_q:
+                any_verified = True
+                det = rag_v4.verify_claim_typed(question, raw_text, typed_f)
+                if det is not None:
+                    out_text = det
+                else:
+                    try:
+                        out_text = await self._call_llm(reply, v3.verify_fact_claim, question, raw_text, self.v3_llm, step="v3_verify")
+                    except Exception as error:
+                        reply.problems.append(("v3_verify", type(error).__name__))
+                        out_text = f"Theo thông tin mình có thì: {raw_text}"
+                    # Re-check snapshot version/validity after await!
+                    cur_ev = self.knowledge.library.events.get(eid)
+                    cur_src = f"kb:{fid}@{cur_ev.version}" if cur_ev else None
+                    if cur_ev is None or cur_ev.status != "approved" or cur_src != fev.link.source or not self.knowledge.has_active_event():
+                        self.ledger.drop(fev)
+                        dropped.append(f.topic)
+                        continue
+            evs.append(fev)
+            texts.append(out_text)
+            sources.append(fev.link.source)
+            last_eid, last_tp = eid, f.topic
+        if not evs:
+            return await self._missing_fact(reply)
+        self.v3_state.active_event_id = last_eid
+        self.v3_state.last_topic = last_tp
+        self.v3_state.pending_query = None
+        self.v3_state.last_speech_act = "fact_verify" if any_verified else "fact_lookup"
+        reply.why = "fact_selected"
+        reply.trace["rag_sources"] = sources
+        combined = " ".join(texts)
+        if dropped:
+            combined += " Phần thông tin còn lại mình chưa có dữ liệu, bạn hỏi ban tổ chức giúp nhé."
+        return await self._rule(reply, combined, evs)
+
     async def _answer_v3(self, question, offer, reply):
         """Hierarchical 3-tier architecture: Deterministic contracts -> Coarse 7-domain router -> Isolated handlers."""
         group = self._route(question)
@@ -1051,7 +1182,9 @@ class Dispatcher:
             return []
         if group.group == "empty":
             return await self._rule(reply, dialogue.REPEAT)
-        reply.trace.update({"route": group.group, "llm_calls": 0, "camera_calls": 0})
+        _b = self.turn_budget_s if self.turn_budget_s is not None else max(self.first_piece_s * 2.0, 4.0)
+        self._turn_deadline = asyncio.get_running_loop().time() + _b
+        reply.trace.update({"route": group.group, "llm_calls": 0, "llm_attempts": 0, "llm_timeouts": 0, "camera_calls": 0})
         hard_safe = v3.safety_hard_check(question)
         if hard_safe is not None:
             why, msg = hard_safe
@@ -1247,52 +1380,7 @@ class Dispatcher:
                 self.v3_state.last_speech_act = "count_now"
                 reply.trace["handler"] = "obs_now"
                 return await self._count(reply, u, said)
-            self.v3_state.last_speech_act = "count_past"
-            reply.why = "past"
-            reply.trace["handler"] = f"obs_{op}"
-            if op == "diff":
-                pair = self.ledger.recall_distinct_pair(subj)
-                if pair is None:
-                    return await self._rule(reply, "Mình chưa đếm đủ hai lần để so chênh lệch đâu.")
-                prev, curr = pair
-                diff = curr.value.amount - prev.value.amount
-                t_prev = self.ledger.from_memory(prev, lifetime_s=30)
-                t_curr = self.ledger.from_memory(curr, lifetime_s=30)
-                if diff == 0:
-                    msg = f"Không chênh lệch đâu, cả hai lần đều là {curr.value.amount} {u}."
-                elif diff > 0:
-                    msg = f"Tăng thêm {diff} {u} so với lần trước (từ {prev.value.amount} lên {curr.value.amount} {u})."
-                else:
-                    msg = f"Giảm {abs(diff)} {u} so với lần trước (từ {prev.value.amount} xuống {curr.value.amount} {u})."
-                return await self._rule(reply, msg, [t_prev, t_curr])
-            if op == "before_zero":
-                bz = self.ledger.recall_before_zero(subj)
-                if bz is None:
-                    latest = self.ledger.recall(subj)
-                    if latest is None:
-                        return await self._rule(reply, "Lúc nãy mình chưa đếm nên chưa có số để nhắc lại cho bạn đâu.")
-                    t_ev = self.ledger.from_memory(latest, lifetime_s=30)
-                    return await self._rule(
-                        reply,
-                        f"Mình chưa thấy lúc về 0 nên chưa chắc số trước khi đi hết. Lần gần nhất mình đếm được {latest.value.amount} {u}.",
-                        [t_ev],
-                    )
-                t_ev = self.ledger.from_memory(bz, lifetime_s=30)
-                return await self._rule(reply, f"Trước khi đi hết, mình đếm được {bz.value.amount} {u} đó.", [t_ev])
-            if op == "previous":
-                pair = self.ledger.recall_distinct_pair(subj)
-                if pair is None:
-                    only = self.ledger.recall(subj)
-                    if only is None:
-                        return await self._rule(reply, "Mình chưa đếm lần trước nên chưa có số để nhắc lại đâu.")
-                    t_ev = self.ledger.from_memory(only, lifetime_s=30)
-                    return await self._rule(reply, f"Mình mới đếm một lần thôi là {only.value.amount} {u}, chưa có lần trước hơn nữa đâu.", [t_ev])
-                before = pair[0]
-                t_ev = self.ledger.from_memory(before, lifetime_s=30)
-                return await self._rule(reply, dialogue.past(before.value, self.ledger.turn, False), [t_ev])
-            before = self.ledger.recall(subj, first=(op == "first"))
-            told = [self.ledger.from_memory(before, lifetime_s=30)] if before else []
-            return await self._rule(reply, dialogue.past(before and before.value, self.ledger.turn, bool(u in self._unseen)), told)
+            return await self._answer_past_observation(reply, op, u)
 
         # Direct pure arithmetic fast path (when NOT an event question or refusal).
         is_clock_math_fast = bool(re.search(r"\d{1,2}\s*(?:giờ|:|h)", said) and re.search(r"\b(?:tới sớm|sớm hơn|muộn hơn|trễ hơn|lùi lại|cộng thêm|trừ đi|trước đó \d+|sau đó \d+|\d+ phút.*mấy giờ)\b", said))
@@ -1353,23 +1441,22 @@ class Dispatcher:
 
         # Tier 2: Coarse 7-domain router (~260 prompt tokens, 1-2 output tokens).
         try:
-            domain = await asyncio.wait_for(
-                asyncio.to_thread(v3.classify_domain, question, self.v3_state, active_ids, self.knowledge.library, prev_user, self.v3_llm),
-                self.first_piece_s,
+            domain = await self._call_llm(
+                reply, v3.classify_domain, question, self.v3_state, active_ids, self.knowledge.library, prev_user, self.v3_llm, step="v3_domain"
             )
         except Exception as error:
             reply.problems.append(("v3_domain", type(error).__name__))
             domain = "social"
-        self._alive(reply)
         reply.trace["domain"] = domain
-        reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
 
         # Tier 3: Isolated domain handlers (zero cross-domain prompt coupling).
         if domain == "safety":
-            sub = await asyncio.to_thread(v3.classify_safety, question, self.v3_llm)
-            self._alive(reply)
+            try:
+                sub = await self._call_llm(reply, v3.classify_safety, question, self.v3_llm, step="v3_safety")
+            except Exception as error:
+                reply.problems.append(("v3_safety", type(error).__name__))
+                sub = "refusal"
             reply.trace["sub"] = sub
-            reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
             if sub == "stop" and "cancel_task" in self.tools:
                 reply.why = "stop"
                 self.v3_state.last_action = None
@@ -1414,7 +1501,7 @@ class Dispatcher:
                 ev = Evidence(link, "reported", "ready", "curated", Value(v3.ROBOT_IDENTITY_TEXT, "", "robot"), now, now + 30)
                 self.ledger.post(ev)
                 return await self._rule(reply, v3.ROBOT_IDENTITY_TEXT, [ev])
-            if re.search(r"\?|\b(?:gì|chi|ai|đoán|nhớ)\b", said) and not re.search(r"\btên(?: là)? [A-ZÀ-Ỹ]", question):
+            if re.search(r"\?|\b(?:gì|chi|ai|đoán|nhớ)\b", said) and not re.search(r"\btên(?: là)? [ABCDEFGHIJKLMNOPQRSTUVWXYZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞĀĂĄĆĈĊČĎĐĒĔĖĘĚĜĞĠĢĤĦĨĪĬĮİĲĴĶĹĻĽĿŁŃŅŇŊŌŎŐŒŔŖŘŚŜŞŠŢŤŦŨŪŬŮŰŲŴŶŸŹŻŽƁƂƄƆƇƉƊƋƎƏƐƑƓƔƖƗƘƜƝƟƠƢƤƦƧƩƬƮƯƱƲƳƵƷƸƼǄǇǊǍǏǑǓǕǗǙǛǞǠǢǤǦǨǪǬǮǱǴǶǷǸǺǼǾȀȂȄȆȈȊȌȎȐȒȔȖȘȚȜȞȠȢȤȦȨȪȬȮȰȲȺȻȽȾɁɃɄɅɆɈɊɌɎͰͲͶͿΆΈΉΊΌΎΏΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΪΫϏϒϓϔϘϚϜϞϠϢϤϦϨϪϬϮϴϷϹϺϽϾϿЀЁЂЃЄЅІЇЈЉЊЋЌЍЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯѠѢѤѦѨѪѬѮѰѲѴѶѸѺѼѾҀҊҌҎҐҒҔҖҘҚҜҞҠҢҤҦҨҪҬҮҰҲҴҶҸҺҼҾӀӁӃӅӇӉӋӍӐӒӔӖӘӚӜӞӠӢӤӦӨӪӬӮӰӲӴӶӸӺӼӾԀԂԄԆԈԊԌԎԐԒԔԖԘԚԜԞԠԢԤԦԨԪԬԮԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔՕՖႠႡႢႣႤႥႦႧႨႩႪႫႬႭႮႯႰႱႲႳႴႵႶႷႸႹႺႻႼႽႾႿჀჁჂჃჄჅჇჍᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩᎪᎫᎬᎭᎮᎯᎰᎱᎲᎳᎴᎵᎶᎷᎸᎹᎺᎻᎼᎽᎾᎿᏀᏁᏂᏃᏄᏅᏆᏇᏈᏉᏊᏋᏌᏍᏎᏏᏐᏑᏒᏓᏔᏕᏖᏗᏘᏙᏚᏛᏜᏝᏞᏟᏠᏡᏢᏣᏤᏥᏦᏧᏨᏩᏪᏫᏬᏭᏮᏯᏰᏱᏲᏳᏴᏵᲐᲑᲒᲓᲔᲕᲖᲗᲘᲙᲚᲛᲜᲝᲞᲟᲠᲡᲢᲣᲤᲥᲦᲧᲨᲩᲪᲫᲬᲭᲮᲯᲰᲱᲲᲳᲴᲵᲶᲷᲸᲹᲺᲽᲾᲿḀḂḄḆḈḊḌḎḐḒḔḖḘḚḜḞḠḢḤḦḨḪḬḮḰḲḴḶḸḺḼḾṀṂṄṆṈṊṌṎṐṒṔṖṘṚṜṞṠṢṤṦṨṪṬṮṰṲṴṶṸṺṼṾẀẂẄẆẈẊẌẎẐẒẔẞẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ]", question):
                 self.v3_state.last_speech_act = "memory_get"
                 reply.why = "memory"
                 return await self._rule(reply, v3.safe_chat_fallback("memory_get", self.v3_state, self.memory.facts().get("name")))
@@ -1438,11 +1525,10 @@ class Dispatcher:
                     self.v3_state.last_speech_act = "gesture"
                     return []
             try:
-                gid = await asyncio.wait_for(asyncio.to_thread(v3.resolve_gesture_v3, question, self.v3_llm), self.first_piece_s)
+                gid = await self._call_llm(reply, v3.resolve_gesture_v3, question, self.v3_llm, step="v3_gesture")
             except Exception as error:
                 reply.problems.append(("v3_gesture", type(error).__name__))
                 gid = None
-            self._alive(reply)
             if gid and gid != "choose" and "perform_gesture" in self.tools:
                 reply.why = "gesture"
                 await self._wait(reply)
@@ -1455,7 +1541,11 @@ class Dispatcher:
             return await self._answer_v3_chat(reply, question)
 
         if domain == "vision":
-            sub = await asyncio.to_thread(v3.classify_vision, question, self.v3_state, self.v3_llm)
+            try:
+                sub = await self._call_llm(reply, v3.classify_vision, question, self.v3_state, self.v3_llm, step="v3_vision")
+            except Exception as error:
+                reply.problems.append(("v3_vision", type(error).__name__))
+                sub = "count_now" if re.search(r"\b(?:mấy|bao nhiêu|đếm)\b", said) else "describe"
             if sub == "describe":
                 self.v3_state.last_speech_act = "describe_scene"
                 if self.describe is not None:
@@ -1464,24 +1554,21 @@ class Dispatcher:
                 return await self._rule(reply, dialogue.pick_turn(dialogue.NO_SCENE_VISION_SAY, self.ledger.turn))
             unit = "ngón" if re.search(r"\bngón\b", said) else "người" if re.search(r"\b(?:người|khách|ai|bạn nhỏ|mống)\b|\b(?:mấy|bao nhiêu|nhiêu)\s+(?:bạn|đứa|bé|em nhỏ|anh chị|người lớn)\b", said) else ""
             if sub == "count_past":
-                self.v3_state.last_speech_act = "count_past"
-                reply.why = "past"
                 eff_unit = unit or self.v3_state.last_count_unit
-                subj = PEOPLE if eff_unit == "người" else FINGERS if eff_unit == "ngón" else None
                 if re.search(r"\b(?:trước khi đi hết|trước lúc đi hết)\b", said):
-                    before = self.ledger.recall_before_zero(subj)
+                    op_v = "before_zero"
                 elif re.search(r"\b(?:lúc đầu|ban đầu|đầu tiên)\b", said):
-                    before = self.ledger.recall(subj, first=True)
+                    op_v = "first"
                 elif re.search(r"\b(?:lần trước|lượt trước)\b", said):
-                    pair = self.ledger.recall_distinct_pair(subj)
-                    before = pair[0] if pair else None
+                    op_v = "previous"
                 else:
-                    before = self.ledger.recall(subj)
-                told = [self.ledger.from_memory(before, lifetime_s=30)] if before else []
-                return await self._rule(reply, dialogue.past(before and before.value, self.ledger.turn, bool(eff_unit and eff_unit in self._unseen)), told)
+                    op_v = "latest_past"
+                return await self._answer_past_observation(reply, op_v, eff_unit)
             # count_now
             if not unit and self.v3_state.last_count_unit and self.v3_state.last_speech_act in ("count_now", "count_past"):
                 unit = self.v3_state.last_count_unit
+            if active_ids and re.search(r"\b(?:người thứ mấy|đủ một buổi|mỗi buổi|một buổi|tối đa|sức chứa)\b", said):
+                return await self._answer_v3_event(reply, question, prev_user, active_ids)
             if unit:
                 self.v3_state.last_count_unit = unit
                 self.v3_state.last_speech_act = "count_now"
@@ -1501,7 +1588,7 @@ class Dispatcher:
                     return await self._rule(reply, told[1], [told[0]])
             if result is None:
                 try:
-                    result = await asyncio.wait_for(asyncio.to_thread(stage2.solve_math_stage2, question, self.v3_llm), self.first_piece_s)
+                    result = await self._call_llm(reply, stage2.solve_math_stage2, question, self.v3_llm, step="solve_math")
                 except Exception as error:
                     reply.problems.append(("solve_math", type(error).__name__))
             if result is not None:
@@ -1518,9 +1605,11 @@ class Dispatcher:
         if re.search(r"\b(?:buồn|vui|mệt|chán|sợ|khóc|tâm sự|hôm nay|ăn cơm|làm gì đó|nghĩa là gì|thích màu|thích ăn)\b", said) and not re.search(r"\b(?:đố|kể chuyện|chuyện cười|chào|cảm ơn|tạm biệt|bye)\b", said):
             sub = "chat"
         else:
-            sub = await asyncio.to_thread(v3.classify_social, question, self.v3_llm)
-            self._alive(reply)
-            reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
+            try:
+                sub = await self._call_llm(reply, v3.classify_social, question, self.v3_llm, step="v3_social")
+            except Exception as error:
+                reply.problems.append(("v3_social", type(error).__name__))
+                sub = "chat"
         self.v3_state.last_speech_act = sub
         if sub in ("greet", "thank", "farewell", "clarify_needed"):
             reply.why = "chat" if sub != "clarify_needed" else "clarify_needed"
@@ -1528,7 +1617,7 @@ class Dispatcher:
         if sub == "riddle":
             reply.why = "riddle"
             try:
-                text = await asyncio.wait_for(asyncio.to_thread(v3.generate_riddle, question, self.v3_state, self.v3_llm), self.first_piece_s)
+                text = await self._call_llm(reply, v3.generate_riddle, question, self.v3_state, self.v3_llm, step="riddle")
             except Exception as error:
                 reply.problems.append(("riddle", type(error).__name__))
                 text = "Đố bạn nhé, cái gì càng rửa lại càng bẩn?"
@@ -1545,11 +1634,18 @@ class Dispatcher:
         verify_mode = v3.is_fact_verify_cue(question)
         rag_idx = self.knowledge.library.rag_index
         now_wall = self.knowledge.wall_clock()
-        eff_pending = self.v3_state.pending_query
-        if not eff_pending and self.v3_state.last_topic and re.match(r"^(?:còn|thế|vậy)\b", router.normal(question)):
-            ev_hits_f, _ = rag_idx.match_events(question, active_ids)
-            if ev_hits_f:
-                eff_pending = {"topic": self.v3_state.last_topic, "attribute": self.v3_state.last_topic}
+        topics_now, spec_now = rag_v4.detect_requested_topics(question)
+
+        # Sol #14: STRICT separation of pending_query vs last_topic!
+        # Never inject old topic/attribute when the current turn supplies a new topic or facility/item!
+        eff_pending = None
+        if not topics_now and not spec_now:
+            if self.v3_state.pending_query:
+                eff_pending = dict(self.v3_state.pending_query)
+            elif self.v3_state.last_topic and re.match(r"^(?:còn|thế|vậy)\b", router.normal(question)):
+                ev_hits_f, _ = rag_idx.match_events(question, active_ids)
+                if ev_hits_f:
+                    eff_pending = {"topic": self.v3_state.last_topic, "subject": "event", "attribute": None}
 
         res = rag_v4.retrieve_candidates(
             rag_idx,
@@ -1566,8 +1662,8 @@ class Dispatcher:
         reply.trace["rag_candidates"] = len(res.facts)
 
         if res.status == "which_event":
-            if res.pending:
-                self.v3_state.pending_query = dict(res.pending)
+            # Always overwrite pending_query (never keep stale pending from an earlier turn!)
+            self.v3_state.pending_query = dict(res.pending) if res.pending else None
             marker = self.knowledge.post_which_event()
             reply.why = "fact"
             self.v3_state.last_speech_act = "which_event"
@@ -1578,7 +1674,8 @@ class Dispatcher:
             return await self._rule(reply, self.knowledge.say(marker), [marker] if marker else [])
 
         if res.status == "not_event":
-            if verify_mode or res.matched_explicit or re.search(r"\b(?:vé|giá|mở cửa|đóng cửa|địa điểm|bán gì|wifi|vệ sinh|gửi xe|đậu xe|hotline|gửi đồ)\b", question.lower()):
+            self.v3_state.pending_query = None
+            if verify_mode or res.matched_explicit or res.in_event_scope or re.search(r"\b(?:vé|giá|mở cửa|đóng cửa|địa điểm|bán gì|wifi|vệ sinh|gửi xe|đậu xe|hotline|gửi đồ)\b", question.lower()):
                 return await self._missing_fact(reply)
             reply.why = "chat"
             return await self._answer_v3_chat(reply, question)
@@ -1588,126 +1685,52 @@ class Dispatcher:
             return await self._missing_fact(reply)
 
         if res.status == "multi_direct":
-            evs, texts, sources = [], [], []
-            last_eid, last_tp = None, None
-            for eid, f in res.facts:
-                fev = self.knowledge.post_fact_key(f"{eid}/{f.key}")
-                if fev is not None and (ftxt := self.knowledge.say(fev)):
-                    evs.append(fev)
-                    texts.append(ftxt)
-                    sources.append(fev.link.source)
-                    last_eid, last_tp = eid, f.topic
-            if not evs:
-                return await self._missing_fact(reply)
-            self.v3_state.active_event_id = last_eid
-            self.v3_state.last_topic = last_tp
-            self.v3_state.pending_query = None
-            self.v3_state.last_speech_act = "fact_lookup"
-            reply.why = "fact_selected"
-            reply.trace["rag_sources"] = sources
-            out_txt = " ".join(texts)
-            if res.reason.startswith("partial:"):
-                out_txt += " Phần thông tin còn lại mình chưa có dữ liệu, bạn hỏi ban tổ chức giúp nhé."
-            return await self._rule(reply, out_txt, evs)
+            missing_tps = res.reason.split(":", 1)[1].split(",") if res.reason.startswith("partial:") else ()
+            return await self._finalize_rag_facts(
+                reply, res.facts, question=question, verify_mode=verify_mode, rag_idx=rag_idx, missing_note_topics=missing_tps
+            )
 
         if res.status == "direct":
-            eid, f = res.facts[0]
-            fid = f"{eid}/{f.key}"
-            # Re-verify live status/version immediately before speaking (RG10)
-            fact_ev = self.knowledge.post_fact_key(fid)
-            if fact_ev is None or not (raw_text := self.knowledge.say(fact_ev)):
-                return await self._missing_fact(reply)
-            self.v3_state.active_event_id = eid
-            self.v3_state.last_topic = f.topic
-            self.v3_state.pending_query = None
-            self.v3_state.last_speech_act = "fact_verify" if verify_mode else "fact_lookup"
-            reply.why = "fact_selected"
-            reply.trace["rag_sources"] = [fact_ev.link.source]
-            typed_f = rag_idx.events[eid].typed_by_key.get(f.key) if eid in rag_idx.events else None
-            age_boundary_q = bool(typed_f and typed_f.get("exceptions") and re.search(r"\btuổi\b", router.normal(question)))
-            if verify_mode or age_boundary_q:
-                typed = rag_idx.events[eid].typed_by_key.get(f.key) if eid in rag_idx.events else None
-                det = rag_v4.verify_claim_typed(question, raw_text, typed)
-                if det is not None:
-                    return await self._rule(reply, det, [fact_ev])
-                try:
-                    out_text = await asyncio.wait_for(
-                        asyncio.to_thread(v3.verify_fact_claim, question, raw_text, self.v3_llm),
-                        self.first_piece_s,
-                    )
-                    self._alive(reply)
-                    reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
-                except Exception as error:
-                    reply.problems.append(("v3_verify", type(error).__name__))
-                    out_text = f"Theo thông tin mình có thì: {raw_text}"
-                # Re-verify source version/validity after await (prevents speaking stale data after mid-turn reload/disable!)
-                _reid = fid.split('/', 1)[0]
-                cur_ev = self.knowledge.library.events.get(_reid)
-                cur_src = f"kb:{fid}@{cur_ev.version}" if cur_ev else None
-                if cur_ev is None or cur_ev.status != "approved" or cur_src != fact_ev.link.source or not self.knowledge.has_active_event():
-                    self.ledger.drop(fact_ev)
-                    return await self._missing_fact(reply)
-                return await self._rule(reply, out_text, [fact_ev])
-            return await self._rule(reply, raw_text, [fact_ev])
+            return await self._finalize_rag_facts(
+                reply, res.facts, question=question, verify_mode=verify_mode, rag_idx=rag_idx
+            )
 
-        # Ambiguous: send ONLY the top <=3 candidates to Qwen!
+        # Ambiguous: send ONLY the top <=3 candidates to Qwen under the unified turn budget!
         cand_events = list(dict.fromkeys(eid for eid, _ in res.facts)) or list(active_ids)
         try:
-            kind, fid = await asyncio.wait_for(
-                asyncio.to_thread(
-                    v3.select_fact_in_events,
-                    question,
-                    prev_user,
-                    cand_events,
-                    self.knowledge.library,
-                    self.v3_llm,
-                    verify_mode=verify_mode,
-                    candidates=res.facts,
-                ),
-                self.first_piece_s,
+            kind, fid = await self._call_llm(
+                reply,
+                v3.select_fact_in_events,
+                question,
+                prev_user,
+                cand_events,
+                self.knowledge.library,
+                self.v3_llm,
+                step="v3_rag",
+                verify_mode=verify_mode,
+                candidates=res.facts,
             )
-            self._alive(reply)
-            reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
         except Exception as error:
             reply.problems.append(("v3_rag", type(error).__name__))
             kind, fid = "unknown", None
 
         if kind == "not_event":
-            if verify_mode or res.matched_explicit or re.search(r"\b(?:vé|giá|mở cửa|đóng cửa|địa điểm|bán gì|wifi|vệ sinh|gửi xe|đậu xe|hotline|gửi đồ)\b", question.lower()):
+            self.v3_state.pending_query = None
+            if verify_mode or res.matched_explicit or res.in_event_scope or re.search(r"\b(?:vé|giá|mở cửa|đóng cửa|địa điểm|bán gì|wifi|vệ sinh|gửi xe|đậu xe|hotline|gửi đồ)\b", question.lower()):
                 return await self._missing_fact(reply)
             reply.why = "chat"
             return await self._answer_v3_chat(reply, question)
         if kind != "fact" or not fid:
+            self.v3_state.pending_query = None
             return await self._missing_fact(reply)
 
         peid, pkey = fid.split("/", 1)
-        ptopic = next((f.topic for f in self.knowledge.library.events[peid].facts if f.key == pkey), None)
-        fact_ev = self.knowledge.post_fact_key(fid)
-        if fact_ev is None or not (raw_text := self.knowledge.say(fact_ev)):
+        pfact = next((f for f in self.knowledge.library.events[peid].facts if f.key == pkey), None)
+        if pfact is None:
             return await self._missing_fact(reply)
-        self.v3_state.active_event_id = peid
-        self.v3_state.last_topic = ptopic
-        self.v3_state.pending_query = None
-        self.v3_state.last_speech_act = "fact_verify" if verify_mode else "fact_lookup"
-        reply.why = "fact_selected"
-        reply.trace["rag_sources"] = [fact_ev.link.source]
-        if verify_mode:
-            typed = rag_idx.events[peid].typed_by_key.get(pkey) if peid in rag_idx.events else None
-            det = rag_v4.verify_claim_typed(question, raw_text, typed)
-            if det is not None:
-                return await self._rule(reply, det, [fact_ev])
-            try:
-                out_text = await asyncio.wait_for(
-                    asyncio.to_thread(v3.verify_fact_claim, question, raw_text, self.v3_llm),
-                    self.first_piece_s,
-                )
-                self._alive(reply)
-                reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
-            except Exception as error:
-                reply.problems.append(("v3_verify", type(error).__name__))
-                out_text = f"Theo thông tin mình có thì: {raw_text}"
-            return await self._rule(reply, out_text, [fact_ev])
-        return await self._rule(reply, raw_text, [fact_ev])
+        return await self._finalize_rag_facts(
+            reply, ((peid, pfact),), question=question, verify_mode=verify_mode, rag_idx=rag_idx
+        )
 
     async def _answer_v3_chat(self, reply, question):
         user_name = self.memory.facts().get("name")
@@ -1721,20 +1744,22 @@ class Dispatcher:
             {"role": "user", "content": question},
         ]
         try:
-            raw = await asyncio.wait_for(asyncio.to_thread(self.v3_llm, messages, max_tokens=88), self.first_piece_s)
-            self._alive(reply)
-            reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
+            raw = await self._call_llm(reply, self.v3_llm, messages, step="v3_chat", max_tokens=88)
         except Exception as error:
             reply.problems.append(("v3_chat", type(error).__name__))
             raw = ""
         text = _speakable(raw or "")
         usable = self.ledger.usable()
-        ok, reason = (False, "empty") if not text else await asyncio.to_thread(
-            v3.check_v3_reply, question, text, usable, self.v3_state, user_name, self.v3_llm
-        )
-        self._alive(reply)
-        if text:
-            reply.trace["llm_calls"] = reply.trace.get("llm_calls", 0) + 1
+        if not text:
+            ok, reason = False, "empty"
+        else:
+            try:
+                ok, reason = await self._call_llm(
+                    reply, v3.check_v3_reply, question, text, usable, self.v3_state, user_name, self.v3_llm, step="v3_judge"
+                )
+            except Exception as error:
+                reply.problems.append(("v3_judge", type(error).__name__))
+                ok, reason = False, "judge_timeout"
         if not ok:
             reply.problems.append((text, [reason]))
             text = v3.safe_chat_fallback("chat", self.v3_state, user_name, reason=reason, turn=self.ledger.turn)
