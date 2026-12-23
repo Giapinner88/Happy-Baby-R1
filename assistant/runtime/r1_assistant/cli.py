@@ -83,7 +83,7 @@ def main():
     p.add_argument("--hb-source-root", type=Path, help="Read-only team HB checkout; pin effective policy and runtime hashes")
     p.add_argument("--isolated-hb", action="store_true", help="Include private HB source snapshot; leave shared robot HB untouched")
     p.add_argument("--walk-policy", help="Private isolated-HB walk policy bundle override")
-    p.add_argument("--tts-provider", choices=("openai", "elevenlabs"),
+    p.add_argument("--tts-provider", choices=("openai", "openai_reader", "elevenlabs"),
                    help="Private isolated-HB voice: tts.provider in voice/config/tuning.yaml (keys stay in /etc/hb/stack.env)")
     p = sub.add_parser("prepare-baseline", help="Stage private HB source and link existing robot dependencies; do not activate")
     p.add_argument("--root", type=Path, required=True)

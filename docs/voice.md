@@ -14,7 +14,7 @@ Giữ Select
   -> loa robot
 ```
 
-OpenAI không tạo giọng khi `tts.provider: "elevenlabs"`. Vì vậy giọng miền
+Khi `tts.provider: "elevenlabs"`, OpenAI chỉ tạo giọng nếu ElevenLabs hỏng (xem mục "Giọng dự phòng"). Vì vậy giọng miền
 Nam, âm sắc và độ ổn định phụ thuộc chủ yếu vào mẫu clone, `voice_id` và nhóm
 setting `tts`.
 
@@ -45,7 +45,7 @@ Mô hình bên trong KB002 chọn bằng `mode` trong `model_routing.json`:
 - Cả lượt có tối đa 6 giây, sau đó KB002 nói một câu soạn sẵn.
 - Robot đang làm việc và trong 20 giây sau đó, mọi câu đi thẳng tới Realtime để lệnh dừng không phải chờ.
 - Khi người nói yêu cầu quên, KB002 xóa trí nhớ của nó và xóa cả cuộc trò chuyện trên máy chủ.
-- KB002 cần `tts.provider: "elevenlabs"`.
+- KB002 chạy với `tts.provider` là `elevenlabs` hoặc `openai_reader`. Với `openai`, Realtime tự nói nên KB002 tắt.
 - Dữ kiện sự kiện đặt ở `voice/config/events/`, chỉ file `approved` và đang trong thời gian diễn ra được dùng. Khi chưa có
   file nào, KB002 chỉ biết đoạn "Thông tin bối cảnh" trong `voice/config/prompt.txt`.
 - Chuyện cười và truyện ngắn nằm trong `voice/config/stories.json`, KB002 kể nguyên văn và không lặp cho tới khi hết. Khách
@@ -54,6 +54,26 @@ Mô hình bên trong KB002 chọn bằng `mode` trong `model_routing.json`:
   `assistant/runtime/r1_assistant/voice.py`). Robot bỏ qua câu đệm khi có người đang nói.
 - Để Realtime trả lời mọi câu như bản cũ: đặt `HB_DIALOGUE=openai` trong `stack.env` rồi restart dịch vụ giọng nói.
 - Log mỗi lượt: `KB002 answers after ...ms: <lý do>` hoặc `KB002 hands over after ...ms: <lý do>`.
+
+### Giọng dự phòng
+
+Mô hình `gpt-realtime-2.1-mini` đọc nguyên văn câu đã có, qua kết nối riêng. Mô hình này không thấy cuộc trò chuyện và
+không tự trả lời.
+
+| `tts.provider` | Ai nói | KB002 |
+| --- | --- | --- |
+| `elevenlabs` (mặc định) | ElevenLabs. Khi ElevenLabs hỏng thì OpenAI đọc thay | Bật |
+| `openai_reader` | OpenAI đọc nguyên văn, không cần key ElevenLabs | Bật |
+| `openai` | Realtime tự nói | Tắt |
+
+- Tự đổi khi ElevenLabs từ chối vì chưa trả tiền, hết quota, sai quyền, hoặc khi không kết nối được sau các lần thử lại.
+  Câu đang nói dở được đọc tiếp từ chỗ dừng.
+- Đã đổi thì giữ giọng đó tới hết phiên. Khi phiên mở lại, ElevenLabs được thử lại từ đầu.
+- Khi có người ngắt lời, câu đang đọc bị hủy và âm thanh tới muộn bị bỏ.
+- Chọn giọng và mô hình ở `tts.reader` trong `voice/config/tuning.yaml`. File `assistant/config/tts_voice.json` có mục
+  `openai_reader` tương ứng, chỉ được dùng khi đặt `HB_TTS_CONFIG`. Đặt `fallback: false` để tắt việc tự đổi.
+- Log khi đổi: `ElevenLabs is out (<lý do>): the OpenAI reader ... speaks for the rest of this session`.
+- Log khi mô hình đọc khác câu đã cho: `OpenAI reader said something else`.
 
 ## 2. Yêu cầu trước khi chạy
 
@@ -338,6 +358,8 @@ Thứ tự cắm đúng: **bật mic đeo trước, rồi mới cắm cục thu 
   ElevenLabs khi chọn clone.
 - `voice/hb_voice/app.py`: đặt OpenAI Realtime ở chế độ output text, chèn
   `ElevenLabsTTSService` trước bridge loa và giữ đường rollback OpenAI.
+- `voice/hb_voice/tts.py`: giọng ElevenLabs, nối lại và đổi sang giọng dự phòng.
+- `voice/hb_voice/openai_reader.py`: giọng OpenAI đọc nguyên văn.
 - `voice/hb_voice/local_talk.py`, `voice/hb_voice/kb002/`: KB002, trả lời hoặc chuyển cho Realtime.
 - `voice/hb_voice/talk_models.py`: mô hình bên trong KB002, Qwen hoặc OpenAI.
 - `voice/hb_voice/turn_wire.py`: giữ câu hỏi lại cho KB002 rồi đưa câu trả lời của nó vào cùng đường với OpenAI.

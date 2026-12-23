@@ -18,5 +18,10 @@
   "openai": {
     "voice": "sage",
     "speed": 1.05
+  },
+  "openai_reader": {
+    "model": "gpt-realtime-2.1-mini",
+    "voice": "marin",
+    "fallback": true
   }
 }

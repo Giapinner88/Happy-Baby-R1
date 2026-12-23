@@ -32,7 +32,7 @@ SUPPORTED_VOICES = frozenset(
 )
 SUPPORTED_NOISE_REDUCTION = frozenset({"auto", "near_field", "far_field", "off"})
 SUPPORTED_ACTIVATION_MODES = frozenset({"both", "high_disarmed", "high_armed"})
-SUPPORTED_TTS_PROVIDERS = frozenset({"elevenlabs", "openai"})
+SUPPORTED_TTS_PROVIDERS = frozenset({"elevenlabs", "openai", "openai_reader"})
 SUPPORTED_CONVERSATION_VAD_EAGERNESS = frozenset({"low", "medium", "high"})
 SUPPORTED_MIC_SWITCH_MODES = frozenset({"manual", "auto"})
 SUPPORTED_GESTURE_MODES = frozenset({"off", "shadow", "execute"})
@@ -108,6 +108,9 @@ class VoiceConfig:
     camera_worker_kill_grace_ms: int = 250
     camera_worker_frame_max_age_ms: int = 1000
     camera_reply_timeout_ms: int = 2000
+    reader_model: str = "gpt-realtime-2.1-mini"
+    reader_voice: str = "marin"
+    reader_fallback: bool = True
 
     @classmethod
     def load(cls, tuning_path: str | Path | None = None) -> "VoiceConfig":
@@ -145,6 +148,8 @@ class VoiceConfig:
                 for k in ("model", "stability", "similarity_boost", "speed", "use_speaker_boost", "first_chunk"):
                     if k in el:
                         tts = {**tts, k: el[k]}
+            if isinstance(tts_cfg.get("openai_reader"), dict):
+                tts = {**tts, "reader": {**(tts.get("reader") or {}), **tts_cfg["openai_reader"]}}
             if isinstance(tts_cfg.get("openai"), dict):
                 oa = tts_cfg["openai"]
                 for k in ("voice", "speed"):
@@ -243,6 +248,17 @@ class VoiceConfig:
         elevenlabs_first_chunk = tts.get("first_chunk", "sentence")
         if elevenlabs_first_chunk not in ("sentence", "clause"):
             raise VoiceConfigError('tts.first_chunk must be "sentence" or "clause"')
+
+        reader = tts.get("reader") or {}
+        if not isinstance(reader, dict):
+            raise VoiceConfigError(f"tts.reader must be a mapping in {path}")
+        reader = {"model": cls.reader_model, "voice": cls.reader_voice, "fallback": cls.reader_fallback, **reader}
+        reader_model = _text(reader, "model", path)
+        reader_voice = _text(reader, "voice", path)
+        if reader_voice not in SUPPORTED_VOICES:
+            choices = ", ".join(sorted(SUPPORTED_VOICES))
+            raise VoiceConfigError(f"tts.reader.voice={reader_voice!r} is unsupported; choose: {choices}")
+        reader_fallback = _boolean(reader, "fallback", path)
 
         response_volume_percent = _integer(audio, "response_volume_percent", path)
         _range("audio.response_volume_percent", response_volume_percent, 0, 100)
@@ -478,6 +494,9 @@ class VoiceConfig:
             camera_worker_kill_grace_ms=camera_worker_kill_grace_ms,
             camera_worker_frame_max_age_ms=camera_worker_frame_max_age_ms,
             camera_reply_timeout_ms=camera_reply_timeout_ms,
+            reader_model=reader_model,
+            reader_voice=reader_voice,
+            reader_fallback=reader_fallback,
         )
 
     @property
@@ -532,10 +551,14 @@ class VoiceConfig:
         return prompt
 
     def safe_summary(self) -> str:
-        tts_summary = (
-            f"tts={self.tts_provider}"
-            if self.tts_provider == "openai"
-            else f"tts=elevenlabs/{self.elevenlabs_model} clone_configured=1"
+        reader = f"{self.reader_model}/{self.reader_voice}"
+        tts_summary = {
+            "openai": "tts=openai",
+            "openai_reader": f"tts=openai_reader/{reader}",
+        }.get(
+            self.tts_provider,
+            f"tts=elevenlabs/{self.elevenlabs_model} clone_configured=1 "
+            f"tts_backup={reader if self.reader_fallback else 'off'}",
         )
         return (
             f"model={self.model} {tts_summary} "

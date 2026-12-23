@@ -8,7 +8,7 @@ import sys
 from typing import Any
 
 MODEL_MODES = ("qwen_only", "openai_only", "qwen_fallback", "openai_fallback")
-TTS_PROVIDERS = ("elevenlabs", "openai")
+TTS_PROVIDERS = ("elevenlabs", "openai", "openai_reader")
 OPENAI_VOICES = ("alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar")
 TURN_STRUCTURES = ("s0", "s1", "s2", "s3")
 FRONT_GATE_BACKENDS = ("auto", "qwen", "openai", "none")
@@ -124,6 +124,16 @@ def load_tts_voice(path: str | Path | None = None) -> dict[str, Any]:
     if oa.get("voice") not in OPENAI_VOICES:
         raise ValueError(f"tts_voice.openai.voice must be one of {OPENAI_VOICES}, got {oa.get('voice')!r}")
     _check_num(oa.get("speed", 1.05), "openai.speed", 0.25, 1.5)
+    reader = raw.get("openai_reader") or {}
+    if not isinstance(reader, dict):
+        raise ValueError("tts_voice.openai_reader must be an object")
+    if reader.get("voice", "marin") not in OPENAI_VOICES:
+        raise ValueError(f"tts_voice.openai_reader.voice must be one of {OPENAI_VOICES}, got {reader.get('voice')!r}")
+    model = reader.get("model", "gpt-realtime-2.1-mini")
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError("tts_voice.openai_reader.model must be a name")
+    if type(reader.get("fallback", True)) is not bool:
+        raise ValueError("tts_voice.openai_reader.fallback must be bool")
     return raw
 
 

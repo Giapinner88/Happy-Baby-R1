@@ -1406,6 +1406,15 @@ _REFUSALS = {
 }
 
 
+def _round_sum(value, unit):
+    """'100 nghìn đồng' instead of '100000 đồng', or None. A round amount only, so nothing is lost."""
+    if unit not in ("đồng", "") or value < 10000 or value >= 10 ** 9 or value % 1000:
+        return None
+    millions, thousands = divmod(int(value) // 1000, 1000)
+    parts = ["%d triệu" % millions] * bool(millions) + ["%d nghìn" % thousands] * bool(thousands)
+    return _show(" ".join(parts), unit)
+
+
 def _amount(value):
     if value < 0:
         return "âm " + _amount(-value)
@@ -1472,7 +1481,7 @@ def say(result, turn=None):
         return _MISSING[result.missing]
     if result.kind == "time":
         return "Lúc đó là %s nhé." % result.value if turn is None else _TIME_SAY[turn % len(_TIME_SAY)] % result.value
-    words = _show(_amount(result.value), result.unit)
+    words = _round_sum(result.value, result.unit) or _show(_amount(result.value), result.unit)
     if result.kind in ("remaining", "duration") and result.unit == "phút" and result.value > 60:
         hours, minutes = divmod(result.value, 60)
         words += ", tức là %d giờ" % hours + (" %d phút" % minutes if minutes else "")

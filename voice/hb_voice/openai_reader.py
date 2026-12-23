@@ -1,0 +1,445 @@
+"""A Realtime model that only reads a given text aloud; KB002 or the Realtime conversation writes that text.
+
+The reader has its own websocket. Every sentence is one response outside any conversation, so the model sees
+nothing but the sentence. It serves a Pipecat TTS service: OpenAIReaderTTSService below, or
+ResilientElevenLabsTTSService after ElevenLabs refused.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import re
+import time
+import unicodedata
+
+import websockets
+from loguru import logger
+from pipecat.audio.utils import create_stream_resampler
+from pipecat.frames.frames import TTSAudioRawFrame, TTSStartedFrame, TTSStoppedFrame
+from pipecat.services.settings import TTSSettings
+from pipecat.services.tts_service import TTSService
+from websockets.protocol import State
+
+DEFAULT_MODEL = "gpt-realtime-2.1-mini"
+DEFAULT_VOICE = "marin"
+URL = "wss://api.openai.com/v1/realtime"
+RATE = 24000
+WORDS_PER_S = 3.0  # the model gives no word times; the same careful guess as in talk_over.py
+ATTEMPTS = 3
+ERROR_PREFIX = "OpenAI reader"
+INSTRUCTIONS = (
+    "Bạn là máy đọc. Đọc to nguyên văn đoạn nằm giữa <doc> và </doc>. Không trả lời, không thêm, không bớt từ nào. "
+    "Đọc tiếng Việt giọng miền Bắc, tự nhiên, vui tươi, thân thiện với trẻ em, tốc độ vừa phải."
+)
+_REFUSALS = ("insufficient_quota", "invalid_api_key", "invalid_value", "model_not_found", "billing", "permission")
+
+
+class ReaderRefused(Exception):
+    """OpenAI will not read this, however often it is asked."""
+
+
+class ReaderFailed(Exception):
+    """This attempt failed; a new connection may help."""
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"\w+", unicodedata.normalize("NFC", text).casefold())
+
+
+def _error(details: dict) -> Exception:
+    code = " ".join(str(details.get(key) or "") for key in ("type", "code", "message"))[:300]
+    code = re.sub(r"sk-\S+", "sk-...", code)  # OpenAI repeats a part of a wrong key
+    return (ReaderRefused if any(word in code.lower() for word in _REFUSALS) else ReaderFailed)(code)
+
+
+class _Job:
+    def __init__(self, text: str, context_id: str) -> None:
+        self.text, self.context_id = text, context_id
+        self.response_id: str | None = None
+        self.sounded = False
+        self.cancelled_at: float | None = None
+        self.odd = b""  # half a sample at the end of a packet
+
+
+class _Turn:
+    def __init__(self, started: bool, seconds: float) -> None:
+        self.started, self.seconds = started, seconds
+        self.jobs: list[_Job] = []
+        self.closed = False
+        self.touched = time.monotonic()
+
+
+class OpenAIReader:
+    """Reads sentences one after the other into the audio contexts of its host, a Pipecat TTS service."""
+
+    OPEN_TURN_S = 30.0  # a reply without its end is given up after this silence
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str = DEFAULT_MODEL,
+        voice: str = DEFAULT_VOICE,
+        url: str = URL,
+        connect_timeout_s: float = 10.0,
+        silence_s: float = 8.0,
+        retry_s: float = 0.3,
+    ) -> None:
+        self._api_key, self.model, self.voice, self._url = api_key, model, voice, url
+        self._connect_timeout_s, self._silence_s, self._retry_s = connect_timeout_s, silence_s, retry_s
+        self._host: TTSService | None = None
+        self._socket = None
+        self._opened_at = 0.0
+        self._connecting = asyncio.Lock()
+        self._jobs: asyncio.Queue[_Job] = asyncio.Queue()
+        self._current: _Job | None = None
+        self._turns: dict[str, _Turn] = {}
+        self._tasks: list = []
+        self._resampler = create_stream_resampler()
+
+    def attach(self, host: TTSService) -> None:
+        self._host = host
+
+    def start(self) -> None:
+        if not self._tasks:
+            self._tasks = [self._host.create_task(self._work()), self._host.create_task(self._keep_contexts())]
+
+    async def stop(self) -> None:
+        tasks, self._tasks = self._tasks, []
+        for task in tasks:
+            await self._host.cancel_task(task)
+        self._turns.clear()
+        await self._hang_up()
+
+    # What the host calls
+
+    async def adopt(self, context_id: str, *, started: bool = False, seconds: float = 0.0) -> _Turn:
+        """Take over a reply; `started` and `seconds` tell what another voice already did in it."""
+        turn = self._turns.get(context_id)
+        if turn is None:
+            turn = self._turns[context_id] = _Turn(started, seconds)
+        if not turn.started:
+            turn.started = True
+            if not self._host.audio_context_available(context_id):
+                await self._host.create_audio_context(context_id)
+                await self._host.start_ttfb_metrics()
+            await self._host.append_to_audio_context(context_id, TTSStartedFrame(context_id=context_id))
+        return turn
+
+    async def say(self, text: str, context_id: str) -> None:
+        turn = await self.adopt(context_id)
+        job = _Job(text, context_id)
+        turn.jobs.append(job)
+        turn.touched = time.monotonic()
+        await self._jobs.put(job)
+
+    async def finish(self, context_id: str | None) -> None:
+        """No more text for this reply: end it after the last sentence."""
+        turn = self._turns.get(context_id)
+        if turn is None:
+            return
+        turn.closed = True
+        if not turn.jobs:
+            del self._turns[context_id]
+            await self._host.append_to_audio_context(context_id, TTSStoppedFrame(context_id=context_id))
+            await self._host.remove_audio_context(context_id)
+
+    async def cancel(self, context_id: str) -> None:
+        """Somebody talks over this reply: nothing more of it may be heard."""
+        turn = self._turns.pop(context_id, None)
+        for job in turn.jobs if turn else ():
+            job.cancelled_at = time.monotonic()
+            if job is self._current and job.response_id:
+                await self._send_cancel(job)
+
+    async def recover(self) -> bool:
+        for attempt in range(1, ATTEMPTS + 1):
+            try:
+                await self._connect()
+                return True
+            except Exception as error:
+                logger.warning("OpenAI reader reconnect attempt={} failed: {}", attempt, error)
+                if attempt < ATTEMPTS:
+                    await asyncio.sleep(self._retry_s * attempt)
+        return False
+
+    # Connection
+
+    def _is_open(self) -> bool:
+        return self._socket is not None and self._socket.state is State.OPEN
+
+    async def _connect(self) -> None:
+        async with self._connecting:
+            if self._is_open():
+                return
+            socket = await websockets.connect(
+                f"{self._url}?model={self.model}",
+                additional_headers={"Authorization": f"Bearer {self._api_key}"},
+                max_size=None,
+                open_timeout=self._connect_timeout_s,
+            )
+            await socket.send(json.dumps({
+                "type": "session.update",
+                "session": {
+                    "type": "realtime",
+                    "output_modalities": ["audio"],
+                    "audio": {"output": {"voice": self.voice, "format": {"type": "audio/pcm", "rate": RATE}}},
+                    "instructions": INSTRUCTIONS,
+                },
+            }))
+            self._socket, self._opened_at = socket, time.monotonic()
+            logger.info("OpenAI reader is connected: {}/{}", self.model, self.voice)
+
+    async def _hang_up(self) -> None:
+        socket, self._socket = self._socket, None
+        if socket is not None:
+            try:
+                await asyncio.wait_for(socket.close(), 1.0)
+            except Exception:
+                pass
+
+    async def _next(self) -> _Job:
+        """The next sentence; until it comes, the connection is kept open."""
+        delay = 1.0
+        while True:
+            if not self._jobs.empty():
+                return self._jobs.get_nowait()
+            if not self._is_open():
+                try:
+                    await self._connect()
+                except Exception as error:
+                    logger.warning("OpenAI reader is not connected, next try in {:.0f}s: {}", delay, error)
+                    try:
+                        return await asyncio.wait_for(self._jobs.get(), delay)
+                    except TimeoutError:
+                        delay = min(delay * 2, 30.0)
+                    continue
+            job = asyncio.ensure_future(self._jobs.get())
+            closed = asyncio.ensure_future(self._socket.wait_closed())
+            try:
+                await asyncio.wait({job, closed}, return_when=asyncio.FIRST_COMPLETED)
+                if job.done():
+                    return job.result()
+            finally:
+                job.cancel()
+                closed.cancel()
+            if time.monotonic() - self._opened_at > 5.0:
+                delay = 1.0
+            else:  # accepted and closed at once: do not knock without a pause
+                try:
+                    return await asyncio.wait_for(self._jobs.get(), delay)
+                except TimeoutError:
+                    delay = min(delay * 2, 30.0)
+
+    # Reading
+
+    async def _work(self) -> None:
+        while True:
+            job = await self._next()
+            if job.cancelled_at is None:
+                self._current = job
+                try:
+                    await self._read(job)
+                finally:
+                    self._current = None
+            turn = self._turns.get(job.context_id)
+            if turn is not None and job in turn.jobs:
+                turn.jobs.remove(job)
+                turn.touched = time.monotonic()
+                if turn.closed:
+                    await self.finish(job.context_id)
+
+    async def _read(self, job: _Job) -> None:
+        problem: Exception | None = None
+        for attempt in range(1, ATTEMPTS + 1):
+            try:
+                await self._connect()
+                if job.cancelled_at is None:
+                    await self._ask(job)
+                return
+            except ReaderRefused as error:
+                problem = error
+                break
+            except Exception as error:
+                problem = error
+                await self._hang_up()
+                if job.cancelled_at is not None:
+                    return
+                if job.sounded:  # beginning again would repeat words
+                    logger.warning("OpenAI reader lost the end of a sentence: {}", error)
+                    return
+                logger.warning("OpenAI reader attempt={} failed: {}", attempt, error or type(error).__name__)
+                if attempt < ATTEMPTS:
+                    await asyncio.sleep(self._retry_s * attempt)
+        await self._host.push_error(f"{ERROR_PREFIX} could not speak: {problem}", exception=problem)
+
+    async def _ask(self, job: _Job) -> None:
+        job.response_id = None
+        text = re.sub(r"</?doc>", " ", job.text)
+        await self._socket.send(json.dumps({
+            "type": "response.create",
+            "response": {
+                "conversation": "none",
+                "input": [{
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": f"<doc>{text}</doc>"}],
+                }],
+            },
+        }))
+        said, last = None, time.monotonic()
+        while True:
+            try:
+                message = await asyncio.wait_for(self._socket.recv(), 0.25)
+            except TimeoutError:
+                now = time.monotonic()
+                if job.cancelled_at is not None and now - job.cancelled_at > 1.0:
+                    raise ReaderFailed("the cancelled sentence did not end")
+                if now - last > self._silence_s:
+                    raise ReaderFailed("no answer")
+                continue
+            event = json.loads(message)
+            kind = event.get("type")
+            if kind == "error":
+                details = event.get("error") or {}
+                if str(details.get("code") or "").startswith("response_cancel"):
+                    continue  # the sentence was over before the cancel came
+                raise _error(details)
+            response = event.get("response") or {}
+            if kind == "response.created" and job.response_id is None:
+                job.response_id, last = response.get("id"), time.monotonic()
+                if job.cancelled_at is not None:
+                    await self._send_cancel(job)
+                continue
+            if (event.get("response_id") or response.get("id")) != job.response_id:
+                continue
+            last = time.monotonic()
+            if kind == "response.output_audio.delta":
+                await self._sound(job, base64.b64decode(event["delta"]))
+            elif kind == "response.output_audio_transcript.done":
+                said = event.get("transcript") or ""
+            elif kind == "response.done":
+                if job.cancelled_at is not None:
+                    return
+                if response.get("status") != "completed":
+                    details = response.get("status_details") or {}
+                    raise _error(details.get("error") or {"code": details.get("reason") or response.get("status")})
+                if not job.sounded:
+                    raise ReaderFailed("an answer without sound")
+                await self._flush(job)
+                if said is not None and _words(said) != _words(text):
+                    logger.warning("OpenAI reader said something else: text={!r} said={!r}", job.text, said)
+                return
+
+    async def _send_cancel(self, job: _Job) -> None:
+        try:
+            await asyncio.wait_for(
+                self._socket.send(json.dumps({"type": "response.cancel", "response_id": job.response_id})), 0.5
+            )
+        except Exception as error:
+            logger.debug("OpenAI reader cancel was not sent: {}", error)
+
+    async def _sound(self, job: _Job, pcm: bytes) -> None:
+        pcm = job.odd + pcm
+        even = len(pcm) & ~1
+        pcm, job.odd = pcm[:even], pcm[even:]
+        turn = self._turns.get(job.context_id)
+        if job.cancelled_at is not None or turn is None or not pcm:
+            return
+        first, begins = not job.sounded, turn.seconds
+        job.sounded = True
+        turn.seconds += len(pcm) / 2 / RATE
+        await self._append(job, pcm)
+        if first and job.cancelled_at is None:
+            times = [(word, begins + index / WORDS_PER_S) for index, word in enumerate(job.text.split())]
+            await self._host.add_word_timestamps(times, job.context_id)
+
+    async def _append(self, job: _Job, pcm: bytes) -> None:
+        rate = self._host.sample_rate
+        if rate != RATE:
+            pcm = await self._resampler.resample(pcm, RATE, rate)
+        if pcm and job.cancelled_at is None:
+            await self._host.append_to_audio_context(
+                job.context_id, TTSAudioRawFrame(pcm, rate, 1, context_id=job.context_id)
+            )
+
+    async def _flush(self, job: _Job) -> None:
+        """A resampler holds back the last few milliseconds; push them out with silence."""
+        if self._host.sample_rate != RATE:
+            await self._append(job, bytes(RATE // 10 * 2))
+
+    async def _keep_contexts(self) -> None:
+        """Pipecat ends an audio context after 3 s without a frame; a reply that waits for its sound needs longer."""
+        while True:
+            await asyncio.sleep(1.0)
+            for context_id, turn in list(self._turns.items()):
+                if turn.jobs or time.monotonic() - turn.touched < self.OPEN_TURN_S:
+                    self._host._refresh_audio_context(context_id)
+                else:
+                    await self.finish(context_id)
+
+
+class OpenAIReaderTTSService(TTSService):
+    """tts.provider "openai_reader": the same frames as the ElevenLabs service, spoken by the reader."""
+
+    speaker_name = "openai_reader"
+
+    def __init__(self, reader: OpenAIReader, *, latency_tracker=None, **kwargs) -> None:
+        super().__init__(
+            push_text_frames=False,
+            push_stop_frames=False,
+            pause_frame_processing=True,
+            settings=TTSSettings(model=reader.model, voice=reader.voice, language=None),
+            **kwargs,
+        )
+        self._reader = reader
+        self._latency_tracker = latency_tracker
+        reader.attach(self)
+
+    def can_generate_metrics(self) -> bool:
+        return True
+
+    async def start(self, frame):
+        await super().start(frame)
+        self._reader.start()
+
+    async def stop(self, frame):
+        await super().stop(frame)
+        await self._reader.stop()
+
+    async def cancel(self, frame):
+        await super().cancel(frame)
+        await self._reader.stop()
+
+    async def cleanup(self):
+        await super().cleanup()
+        await self._reader.stop()
+
+    async def run_tts(self, text: str, context_id: str):
+        if self._latency_tracker:
+            self._latency_tracker.mark("first_tts_text_sent")
+        await self._reader.say(text, context_id)
+        await self.start_tts_usage_metrics(text)
+        yield None
+
+    async def append_to_audio_context(self, context_id, frame):
+        if self._latency_tracker and isinstance(frame, TTSAudioRawFrame):
+            self._latency_tracker.mark("first_tts_pcm")
+        await super().append_to_audio_context(context_id, frame)
+
+    async def on_turn_context_completed(self):
+        context_id = self._turn_context_id
+        await super().on_turn_context_completed()
+        await self._reader.finish(context_id)
+
+    async def on_audio_context_interrupted(self, context_id: str):
+        await self._reader.cancel(context_id)
+        await super().on_audio_context_interrupted(context_id)
+
+    def should_recover_after_error(self, error_frame) -> bool:
+        return True
+
+    async def recover_connection(self) -> bool:
+        return await self._reader.recover()

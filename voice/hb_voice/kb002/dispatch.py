@@ -109,6 +109,7 @@ class Dispatcher:
                             "hoặc đã ghi nhớ thông tin nếu dữ kiện không xác nhận. "
                             "Nếu được nhờ kể chuyện hay ra câu đố, hãy kể hoặc ra một câu ngắn, phù hợp trẻ em.")
         self.setting = ""   # where the robot is, for free talk
+        self.sum_shift = 0  # where the lines for a sum begin
         self.events, self.busy = [], False
         self.memory = Memory(ledger.session)
         self._turns, self._era = [], 0  # (places that may read it, messages) of each turn; the era goes up when all of it is forgotten
@@ -439,7 +440,7 @@ class Dispatcher:
             if result:
                 reply.why = "sum"
                 evidence = arithmetic.to_evidence(self.ledger, result)
-                return await self._rule(reply, arithmetic.say(result, turn=self.ledger.turn), [evidence])
+                return await self._rule(reply, arithmetic.say(result, turn=self.ledger.turn + self.sum_shift), [evidence])
             if "cloud" not in self.models and self.describe is not None and not _NOT_COMMAND.search(said) and _SCENE_VISION.search(said):
                 return await self._describe(reply, asked)
             if intent == "math":
@@ -1448,7 +1449,7 @@ class Dispatcher:
                 evidence = arithmetic.to_evidence(self.ledger, direct)
                 reply.why = "sum" if direct.missing is None else "number"
                 reply.trace["handler"] = "math_v4" if v4_res else "math_fast"
-                spoken_math = v4_msg if v4_msg else arithmetic.say(direct, turn=self.ledger.turn)
+                spoken_math = v4_msg if v4_msg else arithmetic.say(direct, turn=self.ledger.turn + self.sum_shift)
                 return await self._rule(reply, spoken_math, [evidence])
 
         # Pure social fast path (greetings, thanks, farewells — 0 ms, varied wording).
@@ -1745,7 +1746,7 @@ class Dispatcher:
             if result is not None:
                 evidence = arithmetic.to_evidence(self.ledger, result)
                 reply.why = "sum" if result.missing is None else "number"
-                return await self._rule(reply, arithmetic.say(result, turn=self.ledger.turn), [evidence])
+                return await self._rule(reply, arithmetic.say(result, turn=self.ledger.turn + self.sum_shift), [evidence])
             reply.why = "math_unknown"
             return await self._rule(reply, "Câu này hơi rối một chút, bạn đọc gọn từng phép một để mình tính cho chuẩn nhé!")
 
@@ -2000,9 +2001,12 @@ def _speakable(text):
     text = "".join(c for c in text if c in "°" or unicodedata.category(c) not in ("So", "Cn", "Co", "Cs", "Cf"))
     text = re.sub(r"\s+([,.!?…])", r"\1", " ".join(_NOTES.sub("thông tin mình có", text).replace("\ufe0f", "").split()))
     text = re.sub(r",+\s*([,.!?…])", r"\1", text)
+    text = _STRAY.sub(lambda m: m[1] if m[2].islower() else m[0], text)
     return text if any(c.isalnum() for c in text) else ""
 
 
+# A model sometimes adds a piece of a word behind its last sentence: "... buồn lắm.ễn"
+_STRAY = re.compile(r"((?<=[^\W\d_])[.!?…]+)\s*(?!(?:com|vn|net|org)$)([^\W\d_]{1,8})$")
 _NOTES = re.compile(r"(?i)\b(?:dữ kiện|dữ liệu)(?: (?:này|hiện tại|hiện có|bạn gửi|được cung cấp|trong lượt này))*")
 
 

@@ -191,7 +191,7 @@ if includes voice; then
             || fail "Pipecat ElevenLabs TTS integration is unavailable"
         timeout 2 getent hosts api.elevenlabs.io >/dev/null 2>&1 \
             || echo "[WARN] api.elevenlabs.io is not currently resolvable; supervisor will retry"
-    elif [[ "$TTS_PROVIDER" != "openai" ]]; then
+    elif [[ "$TTS_PROVIDER" != "openai" && "$TTS_PROVIDER" != "openai_reader" ]]; then
         fail "unsupported tts.provider=$TTS_PROVIDER"
     fi
     if [[ "$MIC_SOURCE" == "alsa_usb" ]]; then

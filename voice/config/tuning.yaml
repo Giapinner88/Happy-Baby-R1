@@ -16,9 +16,11 @@ openai:
 
 tts:
   # elevenlabs: OpenAI Realtime sinh text, ElevenLabs phát giọng clone.
-  # openai: rollback về audio trực tiếp bằng openai.voice ở trên.
+  # openai_reader: OpenAI Realtime sinh text, một mô hình OpenAI thứ hai (mục reader ở dưới) đọc nguyên văn.
+  # openai: rollback về audio trực tiếp bằng openai.voice ở trên; KB002 không chạy ở chế độ này.
   # Thiếu ELEVENLABS_API_KEY/ELEVENLABS_VOICE_ID trong /etc/hb/stack.env thì hb_voice báo lỗi
-  # và không nói; KHÔNG tự đổi sang giọng OpenAI. Muốn dùng giọng đó phải đặt provider "openai".
+  # và không nói. Có key nhưng ElevenLabs từ chối (chưa trả tiền, hết quota, sai quyền) hoặc không kết nối được
+  # sau các lần thử lại thì giọng ở mục reader nói thay cho tới hết phiên, log ghi "ElevenLabs is out".
   provider: "elevenlabs"
 
   # Model streaming độ trễ thấp, hỗ trợ language_code=vi.
@@ -39,6 +41,12 @@ tts:
   # clause: đọc ngay từ vế đầu, trước dấu phẩy, nên bắt đầu nói sớm hơn. CHƯA nghe thử bằng
   # giọng thật: câu bị tách làm hai lần sinh có thể lệch ngữ điệu. Nghe đạt rồi mới bật.
   first_chunk: "sentence"
+
+  # Giọng OpenAI đọc nguyên văn. voice: marin hoặc cedar. fallback false: không tự đổi khi ElevenLabs hỏng.
+  reader:
+    model: "gpt-realtime-2.1-mini"
+    voice: "marin"
+    fallback: true
 
 input:
   # Hai nguồn: USB trên PC2 và multicast từ PC1. Nhấn F2 để chuyển thủ công.

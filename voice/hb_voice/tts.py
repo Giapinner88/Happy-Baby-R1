@@ -3,13 +3,100 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 from collections import deque
 
 from loguru import logger
-from pipecat.frames.frames import LLMFullResponseStartFrame
+from pipecat.frames.frames import (
+    ErrorFrame,
+    LLMFullResponseStartFrame,
+    TTSAudioRawFrame,
+    TTSStartedFrame,
+    TTSStoppedFrame,
+)
 from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 from pipecat.utils.text.base_text_aggregator import Aggregation, AggregationType
 from pipecat.utils.text.simple_text_aggregator import SimpleTextAggregator
+from websockets.protocol import State
+
+from .openai_reader import ERROR_PREFIX as READER_ERROR
+from .openai_reader import OpenAIReader
+
+REFUSALS = (
+    "payment_issue",
+    "payment_required",
+    "past_due",
+    "quota_exceeded",
+    "exceeds your quota",
+    "insufficient_credits",
+    "invalid_api_key",
+    "missing_permissions",
+    "needs_authorization",
+    "authentication_error",
+    "authorization_error",
+    "detected_unusual_activity",
+)
+
+
+class ElevenLabsRefused(Exception):
+    """ElevenLabs answered that it will not speak for this account."""
+
+
+def refusal(exception: Exception | None, text: str = "") -> str | None:
+    """Why ElevenLabs refuses for payment, quota or authorisation; None for every other trouble."""
+    response = getattr(exception, "response", None)
+    details = f"{text} {exception or ''} {getattr(response, 'body', None) or ''}".lower()
+    for word in REFUSALS:
+        if word in details:
+            return word
+    status = getattr(response, "status_code", None)
+    return f"HTTP {status}" if status in (401, 402, 403) else None
+
+
+def _exhausted(message: str) -> bool:
+    message = message.lower()
+    return "failed to reconnect after" in message or "times immediately after connecting" in message
+
+
+class _RefusalTap:
+    """ElevenLabs messages, stopped at the one that refuses."""
+
+    def __init__(self, websocket) -> None:
+        self._websocket = websocket
+
+    async def __aiter__(self):
+        async for message in self._websocket:
+            if '"error"' in message[:2000]:
+                event = json.loads(message)
+                if not event.get("audio"):
+                    reason = refusal(None, json.dumps(event))
+                    if reason:
+                        raise ElevenLabsRefused(reason)
+            yield message
+
+
+class _Reply:
+    """What ElevenLabs was asked to say in one audio context, and how much of it came back."""
+
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+        self.letters = 0
+        self.seconds = 0.0
+        self.started = False
+        self.closed = False
+
+    def unspoken(self, partial_word: str = "") -> list[str]:
+        left, rest = self.letters + len(partial_word), []
+        for text in self.texts:
+            words, index = text.split(), 0
+            while index < len(words) and left >= len(words[index]):
+                left -= len(words[index])
+                index += 1
+            if index < len(words):
+                rest.append(" ".join(words[index:]))
+                left = 0
+        return rest
 
 
 class FirstClauseAggregator(SimpleTextAggregator):
@@ -52,7 +139,15 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
     ElevenLabs can also deliver audio after an interrupted context was closed.
     Remember those retired IDs and discard their late packets quietly.  They
     must never recreate an old context or leak into the next reply.
+
+    With a ``reader``, the OpenAI reader takes over for the rest of the session
+    as soon as ElevenLabs refuses for payment, quota or authorisation, or stays
+    out of reach after its retries. Until that is decided the reply is held, so
+    the sentence that failed is spoken and not lost.
     """
+
+    speaker_name = "elevenlabs"
+    HOLD_S = 20.0  # out of reach for this long while a reply waits: the reader speaks
 
     def __init__(
         self,
@@ -61,6 +156,7 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
         reconnect_initial_s: float = 0.5,
         latency_tracker=None,
         first_chunk: str = "sentence",
+        reader: OpenAIReader | None = None,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
@@ -73,6 +169,18 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
         self._hb_latency_tracker = latency_tracker
         self._hb_reconnect_lock = asyncio.Lock()
         self._hb_retired_contexts: deque[str] = deque(maxlen=64)
+        self._hb_reader = reader
+        self._hb_reading = False  # the reader has taken over; never undone in this session
+        self._hb_recovering = False
+        self._hb_replies: dict[str, _Reply] = {}
+        self._hb_held: dict[str, float] = {}  # context -> since when it waits for a connection
+        self._hb_tasks: dict[str, asyncio.Task] = {}
+        if reader is not None:
+            reader.attach(self)
+
+    @property
+    def reading(self) -> bool:
+        return self._hb_reading
 
     def _retire_context(self, context_id: str | None) -> None:
         if context_id and context_id not in self._hb_retired_contexts:
@@ -92,12 +200,8 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
         Starting our recovery on the first frame closes the socket while its
         receive loop is still retrying, extending the period without speech.
         """
-        message = str(getattr(error_frame, "error", "")).lower()
-        exhausted = (
-            "failed to reconnect after" in message
-            or "times immediately after connecting" in message
-        )
-        return exhausted or not self._reconnect_in_progress
+        message = str(getattr(error_frame, "error", ""))
+        return _exhausted(message) or not self._reconnect_in_progress
 
     async def append_to_audio_context(self, context_id, frame):
         if not context_id:
@@ -108,6 +212,9 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
             return
         if frame is not None and self._hb_latency_tracker:
             self._hb_latency_tracker.mark("first_tts_pcm")
+        reply = self._hb_replies.get(context_id)
+        if reply is not None and isinstance(frame, TTSAudioRawFrame):
+            reply.seconds += len(frame.audio) / 2 / frame.sample_rate
         await super().append_to_audio_context(context_id, frame)
 
     async def _send_text(self, text: str, context_id: str):
@@ -117,11 +224,196 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
 
     async def on_audio_context_interrupted(self, context_id: str):
         self._retire_context(context_id)
+        self._hb_forget(context_id)
+        if self._hb_reading:
+            await self._hb_reader.cancel(context_id)
         await super().on_audio_context_interrupted(context_id)
 
     async def on_audio_context_completed(self, context_id: str):
         self._retire_context(context_id)
+        self._hb_forget(context_id)
         await super().on_audio_context_completed(context_id)
+
+    # The change to the reader
+
+    def _hb_forget(self, context_id: str) -> None:
+        self._hb_replies.pop(context_id, None)
+        self._hb_held.pop(context_id, None)
+
+    def _hb_task(self, name: str, work) -> None:
+        """Start one task of this name, unless it is running already."""
+        task = self._hb_tasks.get(name)
+        if task is None or task.done():
+            self._hb_tasks[name] = self.create_task(work())
+
+    async def _use_reader(self, reason: str) -> None:
+        if self._hb_reader is None or self._hb_reading:
+            return
+        self._hb_reading = True
+        self._disconnecting = True  # ends the retries of Pipecat
+        logger.warning(
+            "ElevenLabs is out ({}): the OpenAI reader {}/{} speaks for the rest of this session",
+            reason, self._hb_reader.model, self._hb_reader.voice,
+        )
+        websocket, self._websocket = self._websocket, None
+        if websocket is not None:
+            self._hb_task("close", websocket.close)
+        self._hb_reader.start()
+        self._hb_held.clear()
+        replies, self._hb_replies = self._hb_replies, {}
+        for context_id, reply in replies.items():
+            await self._hb_reader.adopt(context_id, started=reply.started, seconds=reply.seconds)
+            for text in reply.unspoken(self._partial_word):
+                await self._hb_reader.say(text, context_id)
+            if reply.closed:
+                await self._hb_reader.finish(context_id)
+
+    def _hb_hold(self, context_id: str) -> None:
+        self._hb_held.setdefault(context_id, time.monotonic())
+        self._hb_task("hold", self._hb_keep_held)
+
+    async def _hb_keep_held(self) -> None:
+        while self._hb_held and not self._hb_reading:
+            if time.monotonic() - min(self._hb_held.values()) > self.HOLD_S:
+                await self._use_reader("cannot be reached")
+                return
+            for context_id in self._hb_held:
+                self._refresh_audio_context(context_id)
+            await asyncio.sleep(1.0)
+
+    async def _hb_say_held(self) -> None:
+        """ElevenLabs is back: ask again for what it did not say. The new connection knows no context."""
+        held, self._hb_held = list(self._hb_held), {}
+        for context_id in held:
+            reply = self._hb_replies.get(context_id)
+            if reply is None:
+                continue
+            texts = reply.unspoken(self._partial_word)
+            self._reset_alignment_state(context_id)
+            self._cumulative_time = reply.seconds
+            reply.texts, reply.letters = texts, 0
+            opening = {"text": " ", "context_id": context_id}
+            if self._voice_settings:
+                opening["voice_settings"] = self._voice_settings
+            self._context_init_sent.add(context_id)
+            await self._websocket.send(json.dumps(opening))
+            for text in texts:
+                await self._send_text(text, context_id)
+            if reply.closed:
+                await self._close_context(context_id)
+
+    async def run_tts(self, text: str, context_id: str):
+        if self._hb_reader is None:
+            async for frame in super().run_tts(text, context_id):
+                yield frame
+            return
+        if not self._hb_reading and (self._websocket is None or self._websocket.state is State.CLOSED):
+            await self._connect()
+        if self._hb_reading:
+            if self._hb_latency_tracker:
+                self._hb_latency_tracker.mark("first_tts_text_sent")
+            await self._hb_reader.say(text, context_id)
+            yield None
+            return
+        reply = self._hb_replies.setdefault(context_id, _Reply())
+        reply.texts.append(text)
+        if self._websocket is None:
+            if not self.audio_context_available(context_id):
+                await self.create_audio_context(context_id)
+                await self.start_ttfb_metrics()
+                reply.started = True
+                yield TTSStartedFrame(context_id=context_id)
+            self._hb_hold(context_id)
+            self._hb_task("recover", self.recover_connection)
+            return
+        async for frame in super().run_tts(text, context_id):
+            if isinstance(frame, TTSStartedFrame):
+                reply.started = True
+            elif isinstance(frame, (TTSStoppedFrame, ErrorFrame)):  # the text could not be sent
+                if not self._hb_reading:
+                    logger.warning("ElevenLabs did not take a sentence; it is kept")
+                    self._hb_hold(context_id)
+                continue
+            yield frame
+
+    async def add_word_timestamps(self, word_times, context_id=None, *args, **kwargs):
+        reply = self._hb_replies.get(context_id)
+        if reply is not None:
+            reply.letters += sum(len(word) for word, _ in word_times)
+        await super().add_word_timestamps(word_times, context_id, *args, **kwargs)
+
+    async def on_turn_context_completed(self):
+        context_id = self._turn_context_id
+        if context_id in self._hb_replies:
+            self._hb_replies[context_id].closed = True
+        await super().on_turn_context_completed()
+        if self._hb_reading:
+            await self._hb_reader.finish(context_id)
+
+    async def remove_active_audio_context(self):
+        """Pipecat ends the reply whenever it closes the connection; keep one that has more to say."""
+        if self._hb_reading:
+            return
+        if self._hb_reader is not None and (self._hb_recovering or not self._disconnecting):
+            for context_id, reply in self._hb_replies.items():
+                if not reply.closed or reply.unspoken(self._partial_word):
+                    self._hb_hold(context_id)
+        if self._playing_context_id not in self._hb_held:
+            await super().remove_active_audio_context()
+
+    def _get_websocket(self):
+        websocket = super()._get_websocket()
+        return websocket if self._hb_reader is None else _RefusalTap(websocket)
+
+    async def _connect_websocket(self):
+        if self._hb_reading:
+            return
+        await super()._connect_websocket()
+        if self._websocket is not None and self._hb_held:
+            await self._hb_say_held()
+
+    async def _hb_shut(self) -> None:
+        tasks, self._hb_tasks = self._hb_tasks, {}
+        self._hb_held.clear()
+        for task in tasks.values():
+            if not task.done():
+                await self.cancel_task(task)
+        if self._hb_reader is not None:
+            await self._hb_reader.stop()
+
+    async def stop(self, frame):
+        await super().stop(frame)
+        await self._hb_shut()
+
+    async def cancel(self, frame):
+        await self._hb_shut()
+        await super().cancel(frame)
+
+    async def cleanup(self):
+        await self._hb_shut()
+        await super().cleanup()
+
+    async def _maybe_try_reconnect(self, error_message, report_error, error=None):
+        if self._hb_reader is not None and not self._disconnecting:
+            reason = refusal(error, error_message)
+            if reason:
+                await self._use_reader(reason)
+                return False
+        return await super()._maybe_try_reconnect(error_message, report_error, error)
+
+    async def push_error_frame(self, error):
+        message = str(error.error)
+        if self._hb_reader is not None and not message.startswith(READER_ERROR):
+            if self._hb_reading:
+                logger.debug("ElevenLabs trouble after the change of voice: {}", message)
+                return
+            reason = refusal(error.exception, message)
+            if reason is None and _exhausted(message):
+                reason = "cannot be reached"
+            if reason:
+                await self._use_reader(reason)
+                return
+        await super().push_error_frame(error)
 
     async def _update_settings(self, delta):
         """Refuse a runtime change of speaker; other settings may still be tuned."""
@@ -133,27 +425,47 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
 
     async def recover_connection(self) -> bool:
         """Try a fresh WebSocket connection while leaving the pipeline alive."""
+        if self._hb_reading:
+            return await self._hb_reader.recover()
+        waited = self._hb_reconnect_lock.locked()
         async with self._hb_reconnect_lock:
-            delay = self._hb_reconnect_initial_s
-            for attempt in range(1, self._hb_reconnect_attempts + 1):
-                try:
-                    # The failed receive loop may leave contexts that can no
-                    # longer receive a final packet. Retire them before the
-                    # base disconnect removes its bookkeeping.
-                    for context_id in tuple(self.get_audio_contexts()):
+            if waited and self._websocket is not None and self._websocket.state is State.OPEN:
+                return True  # somebody else has just done it
+            self._hb_recovering = True
+            try:
+                if await self._hb_reconnect():
+                    return True
+            finally:
+                self._hb_recovering = False
+            if self._hb_reader is None:
+                return False
+            await self._use_reader("cannot be reached")
+            return True
+
+    async def _hb_reconnect(self) -> bool:
+        delay = self._hb_reconnect_initial_s
+        for attempt in range(1, self._hb_reconnect_attempts + 1):
+            try:
+                # The failed receive loop may leave contexts that can no
+                # longer receive a final packet. Retire them before the
+                # base disconnect removes its bookkeeping.
+                for context_id in tuple(self.get_audio_contexts()):
+                    if context_id not in self._hb_replies:
                         self._retire_context(context_id)
-                    await self._disconnect()
-                    await self._connect()
-                    if self._websocket is not None:
-                        logger.info(
-                            "ElevenLabs connection recovered attempt={}", attempt
-                        )
-                        return True
-                except Exception as error:
-                    logger.warning(
-                        "ElevenLabs reconnect attempt={} failed: {}", attempt, error
+                await self._disconnect()
+                await self._connect()
+                if self._hb_reading:
+                    return True
+                if self._websocket is not None:
+                    logger.info(
+                        "ElevenLabs connection recovered attempt={}", attempt
                     )
-                if attempt < self._hb_reconnect_attempts:
-                    await asyncio.sleep(delay)
-                    delay *= 2
-            return False
+                    return True
+            except Exception as error:
+                logger.warning(
+                    "ElevenLabs reconnect attempt={} failed: {}", attempt, error
+                )
+            if attempt < self._hb_reconnect_attempts:
+                await asyncio.sleep(delay)
+                delay *= 2
+        return False

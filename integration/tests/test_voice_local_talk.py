@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -34,6 +35,20 @@ class Model:
         self.asked.append(messages)
         labels = talk_models.labels(grammar)
         return next(pick for name, pick in self.picks.items() if name in labels) if labels else self.text
+
+
+class Picks(Model):
+    """Chooses `fact` when it is offered."""
+
+    def __init__(self, fact):
+        super().__init__(domain="event")
+        self.fact = fact
+
+    def __call__(self, messages, grammar=None, max_tokens=112):
+        labels = talk_models.labels(grammar)
+        if labels and "F1" in labels:
+            return next((line.split()[0] for line in messages[0]["content"].splitlines() if line.endswith("]: " + self.fact)), "UNKNOWN")
+        return super().__call__(messages, grammar, max_tokens)
 
 
 class TalkTest(unittest.TestCase):
@@ -87,6 +102,53 @@ class TalkTest(unittest.TestCase):
             self.assertTrue(ask(local_talk.LocalTalk(Model()), text)[0], text)
         for text in ("Theo mình đi", "Đi theo bạn kia đi", "Theo bạn kia đi", "Chỉ cho mình cái ghế", "Thôi đừng đi nữa, tạm biệt"):
             self.assertIsNone(ask(local_talk.LocalTalk(Model()), text)[0], text)
+
+    def test_questions_that_look_like_orders(self):
+        self.assertIn("200", ask(local_talk.LocalTalk(), "2 mét bằng bao nhiêu xăng ti mét?")[0])
+        unknown = Model("Mình chưa có thông tin đó, bạn hỏi nhân viên nhé.", domain="gesture")
+        for text in ("Sự kiện có tặng quà không?", "Có quà tặng gì không?", "Sự kiện tổ chức ở đâu?", "Gửi xe ở đâu vậy?"):
+            unknown.asked = []
+            self.assertEqual(ask(local_talk.LocalTalk(unknown), text)[0], unknown.text, text)
+            self.assertIn("Bạn không có thông tin nào khác", unknown.asked[0][0]["content"])
+        self.assertIn("Magicwave", ask(local_talk.LocalTalk(), "Robot này của ai?")[0])
+        self.assertTrue(ask(local_talk.LocalTalk(Model("Con gì kêu meo meo suốt cả ngày thế?", domain="social")), "Ra câu đố về con vật đi")[0])
+
+    def test_what_was_told_is_not_counted_with_the_camera(self):
+        for domain in ("vision", "memory", "social"):
+            model = Model("Bạn có hai bé.", domain=domain)
+            for text in ("Mình có mấy bé bạn nhớ không?", "Mình có mấy con nhỉ?"):
+                self.assertEqual(ask(local_talk.LocalTalk(model), text)[0], model.text, (domain, text))
+
+    def test_orders_and_looks_still_go_to_the_tools(self):
+        for text in ("Tặng quà cho bé đi", "Bạn tặng quà cho mình được không?", "Trước mặt có mấy người?", "Mình đang giơ mấy ngón tay?",
+                     "Bạn thấy mình có mấy cái bút?", "Cái ghế cách bạn mấy mét?", "Cái ghế ở đâu?", "Tìm chỗ gửi xe giúp mình",
+                     "Đi tới chỗ tặng quà đi", "Bên cạnh mình có mấy bé?", "Mình có mấy con gấu bông?", "Vẫy tay rồi ra câu đố đi", "Thôi đừng ra câu đố nữa", "Sự kiện này có ai bị ngã không?", "Chụp ảnh check-in cho mình đi"):
+            model = Model()
+            self.assertIsNone(ask(local_talk.LocalTalk(model), text)[0], text)
+            self.assertEqual(model.asked, [], text)
+
+    def test_an_approved_event_answers_with_its_facts(self):
+        path = ROOT / "voice/hb_voice/kb002/knowledge/events/demo-ta-sua.json"
+        event = dict(json.loads(path.read_text(encoding="utf-8")), status="approved", starts="2000-01-01T00:00:00+07:00", ends="2100-01-01T00:00:00+07:00")
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / path.name).write_text(json.dumps(event), encoding="utf-8")
+            facts = {fact["key"]: fact["text"] for fact in event["facts"]}
+            for text, key in (("Có quà tặng gì không?", "gifts"), ("Sự kiện có tặng quà không?", "gifts"), ("Robot này của ai?", "robot"),
+                              ("Có chụp ảnh check-in không?", "activities")):
+                said, why = ask(local_talk.LocalTalk(Picks(facts[key]), events=Path(folder)), text)
+                self.assertIn(facts[key][:30], said or "", (text, why))
+            said, why = ask(local_talk.LocalTalk(Picks("none"), events=Path(folder)), "Gửi xe ở đâu?")
+            self.assertEqual((bool(said), why), (True, "fact_unknown"))
+
+    def test_sums_are_said_in_different_ways(self):
+        self.assertGreater(len({ask(local_talk.LocalTalk(), "25 cộng 37 bằng mấy?")[0] for _ in range(30)}), 3)
+        self.assertIn("100 nghìn đồng", ask(local_talk.LocalTalk(), "20 phần trăm của 500 nghìn là bao nhiêu?")[0])
+
+    def test_a_stray_piece_behind_the_answer_is_dropped(self):
+        from hb_voice.kb002.dispatch import _speakable
+        self.assertEqual(_speakable("Chắc bạn buồn lắm.ễn"), "Chắc bạn buồn lắm.")
+        for text in ("Chắc bạn buồn lắm. Kể nhé", "Khoảng 3.5", "Xem ở meiji.com", "Chắc bạn buồn lắm."):
+            self.assertEqual(_speakable(text), text)
 
     def test_a_question_that_is_no_sum(self):
         model = Model("Một năm có khoảng 52 tuần.", domain="math")

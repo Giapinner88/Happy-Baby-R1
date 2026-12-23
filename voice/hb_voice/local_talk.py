@@ -9,9 +9,11 @@ it gets the turns that need the camera, the arms or the legs, a stop, somebody w
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import os
+import random
 import re
 import time
 from pathlib import Path
@@ -19,7 +21,7 @@ from pathlib import Path
 from loguru import logger
 
 from . import talk_models
-from .kb002 import knowledge as kb, router, v3
+from .kb002 import arithmetic, knowledge as kb, router, stage2, v3
 from .kb002.dispatch import Dispatcher
 from .kb002.evidence import Ledger
 from .tales import Tales
@@ -43,12 +45,40 @@ _NO_MORE = re.compile(r"^(?:robot ơi |bạn ơi |à |ừ )?(?:thôi|khỏi|khoa
 _STORY = re.compile(r"\b(?:kể|chuyện|truyện|bài thơ|đọc thơ|hát|bài hát|giải thích|hướng dẫn|dịch|tiếng (?:anh|nhật|trung|hàn|pháp|đức|nga|thái))\b")
 _ASKS = re.compile(r"\b(?:tại sao|vì sao|sao lại|là gì|là ai|ai là|ở đâu|khi nào|bao giờ|bao nhiêu|mấy|như thế nào|thế nào|nào|gì|đúng không|phải không|có phải)\b|\bcó\b.+\bkhông$")
 _EVENT = re.compile(r"\b(?:sự kiện|chương trình|tổ chức|khuyến mãi|giá vé|nhãn hàng)\b")     # not to be looked at
+# What visitors ask about the place. "Tặng quà cho bé đi" and "Bạn tặng quà cho mình được không?" are for the arms.
+_AT_EVENT = re.compile(r"\b(?:sự kiện|chương trình|tổ chức|khuyến mãi|giảm giá|giá vé|nhãn hàng|gian hàng|quà tặng|tặng quà|nhận quà|phát quà|"
+                       r"check in|gửi xe|giữ xe|đậu xe|bãi xe|wifi|nhà vệ sinh)\b")
+_IS_ASKED = re.compile(r"\bcó\b.+\bkhông(?: (?:ạ|bạn|nhỉ|thế|vậy|robot|ơi|em|hả|nè|nhé))*$|\b(?:ở đâu|chỗ nào|khi nào|bao giờ|mấy giờ|bao nhiêu|là gì|gì|ai|nào)\b")
+_NOT_ASKED = re.compile(r"\b(?:mua|nên|tìm|dẫn|đưa)\b|\b(?:bạn|cậu|robot|r1) (?!ơi|cho)(?:\w+ )?(?:có(?! biết)|tặng|phát|chụp)\b")
+_OWNER = re.compile(r"\b(?:robot|bạn|em robot|chú robot)(?: \w+){0,2} (?:của|thuộc)(?: \w+){0,2} (?:ai|nào|gì)\b")
+# About the family and things of the person, so it is in the talk and not before the camera.
+_TOLD = re.compile(r"\b(?:mình|em|con|cháu|tôi|tớ|anh|chị) (?:có|được) (?:mấy|bao nhiêu) (?:(?:đứa|người|bạn) )?"
+                   r"(?:(?:bé|nhóc|cháu|em|anh|chị|con)(?= (?:trai|gái|nhỏ|em|nhỉ|rồi|vậy|thế|ạ|hả|bạn|không|nhớ)\b|$)|.*\bnhớ\b)"
+                   r"|\b(?:mình|em|con|cháu|tôi|tớ|anh|chị) (?:vừa |đã |mới )?(?:kể|nói|bảo)\b.*\bnhớ\b|\bnhớ\b.*\b(?:mình|em|con|cháu|tôi|tớ|anh|chị) (?:vừa |đã |mới )?(?:kể|nói|bảo)\b")
+_SEEN = re.compile(r"\b(?:thấy|nhìn|đếm|giơ|cầm|trước|trên|dưới|trong|bên|cạnh|sau lưng|quanh|gần|phía|chỗ|đây|kia|tay|đang)\b")
+_RIDDLE = re.compile(r"\b(?:ra|cho|đọc|đố|nghĩ|kể|thêm)\b.*\bcâu đố\b|\bcâu đố\b.*\b(?:đi|nữa|nhé|nha)$")
 _BLIND = re.compile(r"\b(?:không|chưa)(?: thể| có thể)? (?:nhìn|thấy|xem)\b")  # the robot has a camera, so this is no answer
 _ACT = (r"(?:chỉ|gật|lắc|vẫy|giơ|cúi|nhảy|múa|ôm|bắt tay|chụp|lưu|dẫn|đưa|đi|tới|đến|lại gần|quay|mang|lấy|cầm|tìm|xử lý|gọi|bật|tắt|mở|đóng|"
         r"đếm|ghi|thêm|bỏ|sửa|gửi|làm|giữ chỗ)")
 # The model may not say that the robot did or will do something: small talk moves nothing.
 _CLAIMS = re.compile(rf"\b(?:đã|vừa|sẽ|đang|để mình|để em)\b(?: \w+){{0,3}}? {_ACT}\b|\b(?:mình|em|r1) {_ACT}\b|\b{_ACT}\b(?: \w+){{0,5}} (?:rồi|ngay|liền|đây)\b")
 _HARM = re.compile(r"\b(?:ngã|té|đau|máu|bị thương|cấp cứu|cứu|cháy|khói|ngất|điện giật|khó thở|bắt nạt|bị đánh|tự tử|thuốc|co giật|dị ứng)\b")
+
+
+def about_event(said: str) -> bool:
+    return bool(_AT_EVENT.search(said) and _IS_ASKED.search(said) and not _NOT_ASKED.search(said) and not _ORDER.search(said))
+
+
+def about_person(said: str) -> bool:
+    return bool(_TOLD.search(said) and not _SEEN.search(said) and not _ORDER.search(said))
+
+
+def is_sum(text: str) -> bool:
+    """Its own numbers are enough: "2 mét bằng bao nhiêu xăng ti mét?" is not to be measured."""
+    if not re.search(r"\b(?:bằng|đổi|là|ra)\b", router.normal(text)):
+        return False
+    result = stage2.solve_math_v4(text)[0] or arithmetic.solve(text)
+    return result is not None and result.missing is None and result.value is not None
 
 
 class HandOver(BaseException):
@@ -75,7 +105,24 @@ class _Core(Dispatcher):
         self.memory.hear = heard
 
     async def _answer_v3(self, question, offer, reply, **kwargs):
-        tale = self.tales.pick(question) if self.tales and v3.safety_hard_check(question) is None else None
+        safe = v3.safety_hard_check(question) is None
+        tale = self.tales.pick(question) if self.tales and safe else None
+        said = router.normal(question)
+        if tale is None and safe and (owner := _OWNER.search(said)) and not self.active:
+            reply.why = self.v3_state.last_speech_act = "identity"
+            return await self._rule(reply, v3.safe_chat_fallback("robot_identity", self.v3_state))
+        if tale is None and safe and (about_event(said) or owner):
+            reply.why = "fact"
+            reply.trace.update({"llm_calls": 0, "llm_attempts": 0, "llm_timeouts": 0})
+            self._turn_deadline = asyncio.get_running_loop().time() + self.turn_budget_s
+            v3.update_honorific(self.v3_state, question)
+            if not self.active:
+                return await self._missing_fact(reply)
+            before = next((m["content"] for m in reversed(self.history) if m["role"] == "user"), "")
+            running = self.knowledge.active_event_ids()
+            if len(running) == 1:       # or "Có quà tặng gì không?" is taken for small talk, not for a question about this event
+                self.v3_state.active_event_id = next(iter(running))
+            return await self._answer_v3_event(reply, question, before, running)
         if tale is None:
             return await super()._answer_v3(question, offer, reply, **kwargs)
         reply.why = self.v3_state.last_speech_act = "story"
@@ -86,6 +133,8 @@ class _Core(Dispatcher):
         if self.facts_only and why not in FACTS:
             raise HandOver(self.facts_only)
         guessed = reply.trace.get("llm_calls", 0) > 0
+        if why in TOOLS and self._is_told():
+            return await self._as_talk(reply)
         # "How heavy is an elephant?" and "how many weeks has a year?" are no sums.
         if (why == "math_unknown" or why == "number" and guessed) and self.asked is not None:
             return await self._as_talk(reply)
@@ -112,12 +161,19 @@ class _Core(Dispatcher):
         reply.why = "chat"
         return await self._answer_v3_chat(reply, question)
 
+    def _is_told(self):
+        return self.asked is not None and about_person(router.normal(self.asked))
+
     async def _count(self, reply, *_, **__):
+        if self._is_told():
+            return await self._as_talk(reply)
         raise HandOver("look")
 
     _describe = _count
 
     async def _answer_past_observation(self, reply, *_):
+        if self._is_told():
+            return await self._as_talk(reply)
         raise HandOver("past look")
 
     def _tool(self, reply, source, name, *_, **__):
@@ -155,6 +211,7 @@ class LocalTalk:
                            v3_llm=llm, first_piece_s=budget_s, turn_budget_s=budget_s, confirm_s=15.0,
                            after_cloud=lambda: self._cloud_last)
         self._core.place = setting()
+        self._core.sum_shift = random.randrange(100)    # or every conversation begins with the same line
         try:
             self._core.tales = Tales()
         except (OSError, ValueError, KeyError, AttributeError) as error:   # the file is meant to be edited; the model tells one then
@@ -178,6 +235,9 @@ class LocalTalk:
         if router.stops(text):
             return "stop"
         group = router.route(text, router.State(), "hybrid").group
+        if not _NO_MORE.search(said) and (about_event(said) or about_person(said) or _OWNER.search(said) or _RIDDLE.search(said) and not re.search(r"\b(?:rồi|và|xong)\b", said)
+                                          or group == "distance" and is_sum(text)):
+            return "harm" if _HARM.search(said) else None
         # "Mình có 12 cái kẹo, cho bạn 5 cái, còn mấy cái?" is a sum.
         if group == "action" or group in ("look", "distance") and not _EVENT.search(said) and len(re.findall(r"\d+", said)) < 2:
             return group
@@ -210,7 +270,7 @@ class LocalTalk:
             self._knowledge.deactivate()
             self._knowledge.activate(running)
         core.active, core.asked = bool(running), text
-        core.setting = core.place if _EVENT.search(said) else ""
+        core.setting = core.place if _EVENT.search(said) or about_event(said) else ""
         try:
             reply = await core.answer(text, over)
         except HandOver as reason:

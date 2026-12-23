@@ -65,6 +65,7 @@ from .latency import (
     GestureTurnGuardProcessor,
     TurnLatencyTracker,
 )
+from .openai_reader import OpenAIReader, OpenAIReaderTTSService
 from .output import UnitreeSpeakerBridge
 from .resilience import (
     VoiceRuntimeStatus,
@@ -96,7 +97,7 @@ def _openai_session_properties(
     live_mic_source = mic_source or config.mic_source
     output_modalities = None
     audio_output = None
-    if config.tts_provider == "elevenlabs":
+    if config.tts_provider != "openai":
         output_modalities = ["text"]
     else:
         audio_output = AudioOutput(
@@ -420,10 +421,19 @@ class ToolResultSafeAssistantAggregator(LLMAssistantAggregator):
 
 def _create_external_tts(
     config: VoiceConfig, latency_tracker: TurnLatencyTracker | None = None
-) -> ResilientElevenLabsTTSService | None:
-    """Khởi tạo dịch vụ ElevenLabs streaming TTS nếu nhà cung cấp giọng clone được chọn."""
-    if config.tts_provider != "elevenlabs":
+) -> ResilientElevenLabsTTSService | OpenAIReaderTTSService | None:
+    """Khởi tạo giọng đọc nằm ngoài Realtime: ElevenLabs (kèm giọng dự phòng) hoặc OpenAI reader."""
+    if config.tts_provider == "openai":
         return None
+
+    reader = OpenAIReader(
+        api_key=config.api_key,
+        model=config.reader_model,
+        voice=config.reader_voice,
+        connect_timeout_s=config.connect_timeout_s,
+    )
+    if config.tts_provider == "openai_reader":
+        return OpenAIReaderTTSService(reader, latency_tracker=latency_tracker)
 
     assert config.elevenlabs_api_key
     assert config.elevenlabs_voice_id
@@ -433,6 +443,7 @@ def _create_external_tts(
         reconnect_initial_s=config.reconnect_initial_s,
         latency_tracker=latency_tracker,
         first_chunk=config.elevenlabs_first_chunk,
+        reader=reader if config.reader_fallback else None,
         settings=ResilientElevenLabsTTSService.Settings(
             voice=config.elevenlabs_voice_id,
             model=config.elevenlabs_model,
@@ -546,7 +557,7 @@ async def run_bot(
             on_cut=consent.cut_off,
         )
         llm.set_turn_taker(turns, context)
-        if config.tts_provider == "elevenlabs":  # the Realtime voice cannot speak a text of somebody else
+        if config.tts_provider != "openai":  # the Realtime voice cannot speak a text of somebody else
             turns.wire.local = local_talk_from_env()
         logger.info("Hands-free turns are decided on the robot: {} model={}", turn_rules, turn_model or "bundled")
     connect_transcripts(llm, user_aggregator, consent, latency_tracker, local_turns=turns is not None)
@@ -840,7 +851,7 @@ async def run_bot(
     def select_turn_gesture_guard(gesture_hint: bool) -> None:
         guard_this_turn = (
             gesture_session_enabled
-            and config.tts_provider == "elevenlabs"
+            and config.tts_provider != "openai"
             and gesture_hint
         )
         llm.set_turn_gesture_guard(guard_this_turn)
@@ -882,10 +893,10 @@ async def run_bot(
         if is_realtime_connection_error(frame, llm):
             provider = "openai"
         elif external_tts and is_realtime_connection_error(frame, external_tts):
-            provider = "elevenlabs"
+            provider = external_tts.speaker_name
         if provider is None:
             return
-        if provider == "elevenlabs" and external_tts:
+        if provider != "openai" and external_tts:
             if not external_tts.should_recover_after_error(frame):
                 logger.warning("ElevenLabs is retrying its own connection; waiting")
                 return
@@ -895,9 +906,9 @@ async def run_bot(
             attempt=attempt,
             reason=f"{provider}_transport_error",
         )
-        if provider == "elevenlabs" and external_tts:
+        if provider != "openai" and external_tts:
             logger.warning(
-                "ElevenLabs transport retries were exhausted; reconnecting TTS "
+                f"{provider} transport retries were exhausted; reconnecting TTS "
                 "without cancelling the OpenAI conversation"
             )
             if await external_tts.recover_connection():
@@ -906,7 +917,7 @@ async def run_bot(
                     openai_ready=True,
                     mic_ready=mic_processor.health_ready,
                     attempt=attempt,
-                    reason="elevenlabs_recovered",
+                    reason=f"{provider}_recovered",
                 )
                 return
         logger.error(
