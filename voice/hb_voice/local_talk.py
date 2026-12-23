@@ -1,8 +1,11 @@
 """KB002 answers a turn on the robot, or leaves it to the Realtime model (see turn_wire.py).
 
-It answers what rules or approved facts settle (danger, lost children, sums, the name of the person, event facts) and
-small talk that Qwen wrote and its judge accepted. Everything else is handed over: whatever needs the camera, the arms or
-the legs, stories, questions about the world, and every case where KB002 is unsure, slow or without its model.
+It answers what rules or approved facts settle: greetings, danger, lost children, sums, the name of the person, event
+facts. Everything else is handed over at once: whatever needs the camera, the arms or the legs, stories, questions about
+the world, free small talk, and every case where KB002 is unsure.
+
+Qwen can write small talk too (HB_KB002_QWEN=1), but not on the Orin NX: such an answer took 2.8 to 3.5 s there, and with
+BUDGET_S none of five came in time, so each only delayed the Realtime model by 1.6 s.
 
 The Realtime model keeps the only path to the tools, with their consent and stop rules.
 """
@@ -74,6 +77,8 @@ class _Core(Dispatcher):
         self.memory.hear = heard
 
     async def _call_llm(self, reply, fn, *args, **kwargs):
+        if self.v3_llm is no_model:
+            raise HandOver("needs a model")
         if time.monotonic() < self.resting_until:
             raise HandOver("resting")
         try:
@@ -115,6 +120,12 @@ class _Core(Dispatcher):
     def _tool(self, reply, source, name, *_, **__):
         raise HandOver(name)
 
+
+def no_model(*_, **__):
+    """In place of Qwen: the core still takes the path for a model, and _call_llm hands over where it would ask it."""
+    raise HandOver("needs a model")
+
+
 def qwen(url: str, timeout_s: float = 3.0):
     def ask(messages, *, grammar=None, max_tokens=112):
         body = {"messages": messages, "temperature": 0, "seed": 42, "max_tokens": max_tokens, "cache_prompt": True}
@@ -127,7 +138,7 @@ def qwen(url: str, timeout_s: float = 3.0):
 
 
 class LocalTalk:
-    def __init__(self, llm, *, events: Path = EVENTS, budget_s: float = BUDGET_S, wall_clock=time.time) -> None:
+    def __init__(self, llm=no_model, *, events: Path = EVENTS, budget_s: float = BUDGET_S, wall_clock=time.time) -> None:
         self._library = kb.Library(events=(events,))
         self._wall_clock = wall_clock
         ledger = Ledger("voice")
@@ -256,7 +267,8 @@ def from_env() -> LocalTalk | None:
     if os.environ.get("HB_DIALOGUE", "openai") != "kb002":
         return None
     try:
-        talk = LocalTalk(qwen(os.environ.get("HB_QWEN_URL", "http://127.0.0.1:23482/v1/chat/completions")))
+        talk = LocalTalk(qwen(os.environ.get("HB_QWEN_URL", "http://127.0.0.1:23482/v1/chat/completions"))
+                         if os.environ.get("HB_KB002_QWEN") == "1" else no_model)
     except Exception as error:  # a broken event file must not silence the robot
         logger.error("KB002 did not start, the Realtime model answers everything: {!r}", error)
         return None

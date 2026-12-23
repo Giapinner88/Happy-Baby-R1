@@ -21,16 +21,17 @@ setting `tts`.
 ### KB002 trả lời trước
 
 KB002 (`voice/hb_voice/local_talk.py`, lõi ở `voice/hb_voice/kb002/`) chạy khi có assistant và `dialogue` trong
-`assistant/config/model_routing.json` là `kb002`. Nó dùng chung Qwen của `hb_qwen` (cổng 23482).
+`assistant/config/model_routing.json` là `kb002`. Nó chỉ dùng luật và dữ kiện có sẵn, không hỏi mô hình nào.
 
 | Ai trả lời | Loại câu |
 | --- | --- |
-| KB002 | Chào hỏi, chuyện phiếm ngắn, phép tính, tên người nói, trẻ lạc, câu hỏi về sự kiện đã duyệt |
-| OpenAI | Tìm, đi tới, chỉ, cử chỉ, nhìn, dừng, kiến thức chung, kể chuyện, tai nạn, chuyện phiếm trong 30 giây sau câu trả lời của OpenAI, mọi câu KB002 chưa chắc |
+| KB002 | Chào hỏi, cảm ơn, phép tính, tên người nói, trẻ lạc, câu hỏi về sự kiện đã duyệt |
+| OpenAI | Tìm, đi tới, chỉ, cử chỉ, nhìn, dừng, kiến thức chung, kể chuyện, tai nạn, trò chuyện tự do, mọi câu KB002 chưa chắc |
 
 - Robot đang làm việc và trong 20 giây sau đó, mọi câu đi thẳng tới OpenAI để lệnh dừng không phải chờ.
-- Qwen chậm quá 1,6 giây hoặc lỗi thì OpenAI trả lời. Sau hai lần liên tiếp, KB002 chỉ dùng luật trong 60 giây.
-- Câu do Qwen viết mà nói robot đã làm hoặc sẽ làm một việc thì bị bỏ, OpenAI trả lời thay.
+- Câu cần mô hình được chuyển ngay cho OpenAI. Đo trên robot ngày 2026-12-23, Qwen cần 2,8 đến 3,5 giây để viết một câu,
+  còn giới hạn là 1,6 giây. Muốn thử lại Qwen thì đặt `HB_KB002_QWEN=1` trong `stack.env`.
+- Câu hỏi về sự kiện mà luật không khớp được cũng chuyển cho OpenAI, và OpenAI không có dữ kiện của sự kiện đó.
 - Âm thanh vẫn được gửi tới OpenAI để chép lời, kể cả khi KB002 trả lời.
 - Khi người nói yêu cầu quên, KB002 xóa trí nhớ của nó và xóa cả cuộc trò chuyện trên máy chủ.
 - KB002 cần `tts.provider: "elevenlabs"`.

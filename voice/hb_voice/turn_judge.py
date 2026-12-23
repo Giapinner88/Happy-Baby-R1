@@ -103,7 +103,8 @@ class TurnJudge:
             import onnxruntime as ort
 
             options = ort.SessionOptions()
-            options.intra_op_num_threads = options.inter_op_num_threads = 1
+            # Orin NX, 6 s of audio: 214 ms with one thread, 118 with two, 71 with four. Two leave cores to run_r1.
+            options.intra_op_num_threads, options.inter_op_num_threads = 2, 1
             session = ort.InferenceSession(path, options, providers=["CPUExecutionProvider"])
             if [item.name for item in session.get_inputs()] == ["mel"]:
                 return _DuplexTurn(session)
