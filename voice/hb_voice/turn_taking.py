@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -39,6 +40,10 @@ SERVER_RATE = 24000
 START_WINDOWS = 3  # 96 ms of speech opens a turn or goes on with one; "dừng" and "ừ" are longer
 START_PROBABILITY, STAY_PROBABILITY = 0.5, 0.35
 FAINT_PROBABILITY, FAINT_PEAK = 0.15, 100  # perhaps a voice: a tool that waits is asked for again with this sound
+FAINT_SHARE = 0.08   # of the loudness of this turn: less is the room or a motor, and every tool was asked for twice
+QUIET_PREPARE_S = 0.3  # a quiet microphone prepares its answer later, so that a click or a far voice does not
+# The last word of a finished question or order. The turn model gave 0.24 to 0.37 to such sentences on 2026-12-23.
+_FINISHED = re.compile(r"\b(?:không|chưa|gì|nào|đâu|ai|mấy|sao|vậy|thế|đi|nhé|nha|nhá|ạ|nhỉ|hả|với|nó|đó|đấy)\W*$", re.IGNORECASE)
 PREROLL_S = 0.5
 JUDGED_S = 8
 MODEL_TIMEOUT_S = 0.3
@@ -249,7 +254,8 @@ class TurnTaker:
         """One chunk from the open microphone, 24 kHz mono PCM16."""
         if not self.wire.on:  # the models are still loading
             return
-        low = int(np.abs(np.frombuffer(audio, np.int16).astype(np.int32)).max(initial=0)) < self.floor()
+        peak = int(np.abs(np.frombuffer(audio, np.int16).astype(np.int32)).max(initial=0))
+        low = peak < self.floor()
         pcm = await self._resampler.resample(audio, SERVER_RATE, RATE)
         # Quiet starts can take longer to clear the mic floor. Keep the extra
         # context only while idle, never across a previous turn or a mute.
@@ -260,8 +266,10 @@ class TurnTaker:
         self._heard = (self._heard + pcm)[-JUDGED_S * RATE * 2:]
         hearing = self._turn is not None and not self._asked
         started = aside = False
+        # Only for the worn microphone: there the person is much louder than everything else.
+        room = self.worn and self._asked and self._turn is not None and peak < FAINT_SHARE * self._turn.loud
         for start, stay, *faint in await self._detector(pcm):
-            self._faint = self._faint + 1 if any(faint) else 0
+            self._faint = self._faint + 1 if any(faint) and not room else 0
             if self._asked and self._faint >= START_WINDOWS:
                 self._doubt = True
                 self._faint_quiet_s = 0.0
@@ -321,6 +329,7 @@ class TurnTaker:
                 self._prepared_at.append(time.monotonic())
                 self._asked, self.wire.hearing = True, False
                 self._faint, self._doubt = 0, False
+                turn.loud = loudness(bytes(turn.audio), SERVER_RATE)
                 await self.wire.ask(turn)
         await self._silence(turn)
 
@@ -392,8 +401,8 @@ class TurnTaker:
             return False
         if self._beside is not None and not self._words:
             return False
-        if self.worn and loudness(turn.audio, SERVER_RATE) < MAX_FLOOR * self._least:
-            return False  # confirm a quiet utterance before preparing an answer
+        if self.worn and self._silence_s < QUIET_PREPARE_S and loudness(turn.audio, SERVER_RATE) < MAX_FLOOR * self._least:
+            return False
         return turn.prepared < self.rules.max_prepared_per_turn and self._may_ask_early()
 
     def _may_probe(self) -> bool:
@@ -407,12 +416,23 @@ class TurnTaker:
     def _action_silence_s(self) -> float:
         if self._verdict is not None and self._verdict >= 0.50:
             return self.rules.action_silence_s
+        if self._finished():
+            return self.rules.action_silence_s
         return self.rules.uncertain_action_silence_s
 
     def _duplex_preparation(self) -> bool:
         return self.rules.prepare_s is not None and getattr(self._judge, "is_duplex", False)
 
+    def _finished(self) -> bool:
+        """The words of the whole utterance are known and end like a finished sentence."""
+        turn = self._turn
+        return bool(self._asked and turn is not None and turn.prepared < 3 and turn.text and _FINISHED.search(turn.text))
+
     def _ended_at_s(self) -> float:
+        by_sound = self._ended_by_sound_s()
+        return min(by_sound, self.rules.unknown_s) if self._finished() else by_sound
+
+    def _ended_by_sound_s(self) -> float:
         if self._verdict is None:
             return self.rules.unknown_s
         threshold = self._judge.threshold
@@ -526,7 +546,9 @@ class TurnTaker:
     async def _end(self, turn: Turn) -> None:
         logger.info("Turn ended after {:.2f}s of silence, complete={}", self._silence_s, self._verdict)
         self._note_loudness(turn)
-        turn.await_text = self.worn and not self._asked and turn.loud < MAX_FLOOR * self._least
+        quiet = self.worn and turn.loud < MAX_FLOOR * self._least
+        turn.await_text = quiet and turn.text is None
+        blank = quiet and turn.text is not None and not turn.text.strip()
         await self._take_over()
         self.wire.hearing = False
         asked, self._asked = self._asked, True
@@ -534,6 +556,10 @@ class TurnTaker:
             self._on_end()
         await self._person(False)
         results = await self._service.send_results()
+        if blank:  # no words were understood in a quiet sound: no answer to it
+            turn.confirmed = turn.refused = True
+            await self.wire.drop(turn)
+            return
         self.wire.confirm(turn)
         if results and asked:  # the prepared answer has not seen the newly sent results
             await self.wire.answer_results()

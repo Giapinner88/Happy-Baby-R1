@@ -19,7 +19,7 @@ from loguru import logger
 ORDER = {"openai_only": ("openai",), "qwen_only": ("qwen",),
          "openai_fallback": ("qwen", "openai"), "qwen_fallback": ("openai", "qwen")}    # the fallback is the second one
 OPENAI_TIMEOUT_S, QWEN_TIMEOUT_S = 3.0, 3.0     # of one call
-AGAIN_S = 1.2       # a call is mostly done in 0.8 s; after this the same is asked once more and the first answer counts
+AGAIN_S = 0.9       # a call is mostly done in 0.8 s; after this the same is asked once more and the first answer counts
 CONNECTIONS, IDLE_S = 3, 50.0   # kept open; an older one may be dead without a sign
 REST_S, REST_ALONE_S = 30.0, 5.0    # a model that failed is not asked for this long, shorter if there is no other
 

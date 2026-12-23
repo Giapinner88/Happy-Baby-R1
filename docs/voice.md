@@ -33,15 +33,15 @@ Mô hình bên trong KB002 chọn bằng `mode` trong `model_routing.json`:
 
 | `mode` | Mô hình chính | Dự phòng |
 | --- | --- | --- |
-| `openai_only` (mặc định) | OpenAI | không có |
+| `openai_only` | OpenAI | không có |
 | `qwen_only` | Qwen | không có |
-| `qwen_fallback` | OpenAI | Qwen |
+| `qwen_fallback` (mặc định) | OpenAI | Qwen |
 | `openai_fallback` | Qwen | OpenAI |
 
 - Tên mô hình OpenAI: `openai.dialogue_model` (mặc định `gpt-6-luna`), mức suy nghĩ: `openai.dialogue_effort`.
 - Với OpenAI, ba câu hỏi được gửi cùng lúc: miền của câu, kiểu trò chuyện và câu trả lời nháp. Câu nháp chỉ được dùng khi
   đúng là trò chuyện và đã qua bước kiểm tra. Qwen chỉ có một chỗ chạy nên vẫn làm lần lượt.
-- Lần gọi OpenAI quá 1,2 giây được hỏi lại một lần, câu nào về trước thì dùng. Kết nối được mở sẵn khi khách vừa nói xong.
+- Lần gọi OpenAI quá 0,9 giây được hỏi lại một lần, câu nào về trước thì dùng. Kết nối được mở sẵn khi khách vừa nói xong.
 - Cả lượt có tối đa 6 giây, sau đó KB002 nói một câu soạn sẵn.
 - Robot đang làm việc và trong 20 giây sau đó, mọi câu đi thẳng tới Realtime để lệnh dừng không phải chờ.
 - Khi người nói yêu cầu quên, KB002 xóa trí nhớ của nó và xóa cả cuộc trò chuyện trên máy chủ.
@@ -66,7 +66,7 @@ không tự trả lời.
 | `openai_reader` | OpenAI đọc nguyên văn, không cần key ElevenLabs | Bật |
 | `openai` | Realtime tự nói | Tắt |
 
-- Tự đổi khi ElevenLabs từ chối vì chưa trả tiền, hết quota, sai quyền, hoặc khi không kết nối được sau các lần thử lại.
+- Tự đổi khi ElevenLabs từ chối vì chưa trả tiền, hết quota, sai quyền, kết thúc câu mà không có tiếng, hoặc khi không kết nối được sau các lần thử lại.
   Câu đang nói dở được đọc tiếp từ chỗ dừng.
 - Đã đổi thì giữ giọng đó tới hết phiên. Khi phiên mở lại, ElevenLabs được thử lại từ đầu.
 - Khi có người ngắt lời, câu đang đọc bị hủy và âm thanh tới muộn bị bỏ.

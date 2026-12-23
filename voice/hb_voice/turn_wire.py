@@ -481,7 +481,7 @@ class TurnWire:
         ask.gone.update(gone)
         return gone
 
-    async def _drop(self, turn: Turn) -> None:
+    async def drop(self, turn: Turn) -> None:
         """Take back this turn alone, the answers to all others stay."""
         self._stop_trying(turn)
         turn.held.clear()
@@ -618,7 +618,7 @@ class TurnWire:
         if current is not None and (is_withdrawal(turn.text or "") or (turn.holds and (late or turn.text is None))):
             current.refused, current.final = True, False
         self.checking = None
-        await self._drop(turn)
+        await self.drop(turn)
         if current is not None and current is self.current and (current.final or current.refused):
             await self.allow_actions(current)
 
@@ -733,7 +733,7 @@ class TurnWire:
                 turn.await_text = False
                 if not turn.text.strip():
                     turn.refused = True
-                    await self._drop(turn)
+                    await self.drop(turn)
                     return
                 self.confirm(turn)
         if owner is None:
@@ -818,7 +818,7 @@ class TurnWire:
             ask.turn.refused, ask.turn.final = True, False
             ask.turn.calls[:] = [(call, owner) for call, owner in ask.turn.calls if owner is not ask]
         if ask.turn.listen_in:
-            await self._drop(ask.turn)
+            await self.drop(ask.turn)
             await self._checked(ask.turn, late=not ask.whole)
         elif response.get("status") == "failed" and not ask.dead:
             await self._failed(message, ask)

@@ -45,6 +45,8 @@ class ElevenLabsRefused(Exception):
 
 def refusal(exception: Exception | None, text: str = "") -> str | None:
     """Why ElevenLabs refuses for payment, quota or authorisation; None for every other trouble."""
+    if isinstance(exception, ElevenLabsRefused):
+        return str(exception)
     response = getattr(exception, "response", None)
     details = f"{text} {exception or ''} {getattr(response, 'body', None) or ''}".lower()
     for word in REFUSALS:
@@ -60,10 +62,13 @@ def _exhausted(message: str) -> bool:
 
 
 class _RefusalTap:
-    """ElevenLabs messages, stopped at the one that refuses."""
+    """ElevenLabs messages, stopped at the one that refuses.
 
-    def __init__(self, websocket) -> None:
-        self._websocket = websocket
+    An account with an unpaid invoice gets no error (seen on 2026-12-23): the reply only ends without any sound.
+    """
+
+    def __init__(self, websocket, replies: dict[str, _Reply]) -> None:
+        self._websocket, self._replies = websocket, replies
 
     async def __aiter__(self):
         async for message in self._websocket:
@@ -73,6 +78,11 @@ class _RefusalTap:
                     reason = refusal(None, json.dumps(event))
                     if reason:
                         raise ElevenLabsRefused(reason)
+            if '"isFinal"' in message:
+                event = json.loads(message)
+                reply = self._replies.get(event.get("contextId"))
+                if event.get("isFinal") is True and not event.get("audio") and reply is not None and reply.mute:
+                    raise ElevenLabsRefused("a reply without sound")
             yield message
 
 
@@ -85,6 +95,10 @@ class _Reply:
         self.seconds = 0.0
         self.started = False
         self.closed = False
+
+    @property
+    def mute(self) -> bool:
+        return not self.seconds and any(c.isalnum() for text in self.texts for c in text)
 
     def unspoken(self, partial_word: str = "") -> list[str]:
         left, rest = self.letters + len(partial_word), []
@@ -363,7 +377,7 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
 
     def _get_websocket(self):
         websocket = super()._get_websocket()
-        return websocket if self._hb_reader is None else _RefusalTap(websocket)
+        return websocket if self._hb_reader is None else _RefusalTap(websocket, self._hb_replies)
 
     async def _connect_websocket(self):
         if self._hb_reading:

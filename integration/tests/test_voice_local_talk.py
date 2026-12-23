@@ -288,7 +288,7 @@ class ModeTest(unittest.TestCase):
 
     def test_the_config_reaches_the_voice(self):
         env = profile.build_runtime_env()
-        self.assertEqual((env["HB_MODEL_MODE"], env["HB_TALK_MODEL"], env["HB_TALK_EFFORT"]), ("openai_only", "gpt-6-luna", "none"))
+        self.assertEqual((env["HB_MODEL_MODE"], env["HB_TALK_MODEL"], env["HB_TALK_EFFORT"]), ("qwen_fallback", "gpt-6-luna", "none"))
 
 
 if __name__ == "__main__":

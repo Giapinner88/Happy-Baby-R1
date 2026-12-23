@@ -428,6 +428,12 @@ class HandsFreeActionConsentTest(unittest.IsolatedAsyncioTestCase):
             ("find_and_point", "chỉ tay vào {target} đi"),
             ("find_and_point", "xin tìm kiếm {target} cho mình"),
             ("find_and_point", "chỉ cho mình {target} được không"),
+            # said to the robot on 2026-12-23
+            ("approach_object", "Ừ bạn hãy tìm và đi đến {target} đi."),
+            ("find_and_point", "Thế thì bạn hãy tìm và chỉ vào {target} đi."),
+            ("approach_object", "tìm {target} rồi đi tới đó nhé"),
+            ("approach_object", "tìm {target}, sau đó đi tới nó"),
+            ("find_and_point", "ờ tìm cái {target} ở đằng kia giúp mình với"),
         )
         blocked = (
             ("approach_object", "tìm {target}", "unclear"),
@@ -438,6 +444,10 @@ class HandsFreeActionConsentTest(unittest.IsolatedAsyncioTestCase):
             ("find_and_point", "tìm {target} à thôi đừng", "refused"),
             ("find_and_point", "mình kể bạn nghe về {target}", "unclear"),
             ("find_and_point", "đi tới {target} đi", "unclear"),
+            ("approach_object", "tìm và chỉ vào {target}", "unclear"),
+            ("approach_object", "tìm và đi tới {target} thôi đừng", "refused"),
+            ("approach_object", "nếu tìm và đi tới {target} thì sao", "unclear"),
+            ("approach_object", "đi tới nó", "unclear"),
         )
         for target in targets:
             cases = [(tool, template, "granted") for tool, template in permitted] + list(blocked)
@@ -448,6 +458,36 @@ class HandsFreeActionConsentTest(unittest.IsolatedAsyncioTestCase):
                     consent.open_turn()
                     consent.observe(text, "current")
                     self.assertEqual(await consent.authorize(task=True, tool=tool, query=target), expected)
+
+    async def test_it_means_the_object_named_before(self):
+        async def ask(consent, text, tool, query):
+            consent.open_turn()
+            consent.observe(text, text)
+            return await consent.authorize(task=True, tool=tool, query=query)
+
+        for text, tool, query, expected in (
+            ("tìm và đi tới và chỉ vào nó", "approach_object", "bình cứu hỏa", "granted"),
+            ("đi tới đi", "approach_object", "bình cứu hoả", "granted"),
+            ("chỉ vào nó đi", "find_and_point", "bình cứu hỏa", "granted"),
+            ("chỉ vào nó đi", "approach_object", "bình cứu hỏa", "unclear"),
+            ("đi tới nó", "approach_object", "quả bóng", "unclear"),
+            ("đi tới cái... mình chưa nghĩ ra", "approach_object", "bình cứu hỏa", "unclear"),
+            ("Ừ", "approach_object", "bình cứu hỏa", "unclear"),
+        ):
+            with self.subTest(text=text, tool=tool, query=query):
+                consent = CameraConsent(local_turns=True, wait_s=0)
+                self.assertEqual(await ask(consent, "bình cứu hỏa ở đâu", "approach_object", "bình cứu hỏa"), "unclear")
+                self.assertEqual(await ask(consent, text, tool, query), expected)
+        consent = CameraConsent(local_turns=True, wait_s=0)
+        await ask(consent, "bình cứu hỏa ở đâu", "approach_object", "bình cứu hỏa")
+        self.assertEqual(await ask(consent, "thôi đừng đi", "approach_object", "bình cứu hỏa"), "refused")
+        self.assertEqual(await ask(consent, "đi tới nó", "approach_object", "bình cứu hỏa"), "unclear")
+
+    async def test_people_can_be_looked_for(self):
+        for text, query in (("tìm và chỉ vào người đang đứng đi", "người đang đứng"), ("tìm người đi", "người")):
+            consent = CameraConsent(local_turns=True, wait_s=0)
+            consent.observe(text, "1")
+            self.assertEqual(await consent.authorize(task=True, tool="find_and_point", query=query), "granted", text)
 
     async def test_camera_offer_cannot_authorize_movement(self):
         consent = CameraConsent(local_turns=True)

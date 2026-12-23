@@ -103,7 +103,7 @@
     "config/adapter_argv.json": "67d2107715d80a73cda5915dbc1375beba67fca4587dc150297dd14ec28898cb",
     "config/approach.json": "fedc90fd6e32dfd848aea05832ca86f2ad78311c4c4ce0dea8bbd6a03bdb3e84",
     "config/front_gate.json": "6e6d2439177a226a73deed31fdee35a576c665ac072be752aa5ac9c99d1f1964",
-    "config/model_routing.json": "e4576cc82886801a1f053bf55d1a7bf5727471bf78a967f9449828d59ccc7af5",
+    "config/model_routing.json": "1043813c4b38cbc82924b172686ac052af6e4ea8fc4b1f2cc54d67351c7ff242",
     "config/robot.json": "4b6c83f307d0b8ae47daaea7901efead1d5bcbd598422e55bdbb3a38cebc9951",
     "config/tts_voice.json": "cb7e7594742e774af2ffc83fa2269c3589298b5f72f1047ef3d5026b47167921",
     "overlay/sitecustomize.py": "4d725aa528caea2821d1ff7ca5d6c8667fb6d115c103dbfa8dbac1c6e06770e3",

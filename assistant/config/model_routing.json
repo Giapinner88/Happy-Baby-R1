@@ -1,7 +1,7 @@
 {
   "schema": "hb_model_routing.v1",
   "_comment": "'mode' chon mo hinh tra loi trong KB002: openai_only = chi OpenAI | qwen_only = chi Qwen | openai_fallback = Qwen chinh, OpenAI du phong | qwen_fallback = OpenAI chinh, Qwen du phong. Ten mo hinh OpenAI: openai.dialogue_model. Sua xong restart dich vu giong noi. Khong dat API key tai day (doc tu env OPENAI_API_KEY).",
-  "mode": "openai_only",
+  "mode": "qwen_fallback",
   "qwen": {
     "model": "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
     "mmproj": "mmproj-Qwen3VL-4B-Instruct-F16.gguf",

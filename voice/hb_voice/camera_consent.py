@@ -107,10 +107,22 @@ _TASK = re.compile(
 
 # The activity and destination must both occur in the user's request.
 _ACTION = {
-    "approach_object": r"(?:đi|tiến|bước|chạy)(?:\s+(?:tới|đến|lại gần|về phía|qua chỗ|sang chỗ))|(?:đến|tới|lại) gần",
-    "find_and_point": r"tìm(?:\s+kiếm)?|kiếm|chỉ(?:\s+(?:tay vào|cho mình|cho tôi|cho em))?",
+    "approach_object": r"(?:đi|tiến|bước|chạy)\s+(?:tới|đến|lại gần|về phía|(?:qua|sang|ra|lại) chỗ)(?:\s+(?:gần|chỗ))?|(?:đến|tới|lại) gần",
+    "find_and_point": r"tìm(?:\s+kiếm)?|kiếm|chỉ(?:\s+tay)?(?:\s+(?:vào|về phía))?",
 }
-_REQUEST_PREFIX = r"(?:(?:ơi|này|bạn|robot|ừ|dạ|vâng|hãy|xin|làm ơn|giúp mình|giúp tôi|mình muốn bạn)\s+)*"
+_ANY_ACTION = "|".join(_ACTION.values())
+_THEN = r"(?:và|rồi|xong|sau đó|để)"
+_REQUEST_PREFIX = (r"(?:(?:ơi|này|bạn|robot|ừ|ờ|ừm|à|dạ|vâng|ok|thế|thì|vậy|giờ|bây giờ|rồi|hãy|xin|làm ơn|giúp mình|giúp tôi|"
+                   r"mình muốn bạn|có thể),?\s+)*")
+# "tìm và đi tới ..." asks for both.
+_REQUEST = re.compile(rf"{_REQUEST_PREFIX}((?:{_ANY_ACTION})(?:\s+(?:{_THEN}\s+)+(?:{_ANY_ACTION}))*)(?:\s+(?:giúp|cho|hộ) (?:mình|tôi|em|tớ))?(?=\s|$)")
+_IT = r"(?:(?:cái|vật|chỗ|con|đồ)\s+)?(?:nó|đó|đấy|ấy)"
+# "tìm quả bóng rồi đi tới đó"
+_AND_THEN = re.compile(rf"\s+(?:{_THEN}\s+)+((?:{_ANY_ACTION}))(?:\s+{_IT})?(?=\s*(?:$|(?:đi|nhé|nha|nhá|ạ|luôn)\b))")
+_ENDINGS = [ending.split() for ending in (  # a longer one before its own end
+    "ở đằng kia", "ở kia",
+    "đi", "nhé", "nha", "nhá", "ạ", "với", "thử", "được", "không", "luôn", "xem", "nào", "giúp mình", "giúp tôi", "giúp em",
+    "cho mình", "cho tôi", "cho em", "kia", "ở đó", "trước mặt", "trước mặt bạn", "trong phòng", "trong phòng này")]
 _WITHDRAWAL = re.compile(
     r"\b(?:dừng lại|ngừng lại|khoan(?: đã)?|thôi đừng|hủy(?: đi)?|huỷ(?: đi)?|thôi khỏi)\b"
     r"|^(?:(?:à|ừ|dạ|vâng|ờ)\s+)*(?:dừng|ngừng|ngưng|thôi|bỏ đi|dẹp)(?:\s+(?:đi|nhé|nha|ạ))*[.!…]*$"
@@ -150,32 +162,57 @@ def is_withdrawal(text: str) -> bool:
     return is_refusal(text) or bool(_WITHDRAWAL.search(_normalise(text)))
 
 
-def matches_task(text: str, tool: str, query: str) -> bool:
-    """Check the transcribed command against the requested physical action and object."""
+def _key(word: str) -> str:
+    """The tone behind the letters, so that "hỏa" and "hoả" are the same word."""
+    letters = unicodedata.normalize("NFD", word)
+    tones = "".join(c for c in letters if c in "\u0300\u0301\u0303\u0309\u0323")
+    return "".join(c for c in letters if c not in tones) + tones
+
+
+def _object(text: str) -> list[str]:
+    """The words that name a thing, without a classifier, a polite ending or a place."""
+    words = re.findall(r"\w+", text)
+    while ending := next((e for e in _ENDINGS if len(words) > len(e) and words[-len(e):] == e), None):
+        words = words[:-len(ending)]
+    while len(words) > 1 and re.fullmatch(_THING, words[0]):
+        words.pop(0)
+    return [_key(word) for word in words]
+
+
+def _target(query: object) -> list[str]:
+    words = re.findall(r"\w+", _normalise(query)) if isinstance(query, str) else []
+    vague = rf"(?:{_THING}|{_ASK}|nó|này|kia|đó|đấy|đây|ấy)"
+    if words != ["người"] and all(re.fullmatch(vague, word) for word in words):
+        return []
+    return _object(" ".join(words))
+
+
+def matches_task(text: str, tool: str, query: str, earlier: str | None = None) -> bool:
+    """Check the transcribed command against the requested physical action and object.
+
+    earlier: the object of the person's last request, which "nó" or an answer without an object may mean.
+    """
     text = _normalise(text)
-    if is_withdrawal(text) or tool not in _ACTION or not isinstance(query, str):
+    target = _target(query)
+    if is_withdrawal(text) or tool not in _ACTION or not target:
         return False
-    target = re.findall(r"\w+", _normalise(query))
-    if target and re.fullmatch(_THING, target[0]):
-        target.pop(0)
-    if not target or all(re.fullmatch(rf"(?:{_THING}|{_ASK}|này|kia|đó|đấy|đây|ấy)", word) for word in target):
-        return False
-    prefix = rf"{_REQUEST_PREFIX}(?:{_ACTION[tool]})\s+"
-    match = re.match(prefix, text)
+    text = re.sub(rf",\s+(?={_THEN}\s)", " ", text)
+    match = _REQUEST.match(text)
     if not match:
         return False
-    spoken = re.split(r"[,.!?…]", text[match.end():], maxsplit=1)[0]
-    tokens = re.findall(r"\w+", spoken)
-    if tokens and re.fullmatch(_THING, tokens[0]):
-        tokens.pop(0)
-    # The model may omit a classifier, but must preserve target qualifiers.
-    while tokens and tokens[-1] in {"đi", "nhé", "nha", "nhá", "ạ", "với", "thử", "được", "không"}:
-        tokens.pop()
-    for suffix in (["giúp", "mình"], ["giúp", "tôi"], ["giúp", "em"], ["cho", "mình"], ["cho", "tôi"], ["cho", "em"]):
-        if tokens[-2:] == suffix:
-            tokens = tokens[:-2]
-            break
-    return tokens == target
+    first, *rest = re.split(r"[,.!?…]+", text[match.end():])
+    actions = match[1]
+    while then := _AND_THEN.search(first):
+        actions += " " + then[1]
+        first = first[:then.start()] + first[then.end():]
+    if not re.search(rf"\b(?:{_ACTION[tool]})(?=\s|$)", actions):
+        return False
+    spoken = _object(first)
+    if spoken == target:
+        return True
+    bare = re.fullmatch(rf"\s*(?:{_IT})?(?:\s+(?:đi|nhé|nha|nhá|ạ|luôn))*\s*", first)
+    return bool(bare and not any(part.strip() for part in rest) and earlier and _target(earlier) == target)
+
 
 def _clauses(text: str) -> list[str]:
     return [c for c in re.split(r"[,.!?…]+", _NOT_ASKED.sub(" ", _ECHO.sub(r" \1, ", text))) if c.strip()]
@@ -232,6 +269,7 @@ class CameraConsent:
         self._reply: str | None = None  # what this turn may answer: "yes" or "any"
         self._next_reply: str | None = None
         self._cut: tuple[str, str] | None = None  # (an interrupted answer, the part of it that was heard)
+        self._asked: tuple[str, float] | None = None  # (the object the person named last, when)
         self._changed = asyncio.Event()
 
     @classmethod
@@ -329,9 +367,17 @@ class CameraConsent:
     def _judge(self, task: bool, tool: str, query: str) -> str:
         text = self._text or ""
         if is_refusal(text) or (self._local_turns and is_withdrawal(text)):
+            self._asked = None
             return REFUSED
         if task and self._local_turns:
-            return GRANTED if matches_task(text, tool, query) else UNCLEAR
+            earlier, at = self._asked or (None, 0.0)
+            if time.monotonic() - at > self._ttl_s:
+                earlier = None
+            verdict = GRANTED if matches_task(text, tool, query, earlier) else UNCLEAR
+            target = _target(query)
+            if target and " ".join(target) in " ".join(_key(word) for word in re.findall(r"\w+", text)):
+                self._asked = query, time.monotonic()
+            return verdict
         if (requests_task if task else requests_look)(text):
             return GRANTED
         if self._reply and _NO.search(text) and len(text.split()) <= 4:

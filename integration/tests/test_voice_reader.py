@@ -95,7 +95,7 @@ class FakeOpenAI:
 
 
 class FakeElevenLabs:
-    """`mode`: ok, http401, close (policy violation at the first text), json (error message), half, drop."""
+    """`mode`: ok, http401, close (policy violation at the first text), json (error message), mute (no sound, no error), half, drop."""
 
     def __init__(self, mode):
         self.mode, self.texts, self.connections = mode, [], 0
@@ -122,6 +122,8 @@ class FakeElevenLabs:
                 return
             if self.mode == "json":
                 await socket.send(json.dumps({"message": "x", "error": "payment_required", "code": 1008}))
+                continue
+            if self.mode == "mute":
                 continue
             if self.mode == "drop" and len(self.texts) == 1:
                 await socket.close(1011, "restart")
@@ -337,7 +339,7 @@ class ChangeOfVoiceTest(ReaderCase):
         self.assertEqual(([], []), (self.openai.keys, self.errors))
 
     async def test_refusals_change_the_voice_once_and_lose_nothing(self):
-        for mode in ("http401", "close", "json"):
+        for mode in ("http401", "close", "json", "mute"):
             with self.subTest(mode=mode):
                 self.openai.asked.clear()
                 self.lines.clear()
@@ -357,6 +359,13 @@ class ChangeOfVoiceTest(ReaderCase):
                 self.assertEqual(1, self.logged("ElevenLabs is out"))
                 self.assertTrue(tts.reading)
                 self.assertEqual([], self.errors)
+
+    async def test_a_reply_without_words_is_no_refusal(self):
+        tts = await self.eleven("mute")
+        ear = await self.run_pipeline(tts)
+        await self.reply("...")
+        await asyncio.sleep(0.3)
+        self.assertFalse(tts.reading)
 
     async def test_reader_goes_on_where_elevenlabs_stopped(self):
         ear = await self.run_pipeline(await self.eleven("half"))
