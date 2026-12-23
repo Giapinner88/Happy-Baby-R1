@@ -1,0 +1,14 @@
+folder       : pokemonplus_goc_cut50s_home_20261223
+repo         : unitree_rl_mjlab_goc
+run          : 2026-10-27_00-01-31_pokemonplus_no_spin_no_lean_goc_12288env_friction08to15_15k_20261027
+run_path     : /home/ubuntu22/train_mujoco/robot_r1/unitree_rl_mjlab_goc/logs/rsl_rl/r1_tracking/2026-10-27_00-01-31_pokemonplus_no_spin_no_lean_goc_12288env_friction08to15_15k_20261027
+metadata_onnx: /home/ubuntu22/train_mujoco/robot_r1/unitree_rl_mjlab_goc/logs/rsl_rl/r1_tracking/2026-10-27_00-01-31_pokemonplus_no_spin_no_lean_goc_12288env_friction08to15_15k_20261027/2026-10-27_00-01-31_pokemonplus_no_spin_no_lean_goc_12288env_friction08to15_15k_20261027.onnx
+task         : Unitree-R1-Tracking-No-State-Estimation
+iterations   : 14500/15000
+checkpoint   : model_14500.pt
+motion       : pokemon_plus.npz (2613 frames @ 50 Hz)
+audio        : pokemon.mp3 (trimmed, 3.5 s fade-out)
+onnx         : policy.onnx (obs 129 -> action 24; framework metadata copied from this same run)
+HB activation: dance_2
+status       : packaged; hardware_acceptance_pending
+notes        : Runtime reference edited after training: stop source at 50.26s, append 1.5s HOME bridge + 0.5s hold; 52.26s total. Actor/checkpoint unchanged; no retraining. Original training motion SHA256 ad5cdd25acc932e8b20c69e3b2d64e8e433ccff8c38358a133096b44173c08fa.
