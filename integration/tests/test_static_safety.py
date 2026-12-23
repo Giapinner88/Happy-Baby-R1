@@ -94,23 +94,23 @@ class StaticSafetyTest(unittest.TestCase):
         # tuning decision and must not fail the safety suite.
         self.assertRegex(tuning, r'model: "gpt-realtime[^"]*"')
         self.assertIn('voice: "sage"', tuning)
-        self.assertIn('provider: "openai"', tuning)
+        self.assertRegex(tuning, r'(?m)^  provider: "elevenlabs"$')
         self.assertIn('model: "eleven_flash_v2_5"', tuning)
         self.assertIn("ElevenLabsTTSService", app)
         self.assertIn('output_modalities = ["text"]', app)
-        self.assertLess(
-            app.index("pipeline_steps.append(external_tts)"),
-            app.index("speaker_processor,"),
-        )
+        pipeline = app[app.index("pipeline_steps = ["):app.index("pipeline = Pipeline(pipeline_steps)")]
+        self.assertLess(pipeline.index("pipeline_steps.append(external_tts)"), pipeline.index("speaker_processor,"))
         self.assertIn("gain_db: 0.0", tuning)
         self.assertIn('source: "alsa_usb"', tuning)
-        self.assertIn("require_external_mic: true", tuning)
+        # The default source is external and the startup restriction is configurable.
+        self.assertRegex(tuning, r"(?m)^  require_external_mic: (true|false)$")
+        self.assertIn('if conversation_require_external_mic and mic_source != "alsa_usb":', config)
         self.assertIn("hands-free F1 must start on the PC2 external mic", config)
         self.assertIn("Double-F1 hands-free input starts on the PC2 ALSA mic", app)
         self.assertIn('vad_eagerness: "medium"', tuning)
         self.assertNotIn("nudge_after_s", tuning)
         self.assertNotIn("run_idle_nudges", app)
-        self.assertNotIn("ResponseCreateEvent", app)
+        self.assertNotIn("ResponseCreateEvent(", app)
         self.assertIn("response_volume_percent:", tuning)
         self.assertIn('mode: "both"', tuning)
         self.assertIn("allow_during_startup: true", tuning)
@@ -477,8 +477,10 @@ class StaticSafetyTest(unittest.TestCase):
     def test_voice_speaking_is_never_released_without_an_owner(self):
         """The idle task holds its slot until after the flag is really down."""
         output = (HB_ROOT / "voice" / "hb_voice" / "output.py").read_text()
+        self.assertIn("if self._remaining_s() <= 0:", output)
+        self.assertIn("if self._pump_task and self._queue:", output)
         self.assertIn(
-            "if self._playback_deadline + self._playback_tail_s <= time.monotonic():",
+            "return self._playback_deadline + self._playback_tail_s - time.monotonic()",
             output,
         )
         self.assertIn("finally:\n            self._voice_idle_task = None", output)

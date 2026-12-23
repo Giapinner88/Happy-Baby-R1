@@ -414,3 +414,67 @@ class RealPipelineTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HandsFreeActionConsentTest(unittest.IsolatedAsyncioTestCase):
+    async def test_action_intent_matrix(self):
+        targets = ("ly sứ trắng", "chai nước", "quả bóng xanh", "hộp giấy đỏ", "bình cứu hỏa")
+        permitted = (
+            ("approach_object", "hãy đi tới {target} nhé"),
+            ("approach_object", "làm ơn tiến lại gần {target} giúp mình"),
+            ("approach_object", "dạ bạn đi đến {target} nha"),
+            ("approach_object", "bước về phía {target} giúp tôi"),
+            ("find_and_point", "bạn tìm {target} với"),
+            ("find_and_point", "chỉ tay vào {target} đi"),
+            ("find_and_point", "xin tìm kiếm {target} cho mình"),
+            ("find_and_point", "chỉ cho mình {target} được không"),
+        )
+        blocked = (
+            ("approach_object", "tìm {target}", "unclear"),
+            ("approach_object", "đi tới {target} dừng lại", "refused"),
+            ("approach_object", "đi tới cái... tôi chưa nói tới {target}", "unclear"),
+            ("approach_object", "nếu bạn đi tới {target} thì sao", "unclear"),
+            ("approach_object", "bạn đi tới {target} khoan đã", "refused"),
+            ("find_and_point", "tìm {target} à thôi đừng", "refused"),
+            ("find_and_point", "mình kể bạn nghe về {target}", "unclear"),
+            ("find_and_point", "đi tới {target} đi", "unclear"),
+        )
+        for target in targets:
+            cases = [(tool, template, "granted") for tool, template in permitted] + list(blocked)
+            for tool, template, expected in cases:
+                text = template.format(target=target)
+                with self.subTest(tool=tool, text=text):
+                    consent = CameraConsent(local_turns=True, wait_s=0)
+                    consent.open_turn()
+                    consent.observe(text, "current")
+                    self.assertEqual(await consent.authorize(task=True, tool=tool, query=target), expected)
+
+    async def test_camera_offer_cannot_authorize_movement(self):
+        consent = CameraConsent(local_turns=True)
+        consent.observe("Chào bạn", "1")
+        consent.note_assistant("Bạn muốn mình nhìn thử không?")
+        consent.open_turn()
+        consent.observe("Ừ", "2")
+        self.assertEqual(await consent.authorize(task=True, tool="approach_object", query="ly"), "unclear")
+        self.assertEqual(await consent.authorize(), "granted")
+
+    async def test_late_cut_offer_cannot_authorize_future_camera_read(self):
+        consent = CameraConsent(local_turns=True)
+        offer = "Bạn muốn mình nhìn thử không?"
+        consent.observe("Chào bạn", "1")
+        consent.cut_off("Bạn muốn", offer)
+        consent.open_turn()
+        consent.observe("Kể chuyện đi", "2")
+        consent.note_assistant(offer)
+        consent.open_turn()
+        consent.observe("Ừ", "3")
+        self.assertEqual(await consent.authorize(), "unclear")
+
+    async def test_rejects_wrong_target_and_matches_classifier(self):
+        for query, expected in (
+            ("chai nhựa", "unclear"), ("ly", "unclear"), ("cái ly đỏ", "granted"),
+        ):
+            with self.subTest(query=query):
+                consent = CameraConsent(local_turns=True)
+                consent.observe("Đi tới cái ly đỏ", "1")
+                self.assertEqual(await consent.authorize(task=True, tool="approach_object", query=query), expected)
