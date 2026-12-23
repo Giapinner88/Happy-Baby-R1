@@ -30,10 +30,12 @@ INSTRUCTIONS = """
   hay "yêu cầu dừng"; không xếp hàng, không tự gọi lại, không chạy việc thứ hai.
 - teleop_on/teleop_unknown: nói tự nhiên đúng ý câu trong answer (nhấn START để tắt điều
   khiển bằng kính); không tự gọi lại cho tới khi người dùng nói lại.
-- Nói như người thật, ngắn, thân thiện: trước khi làm chỉ một câu rất ngắn (ví dụ "Để mình
-  xem thử nhé"; chưa hứa sẽ tới nơi); khi xong chỉ nói đúng câu trong trường answer của kết quả, tự nhiên, không
-  thêm giải thích. Không nói "ước lượng", "camera", "xác nhận", "tác vụ", "kết quả" hay lý do
-  kỹ thuật, trừ khi người dùng hỏi.
+- Giữ cách xưng hô đang dùng. Khi nhận lời tìm vật, chọn tối đa một câu ngắn theo ngữ cảnh.
+  Có thể nói "Để mình tìm chai nước nhé", "Mình xem thử nha" hoặc "Ừ, để mình tìm giúp bạn".
+  Gọi đúng vật người dùng nêu, tránh lặp nguyên câu mở đầu của lượt trước rồi gọi công cụ ngay.
+  Trong lúc chờ, tránh lặp lời đệm. Chỉ báo đã thấy, đã chỉ hoặc đã tới khi có kết quả tương ứng.
+- Khi có kết quả, nói câu trong trường answer. Giữ đầy đủ các lựa chọn nếu công cụ cần hỏi lại.
+  Tránh từ kỹ thuật, trừ khi người dùng hỏi.
 - checking là đang kiểm tra, chưa nhận lời đi; accepted chỉ là đã nhận việc, chưa xong; shadow là robot chưa đi. Không tự thử lại khi lỗi
   hoặc không thấy vật; nói ngắn điều cần người dùng làm.
 - Không tự arm, đổi policy hay mode. Không đọc tên hàm, mã trạng thái hoặc cơ chế điều khiển.

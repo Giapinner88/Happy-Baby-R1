@@ -1,4 +1,5 @@
 """Reuse P4/P6 and native gesture protocols. Never publish DDS motor commands."""
+import hashlib
 import importlib
 import fcntl
 import json
@@ -9,6 +10,28 @@ import sys
 import threading
 import time
 import uuid
+
+
+_SEARCH_ANSWERS = {
+    "found": (
+        "Mình thấy rồi, nó ở đằng kia nè.",
+        "Thấy rồi, ngay đằng kia bạn ơi.",
+        "Ở kia kìa, mình thấy rồi.",
+    ),
+    "not_found_in_observed_views": (
+        "Mình chưa thấy. Bạn chỉ giúp mình hướng nào nhé?",
+        "Mình chưa thấy ở những chỗ vừa nhìn. Bạn nhớ nó ở phía nào không?",
+        "Mình tìm quanh đây chưa thấy. Bạn gợi ý chỗ để giúp mình nhé?",
+    ),
+}
+
+
+def _search_answer(task, status):
+    """Pick a stable line so the pointing narration and the final status agree."""
+    choices = _SEARCH_ANSWERS[status]
+    key = task.get("request_id", "").encode("utf-8")
+    index = hashlib.blake2s(key, digest_size=1).digest()[0] % len(choices)
+    return choices[index]
 
 
 class Narration:
@@ -132,12 +155,14 @@ class RobotBackends:
         if action == "find_and_point":
             result = self._find_and_point(task, cancel, progress)
             if result.get("status") == "found":
-                result["answer"] = "Nó ở đằng kia nè."
+                result["answer"] = _search_answer(task, "found")
                 result["pointing_accuracy_verified"] = False
                 reason = (result.get("action") or {}).get("range_fallback_reason")
                 if reason:
                     result["range_fallback_reason"] = reason
                     print("r1_assistant: pointed with the assumed range, not a measured one: %s" % reason, file=sys.stderr, flush=True)
+            elif result.get("status") == "not_found_in_observed_views":
+                result["answer"] = _search_answer(task, "not_found_in_observed_views")
             return result
         if action == "approach":
             return self._approach(task, cancel, progress, admit)
@@ -326,7 +351,7 @@ class RobotBackends:
             self._agent("pointing")  # an agent that does not know this must not be asked during the motion: it releases on any error
         except Exception:
             return self._search(task, cancel, face_only=False)
-        over, narration = threading.Event(), self._narration(progress, {"status": "found", "answer": "Nó ở đằng kia nè."})
+        over, narration = threading.Event(), self._narration(progress, {"status": "found", "answer": _search_answer(task, "found")})
 
         def watch():
             while not over.wait(self.config["poll_s"]):
