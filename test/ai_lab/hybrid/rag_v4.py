@@ -37,7 +37,28 @@ _BM25_STOP = frozenset((
     "những", "một", "hai", "rồi", "cũng", "vẫn", "đã", "đang", "sẽ", "lẫn", "hay", "hoặc",
     "khách", "người", "hỏi", "biết", "nói", "giúp", "mọi", "tính", "ghé", "xem", "nghe",
     "bên", "trong", "ngoài", "trước", "sau", "từ", "đầy", "đủ", "cả", "còn",
+    "trên", "dưới", "cạnh", "cùng", "chưa", "vừa", "muốn", "đứng", "ngồi", "lại",
+    "thôi", "nhưng", "vì", "chứ", "thể", "cần", "chỉ",
 ))
+# kb.split() places Vietnamese combining tone marks at the end of each syllable
+# (e.g. "hỏi" -> "hoỉ", "còn" -> "coǹ"), so NFC string comparison missed almost
+# every accented stopword. Precompute the exact heard-form set once.
+_BM25_STOP_HEARD = frozenset(tok.exact for s in _BM25_STOP for tok in kb.split(s))
+
+
+def _is_bm25_stop(word) -> bool:
+    return word.exact in _BM25_STOP_HEARD or nfc_low(word.exact) in _BM25_STOP
+
+
+_NEGATED_QUERY_CLAUSE_RE = re.compile(
+    r"(?:,\s*|\s+)(?:chứ\s+)?(?:em\s+|tôi\s+|mình\s+|cháu\s+|anh\s+|chị\s+|cô\s+|chú\s+)?không\s+(?:phải\s+)?(?:hỏi|muốn\s+hỏi)\s+[^.?!;]+",
+    re.I,
+)
+
+
+def _strip_negated_query_clause(text: str) -> str:
+    cleaned = _NEGATED_QUERY_CLAUSE_RE.sub(" ", text or "").strip(" ,")
+    return cleaned if cleaned else (text or "")
 _ORG_STOP = frozenset((
     "đơn", "vị", "tổ", "chức", "là", "do", "và", "đồng", "ban", "hội", "chợ", "phiên",
     "ngày", "lễ", "của", "với", "tại", "cho", "các", "cùng", "được", "này", "đó",
@@ -472,7 +493,7 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
         low,
     ))
     has_event_place = bool(re.search(
-        r"\b(?:ở đâu|địa điểm|tổ chức ở|chỗ diễn ra|nơi diễn ra|chỗ tổ chức|nơi tổ chức|chỗ nào|tại đâu|sân nào|sảnh nào|địa chỉ|vị trí|nhà nào|quảng trường nào|khu nào|cổng nào|lối vào|lối nào|cổng vào|cổng thường|vào\s+(?:cổng|cửa)\s+(?:nào|đâu|phía|cạnh|thay)|đường nào|đường gì)\b",
+        r"\b(?:ở đâu|địa điểm|tổ chức ở|chỗ diễn ra|nơi diễn ra|chỗ tổ chức|nơi tổ chức|chỗ nào|chỗ đi|cho\s+(?:em|tôi|mình|cháu|anh|chị|cô|chú)\s+chỗ|tại đâu|sân nào|sảnh nào|địa chỉ|vị trí|nhà nào|quảng trường nào|khu nào|cổng nào|lối vào|lối nào|cổng vào|cổng thường|vào\s+(?:cổng|cửa)\s+(?:nào|đâu|phía|cạnh|thay)|đường nào|đường gì)\b",
         low,
     ))
     has_event_level_time = bool(re.search(
@@ -555,7 +576,7 @@ def _best_fact_for_event_query(
             return []
         pl, ws, _ = heard
         ev_names = sorted((tuple(kb._alike(kb.split(n))) for n in (ev.name, *ev.aliases)), key=len, reverse=True)
-        ws_b = [w for w in kb._without(ws, ev_names) if nfc_low(w.exact) not in _BM25_STOP] or ws
+        ws_b = [w for w in kb._without(ws, ev_names) if not _is_bm25_stop(w)] or ws
         idx = rag_index.lib.index[eid]
         ranked = sorted(((idx.score(f.key, ws_b, pl), f) for f in ev.facts if valid_fn(f)), key=lambda r: -r[0])
         return [ranked[0][1]] if ranked and ranked[0][0] > 0 else []
@@ -565,7 +586,7 @@ def _best_fact_for_event_query(
     heard = kb._hear(clause)
     ev_names = sorted((tuple(kb._alike(kb.split(n))) for n in (ev.name, *ev.aliases)), key=len, reverse=True)
     idx = rag_index.lib.index[eid]
-    ws_b = [w for w in kb._without(heard[1], ev_names) if nfc_low(w.exact) not in _BM25_STOP] if heard else []
+    ws_b = [w for w in kb._without(heard[1], ev_names) if not _is_bm25_stop(w)] if heard else []
     pl = heard[0] if heard else ""
 
     for tp in topics:
@@ -635,9 +656,10 @@ def retrieve_candidates(
     if not live_ids:
         return RetrievalResult("missing", reason="no_active_events")
 
-    low = nfc_low(question)
-    matched, match_kind = rag_index.match_events(question, live_ids)
-    topics, special_kind = detect_requested_topics(question)
+    eff_question = _strip_negated_query_clause(question)
+    low = nfc_low(eff_question)
+    matched, match_kind = rag_index.match_events(eff_question, live_ids)
+    topics, special_kind = detect_requested_topics(eff_question)
 
     def _valid_fact_early(f: kb.Fact) -> bool:
         if f.ends is not None and now is not None and now >= f.ends:
@@ -857,7 +879,7 @@ def retrieve_candidates(
                 idx_c = rag_index.lib.index[eid]
                 ev_obj = rag_index.lib.events[eid]
                 ev_names = sorted((tuple(kb._alike(kb.split(n))) for n in (ev_obj.name, *ev_obj.aliases)), key=len, reverse=True)
-                ws_body = [w for w in kb._without(ws_c, ev_names) if nfc_low(w.exact) not in _BM25_STOP]
+                ws_body = [w for w in kb._without(ws_c, ev_names) if not _is_bm25_stop(w)]
                 if ws_body:
                     tp_score = idx_c.score(cand[0].key, ws_body, pl_c)
                     bm_all = []
@@ -898,7 +920,7 @@ def retrieve_candidates(
                 idx_m = rag_index.lib.index[eid]
                 ev_m = rag_index.lib.events[eid]
                 ev_names_m = sorted((tuple(kb._alike(kb.split(n))) for n in (ev_m.name, *ev_m.aliases)), key=len, reverse=True)
-                ws_filt = [w for w in kb._without(ws_m, ev_names_m) if nfc_low(w.exact) not in _BM25_STOP] or ws_m
+                ws_filt = [w for w in kb._without(ws_m, ev_names_m) if not _is_bm25_stop(w)] or ws_m
                 ranked_all = sorted(
                     ((idx_m.score(f_a.key, ws_filt, pl_m), f_a) for f_a in ev_m.facts if _valid_fact(f_a) and f_a.topic != "name"),
                     key=lambda r: -r[0],
@@ -912,7 +934,7 @@ def retrieve_candidates(
         return RetrievalResult("ambiguous", (eid,), tuple((eid, f) for f in cand[:max_candidates]), topics=(tp,), reason="multi_fact_same_topic", matched_explicit=bool(matched), in_event_scope=in_scope)
 
     # Otherwise rank with existing BM25 _Index inside target_eids (strip event name + stopwords), cap at max_candidates (3)
-    heard = kb._hear(question)
+    heard = kb._hear(eff_question)
     scored: list[tuple[float, str, kb.Fact]] = []
     scored_all: list[tuple[float, str, kb.Fact]] = []
     if heard:
@@ -921,7 +943,7 @@ def retrieve_candidates(
             idx = rag_index.lib.index[eid]
             ev_b = rag_index.lib.events[eid]
             ev_names_b = sorted((tuple(kb._alike(kb.split(n))) for n in (ev_b.name, *ev_b.aliases)), key=len, reverse=True)
-            ws_body = [w for w in kb._without(words, ev_names_b) if nfc_low(w.exact) not in _BM25_STOP] or words
+            ws_body = [w for w in kb._without(words, ev_names_b) if not _is_bm25_stop(w)]
             for f in ev_b.facts:
                 if not _valid_fact(f):
                     continue
