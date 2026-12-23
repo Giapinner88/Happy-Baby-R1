@@ -1761,16 +1761,9 @@ class Dispatcher:
             reply.problems.append(("v3_rag", type(error).__name__))
             kind, fid = "unknown", None
 
-        if kind == "not_event":
-            self.v3_state.pending_query = None
-            if verify_mode or res.matched_explicit or res.in_event_scope or re.search(r"\b(?:vé|giá|mở cửa|đóng cửa|địa điểm|bán gì|wifi|vệ sinh|gửi xe|đậu xe|hotline|gửi đồ)\b", question.lower()):
-                return await self._missing_fact(reply)
-            reply.why = "chat"
-            return await self._answer_v3_chat(reply, question)
-        # Stage 3 true-hybrid recall fallback: if top-3 BM25 returned UNKNOWN inside a single
-        # live event scope (unfamiliar Vietnamese paraphrase), run one compact GBNF scan over
-        # ALL approved facts (<=12) of that event before giving up!
-        if kind != "fact" and len(cand_events) == 1 and res.in_event_scope and not verify_mode:
+        # Stage 3 true-hybrid recall fallback: if Stage 2 (top-3 BM25) returned UNKNOWN or NOT_EVENT
+        # inside a single live event scope, run ONE compact GBNF scan over all remaining approved facts (<=12).
+        if kind != "fact" and len(cand_events) == 1 and res.in_event_scope:
             ev_fb = self.knowledge.library.events.get(cand_events[0])
             if ev_fb is not None and 3 < len(ev_fb.facts) <= 12:
                 seen_fb = {f.key for _, f in res.facts}
@@ -1786,7 +1779,7 @@ class Dispatcher:
                             self.knowledge.library,
                             self.v3_llm,
                             step="v3_rag_expand",
-                            verify_mode=False,
+                            verify_mode=verify_mode,
                             candidates=all_cands,
                             max_items=12,
                         )
@@ -1796,6 +1789,12 @@ class Dispatcher:
                         kind, fid = kind2, fid2
                         reply.trace["rag_expanded"] = True
 
+        if kind == "not_event":
+            self.v3_state.pending_query = None
+            if verify_mode or res.matched_explicit or res.in_event_scope or re.search(r"\b(?:vé|giá|mở cửa|đóng cửa|địa điểm|bán gì|wifi|vệ sinh|gửi xe|đậu xe|hotline|gửi đồ)\b", question.lower()):
+                return await self._missing_fact(reply)
+            reply.why = "chat"
+            return await self._answer_v3_chat(reply, question)
         if kind != "fact" or not fid:
             self.v3_state.pending_query = None
             return await self._missing_fact(reply)

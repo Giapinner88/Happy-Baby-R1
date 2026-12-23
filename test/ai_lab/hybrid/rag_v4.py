@@ -453,11 +453,13 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
         and re.search(r"\b(?:vé|giá|phí|tiền|miễn|mất|thu|tốn|đắt|rẻ|nghìn|ngàn|đồng|vnd|bao nhiêu|mấy)\b", low)
         and not re.search(r"\b(?:vào\s+(?:cổng|cửa)\s+(?:nào|đâu|phía|cạnh|thay))\b", low)
     )
+    has_payment_cue = bool(re.search(r"\b(?:thanh toán|tiền mặt|tiền giấy|chuyển khoản|quẹt thẻ|mã qr|qr|ví điện tử)\b", low))
     has_bare_ticket = bool(
         re.search(r"\bvé\b", low)
+        and not has_payment_cue
         and not re.search(r"\b(?:vừa|đã|nãy|mới|hôm\s+qua|trước\s+đó)\s+(?:mình\s+|tôi\s+|em\s+|anh\s+|chị\s+)?hỏi\s+vé\b", low)
     )
-    if has_price_word or has_gate_fee or has_bare_ticket:
+    if (has_price_word or has_gate_fee or has_bare_ticket) and not (has_payment_cue and not re.search(r"\b(?:giá|bao nhiêu|nhiêu|mấy đồng|miễn|giảm|ưu đãi|trẻ|cặp)\b", low)):
         topics.append("price")
 
     is_subtopic_rule = bool(re.search(
@@ -480,7 +482,7 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
     has_any_time = bool(has_event_level_time or re.search(
         r"\b(?:mấy giờ|ngày nào|khi nào|lúc nào|thời gian)\b",
         low,
-    ) or (re.search(r"\blịch\b", low) and not re.search(r"\b(?:biệt danh|tên chính thức|tên đầy đủ|tên gọi)\b", low)))
+    ) or (re.search(r"\blịch\b", low) and not re.search(r"\b(?:trên lịch|biệt danh|tên chính thức|tên đầy đủ|tên gọi|viết đủ)\b", low)))
 
     if has_event_place and not is_subtopic_rule and not is_weather_rule and not (is_programme_item and not re.search(r"\b(?:địa chỉ|địa điểm)\b", low)):
         topics.append("place")
@@ -499,7 +501,7 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
         r"\b(?:nội quy|lưu ý|được mang|quy định(?!\s+(?:giá|vé|phí|ưu đãi|giảm))|có được(?!\s+(?:miễn|giảm|mua)))\b",
         low,
     ))
-    if (has_non_price_rule_kw or is_weather_rule) and not has_pricing_rule_only:
+    if (has_non_price_rule_kw or is_weather_rule or (has_payment_cue and not has_price_word)) and not has_pricing_rule_only:
         topics.append("rules")
     if is_programme_item:
         topics.append("programme")

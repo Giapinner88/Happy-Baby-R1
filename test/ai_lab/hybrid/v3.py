@@ -191,7 +191,7 @@ _SUPPORT_FOLLOWUP_RE = re.compile(
     r"\b(?:phải làm sao|làm sao bây giờ|làm gì bây giờ|giờ sao|giờ phải làm|sao giờ|nên làm gì|"
     r"có nên đi theo|có đi theo|sợ quá|vẫn sợ|vẫn chưa thấy|chú đó vẫn|người đó vẫn|cô đó vẫn|"
     r"giúp (?:con|em|cháu|mình) với|ở đâu an toàn|tìm nhân viên ở đâu|gọi ai bây giờ|đứng ở đâu|"
-    r"(?:có|gặp)\s+(?:bác\s+|chú\s+|cô\s+|anh\s+|chị\s+)?(?:bảo vệ|nhân viên|công an|quầy hỗ trợ|ban tổ chức)|"
+    r"(?:có|gặp|thấy|nhờ)\s+(?:bác\s+|chú\s+|cô\s+|anh\s+|chị\s+)?(?:đeo\s+thẻ\s+|có\s+thẻ\s+)?(?:bảo vệ|nhân viên|công an|quầy hỗ trợ|ban tổ chức)|"
     r"câu\s+(?:ngắn|mở đầu)|nói\s+với\s+(?:cô|chú|bác|nhân viên|bảo vệ)|"
     r"đứng\s+(?:ngay|gần)|xe đẩy)\b",
     re.I,
