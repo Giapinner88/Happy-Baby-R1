@@ -1,0 +1,4 @@
+66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a  qwen/Qwen3VL-4B-Instruct-Q4_K_M.gguf
+256f3a43bd4205ffef48d6b92715e1e70b5b0e9aef06522584967513a9985331  qwen/mmproj-Qwen3VL-4B-Instruct-F16.gguf
+cda08d9440217e243e075ee839f40383c59b3f973e493f9f6c7452922a69436e  yolo26n/yolo.onnx
+79acaf5c7fce52cdb8250d1b03824da8ede0d08c3f0e35a65383a8eea9bacefd  duplexturn-nano/duplexturn_nano_eou_int8.onnx

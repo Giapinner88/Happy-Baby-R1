@@ -128,16 +128,15 @@
      "f2",
      "f2",
      "f2",
+     "f2",
      "f2"
     ],
     "acts": 0,
     "search": [
-     "found",
+     "target_lost_after_recenter",
      "not_found_in_observed_views"
     ],
-    "ground": [
-     "NOT_FOUND"
-    ],
+    "ground": [],
     "calibration": null,
     "depth": [],
     "gate": null,

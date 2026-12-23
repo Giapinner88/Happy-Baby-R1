@@ -45,12 +45,21 @@ def validate_config(c):
     step=c['usable_hfov_deg']*(1-c['overlap_fraction'])
     if any(b-a>step for a,b in zip(sorted(c['head_yaws_deg']),sorted(c['head_yaws_deg'])[1:])):
         raise ValueError('head scan leaves gaps under configured FOV')
+    for pair in c.get('scan_views_deg',[]):
+        if len(pair)!=2 or any(type(x) not in (int,float) or not math.isfinite(x) for x in pair) or abs(pair[1])>c['head_limit_deg']:
+            raise ValueError('invalid scan_views_deg')
 
 
 def iou(a,b):
     def area(x): return max(0,x[2]-x[0])*max(0,x[3]-x[1])
     intersection=area([max(a[0],b[0]),max(a[1],b[1]),min(a[2],b[2]),min(a[3],b[3])])
     return intersection/max(1e-12,area(a)+area(b)-intersection)
+
+
+def direction_off_deg(a,b):
+    """Angle between two (heading, elevation) directions; an unknown elevation is left out."""
+    turn=(a[0]-b[0]+180)%360-180
+    return abs(turn) if a[1] is None or b[1] is None else math.hypot(turn*math.cos(math.radians(b[1])),a[1]-b[1])
 
 
 class Finished(Exception):
@@ -116,8 +125,8 @@ class Search:
             raise TimeoutError('head target not tracking; check START upper-body authority and UTL1 receiver; last sample='+str(diagnostic))
         raise TimeoutError('motion did not settle; last sample='+str(diagnostic))
 
-    def turn_body(self,target):
-        """Send one bounded yaw goal, then use the stationary measured IMU yaw."""
+    def turn_body(self,target,head=None):
+        """Send one bounded yaw goal, then use the stationary measured IMU yaw. head: turn the head to it at the same time and keep it."""
         actual=self.state()['body_heading_deg']
         self.check()
         delta=target-actual
@@ -126,20 +135,21 @@ class Search:
             raise TimeoutError('body travel budget')
         self.log('BODY_TURN_COMMAND',from_heading_deg=actual,target_heading_deg=command)
         self.b.move_body(command)
+        if head is not None:self._move_head(head,scan=True)
         began=self.b.now();reached=False
         while self.b.now()-began<=self.c['body_command_timeout_s']:
             s=self.state()
             if abs(s['body_heading_deg']-command)<=4.5:
                 reached=True;break
             self.b.sleep(self.c['poll_s'])
-        self.b.stop()
-        stationary=self.settle(0,None)
+        self.b.stop() if head is None else self.b.stop_body()   # stop also gives the head back
+        stationary=self.settle(head or 0,None)
         new_actual=stationary['body_heading_deg']
         progress=abs(new_actual-actual)
         self.travel+=progress
         self.log('BODY_TURN_RESULT',requested_heading_deg=command,actual_heading_deg=new_actual,
                  measured_progress_deg=progress,reached_window=reached)
-        if not reached or progress<1:
+        if not reached or progress<1 and abs(command-actual)>6:   # a turn of 5 deg may end after the first half degree
             raise TimeoutError('body turn did not make sufficient progress')
         return new_actual
 
@@ -257,7 +267,25 @@ class Search:
         return False
 
     def engage(self,query,observation):
-        return self.face_target(observation) if self.c.get('face_only',False) else self.point_or_recenter(query,observation)
+        if not self.c.get('face_only',False):return self.point_or_recenter(query,observation)
+        action=self.face_target(observation)
+        return dict(action,look=self.confirm_faced(query,action))
+
+    def confirm_faced(self,query,action):
+        """One more look at head 0 for the walk, which starts from exactly this object: same direction, not just the same words."""
+        chosen,tolerance=(action['target_heading_deg'],action['target_elevation_deg']),self.c['same_object_deg']
+        self.b.expected={'heading_deg':chosen[0],'elevation_deg':chosen[1],'tolerance_deg':tolerance,'required':True}
+        for attempt in range(2):
+            self.settle(0,None)
+            seen=self.capture_staged(0,self.state()['body_heading_deg'])
+            o=self.observe(query,0,seen['pose']['body_heading_deg'],seen)
+            if o['decision']=='ask':raise Finished('needs_clarification',o.get('clarification'))
+            off=None if o['decision']!='selected' else direction_off_deg((o['target_heading_deg'],o.get('target_elevation_deg')),chosen)
+            self.log('CONFIRM_FACED',attempt=attempt+1,decision=o['decision'],off_deg=off)
+            if off is not None and off<=tolerance:
+                return {'image':seen.get('capture_dir') and seen['capture_dir']+'/frame.jpg','image_sha256':o['image_sha256'],'bbox':o['bbox'],
+                        'captured_at_s':o['captured_at_s'],'target_heading_deg':o['target_heading_deg']}
+        raise Finished('target_lost_after_recenter','Mình quay lại nhìn thì chưa thấy chắc vật đó, bạn chỉ lại giúp mình nhé.')
 
     def face_target(self,observation):
         """Approach hand-off: arms rested, head centred, body turned to the target heading (measured yaw loop)."""
@@ -273,7 +301,7 @@ class Search:
         residual=(heading-body+180)%360-180
         self.log('FACED',body_heading_deg=body,residual_deg=residual)
         return {'status':'faced','target_heading_deg':heading,'body_heading_deg':body,'residual_deg':residual,
-                'observation_id':observation['observation_id'],'bbox':observation.get('bbox')}
+                'target_elevation_deg':observation.get('target_elevation_deg'),'observation_id':observation['observation_id'],'bbox':observation.get('bbox')}
 
     def point_or_recenter(self,query,observation):
         for attempt in range(self.c.get('recenter_attempts',2)+1):
@@ -340,13 +368,48 @@ class Search:
         self.log('FRONT_GATE_DECISION',**rec)
         return obs
 
+    def gated_scan(self,query,initial,current_only=False):
+        """The front view, then the left and the right one with body and head turned together: about 360 deg in three pictures.
+
+        In each picture YOLO proposes and the verifier decides. Raises Finished at the first view with the object; returns when no
+        view has it. Without body turns only the head looks left and right. A view the verifier could not judge is not an empty view:
+        the search then fails instead of saying that the object is not here."""
+        unjudged=[]
+        def handle(o):
+            if o.get('verifier_status') in ('timeout','unavailable','error'):unjudged.append(o['verifier_status'])
+            if o['decision']=='ask':
+                self.pending=o if len(o.get('candidates',[]))==2 else None
+                raise Finished('needs_clarification',o.get('clarification'))
+            if o['decision']=='selected' and not current_only:
+                action=self.engage(query,o)
+                if action is not None:raise Finished('found',action=action)
+        front=self._front_gate_check(query,initial);handle(front)
+        if current_only:
+            if unjudged:raise RuntimeError('verifier '+unjudged[0])
+            if front['decision']=='selected':
+                raise Finished('found',reason=front.get('reason'),
+                               action={'status':'observed_front','observation_id':front['observation_id'],
+                                       'selected_id':front.get('selected_id'),'bbox':front.get('bbox'),
+                                       'motor_commands_sent':False})
+            raise Finished('not_found_in_observed_views',
+                           front.get('reason') or 'Mình chưa thấy vật phù hợp trong khung hình trước mặt.')
+        views=self.c['scan_views_deg'] if self.c['enable_body'] else [[None,h] for h in self.c['head_yaws_deg']]
+        for offset,head in views:
+            self.check();self.log('SCAN_VIEW',body_offset_deg=offset,head_yaw_deg=head)
+            if offset is None:self._move_head(head,scan=True);body=self.settle(head,None)['body_heading_deg']
+            else:body=self.turn_body(initial+offset,head)
+            handle(self.observe(query,head,body,self.capture_staged(head,body,settled=True)))
+        if unjudged:raise RuntimeError('verifier '+unjudged[0])
+        self.log('SCAN_ROUND_RESULT',decision='not_found',views_processed=1+len(views))
+
     def run(self,query):
         status='failed';action=None;reason=None
         try:
             self.check();self.log('REST_ARMS');self.b.rest_arms();initial=self.state()['body_heading_deg'];body=initial
             use_gate=self.c.get('front_gate',False)
             current_only=self.c.get('current_view_only',False)
-            offsets=[0] if current_only else ([0]+(self.c['body_offsets_deg'] if self.c['enable_body'] else []))
+            if use_gate:self.gated_scan(query,initial,current_only)
+            offsets=[] if use_gate else [0]+(self.c['body_offsets_deg'] if self.c['enable_body'] else [])
             for offset in offsets:
                 self.check();target=initial+offset
                 if offset!=0:
@@ -356,26 +419,6 @@ class Search:
                     self.log('BODY_TURN',target_heading_deg=target)
                     body=self.turn_body(target)
                 round_heads=self.c['head_yaws_deg']
-                if use_gate:
-                    front=self._front_gate_check(query,body)
-                    if front['decision']=='ask':
-                        self.pending=front if len(front.get('candidates',[]))==2 else None
-                        raise Finished('needs_clarification',front.get('clarification'))
-                    if front['decision']=='selected':
-                        if current_only:
-                            raise Finished('found',reason=front.get('reason'),
-                                           action={'status':'observed_front','observation_id':front['observation_id'],
-                                                   'selected_id':front.get('selected_id'),'bbox':front.get('bbox'),
-                                                   'motor_commands_sent':False})
-                        action=self.engage(query,front)
-                        if action is not None:raise Finished('found',action=action)
-                    if current_only:
-                        raise Finished('not_found_in_observed_views',
-                                       front.get('reason') or 'Mình chưa thấy vật phù hợp trong khung hình trước mặt.')
-                    round_heads=[h for h in self.c['head_yaws_deg'] if abs(h)>self.c['head_tolerance_deg']]
-                    if not round_heads:
-                        self.log('SCAN_ROUND_RESULT',body_offset_deg=offset,decision='not_found',views_processed=1)
-                        continue
                 if self.c.get('parallel_perception',False):
                     observations=self.parallel_round(query,body,round_heads)
                     for o in observations:
@@ -415,10 +458,6 @@ class Search:
                         self.pending=o if len(o.get('candidates',[]))==2 else None
                         raise Finished('needs_clarification',o.get('clarification'))
                     if o['decision']!='selected':continue
-                    if use_gate:
-                        action=self.engage(query,o)
-                        if action is None:continue
-                        raise Finished('found',action=action)
                     # Confirm from the same settled viewpoint: IoU is meaningful here.
                     # Do not compare pixel boxes across head/body rotations.
                     self.log('CONFIRM',candidate=o['observation_id'])

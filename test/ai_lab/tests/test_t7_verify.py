@@ -613,7 +613,7 @@ def test_a_cached_config_without_the_block_is_replayed_as_before(tmp_path, p4, m
         "model", "reasoning_effort", "image_detail", "max_output_tokens", "timeout_s", "calibration"}
 
 
-def test_the_p01_contract_lines_of_backends_did_not_move():
-    lines = (GROUNDING / "p4_search/backends.py").read_text(encoding="utf-8").splitlines()
-    assert "result['target_heading_deg']=captured['pose']['body_heading_deg']" in lines[171]
-    assert "'range_is_measured':False" in lines[278]
+def test_the_p01_contract_of_backends_is_kept():
+    source = (GROUNDING / "p4_search/backends.py").read_text(encoding="utf-8")
+    assert "result['target_heading_deg']=captured['pose']['body_heading_deg']+self.body_bearing_deg(point,q)" in source
+    assert "'range_is_measured':False" in source

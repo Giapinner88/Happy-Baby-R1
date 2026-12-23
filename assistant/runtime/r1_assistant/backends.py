@@ -3,6 +3,7 @@ import hashlib
 import importlib
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import socket
@@ -193,6 +194,15 @@ class RobotBackends:
             return "owner does not permit: %s" % exc
         return None
 
+    def _last_heading(self, state):
+        """Heading of the last measured position of a lost object, so that the next search tries that one before its twins. None: unknown."""
+        look = state.get("last_look")
+        try:
+            arm = self._agent("state", since_s=look["stamp"])
+            return arm["body_heading_deg"] - arm["moved_since"]["turned_deg"] + math.degrees(math.atan2(look["point"][1], look["point"][0]))
+        except Exception:
+            return None  # only a preference: the search still looks everywhere
+
     def _face(self, task, cancel, progress):
         """P4 search in face-only mode, then release the search owner so approach can take the APV."""
         faced = self._search(task, cancel, face_only=True)
@@ -211,7 +221,7 @@ class RobotBackends:
         self.approach = module.Manager(config, admit)
         if cancel.is_set():
             return {"status": "cancelled", "active": False}, 0.
-        code, admitted = self.approach.submit({"query": task["query"]})
+        code, admitted = self.approach.submit({"query": task["query"], **({"target": task["target"]} if "target" in task else {})})
         if code != 202:
             return dict(admitted, active=False), 0.
         used, legs = 0., 0
@@ -246,15 +256,20 @@ class RobotBackends:
         if config["execute"] != execute:
             raise ValueError("assistant/approach mode mismatch")
         search = execute and settings.get("approach_search", False)
+        moved = False
         if search:
             faced = self._face(task, cancel, progress)
+            if faced.get("status") == "target_lost_after_recenter" and settings.get("relocate_rounds", 0) and not cancel.is_set():
+                moved = True  # it was seen, but no longer there after the turn: look around once more
+                faced = self._face(task, cancel, progress)
             if faced.get("status") != "found":
                 return faced
             if cancel.is_set():
                 return {"status": "cancelled", "answer": "Mình dừng rồi."}
+            task = dict(task, target=faced["action"]["look"])
         relocations = settings.get("relocate_rounds", 0) if search else 0
         budget = config["rolling"]["max_total_commanded_m"]
-        began = time.monotonic();used_total = 0.;moved = False;rounds = [];legs_total = 0
+        began = time.monotonic();used_total = 0.;rounds = [];legs_total = 0
         time_budget = settings.get("relocate_time_s", 150.)
         while True:
             round_config = json.loads(json.dumps(config))
@@ -302,12 +317,13 @@ class RobotBackends:
                             answer="Mình dừng lại và chưa tìm lại được, bạn nói lại khi sẵn sàng nhé.")
             # The target is lost: search again (head scan, 180 deg turn) and face it; the next round walks only after a fresh look.
             moved = True
-            faced = self._face(task, cancel, progress)
+            faced = self._face(dict(task, prefer_heading_deg=self._last_heading(state)), cancel, progress)
             if faced.get("status") != "found":
                 return dict(faced, object_moved=True, approach_rounds=rounds,
                             answer="Mình không tìm lại được nó, bạn chỉ giúp mình nhé.")
             if cancel.is_set():
                 return {"status": "cancelled", "answer": "Mình dừng rồi."}
+            task = dict(task, target=faced["action"]["look"])
 
     pointing = False  # True while the arm may be owned by the pointing after an arrival
     # Closing the camera and the depth worker takes up to about 4.5 s after the last look. The robot stands still, the object may not.
@@ -464,6 +480,8 @@ class RobotBackends:
             extra["front_gate_config"] = Path(settings["front_gate_config"])
         if current_view_only or task.get("current_view_only"):
             extra["current_view_only"] = True
+        if task.get("prefer_heading_deg") is not None:
+            extra["prefer_heading_deg"] = task["prefer_heading_deg"]
         with open(self.config["camera_lock"], "a") as lease:
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return self.search.run_search(

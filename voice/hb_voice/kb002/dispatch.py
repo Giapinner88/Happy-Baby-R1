@@ -16,21 +16,14 @@
 import asyncio
 import re
 import unicodedata
-import sys
 from dataclasses import dataclass, field
 from fractions import Fraction
-from pathlib import Path
 
-LAB = Path(__file__).resolve().parents[1]
-if str(LAB / "router") not in sys.path:
-    sys.path.insert(0, str(LAB / "router"))
-import router  # noqa: E402  the lab router of L06: groups, stop words, the tool gate
-
-from . import arithmetic, dialogue, gestures, knowledge as kb, looking, person_identity, rag_v4, stage2, tts_norm_vi, v3  # noqa: E402
-from .evidence import Evidence, Value  # noqa: E402
-from .claim_check import check  # noqa: E402
-from .memory import Memory  # noqa: E402
-from .numbers_vi import find  # noqa: E402
+from . import router, arithmetic, dialogue, gestures, knowledge as kb, looking, person_identity, rag_v4, stage2, tts_norm_vi, v3
+from .evidence import Evidence, Value
+from .claim_check import check
+from .memory import Memory
+from .numbers_vi import find
 
 PEOPLE, FINGERS = "người trong khung", "ngón đang duỗi"
 UNITS, WHICH = ("người", "ngón"), "which"  # an offer names a unit to look for, or asks which one
@@ -655,6 +648,9 @@ class Dispatcher:
             self._evidence(reply, seen)
         reply.owner, reply.end = "local", "answered"
         return await self._say(reply, cleaned, told)
+
+    def _unsure(self, reply, reason):
+        """Called before a stock sentence replaces an answer that did not pass. The voice app hands the turn over here."""
 
     async def _missing_fact(self, reply):
         reply.why = "fact_unknown"
@@ -1955,6 +1951,7 @@ class Dispatcher:
                 ok, reason = False, "judge_timeout"
         if not ok:
             reply.problems.append((text, [reason]))
+            self._unsure(reply, reason)
             text = v3.safe_chat_fallback("chat", self.v3_state, user_name, reason=reason, turn=self.ledger.turn)
         reply.owner, reply.end = "local", "answered"
         await self._say(reply, text)

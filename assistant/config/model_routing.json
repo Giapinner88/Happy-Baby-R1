@@ -16,11 +16,12 @@
     "realtime_model": "gpt-realtime-2.1",
     "timeout_s": 12.0
   },
+  "dialogue": "kb002",
   "front_gate_backend": "auto",
   "turn_taking": {
     "structure": "s3",
     "barge_in": true,
-    "turn_model": "duplexturn-nano"
+    "turn_model": "models/duplexturn-nano/duplexturn_nano_eou_int8.onnx"
   },
   "range_calibration": {
     "enabled": false,

@@ -1,7 +1,9 @@
 """Integrated tests for unified model routing, separate TTS voice config, front_gate, tts_norm_vi, and Q4 safety guards."""
 import asyncio
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -116,7 +118,31 @@ class SystemProfileTests(unittest.TestCase):
         self.assertEqual(env["HB_TTS_NORMALIZE_VI"], "0")
         self.assertEqual(env["HB_TURN_STRUCTURE"], "s3")
         self.assertEqual(env["HB_BARGE_IN"], "1")
-        self.assertEqual(env["HB_TURN_MODEL"], "duplexturn-nano")
+        self.assertEqual(env["HB_TURN_MODEL"], str(ROOT / "assistant/models/duplexturn-nano/duplexturn_nano_eou_int8.onnx"))
+
+    def test_run_voice_switches_hands_free_on_and_stack_env_wins(self):
+        script = (ROOT / "integration/scripts/run_voice.sh").read_text(encoding="utf-8")
+        body = script[script.index('    TURN_ENV='):script.index('    export PYTHONPATH="$ASSISTANT_DIR/overlay')]
+        for extra, want in (({}, "s3 1"), ({"HB_TURN_STRUCTURE": "s0", "HB_BARGE_IN": "0"}, "s0 0")):
+            env = {k: v for k, v in os.environ.items() if not k.startswith("HB_")}
+            done = subprocess.run(["bash", "-euo", "pipefail", "-c", body + 'echo "$HB_TURN_STRUCTURE $HB_BARGE_IN $HB_TURN_MODEL"'],
+                                  env={**env, "PYTHON": sys.executable, "ASSISTANT_DIR": str(ROOT / "assistant"), **extra}, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout.strip(), f"{want} {ROOT}/assistant/models/duplexturn-nano/duplexturn_nano_eou_int8.onnx")
+
+    def test_the_qwen_service_matches_the_routing(self):
+        routing = json.loads((ROOT / "assistant/config/model_routing.json").read_text(encoding="utf-8"))
+        gate = json.loads((ROOT / "assistant/config/front_gate.json").read_text(encoding="utf-8"))
+        unit = (ROOT / "integration/systemd/hb_qwen.service.in").read_text(encoding="utf-8")
+        pinned = (ROOT / "assistant/config/models.sha256").read_text(encoding="utf-8")
+        q = routing["qwen"]
+        self.assertEqual(q["url"], gate["qwen_url"])
+        self.assertIn(f"--host 127.0.0.1 --port {q['url'].split(':')[2].split('/')[0]} ", unit)
+        for name in (q["model"], q["mmproj"]):
+            self.assertIn("/assistant/models/qwen/" + name, unit)
+            self.assertIn("qwen/" + name, pinned)
+        self.assertIn(gate["yolo_model_path"].split("/assistant/models/")[1], pinned)
+        self.assertIn(routing["turn_taking"]["turn_model"].split("models/")[1], pinned)
 
 
 class IntegratedDispatcherWiringTests(unittest.TestCase):

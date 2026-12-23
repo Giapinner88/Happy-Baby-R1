@@ -481,9 +481,9 @@ def test_server_allows_local_qwen_without_openai_key(tmp_path, monkeypatch):
 
 
 def test_existing_line_and_worker_contracts():
-    lines = (P4 / "backends.py").read_text(encoding="utf-8").splitlines()
-    assert "result['target_heading_deg']=captured['pose']['body_heading_deg']" in lines[171]
-    assert "'range_is_measured':False" in lines[278]
+    source = (P4 / "backends.py").read_text(encoding="utf-8")
+    assert "result['target_heading_deg']=captured['pose']['body_heading_deg']+self.body_bearing_deg(point,q)" in source
+    assert "'range_is_measured':False" in source
     worker_src = (P4 / "perception_worker.py").read_text(encoding="utf-8")
     for word in ("local_bridge", "call_agent", "AgentBackend", "socket", "unitree", "capture_observation", "urlopen", "query_openai"):
         assert word not in worker_src
@@ -565,3 +565,67 @@ def test_local_qwen_backend_bypasses_super_process_view(tmp_path, monkeypatch):
     assert len(local_called) == 1
     assert out["observation_id"] == "local_1"
     assert out["decision"] == "selected"
+
+
+# ---------------------------------------------------------------- things YOLO has no class for
+def _grounded_gate(monkeypatch, replies, verdict="YES R1"):
+    """replies: what Qwen answers to the translation and to the whole picture; an exception is raised instead."""
+    asked = []
+
+    def post(url, body, timeout_s):
+        text = body["messages"][0]["content"]
+        kind = "name" if isinstance(text, str) else "boxes" if "Locate every" in text[-1]["text"] else "verify"
+        asked.append((kind, text if isinstance(text, str) else text[-1]["text"]))
+        answer = {"name": "coffee maker", "verify": verdict, **replies}[kind]
+        if isinstance(answer, Exception):
+            raise answer
+        return {"choices": [{"message": {"content": answer}}]}
+
+    monkeypatch.setattr(fg, "_post_json", post)
+    gate = fg.FrontGatePipeline({"enabled": True, "verifier_backend": "qwen", "blur_laplacian_min": 0.001},
+                                detector=None, grounder=fg.QwenHttpGrounder("http://unused"))
+    image = np.random.default_rng(0).integers(0, 255, (720, 1280, 3), np.uint8)
+    return gate, image, asked
+
+
+def test_qwen_looks_for_a_thing_yolo_does_not_know(monkeypatch):
+    gate, image, asked = _grounded_gate(monkeypatch, {"boxes": '[{"bbox_2d": [100, 200, 200, 500]}, {"bbox_2d": [101, 200, 200, 500]}]'})
+    out = gate.evaluate_view(image, "đi tới máy pha cà phê", image_id="i", turn_id="t")
+    assert out["decision"] == "selected" and out["selected_candidate"]["bbox_px"] == [128, 144, 256, 360]
+    assert out["bbox"] == [.1, .2, .2, .5] and out["candidate_count"] == 1  # the same box twice is one object
+    assert [kind for kind, _ in asked] == ["name", "boxes", "verify"]
+    assert "coffee maker" in asked[1][1] and "coffee maker" in asked[2][1]
+    gate.evaluate_view(image, "đi tới máy pha cà phê", image_id="i2", turn_id="t")
+    assert [kind for kind, _ in asked].count("name") == 1  # translated once per search
+
+
+def test_the_verifier_and_the_expected_direction_still_decide_about_a_proposal(monkeypatch):
+    boxes = {"boxes": '[{"bbox_2d": [100, 200, 200, 500]}, {"bbox_2d": [700, 200, 800, 500]}]'}
+    gate, image, _ = _grounded_gate(monkeypatch, boxes, verdict="NO")
+    assert gate.evaluate_view(image, "bình cứu hỏa", image_id="i", turn_id="t")["verifier_status"] == "rejected"
+    gate, image, _ = _grounded_gate(monkeypatch, boxes, verdict="YES R2")
+    out = gate.evaluate_view(image, "bình cứu hỏa", image_id="i", turn_id="t", candidate_filter=lambda found: found[1:])
+    assert out["selected_candidate"]["bbox_px"][0] == 896
+    gate, image, _ = _grounded_gate(monkeypatch, {"boxes": "[]"})
+    assert gate.evaluate_view(image, "bình cứu hỏa", image_id="i", turn_id="t")["gate_status"] == "no_candidate"
+
+
+def test_a_dead_model_is_not_an_empty_view(monkeypatch):
+    for step in ("name", "boxes"):
+        for error, status in ((TimeoutError("verifier_timeout"), "timeout"), (ConnectionError("down"), "error")):
+            gate, image, _ = _grounded_gate(monkeypatch, {"boxes": "[]", step: error})
+            out = gate.evaluate_view(image, "máy pha cà phê", image_id="i", turn_id="t")
+            assert (out["decision"], out["verifier_status"]) == ("not_found", status)
+
+
+@pytest.mark.parametrize("query", ["tủ sách", "máy tính để bàn", "túi rác"])
+def test_lookalike_nouns_are_left_to_the_grounder(query):
+    assert not fg.parse_query(query).class_supported
+
+
+def test_known_things_are_named_without_asking_qwen(monkeypatch):
+    gate, _, asked = _grounded_gate(monkeypatch, {"boxes": "[]"})
+    assert [gate.grounder.english(q, 1) for q in ("Tìm cái đàn ghi ta", "thùng các tông", "cái mũ")] == ["guitar", "cardboard box", "hat"]
+    assert asked == []
+    gate.grounder.english("thùng các tông màu nâu", 1)  # the colour still has to be translated
+    assert "thùng các tông -> cardboard box" in asked[0][1]

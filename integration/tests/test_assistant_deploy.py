@@ -40,15 +40,19 @@ class AssistantDeployTest(unittest.TestCase):
         systemctl.chmod(0o755)
         (self.root / "sync").write_text("#!/bin/sh\n")
         (self.root / "sync").chmod(0o755)
+        curl = self.root / "curl"
+        curl.write_text("#!/bin/sh\n")
+        curl.chmod(0o755)
         for unit in ("hb_assistant", "hb_voice"):
             (units / f"{unit}.pid").write_text("100")
             (units / f"{unit}.active").touch()
         tail = body[body.index("    systemctl daemon-reload"):body.rindex("}")]
-        done = bash(tail, PATH=f"{self.root}:{os.environ['PATH']}", SIM_UNITS=str(units))
+        done = bash(function("install_assistant.sh", "wait_qwen") + "\n" + tail, PATH=f"{self.root}:{os.environ['PATH']}", SIM_UNITS=str(units))
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertEqual((units / "hb_assistant.pid").read_text().strip(), "101")
         calls = (units / "calls.log").read_text().splitlines()
-        self.assertIn("enable hb_assistant", calls)
+        self.assertIn("enable hb_qwen hb_assistant", calls)
+        self.assertLess(calls.index("restart hb_qwen"), calls.index("restart hb_assistant"))
         self.assertLess(calls.index("restart hb_assistant"), calls.index("restart hb_voice"))
 
     def preflight(self, voice, assistant, enabled=True):

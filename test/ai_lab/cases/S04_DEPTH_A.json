@@ -343,6 +343,7 @@
     "views": [
      "f_ok",
      "f_ok",
+     "f_ok",
      "f_ok"
     ],
     "acts": 0,
@@ -368,6 +369,7 @@
     "owner": "teleop:off|task:none",
     "terminal": "failed",
     "views": [
+     "f_missing",
      "f_missing",
      "f_missing",
      "f_missing"

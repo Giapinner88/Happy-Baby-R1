@@ -1,0 +1,268 @@
+"""One object from the search to the walk: three-view scan, confirm look, hand-over and match in the walk's first picture."""
+import hashlib
+import json
+import math
+from pathlib import Path
+import sys
+import threading
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+APP = ROOT / "assistant/app"
+P4 = APP / "experiments/r1_object_grounding/p4_search"
+sys.path[:0] = [str(P4), str(APP), str(APP / "experiments/r1_target_control"), str(ROOT / "assistant/runtime")]
+import backends as p4  # noqa: E402
+import front_gate as fg  # noqa: E402
+import search as search_mod  # noqa: E402
+import vision_geometry as vg  # noqa: E402
+from ai_modules.vision import seed_match  # noqa: E402
+
+URDF = APP / "assets/R1.urdf"
+
+
+def wrap(a):
+    return (a + 180) % 360 - 180
+
+
+class World(p4.FeedbackReplay):
+    """Objects at headings; a camera view of +-62 deg. The search sees what is there, `prefer` decides between twins."""
+
+    def __init__(self, objects, prefer=lambda seen: seen[0], vanish_after=None):
+        super().__init__({"synthetic": True})
+        self.objects, self.prefer, self.vanish_after = list(objects), prefer, vanish_after
+        self.expected, self.views, self.released = None, [], 0
+
+    def stop(self):
+        super().stop()
+        self.head_goal = 0.   # the agent's stop gives the head back
+
+    def capture_view(self):
+        return {"pose": self.state(), "captured_at_s": self.now(), "image_sha256": "s%d" % len(self.views), "capture_dir": "/c%d" % len(self.views)}
+
+    def process_view(self, query, captured):
+        pose = captured["pose"]
+        self.views.append((round(pose["body_heading_deg"]), round(pose["head_yaw_deg"])))
+        camera = pose["body_heading_deg"] + pose["head_yaw_deg"]
+        there = [] if self.vanish_after is not None and len(self.views) > self.vanish_after else self.objects
+        seen = [o for o in there if abs(wrap(o - camera)) <= 62]
+        if self.expected and seen:
+            near = [o for o in seen if abs(wrap(o - self.expected["heading_deg"])) <= self.expected["tolerance_deg"]]
+            seen = near if self.expected["required"] else near or seen
+        base = {"observation_id": "o%d" % len(self.views), "image_sha256": captured["image_sha256"], "pose": pose, "captured_at_s": captured["captured_at_s"]}
+        if not seen:
+            return dict(base, decision="not_found", target_heading_deg=camera)
+        return dict(base, decision="selected", target_heading_deg=self.prefer(seen), bbox=[.4, .4, .5, .5], identity_key="laptop")
+
+
+def config(**changes):
+    return dict(json.loads((P4 / "config.json").read_text()), front_gate=True, face_only=True, settle_samples=1, **changes)
+
+
+@pytest.mark.parametrize("heading", range(-180, 180, 15))
+def test_three_pictures_cover_every_direction(heading):
+    world = World([heading])
+    result = search_mod.Search(world, config()).run("cái laptop")
+    assert result["status"] == "found", result["reason"]
+    assert abs(wrap(world.body - heading)) <= 5.5
+    assert len(world.views) <= 4   # at most three to find it and one to confirm it
+    assert result["action"]["look"]["target_heading_deg"] == heading
+
+
+def test_an_empty_room_costs_three_pictures_front_left_right():
+    world = World([])
+    result = search_mod.Search(world, config()).run("cái laptop")
+    assert result["status"] == "not_found_in_observed_views" and len(world.views) == 3
+    (body0, head0), (body1, head1), (body2, head2) = world.views
+    assert (body0, head0) == (0, 0) and head1 == pytest.approx(25, abs=2) and head2 == pytest.approx(-35, abs=2)
+    assert body1 == pytest.approx(93, abs=4) and body2 == pytest.approx(-86, abs=5)
+
+
+@pytest.mark.parametrize("status", ["timeout", "unavailable", "error"])
+def test_a_view_the_verifier_could_not_judge_is_not_an_empty_room(status):
+    class Broken(World):
+        def process_view(self, query, captured):
+            return dict(super().process_view(query, captured), verifier_status=status)
+    result = search_mod.Search(Broken([]), config()).run("cái laptop")
+    assert result["status"] == "failed" and result["reason"].endswith("verifier " + status)
+    # The same broken verifier does not hide an object that another view confirms.
+    assert search_mod.Search(World([0.]), config()).run("cái laptop")["status"] == "found"
+
+
+def test_without_body_turns_only_the_head_looks_around():
+    world = World([])
+    search_mod.Search(world, config(enable_body=False)).run("cái laptop")
+    assert [v[0] for v in world.views] == [0, 0, 0] and [v[1] for v in world.views] == pytest.approx([0, 25, -25], abs=2)
+
+
+def test_the_twin_is_never_confirmed():
+    """After the turn the detector would rather take the other laptop; only the chosen one may be handed over."""
+    first = []
+
+    def prefer(seen):
+        first.append(1)
+        return max(seen) if len(first) == 1 else min(seen)
+    result = search_mod.Search(World([40, -12], prefer), config()).run("cái laptop")
+    assert result["status"] == "found" and result["action"]["look"]["target_heading_deg"] == 40
+
+
+def test_an_object_gone_after_the_turn_starts_no_walk():
+    world = World([40], vanish_after=1)
+    result = search_mod.Search(world, config()).run("cái laptop")
+    assert result["status"] == "target_lost_after_recenter" and len(world.views) == 3
+
+
+def test_a_provider_that_ignores_the_direction_is_refused():
+    world = World([40, -12], prefer=lambda seen: seen[0])
+    world.process_view_plain = world.process_view
+
+    def process(query, captured):
+        world.expected = None
+        o = world.process_view_plain(query, captured)
+        return dict(o, target_heading_deg=-12) if len(world.views) > 1 else o
+    world.process_view = process
+    assert search_mod.Search(world, config()).run("cái laptop")["status"] == "target_lost_after_recenter"
+
+
+# ---------------------------------------------------------------- geometry and candidate filter
+def test_the_waist_counts_in_the_heading():
+    q = {"waist_roll_joint": .02, "waist_yaw_joint": math.radians(4.5)}
+    point = [2., .3, -.4]
+    body = vg.waist_to_body(vg.body_to_waist(point, q, URDF), q, URDF)
+    assert body == pytest.approx(point, abs=1e-9)
+    straight = vg.waist_to_body([2., 0., 0.], q, URDF)
+    assert math.degrees(math.atan2(straight[1], straight[0])) == pytest.approx(4.5, abs=.3)
+
+
+def gate_backend(tmp_path, q):
+    vision = json.loads((APP / "experiments/r1_target_control/vision_config.json").read_text())
+    b = object.__new__(p4.FrontGatePipelineBackend)
+    b.transport, b.args = SimpleNamespace(), []
+    b.setup = (APP / "experiments/r1_target_control", vision, APP / "data/calibration/r1_camera.npz", URDF)
+    (tmp_path / "capture.json").write_text(json.dumps({"state_near_rpc_midpoint_proxy": {"q_rad": q}}))
+    return b
+
+
+def test_the_filter_keeps_the_object_in_the_expected_direction(tmp_path):
+    q = {"head_pitch_joint": 0., "head_yaw_joint": 0., "waist_roll_joint": 0., "waist_yaw_joint": 0.}
+    b, captured = gate_backend(tmp_path, q), {"pose": {"body_heading_deg": 350.}}
+    left, right = {"bbox_px": [300, 340, 360, 400]}, {"bbox_px": [950, 340, 1010, 400]}
+    see = lambda heading, required: (setattr(b, "expected", {"heading_deg": heading, "elevation_deg": None, "tolerance_deg": 10, "required": required}),
+                                     b.near_expected(tmp_path, captured, (720, 1280, 3), [right, left]))[1]
+    assert see(350 + 39 - 360, True) == [left] and see(350 - 38, True) == [right]
+    assert see(-100, True) == [] and see(-100, False) == [right, left] and see(29, False) == [left]
+    b.expected = None
+    assert b.near_expected(tmp_path, captured, (720, 1280, 3), [right, left]) == [right, left]
+
+
+def test_two_objects_one_above_the_other_are_told_apart(tmp_path):
+    q = {"head_pitch_joint": 0., "head_yaw_joint": 0., "waist_roll_joint": 0., "waist_yaw_joint": 0.}
+    b, captured = gate_backend(tmp_path, q), {"pose": {"body_heading_deg": 0.}}
+    upper, lower = {"bbox_px": [600, 380, 660, 420]}, {"bbox_px": [600, 455, 660, 495]}
+    (heading, high), (_, low) = b.directions(tmp_path, captured, (720, 1280, 3), [upper["bbox_px"], lower["bbox_px"]])
+    assert high > low + 6 and low < 0
+    b.expected = {"heading_deg": heading, "elevation_deg": low, "tolerance_deg": 6, "required": True}
+    assert b.near_expected(tmp_path, captured, (720, 1280, 3), [upper, lower]) == [lower]
+    assert b.near_expected(tmp_path, captured, (720, 1280, 3), [upper]) == []
+
+
+def test_the_filter_runs_before_the_verifier():
+    seen = []
+    det = SimpleNamespace(detect=lambda image, cls, *, image_id, turn_id, score_threshold, max_candidates: [
+        {"candidate_id": fg.make_candidate_id(image_id, turn_id, n), "tag": "R%d" % n, "image_id": image_id, "turn_id": turn_id, "class_name": cls,
+         "score": .9, "bbox_px": box, "bbox_norm_1000": {"x_min": 1, "y_min": 1, "x_max": 9, "y_max": 9}} for n, box in ((1, [10, 10, 90, 90]), (2, [200, 10, 290, 90]))])
+
+    def verifier(**kw):
+        seen.append([c["tag"] for c in kw["candidates"]])
+        return {"verdict": "selected", "selected_id": kw["candidates"][0]["candidate_id"], "image_id": kw["image_id"], "turn_id": kw["turn_id"]}
+    pipe = fg.FrontGatePipeline({"enabled": True, "verifier_backend": "none"}, detector=det, verifier=verifier)
+    image = np.random.default_rng(1).integers(0, 255, (480, 640, 3), np.uint8)
+    out = pipe.evaluate_view(image, "Tìm laptop", image_id="i", turn_id="t", candidate_filter=lambda c: c[1:])
+    assert seen == [["R2"]] and out["selected_candidate"]["tag"] == "R2"
+    assert pipe.evaluate_view(image, "Tìm laptop", image_id="i", turn_id="t", candidate_filter=lambda c: [])["gate_status"] == "no_candidate"
+
+
+def test_tiles_find_small_objects_once_and_drop_cut_ones(monkeypatch):
+    d = fg.Yolo26Detector("/none")
+    truth = (500., 300., 560., 350.)   # lies in the first (0-560) and the second (360-920) tile
+    offsets = iter([0, 0, 360, 720])
+
+    def boxes(image, cls, threshold):
+        x0 = next(offsets)
+        if image.shape[1] == 1280:
+            return []
+        a, b = max(truth[0], x0) - x0, min(truth[2], x0 + image.shape[1]) - x0
+        return [(.95 if x0 == 0 else .6, (a, truth[1], b, truth[3]))] if b > a else []
+    monkeypatch.setattr(d, "_boxes", boxes)
+    found = d.detect(np.zeros((720, 1280, 3), np.uint8), "laptop", image_id="i", turn_id="t")
+    assert [c["bbox_px"] for c in found] == [[500, 300, 560, 350]] and found[0]["score"] == .6   # 0.95 came from the box at the cut
+
+
+# ---------------------------------------------------------------- match in the first picture of the walk
+def scene(shift=(0, 0), twin=None, thing=True):
+    rng = np.random.default_rng(3)
+    image = cv2.GaussianBlur(rng.integers(60, 200, (720, 1280, 3), np.uint8), (0, 0), 9)
+    patch = np.random.default_rng(5).integers(0, 255, (60, 90, 3), np.uint8)
+    for at in ([(600 + shift[0], 400 + shift[1])] if thing else []) + ([twin] if twin else []):
+        image[at[1]:at[1] + 60, at[0]:at[0] + 90] = patch
+    return image
+
+
+def look(tmp_path, image, stamp=100.):
+    data = cv2.imencode(".jpg", image)[1].tobytes()
+    (tmp_path / "frame.jpg").write_bytes(data)
+    return {"image": str(tmp_path / "frame.jpg"), "image_sha256": hashlib.sha256(data).hexdigest(), "captured_at_s": stamp,
+            "bbox": [600 / 1280, 400 / 720, 690 / 1280, 460 / 720]}
+
+
+def test_the_same_object_is_found_after_a_small_sway(tmp_path):
+    out = seed_match.match_seed(look(tmp_path, scene()), scene((23, -11)), 104.)
+    assert out["decision"] == "selected" and out["shift_px"] == [23, -11]
+    assert out["xyxy"] == pytest.approx([623, 389, 713, 449], abs=1)
+
+
+@pytest.mark.parametrize("now, image, reason", [
+    (104., dict(thing=False), "object_not_there_any_more"),
+    (104., dict(thing=False, twin=(200, 400)), "object_not_there_any_more"),   # only the twin is left, outside the window
+    (104., dict(twin=(600, 480)), "two_places_fit"),
+    (131., dict(), "look_too_old"), (99., dict(), "look_too_old")])
+def test_doubt_never_selects(tmp_path, now, image, reason):
+    out = seed_match.match_seed(look(tmp_path, scene()), scene(**image), now)
+    assert (out["decision"], out["reason"], out["xyxy"]) == ("not_found", reason, None)
+
+
+def test_a_replaced_picture_is_an_error(tmp_path):
+    target = look(tmp_path, scene())
+    (tmp_path / "frame.jpg").write_bytes(b"x")
+    with pytest.raises(ValueError):
+        seed_match.match_seed(target, scene(), 101.)
+
+
+# ---------------------------------------------------------------- the assistant hands it over
+def test_the_walk_gets_the_look_and_the_next_search_the_last_direction(tmp_path, monkeypatch):
+    from r1_assistant import backends
+    profile = tmp_path / "approach.json"
+    profile.write_text(json.dumps(dict(json.loads((ROOT / "assistant/config/approach.json").read_text()), execute=True)))
+    robot = object.__new__(backends.RobotBackends)
+    robot.config = {"mode": "execute", "approach_config": str(profile), "poll_s": .01, "search": {"approach_search": True, "relocate_rounds": 2}}
+    faces, walks = [], []
+
+    def face(task, cancel, progress):
+        faces.append(task.get("prefer_heading_deg"))
+        return {"status": "found", "action": {"look": {"n": len(faces)}}}
+
+    def walk(task, cancel, progress, config, admit=None):
+        walks.append(task["target"])
+        if len(walks) == 1:
+            return {"state": "STOPPED", "reason": "target_lost: x", "last_look": {"stamp": 5., "point": [1., 1., 0.]}}, .5
+        return {"state": "STOPPED", "reason": "estimated_visual_goal"}, .5
+    monkeypatch.setattr(robot, "_face", face)
+    monkeypatch.setattr(robot, "_approach_round", walk)
+    monkeypatch.setattr(robot, "_search_blocked", lambda *a: None)
+    monkeypatch.setattr(robot, "_point", lambda *a: {"status": "pointed"})
+    monkeypatch.setattr(robot, "_agent", lambda method, **k: {"body_heading_deg": 100., "moved_since": {"turned_deg": 10.}})
+    assert robot._approach({"action": "approach", "query": "laptop"}, threading.Event(), lambda s: None)["status"] == "estimated_goal"
+    assert walks == [{"n": 1}, {"n": 2}] and faces[0] is None and faces[1] == pytest.approx(135.)

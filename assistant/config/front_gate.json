@@ -1,6 +1,6 @@
 {
   "enabled": true,
-  "yolo_model_path": "/home/unitree/HB/models/yolo26n/yolo.onnx",
+  "yolo_model_path": "/home/unitree/HB/assistant/models/yolo26n/yolo.onnx",
   "yolo_threads": 2,
   "score_threshold": 0.25,
   "max_candidates": 5,

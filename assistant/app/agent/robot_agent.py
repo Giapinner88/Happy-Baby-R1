@@ -273,6 +273,7 @@ class Agent:
         self.last_rpc=time.monotonic()
         if method=='clock':return {'time_s':time.monotonic()}
         if method=='stop':self.release();return {'status':'released'}
+        if method=='stop_body':self.stop();return {'status':'body_stopped'}   # the head and arm goal stay
         if method=='release':
             self.release();self.last_error=None   # a fault seen while nothing was commanded (an expired lease during a walk) must not block the next motion
             return {'status':'released'}

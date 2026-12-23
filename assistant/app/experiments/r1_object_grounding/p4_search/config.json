@@ -11,6 +11,17 @@
     220,
     275
   ],
+  "scan_views_deg": [
+    [
+      95,
+      25
+    ],
+    [
+      -89,
+      -35
+    ]
+  ],
+  "same_object_deg": 6,
   "enable_body": true,
   "recenter_attempts": 2,
   "recenter_step_deg": 60,
@@ -18,7 +29,7 @@
   "batch_head_capture": false,
   "parallel_perception": true,
   "early_select_stop": true,
-  "usable_hfov_deg": 65,
+  "usable_hfov_deg": 120,
   "overlap_fraction": 0.2,
   "max_observations": 24,
   "max_duration_s": 180,

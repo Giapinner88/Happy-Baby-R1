@@ -2,8 +2,8 @@
 Description=HB R1 voice assistant tasks (find, face, approach, re-find)
 # Only runs when enabled by integration/scripts/install_assistant.sh enable.
 ConditionPathExists=/etc/hb/assistant_enabled
-After=hb_high_level.service r1-p5-agent.service network-online.target
-Wants=network-online.target r1-p5-agent.service
+After=hb_high_level.service r1-p5-agent.service hb_qwen.service network-online.target
+Wants=network-online.target r1-p5-agent.service hb_qwen.service
 
 [Service]
 Type=simple

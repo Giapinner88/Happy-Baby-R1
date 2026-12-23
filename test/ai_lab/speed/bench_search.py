@@ -128,7 +128,7 @@ class Agent:
             "image_sha256": "0" * 64 if self.fault == "hash" else digest,
             "rpc_midpoint_proxy_monotonic_s": pose["time_s"],
             "state_near_rpc_midpoint_proxy": {"received_monotonic_s": pose["time_s"], "q_rad": {
-                "head_pitch_joint": 0.0, "head_yaw_joint": math.radians(yaw)}}}))
+                "head_pitch_joint": 0.0, "head_yaw_joint": math.radians(yaw), "waist_roll_joint": 0.0, "waist_yaw_joint": 0.0}}}))
         return {"capture_dir": str(directory), "pose": pose, "captured_at_s": pose["time_s"]}
 
     def next_frame(self):

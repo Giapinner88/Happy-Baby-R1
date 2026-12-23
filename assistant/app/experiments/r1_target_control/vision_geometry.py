@@ -131,6 +131,14 @@ def body_to_waist(point,q,urdf):
     return T[:3,:3].T@(point-T[:3,3])
 
 
+def waist_to_body(point,q,urdf):
+    """The inverse of body_to_waist: a waist_yaw_link point (camera geometry) in pelvis_link, whose yaw is the body heading."""
+    point=np.asarray(point,dtype=float);waist=[q['waist_roll_joint'],q['waist_yaw_joint']]
+    if point.shape!=(3,) or not np.all(np.isfinite(point)) or not np.all(np.isfinite(waist)):raise ValueError('finite waist point and waist joints required')
+    T=chain_fk(load_chain(urdf,['waist_roll_joint','waist_yaw_joint']),waist)
+    return T[:3,:3]@point+T[:3,3]
+
+
 def combined_target(ray,capture,urdf,control,vision,*,range_sample=None):
     validate_config(vision)
     ray=np.asarray(ray,dtype=float)

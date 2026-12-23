@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 PACKAGES = ("mediapipe", "numpy", "onnxruntime", "openai", "opencv-contrib-python", "pipecat-ai", "pytest", "websockets")
-PROMPTS = ("voice/config/prompt.txt", "test/ai_lab/rag002/system.txt", "test/ai_lab/hybrid/knowledge/system.txt")
+PROMPTS = ("voice/config/prompt.txt", "test/ai_lab/rag002/system.txt", "voice/hb_voice/kb002/knowledge/system.txt")
 
 
 def digest(path):

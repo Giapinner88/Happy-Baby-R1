@@ -136,7 +136,7 @@ def test_pilot_answers_still_hold(text, answer):
 
 def test_no_text_is_ever_evaluated():
     for name in ("arithmetic.py", "numbers_vi.py", "claim_check.py"):
-        source = (LAB / "hybrid" / name).read_text(encoding="utf-8")
+        source = (LAB.parents[1] / "voice/hb_voice/kb002" / name).read_text(encoding="utf-8")
         assert not re.search(r"(?<![\w.])(?:eval|exec|compile|__import__)\(|^\s*import ast\b", source, re.M)
 
 

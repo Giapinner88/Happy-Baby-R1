@@ -864,12 +864,12 @@
    "sources": [
     {
      "path": "assistant/app/agent/robot_agent.py",
-     "line": 329,
+     "line": 330,
      "contains": "capture waist yaw outside +/-10deg search assumption"
     },
     {
      "path": "assistant/app/experiments/r1_object_grounding/p4_search/backends.py",
-     "line": 172,
+     "line": 175,
      "contains": "result['target_heading_deg']=captured['pose']['body_heading_deg']"
     }
    ],
@@ -1310,7 +1310,7 @@
     },
     {
      "path": "assistant/app/experiments/r1_object_grounding/p4_search/backends.py",
-     "line": 279,
+     "line": 282,
      "contains": "'range_is_measured':False"
     }
    ],
@@ -1343,7 +1343,7 @@
    "sources": [
     {
      "path": "assistant/runtime/r1_assistant/backends.py",
-     "line": 136,
+     "line": 160,
      "contains": "result[\"pointing_accuracy_verified\"] = False"
     },
     {
@@ -1596,7 +1596,7 @@
      },
      {
       "path": "assistant/app/experiments/r1_target_control/vision_geometry.py",
-      "line": 182,
+      "line": 190,
       "contains": "joints={**head['joints_rad'],**arm['joints_rad']}"
      }
     ]

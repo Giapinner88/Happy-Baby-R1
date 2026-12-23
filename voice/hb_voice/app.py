@@ -60,6 +60,7 @@ from .gate import AudioGate, GateSnapshot
 from .gesture_tools import GESTURE_TOOL_INSTRUCTIONS, GestureToolController
 from .gesture_response import GestureResponseGuard
 from .input import AlsaMicBridge, RobotMicFallback, UnitreeMicBridge
+from .local_talk import from_env as local_talk_from_env
 from .latency import (
     GestureTurnGuardProcessor,
     TurnLatencyTracker,
@@ -538,6 +539,8 @@ async def run_bot(
             on_cut=consent.cut_off,
         )
         llm.set_turn_taker(turns, context)
+        if config.tts_provider == "elevenlabs":  # the Realtime voice cannot speak a text of somebody else
+            turns.wire.local = local_talk_from_env()
         logger.info("Hands-free turns are decided on the robot: {} model={}", turn_rules, turn_model or "bundled")
     connect_transcripts(llm, user_aggregator, consent, latency_tracker, local_turns=turns is not None)
 

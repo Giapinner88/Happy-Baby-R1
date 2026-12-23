@@ -52,6 +52,22 @@ assert hashlib.sha256((p / "dac.engine").read_bytes()).hexdigest() == engine["sh
 PY
 }
 
+verify_vision_models() {  # Qwen finds and confirms, YOLO proposes, DuplexTurn ends a hands-free turn
+    (cd "$APP/models" && sha256sum --quiet -c "$APP/config/models.sha256") \
+        || die "put the files of assistant/config/models.sha256 in $APP/models (docs/assistant.md 4.2)"
+    "$APP/models/qwen/llama-server" --version >/dev/null 2>&1 \
+        || die "$APP/models/qwen/llama-server missing or not built for this robot (docs/assistant.md 4.2)"
+}
+
+wait_qwen() {  # the model takes a while to load; without it every search fails
+    local try
+    for try in $(seq "${1:-90}"); do
+        curl -sf --max-time 2 http://127.0.0.1:23482/health >/dev/null && return 0
+        sleep 1
+    done
+    die "hb_qwen does not answer; see: journalctl -u hb_qwen"
+}
+
 # The vision/look-at pipeline refuses a policy that differs from the one it was pinned to. HB's selected walk_policy
 # (controller/config/locomotion.yaml) can change with any ./hb deploy, so pin to whatever this robot's HB selects.
 pin_policy() {  # pin_policy [--verify]
@@ -144,6 +160,15 @@ PY
         || die "/usr/bin/python3 cannot import what r1-p5-agent needs (numpy, unitree_sdk2py)"
     [[ -x "$HB_ROOT/object_search/.venv/bin/python" ]] || die "object_search venv missing (search uses it); run install_object_search.sh"
     [[ -x "$HB_ROOT/voice/.venv/bin/python" ]] || die "voice venv missing"
+    verify_vision_models
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$APP/app/experiments/r1_object_grounding/p4_search" "$HB_ROOT/object_search/.venv/bin/python" -c \
+        'import sys, front_gate; front_gate.Yolo26Detector(sys.argv[1])._get_session()' "$APP/models/yolo26n/yolo.onnx" \
+        || die "YOLO does not load in the object_search venv (onnxruntime); run install_object_search.sh as unitree"
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HB_ROOT/voice" "$HB_ROOT/voice/.venv/bin/python" -c \
+        'import sys; from hb_voice.turn_judge import TurnJudge; assert TurnJudge(sys.argv[1]).complete(bytes(32000)) is not None' \
+        "$APP/models/duplexturn-nano/duplexturn_nano_eou_int8.onnx" >/dev/null || die "the turn model does not run in the voice venv"
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HB_ROOT/voice" "$HB_ROOT/voice/.venv/bin/python" -c \
+        'from hb_voice.local_talk import LocalTalk; LocalTalk(None)' >/dev/null || die "KB002 or a file in voice/config/events does not load"
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$APP/runtime:$APP/app" "$APPROACH_PYTHON" -c \
         'import r1_assistant.service, r1_assistant.backends; from r1_assistant.config import load; load("'"$APP"'/config/robot.json")' \
         || die "assistant runtime does not import"
@@ -195,7 +220,9 @@ PY
     set_env R1_APPROACH_ALLOW_NONZERO 1
     sed -e "s|@HB_ROOT@|$HB_ROOT|g" -e "s|@RUN_USER@|$RUN_USER|g" -e "s|@APPROACH_PYTHON@|$APPROACH_PYTHON|g" \
         "$HB_ROOT/integration/systemd/hb_assistant.service.in" > /etc/systemd/system/hb_assistant.service
-    chmod 0644 /etc/systemd/system/hb_assistant.service
+    sed -e "s|@HB_ROOT@|$HB_ROOT|g" -e "s|@RUN_USER@|$RUN_USER|g" \
+        "$HB_ROOT/integration/systemd/hb_qwen.service.in" > /etc/systemd/system/hb_qwen.service
+    chmod 0644 /etc/systemd/system/hb_assistant.service /etc/systemd/system/hb_qwen.service
     # hb_voice's sandbox (ProtectSystem=strict) only makes /run/hb-approach writable if it exists when hb_voice
     # starts. After a reboot hb_voice can start before hb_assistant creates it, leaving the camera lease read-only
     # ("Read-only file system: /run/hb-approach/camera.lock"). Create it at boot, before any service.
@@ -210,7 +237,9 @@ PY
     systemctl daemon-reload
     systemctl restart hb_high_level
     systemctl restart r1-p5-agent       # the maintained agent; r1-p6-search requires it and restarts with it
-    systemctl enable hb_assistant
+    systemctl enable hb_qwen hb_assistant
+    systemctl restart hb_qwen
+    wait_qwen
     systemctl restart hb_assistant  # not enable --now: that leaves an old process running with the old code
     systemctl restart hb_voice
     sync
@@ -221,7 +250,7 @@ disable() {
     need_root disable
     disarmed
     rm -f "$MARKER"
-    systemctl disable --now hb_assistant >/dev/null 2>&1 || true
+    systemctl disable --now hb_assistant hb_qwen >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/hb_voice.service.d/assistant.conf "$TMPFILES"
     set_env R1_APPROACH_ALLOW_NONZERO 0
     if [[ "$(cat "$ETC/local_approach.state" 2>/dev/null)" == enabled ]]; then systemctl enable --now hb_local_approach || true; fi

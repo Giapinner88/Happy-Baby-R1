@@ -16,14 +16,17 @@ import pytest
 LAB = Path(__file__).resolve().parents[1]
 REPO = LAB.parents[1]
 HYBRID = LAB / "hybrid"
+CORE = REPO / "voice/hb_voice/kb002"  # the part that also runs on the robot; hybrid/ shows it under the old names
 sys.path[:0] = [p for p in (str(LAB / "router"), str(LAB)) if p not in sys.path]
 import router  # noqa: E402
 from hybrid import dialogue, knowledge as kb  # noqa: E402
 from test_evidence_dispatch import World  # noqa: E402  the same fake camera, models and speaker
 
-# Every file of hybrid/ is in one of these lists, so that a new one cannot slip in unchecked.
-RUNTIME = ("__init__.py", "arithmetic.py", "budget.py", "claim_check.py", "dialogue.py", "dispatch.py", "evidence.py", "eyes.py",
-           "filler.py", "gestures.py", "knowledge.py", "looking.py", "memory.py", "numbers_vi.py", "perception.py", "trace.py", "stage2.py", "vlm.py", "v3.py", "rag_v4.py", "tts_norm_vi.py")
+# Every file of kb002/ and hybrid/ is in one of these lists, so that a new one cannot slip in unchecked.
+CORE_RUNTIME = ("__init__.py", "arithmetic.py", "claim_check.py", "dialogue.py", "dispatch.py", "evidence.py", "gestures.py",
+                "knowledge.py", "looking.py", "memory.py", "numbers_vi.py", "router.py", "stage2.py", "v3.py", "rag_v4.py", "tts_norm_vi.py")
+LAB_RUNTIME = ("__init__.py", "budget.py", "eyes.py", "filler.py", "perception.py", "trace.py", "vlm.py")
+RUNTIME = [*(CORE / n for n in CORE_RUNTIME), *(HYBRID / n for n in LAB_RUNTIME)]
 # Offline tools and judges. They have no need of a particular machine either, so they are held to the same rule.
 TOOLS_CHECKED = ("knowledge_import.py", "metrics.py", "oracle.py", "splits.py", "vision_split.py", "person_admin.py")
 EXEMPT = {"arithmetic_bench.py": "benchmark", "blind_bench.py": "benchmark", "knowledge_bench.py": "benchmark",
@@ -32,7 +35,7 @@ EXEMPT = {"arithmetic_bench.py": "benchmark", "blind_bench.py": "benchmark", "kn
           "vision_fetch.py": "fetch script for public pictures", "inventory.py": "records git and GPU of a measurement run", "person_identity.py": "uses os for atomic chmod 0600 local profile persistence"}
 DATA = ("knowledge/system.txt", "knowledge/general.json", "knowledge/events/*.json", "knowledge/samples/*.json")
 NOT_RUN = ("coverage.md", "SCORING.md", "knowledge/template/*", "knowledge/questions_*.json", "arithmetic_cases/*.json", "vision_manifest.json", "sample_profiles_manifest.json")  # documents and benchmark cases
-# What the dispatcher loads from outside hybrid/.
+# What the dispatcher loads from outside kb002/.
 OUTSIDE = (LAB / "router/router.py", REPO / "voice/hb_voice/__init__.py", REPO / "voice/hb_voice/config.py",
            REPO / "voice/hb_voice/camera_consent.py")
 
@@ -44,7 +47,7 @@ NEEDS_A_PEER = {"ftplib", "http", "httpx", "multiprocessing", "openai", "os", "r
 
 
 def matching(patterns):
-    return [p for pattern in patterns for p in HYBRID.glob(pattern)]
+    return [p for pattern in patterns for root in (CORE, HYBRID) for p in root.glob(pattern)]
 
 
 def strings(path):
@@ -68,13 +71,13 @@ def imported(path):
 
 
 def test_every_file_of_the_lab_is_classified():
-    found = {p.relative_to(HYBRID).as_posix() for p in HYBRID.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
-    listed = {*RUNTIME, *TOOLS_CHECKED, *EXEMPT, *(p.relative_to(HYBRID).as_posix() for p in matching((*DATA, *NOT_RUN)))}
+    found = {p for root in (CORE, HYBRID) for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+    listed = {*RUNTIME, *(HYBRID / n for n in (*TOOLS_CHECKED, *EXEMPT)), CORE / "person_identity.py", *matching((*DATA, *NOT_RUN))}
     assert found - listed == set()
     assert set(RUNTIME) <= found
 
 
-@pytest.mark.parametrize("path", [HYBRID / n for n in (*RUNTIME, *TOOLS_CHECKED)] + list(OUTSIDE), ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [*RUNTIME, *(HYBRID / n for n in TOOLS_CHECKED), *OUTSIDE], ids=lambda p: p.name)
 def test_code_names_no_development_machine(path):
     assert [s for s in strings(path) if MACHINE.search(s)] == []
 
@@ -84,12 +87,14 @@ def test_data_names_no_development_machine(path):
     assert MACHINE.findall(path.read_text(encoding="utf-8")) == []
 
 
-@pytest.mark.parametrize("name", RUNTIME)
-def test_runtime_modules_need_the_standard_library_and_the_router_only(name):
-    names = imported(HYBRID / name)
+@pytest.mark.parametrize("path", RUNTIME, ids=lambda p: p.name)
+def test_runtime_modules_need_the_standard_library_and_the_router_only(path):
+    name, names = path.name, imported(path)
+    if path == HYBRID / "__init__.py":  # it only opens the way to kb002/
+        names -= {"hb_voice"}
     assert names - sys.stdlib_module_names <= {"router"} | ({"cv2", "mediapipe", "numpy", "onnxruntime"} if name == "perception.py" else set())
     if name == "perception.py":  # a child process on a socket pair, never an address
-        text = (HYBRID / name).read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8")
         assert "socketpair()" in text and ".connect(" not in text and ".bind(" not in text
         names -= {"socket", "subprocess"}
     assert not names & NEEDS_A_PEER

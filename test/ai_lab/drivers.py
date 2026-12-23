@@ -739,7 +739,7 @@ class _SearchProcess:
             index = int(self.option("--candidate-index"))
             result = {"status": "found", "reason": None, "observations": 0, "pending_candidates": None, "body_travel_deg": 0,
                       "action": {"status": "faced" if face else "command_completed", "resumed_candidate": index,
-                                 "motor_commands_sent": False}}
+                                 "motor_commands_sent": False, "look": None}}  # the synthetic walk grounds its own frame
             self.world.evidence_add({"stage": "resume", "candidate": index})
         else:
             result = self.world.run_search(self.option("--query"), self.command)

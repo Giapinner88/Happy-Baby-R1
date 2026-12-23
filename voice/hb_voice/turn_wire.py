@@ -9,6 +9,11 @@ therefore never existed for TTS, the transcript log, the conversation context or
   a stop tool                              -> handed on at once, even from an answer that was dropped
 
 One response at a time: a request made while another response is still running waits for its response.done.
+
+With `local` (KB002 in local_talk.py) a question is not sent on at once. The audio is committed, the server writes the
+words down, and KB002 answers them or leaves them to the server. Its answer is written into the server's conversation and
+handed to Pipecat as the same messages as a response, so sound, interruption and transcript know no difference. While the
+robot is doing something, and shortly after, every turn goes straight to the server: a stop order may not wait.
 """
 
 from __future__ import annotations
@@ -43,6 +48,9 @@ DYING_RESPONSE_S = 1.5  # how long a cancelled response may take to say it is ov
 MAYBE_STOP_S = 3.0  # a dropped answer to a turn this short may still become a stop call, so it is not cancelled
 CHECK_S = 5.0       # no answer about a short sound: the tools that wait for it do not start
 PATIENCE_S = 0.3    # unless the next answer has waited this long for it
+TEXT_S = 2.0        # no words from the server by then: it answers without KB002
+ACTING_S = 20.0     # after a tool ran, what is said is mostly about that
+TOOL_LIMIT_S = 330.0  # a tool that never reported its end (the longest task may take 320 s)
 RETRY_DELAYS_S = (1.0, 3.0)  # a confirmed question whose answer failed on the server
 QUIET_AFTER_FAILURE_S = 10.0  # no prepared answers for this long after a rate limit
 NOT_FINISHED = {
@@ -70,6 +78,11 @@ class Turn:
     await_text: bool = False  # hold the reply to a quiet utterance until it has recognizable words
     reheard: bool = False    # asked again because of a faint sound
     loud: float = 0.0        # typical peak of its speech
+    trying: bool = False     # KB002 has the question, the server was not asked for an answer yet
+    attempt: asyncio.Task | None = None
+    over: asyncio.Event | None = None  # set by confirm(): KB002 may speak and remember
+    words: asyncio.Event | None = None  # `text` is there
+    noted: bool = False      # KB002 keeps something of this turn, see LocalTalk.undo
     prepared: int = 0
     failures: int = 0
     held: list = field(default_factory=list)   # (message, owner) in wire order
@@ -105,6 +118,7 @@ class _Ask:
     keep: str | None = None   # cut off: the part that was heard replaces the answer
     kept_id: str | None = None
     from_word: int = 0        # said again from this word on
+    noted: bool = False       # KB002 knows this answer
 
 
 class TurnWire:
@@ -115,6 +129,7 @@ class TurnWire:
         self.missed = False  # somebody did ask while the person was speaking
         self.checking: Turn | None = None  # a short sound that may be a stop order; until that is known no tool starts
         self.quiet_until = 0.0
+        self.local = None  # LocalTalk
         self._ready: asyncio.Queue = asyncio.Queue()
         self._ids = 0
         self._tasks: set[asyncio.Task] = set()
@@ -125,7 +140,15 @@ class TurnWire:
         for task in self._tasks:
             task.cancel()
         self._tasks.clear()
+        for turn in (getattr(self, "current", None), getattr(self, "_pressed", None)):
+            self._stop_trying(turn)
         self.current: Turn | None = None
+        self._pressed: Turn | None = None  # push-to-talk: the turn that was just committed
+        self._known: dict[str, None] = {}  # every item of the server's conversation
+        self._press_open = False           # its answer was not asked for yet
+        self._press_said = ""              # the server's answer to it
+        self._running: dict[str, float] = {}  # tools without a result yet, and when they started
+        self._ran_at = float("-inf")
         self.hearing = self.missed = self.speech_pending = False
         self.checking = None
         self._commits: list[_Commit] = []
@@ -156,28 +179,107 @@ class TurnWire:
             record = _Commit(turn, self._id("commit"))
             self._commits.append(record)
             await self._send(InputAudioBufferCommitEvent(event_id=record.event_id))
+            if self.local is not None and not turn.listen_in and not self.acting:
+                self._try_local(turn)
+                return
         self._own = ResponseCreateEvent()
         await self._send(self._own)
 
+    # ------------------------------------------------------------------ KB002 first
+    @property
+    def acting(self) -> bool:
+        now = time.monotonic()
+        return now - self._ran_at < ACTING_S or any(now - began < TOOL_LIMIT_S for began in self._running.values())
+
+    def _try_local(self, turn: Turn) -> None:
+        self._stop_trying(turn)
+        turn.trying, turn.over = True, asyncio.Event()
+        if turn.confirmed:
+            turn.over.set()
+        turn.attempt = attempt = asyncio.create_task(self._local_answer(turn), name="hb-local-talk")
+        self._tasks.add(attempt)
+        attempt.add_done_callback(self._tasks.discard)
+
+    @staticmethod
+    def _stop_trying(turn: Turn | None) -> None:
+        if turn is not None and turn.trying:
+            turn.trying = False
+            if turn.attempt is not None:
+                turn.attempt.cancel()
+
+    async def _local_answer(self, turn: Turn) -> None:
+        began, text, why = time.monotonic(), None, "no words"
+        try:
+            if turn.text is None:
+                turn.words = asyncio.Event()
+                await asyncio.wait_for(turn.words.wait(), TEXT_S)
+            if turn.text and turn.text.strip():
+                turn.noted = True
+                text, why = await self.local.answer(turn.text, turn.over)
+        except asyncio.TimeoutError:
+            pass
+        except Exception as error:
+            logger.error("KB002 failed: {!r}", error)
+            why = "failed"
+        if not turn.trying or turn.attempt is not asyncio.current_task():
+            return
+        turn.trying = False
+        logger.info("KB002 {} after {:.0f}ms: {}", "answers" if text else "hands over", (time.monotonic() - began) * 1000, why)
+        if text:
+            await self._local_say(turn, text)
+        elif turn is self._pressed or turn is self.current:
+            self._own = ResponseCreateEvent()
+            await self._send(self._own)
+
+    async def _local_say(self, turn: Turn, text: str) -> None:
+        after = next((c.item_id for c in reversed(self._commits) if c.turn is turn and not c.dead), None)
+        if self.local.wiped:
+            await self._delete(list(self._known))
+            after = None
+        item_id = self._id("item")
+        ask = _Ask(turn, self._id("ask"), response_id=self._id("local"), done=True, whole=True, items={item_id: None},
+                   text=text, text_kind="text", after=after, noted=True)
+        self._asks = [*self._asks[-15:], ask]
+        self._last_item = item_id
+        await self._create(item_id, after, text)
+        item = {"id": item_id, "type": "message", "role": "assistant", "content": []}
+        response = {"id": ask.response_id, "object": "realtime.response", "status_details": None, "output": [item]}
+        where = {"response_id": ask.response_id, "item_id": item_id, "output_index": 0, "content_index": 0}
+        for kind, body in (
+            ("response.created", {"response": {**response, "status": "in_progress"}}),
+            ("conversation.item.added", {"item": item}),
+            ("response.output_text.delta", {**where, "delta": text}),
+            ("response.output_text.done", {**where, "text": text}),
+            ("response.done", {"response": {**response, "status": "completed"}}),
+        ):
+            self._hand_on(json.dumps({"type": kind, "event_id": self._id("event"), **body}), ask)
+
     def has_answer(self, turn: Turn, *, running: bool = False) -> bool:
-        return self._waiting is not None or any(
+        return turn.trying or self._waiting is not None or any(
             a.turn is turn and not a.dead and not (running and a.done) for a in self._asks)
 
     def may_act(self, turn: Turn) -> bool:
         """A tool call waits, or the answer is not complete and may still bring one."""
-        return bool(turn.calls) or any(a.turn is turn and not a.dead and not a.done for a in self._asks)
+        return turn.trying or bool(turn.calls) or any(a.turn is turn and not a.dead and not a.done for a in self._asks)
 
     def has_run(self, turn: Turn) -> bool:
         return any(ask.turn is turn and ask.ran for ask in self._asks)
 
     def admit(self, event) -> bool:
-        """Every response.create passes here, also the ones Pipecat sends after a tool result."""
+        """Every event passes here, also the response.create that Pipecat sends after a tool result."""
+        if isinstance(event, ConversationItemCreateEvent) and event.item.type == "function_call_output":
+            self._running.pop(event.item.call_id, None)
+            self._ran_at = time.monotonic()
+        if not self.on and self.local is not None:
+            return self._admit_pressed(event)
         if not self.on or not isinstance(event, ResponseCreateEvent):
             return True
         if self.hearing or self.current is None:
             # The result is in the conversation already; the answer to what is being said now will cover it.
             self.missed = self.hearing
             return self.current is None and not self.hearing
+        if event is not self._own:
+            self._stop_trying(self.current)  # the answer to a tool result covers what was said meanwhile
         if event is not self._own and self.current.stopped_early:
             self.current.stopped_early = False
             if not any(ask.turn is self.current and not ask.dead and ask.ran for ask in self._asks):
@@ -191,6 +293,40 @@ class TurnWire:
         event.event_id = self._id("ask")
         self._asks = [*self._asks[-15:], _Ask(self.current, event.event_id)]
         return True
+
+    def _admit_pressed(self, event) -> bool:
+        """Push-to-talk: Pipecat commits and asks at once. KB002 gets the question in between."""
+        if isinstance(event, InputAudioBufferClearEvent):  # a new press, or the turn was thrown away
+            self._stop_trying(self._pressed)
+        elif isinstance(event, InputAudioBufferCommitEvent):
+            self._stop_trying(self._pressed)
+            self._pressed, self._press_open = Turn(confirmed=True, final=True), True
+            event.event_id = self._id("press")
+            self._commits.append(_Commit(self._pressed, event.event_id))
+        elif isinstance(event, ResponseCreateEvent) and event is not self._own and self._press_open:
+            self._press_open = False
+            if not self.acting:
+                self._try_local(self._pressed)
+                return False
+        return True
+
+    def _watch_pressed(self, kind: str, event: dict) -> None:
+        """Push-to-talk: what the server says and does, for KB002."""
+        if kind == "response.created":
+            self._press_said = ""
+        elif kind == "response.output_text.delta":
+            self._press_said += event.get("delta") or ""
+        elif kind == CALL_READY:
+            self._running[event.get("call_id")] = time.monotonic()
+        elif kind == "response.done" and self._press_said.strip() and self._pressed is not None and self._pressed.text:
+            self.local.note(self._pressed.text, self._press_said)
+
+    def _note(self, ask: _Ask) -> None:
+        """KB002 has to know what the server said, but only what the person can hear."""
+        if (self.local is not None and ask.done and not ask.dead and not ask.noted and ask.turn.confirmed
+                and not ask.turn.listen_in and ask.text.strip() and ask.turn.text):
+            ask.noted = ask.turn.noted = True
+            self.local.note(ask.turn.text, ask.text)
 
     async def _words_only(self) -> None:
         """After a refused call: the model may not simply call again."""
@@ -245,6 +381,7 @@ class TurnWire:
         """Hands-free ends: a request that still waits belongs to a turn that is over."""
         self.on = self.missed = False
         self.checking = self._waiting = None
+        self._stop_trying(self.current)
 
     def _later(self, delay: float, action) -> None:
         async def run():
@@ -257,10 +394,15 @@ class TurnWire:
     # ------------------------------------------------------------------ decisions of the turn taker
     def confirm(self, turn: Turn) -> None:
         turn.confirmed = True
+        if turn.over is not None:
+            turn.over.set()
         if not turn.await_text:
             held, turn.held = turn.held, []
             for message, owner in held:
                 self._hand_on(message, owner)
+            for ask in self._asks:
+                if ask.turn is turn:
+                    self._note(ask)
 
     async def allow_actions(self, turn: Turn) -> None:
         turn.refused |= is_withdrawal(turn.text or "")
@@ -280,8 +422,12 @@ class TurnWire:
         """Take back every answer to this turn that nobody has heard and, with `question`, what it answered."""
         turn.held.clear()
         turn.calls.clear()
+        self._stop_trying(turn)
         gone = []
         if question:
+            if turn.noted:
+                turn.noted = False
+                self.local.undo()
             turn.text = None
             for record in self._commits:
                 if record.turn is turn and not record.dead:
@@ -322,6 +468,7 @@ class TurnWire:
 
     async def _drop(self, turn: Turn) -> None:
         """Take back this turn alone, the answers to all others stay."""
+        self._stop_trying(turn)
         turn.held.clear()
         turn.calls.clear()
         gone = []
@@ -339,6 +486,7 @@ class TurnWire:
 
     async def _delete(self, item_ids) -> None:
         for item_id in item_ids:
+            self._known.pop(item_id, None)
             await self._send(ConversationItemDeleteEvent(event_id=self._id("delete"), item_id=item_id))
 
     # ------------------------------------------------------------------ an answer that is cut off
@@ -360,6 +508,8 @@ class TurnWire:
                 if later.done:
                     await self._replace(later)
         ask.keep = " ".join(ask.text.split()[:ask.from_word + count])
+        if ask.noted:
+            self.local.heard(ask.text, ask.keep)
         ask.dead = True
         if ask.done:
             await self._replace(ask)
@@ -375,11 +525,15 @@ class TurnWire:
             await self._write(ask, ask.after)
 
     async def _write(self, ask: _Ask, after: str | None) -> None:
-        self._made.add(ask.kept_id)
+        await self._create(ask.kept_id, after, ask.keep)
+
+    async def _create(self, item_id: str, after: str | None, text: str) -> None:
+        self._made.add(item_id)
+        self._known[item_id] = None
         await self._send(ConversationItemCreateEvent(
-            event_id=ask.kept_id, previous_item_id=after, item=ConversationItem(
-                id=ask.kept_id, type="message", role="assistant", status="completed",
-                content=[ItemContent(type="output_text", text=ask.keep)])))
+            event_id=item_id, previous_item_id=after, item=ConversationItem(
+                id=item_id, type="message", role="assistant", status="completed",
+                content=[ItemContent(type="output_text", text=text)])))
 
     async def restore(self, ask: _Ask) -> bool:
         """It was not a person after all. True: the robot can say the rest. False: it has to answer again."""
@@ -543,6 +697,8 @@ class TurnWire:
             self._pass(message)
             return
         owner = self._owner(kind, event)
+        if kind == "conversation.item.added" and item_id:
+            self._known[item_id] = None
         if kind == "conversation.item.added" and not (owner and owner.dead):
             self._last_item = item_id
         if kind == "response.output_text.delta" and isinstance(owner, _Ask):
@@ -556,6 +712,8 @@ class TurnWire:
         elif kind == "conversation.item.input_audio_transcription.completed" and owner is not None and not owner.dead:
             turn = owner.turn
             turn.text = event.get("transcript") or ""
+            if turn.words is not None:
+                turn.words.set()
             if turn.await_text:
                 turn.await_text = False
                 if not turn.text.strip():
@@ -564,6 +722,8 @@ class TurnWire:
                     return
                 self.confirm(turn)
         if owner is None:
+            if not self.on and self.local is not None:
+                self._watch_pressed(kind, event)
             response_event = kind.startswith("response.") or (
                 kind == "conversation.item.added" and event["item"].get("type") == "function_call")
             if not self.on or not response_event:
@@ -620,6 +780,7 @@ class TurnWire:
         if (self.on and turn is self.current and turn.final and ask.whole and turn.text
                 and not turn.await_text and not self.hearing and not self.speech_pending and not self._held_back()):
             ask.ran.add(call_id)
+            self._running[call_id] = time.monotonic()
             turn.acted = True
             self._pass(message, ask)
         elif turn.refused:
@@ -647,6 +808,7 @@ class TurnWire:
         elif response.get("status") == "failed" and not ask.dead:
             await self._failed(message, ask)
         elif not ask.dead:
+            self._note(ask)
             self._hand_on(message, ask)
             if ask.whole and ask.turn.final and ask.turn.calls:
                 await self.allow_actions(ask.turn)
@@ -704,6 +866,10 @@ class TurnWire:
                 self._commits.remove(record)
                 if not record.dead:
                     await self.withdraw(record.turn, question=False)
+        elif event_id.startswith("hbt_press"):
+            self._stop_trying(self._pressed)
+            self._commits = [c for c in self._commits if c.event_id != event_id]
+            self._pass(message)
         elif event_id.startswith("hbt_item"):
             ask = next((a for a in self._asks if a.kept_id == event_id), None)
             logger.warning("Could not write down what was heard: {}", error.get("message"))

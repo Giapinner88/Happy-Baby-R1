@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import sys
 from typing import Any
 
 MODEL_MODES = ("qwen_only", "openai_only", "qwen_fallback", "openai_fallback")
@@ -77,6 +78,8 @@ def load_model_routing(path: str | Path | None = None) -> dict[str, Any]:
     barge_in = tt.get("barge_in", False)
     if type(barge_in) is not bool:
         raise ValueError("turn_taking.barge_in must be bool")
+    if raw.get("dialogue", "openai") not in ("kb002", "openai"):
+        raise ValueError("model_routing.dialogue must be 'kb002' or 'openai'")
     order = resolve_model_order(mode)
     return {
         **raw,
@@ -135,15 +138,21 @@ def build_runtime_env(
         "HB_MODEL_MODE": routing["mode"],
         "HB_QWEN_MODEL": routing["qwen"]["model"],
         "HB_QWEN_URL": routing["qwen"]["url"],
+        "HB_DIALOGUE": routing.get("dialogue", "openai"),
         "HB_TTS_CONFIG": str(t_path.resolve()),
         "HB_TTS_NORMALIZE_VI": "1" if tts.get("normalize_vi", True) else "0",
         "HB_TURN_STRUCTURE": tt.get("structure", "s0"),
         "HB_BARGE_IN": "1" if tt.get("barge_in", False) else "0",
     }
     if tt.get("turn_model"):
-        env["HB_TURN_MODEL"] = str(tt["turn_model"])
+        # "none" switches the model off; a relative path starts at assistant/.
+        env["HB_TURN_MODEL"] = "none" if tt["turn_model"] == "none" else str(DEFAULT_CONFIG_DIR.parent / tt["turn_model"])
     return env
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and sys.argv[1:] == ["voice"]:  # for run_voice.sh; sound and voice stay in voice/config/tuning.yaml
+    for name, value in build_runtime_env().items():
+        if name in ("HB_TURN_STRUCTURE", "HB_BARGE_IN", "HB_TURN_MODEL", "HB_DIALOGUE", "HB_QWEN_URL"):
+            print(f"{name}={value}")
+elif __name__ == "__main__":
     print(json.dumps(build_runtime_env(), ensure_ascii=False, indent=2))

@@ -1,0 +1,20 @@
+[Unit]
+Description=HB R1 local vision model (Qwen3-VL) for finding objects
+# Installed and started by integration/scripts/install_assistant.sh enable.
+ConditionPathExists=/etc/hb/assistant_enabled
+
+[Service]
+Type=simple
+User=@RUN_USER@
+Group=@RUN_USER@
+# Loopback only, one request at a time. Same values as assistant/config/model_routing.json.
+ExecStart=@HB_ROOT@/assistant/models/qwen/llama-server --host 127.0.0.1 --port 23482 -np 1 -c 2048 -ngl 99 -cram 0 -m @HB_ROOT@/assistant/models/qwen/Qwen3VL-4B-Instruct-Q4_K_M.gguf --mmproj @HB_ROOT@/assistant/models/qwen/mmproj-Qwen3VL-4B-Instruct-F16.gguf
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=8
+NoNewPrivileges=yes
+Nice=10
+CPUAffinity=4 5 6 7
+
+[Install]
+WantedBy=multi-user.target

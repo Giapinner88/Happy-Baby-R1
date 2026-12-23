@@ -360,9 +360,9 @@ def backend(runtime, profile, a, speak):
         end = time.monotonic() + (a.search_s if len(robot.searches) > 1 else 0)
         while time.monotonic() < end and not cancel.is_set():
             time.sleep(.02)
-        return {"status": "cancelled" if cancel.is_set() else "found"}
+        return {"status": "cancelled" if cancel.is_set() else "found", "action": {"look": None}}
     robot._face = face
-    submit = runtime.Manager.submit  # the assistant sends only the words; the stand-in has no grounding
+    submit = runtime.Manager.submit  # the stand-in search has no picture of the object to hand over
     runtime.Manager.submit = lambda self, payload: submit(self, dict(payload, _test_bbox=[10, 10, 20, 20]))
 
     def work():

@@ -34,6 +34,7 @@ class Replay:
     def move_body(self,heading):
         if not self.scenario.get('stuck_body'):self.body=heading
     def stop(self):self.stops+=1
+    def stop_body(self):pass
     def rest_arms(self):pass
     def observe(self,query):
         records=self.scenario.get('observations',[])
@@ -85,6 +86,7 @@ class ProcessBackend:
     def observe(self,query):return self.rpc('observe',query=query)
     def act(self,o):return self.rpc('act',observation=o)
     def stop(self):return self.rpc('stop')
+    def stop_body(self):return self.rpc('stop_body')
 
 
 class AgentBackend(ProcessBackend):
@@ -110,7 +112,8 @@ class FeedbackReplay(Replay):
     def move_head(self,yaw):self.head_goal=yaw
     def move_body(self,heading):self.body_goal=heading
     def stop(self):
-        super().stop();self.body_goal=self.body;self.bspeed=0.
+        super().stop();self.stop_body()
+    def stop_body(self):self.body_goal=self.body;self.bspeed=0.
     def state(self):
         s=super().state();s.update(head_speed_deg_s=self.hspeed,body_speed_deg_s=self.bspeed);return s
     def sleep(self,seconds):
@@ -128,7 +131,7 @@ class PipelineBackend:
     def __init__(self,transport,output_dir,pipeline_args=None,pool=None):
         self.transport=transport;self.out=Path(output_dir);self.index=0
         self.args=pipeline_args or [];self.plans={};self.pool=pool  # perception_worker.ViewPool, needed by process_view only
-        self.perception_lock=threading.Lock()
+        self.perception_lock=threading.Lock();self.expected=self.setup=None  # expected: see FrontGatePipelineBackend.near_expected
     def __getattr__(self,name):return getattr(self.transport,name)
     def capture_view(self):
         captured=self.transport.rpc('capture')
@@ -166,10 +169,10 @@ class PipelineBackend:
                 bbox=[box[n]/1000 for n in ['x_min','y_min','x_max','y_max']])
             geometry=json.loads((out/'geometry.json').read_text())
             point=geometry['details']['approximate_target_waist_xyz_m']
-            import math
+            # The waist joints of the capture come below.
             # Geometry already includes captured head pose and camera mounting.
             # Adding head yaw here again would double-count it.
-            result['target_heading_deg']=captured['pose']['body_heading_deg']+math.degrees(math.atan2(point[1],point[0]))
+            result['target_heading_deg']=captured['pose']['body_heading_deg']+self.body_bearing_deg(point,q)
             with self.perception_lock:
                 self.plans[result['observation_id']]=out
         else:
@@ -224,7 +227,7 @@ class PipelineBackend:
         observation={**prior,'decision':'selected','observation_id':result['observation_id'],
             'bbox':[candidate['bbox'][k]/1000 for k in ('x_min','y_min','x_max','y_max')],
             'identity_key':query,
-            'target_heading_deg':prior['pose']['body_heading_deg']+math.degrees(math.atan2(point[1],point[0]))}
+            'target_heading_deg':prior['pose']['body_heading_deg']+self.body_bearing_deg(point,capture['state_near_rpc_midpoint_proxy']['q_rad'])}
         self.plans[observation['observation_id']]=out
         return observation
     def act(self,observation):
@@ -283,6 +286,24 @@ class PipelineBackend:
             raise RuntimeError('target execution failed after body turn')
         return with_range(result,geometry['details'])
 
+    def _view_setup(self):
+        """(r1_target_control folder, vision config, camera calibration, URDF) of this run, read once."""
+        if self.setup:return self.setup
+        app=Path(__file__).resolve().parents[3];target=app/'experiments/r1_target_control'
+        for path in (target,app):
+            if str(path) not in sys.path:sys.path.insert(0,str(path))
+        import view_core
+        def option(flag,default):return Path(self.args[self.args.index(flag)+1]) if flag in self.args else Path(default)
+        _,vision,info=view_core.load_setup(target/'config.json',option('--vision-config',target/'vision_config.json'),option('--runtime-root',app/'third_party/Happy-Baby-R1-develop'))
+        bbox=json.loads(option('--bbox-config',app/'experiments/r1_object_grounding/p2_bbox_baseline/config.json').read_text())
+        self.setup=(target,vision,app/bbox['calibration'],info['urdf'])
+        return self.setup
+    def body_bearing_deg(self,point,q):
+        """Bearing of a waist-frame point from the pelvis, whose yaw is the body heading: the waist is not straight while standing."""
+        urdf=self._view_setup()[3]
+        from vision_geometry import waist_to_body
+        point=waist_to_body(point,q,urdf)
+        return math.degrees(math.atan2(point[1],point[0]))
     def _number(self,captured):
         """Number views in capture order, not in the order their threads start."""
         captured['view_id']=self._next_view()
@@ -392,6 +413,29 @@ class FrontGatePipelineBackend(PipelineBackend):
         self.turn_id=turn_id or self.out.name
         self.scope=scope
         self.cancel_event=cancel_event
+    def directions(self,directory,captured,shape,boxes_px):
+        """(heading, elevation from the camera) in degrees of each box centre. A turn on the spot changes neither."""
+        _,vision,calibration,urdf=self._view_setup()
+        from vision_geometry import camera_pose
+        from ai_modules.vision.openai_grounding import optical_ray
+        q=json.loads((directory/'capture.json').read_text())['state_near_rpc_midpoint_proxy']['q_rad']
+        T=camera_pose(urdf,[q['head_pitch_joint'],q['head_yaw_joint']],vision);found=[]
+        for x0,y0,x1,y1 in boxes_px:
+            ray=optical_ray([(x0+x1)/2,(y0+y1)/2],(shape[1],shape[0]),calibration)['unit_xyz']
+            way=[sum(T[i,j]*ray[j] for j in range(3)) for i in range(3)]
+            point=[T[i,3]+vision['assumed_range_m']*way[i] for i in range(3)]
+            found.append((captured['pose']['body_heading_deg']+self.body_bearing_deg(point,q),math.degrees(math.asin(max(-1.,min(1.,way[2]))))))
+        return found
+    def near_expected(self,directory,captured,shape,candidates):
+        """Keep the candidates in the expected direction. `expected` = {'heading_deg','elevation_deg' or None,'tolerance_deg','required'}:
+        when required, only the nearest one may pass (the object already chosen); otherwise all pass if none is there (it may have moved)."""
+        expected=self.expected
+        if not expected or not candidates:return candidates
+        from search import direction_off_deg
+        ways=self.directions(directory,captured,shape,[c['bbox_px'] for c in candidates])
+        near=[(off,n) for n,way in enumerate(ways) for off in [direction_off_deg(way,(expected['heading_deg'],expected['elevation_deg']))] if off<=expected['tolerance_deg']]
+        if expected['required']:return [candidates[min(near)[1]]] if near else []
+        return [candidates[n] for _,n in near] or candidates
     def _cancelled_fn(self):
         if hasattr(self.transport,'cancelled') and self.transport.cancelled():return True
         if self.cancel_event is None:return False
@@ -405,6 +449,7 @@ class FrontGatePipelineBackend(PipelineBackend):
         evaluated=self.pipeline.evaluate_view(
             im,query,image_id=captured['image_sha256'],turn_id=self.turn_id,
             scope=self.scope,cancel_event=self._cancelled_fn,
+            candidate_filter=lambda found:self.near_expected(directory,captured,im.shape,found),
         )
         out=self.out/('view_%03d'%index)
         out.mkdir(parents=True,exist_ok=True)
@@ -459,9 +504,12 @@ class FrontGatePipelineBackend(PipelineBackend):
             geom=json.loads(geom_path.read_text())
             pt=(geom.get('details') or {}).get('approximate_target_waist_xyz_m')
             if pt and len(pt)==3 and all(math.isfinite(v) for v in pt):
-                target_heading=captured['pose']['body_heading_deg']+math.degrees(math.atan2(pt[1],pt[0]))
+                target_heading=captured['pose']['body_heading_deg']+self.body_bearing_deg(pt,capture['state_near_rpc_midpoint_proxy']['q_rad'])
+        import cv2
+        shape=cv2.imread(str(image)).shape;box=[evaluated['bbox_norm_1000'][k]*shape[k[0]=='x']/1000 for k in ('x_min','y_min','x_max','y_max')]
+        elevation=self.directions(directory,captured,shape,[box])[0][1]
         obs_id=bbox_res['observation_id']
         self.plans[obs_id]=out
         return {'observation_id':obs_id,'image_sha256':cap_copy['image_sha256'],
                 'pose':captured['pose'],'captured_at_s':captured['captured_at_s'],
-                'target_heading_deg':target_heading,**evaluated}
+                'target_heading_deg':target_heading,'target_elevation_deg':elevation,**evaluated}

@@ -205,7 +205,7 @@ def loop(world, tmp_path):
             log.append("face")
             if len(searches) - 1 == cancel_in_search:
                 cancel.set()
-            return {"status": "found"}
+            return {"status": "found", "action": {"look": {}}}
         robot._face = face
         submit = SUBMIT
         world.patch.setattr(Scripted, "submit", lambda self, payload: log.append("round") or submit(self, payload))
@@ -315,7 +315,7 @@ def test_reacquire_requires_fresh_depth(world, tmp_path, depth):
         return manager
     world.patch.setattr(world.runtime, "Manager", round_of)
     robot, cancel, answered = robot_for(world, tmp_path, relocate_rounds=1), threading.Event(), []
-    robot._face = lambda task, cancel, progress: world.events.append("face") or {"status": "found"}
+    robot._face = lambda task, cancel, progress: world.events.append("face") or {"status": "found", "action": {"look": {}}}
     admit = lambda: world.events.append("admit") or True  # noqa: E731
     thread = threading.Thread(target=lambda: answered.append(robot._approach({"query": "bóng"}, cancel, lambda state: None, admit)))
     thread.start()

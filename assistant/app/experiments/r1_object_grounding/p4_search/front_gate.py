@@ -53,6 +53,7 @@ UNSUPPORTED_PHRASES = (
     "hộp sữa", "hộp nước", "hộp trà", "hộp giấy", "hộp bút",
     "cốc giấy", "ly giấy", "đèn bàn", "đèn pin", "đèn ngủ",
     "chìa khóa", "chìa khoá", "tủ quần áo", "kệ sách", "giá sách",
+    "tủ sách", "máy tính để bàn", "máy tính cầm tay", "máy tính bỏ túi", "túi rác",
     "bóng bay", "bút bi", "bút chì", "cây bút", "gối", "chăn", "mền",
     "quạt", "đèn", "cửa sổ", "cửa ra vào", "tường", "thảm", "gương",
     "ví tiền", "bóp tiền", "tai nghe", "sạc dự phòng", "dây sạc",
@@ -113,6 +114,37 @@ _PHRASE_TO_COCO = {
     "mobile": "cell phone", "sofa": "couch", "fridge": "refrigerator", "table": "dining table",
     "ball": "sports ball", "mug": "cup", "glass": "wine glass", "plane": "airplane",
     "bike": "bicycle", "motorbike": "motorcycle", "teddy": "teddy bear",
+}
+
+# Things YOLO has no class for. Qwen alone turns "thùng các tông" into "tonneau" and "đàn ghi ta" into "piano".
+_PHRASE_TO_ENGLISH = {
+    "thùng các tông": "cardboard box", "hộp các tông": "cardboard box", "thùng carton": "cardboard box",
+    "hộp carton": "cardboard box", "thùng giấy": "cardboard box", "hộp giấy": "paper box", "hộp": "box", "thùng": "box",
+    "thùng rác": "trash bin", "sọt rác": "trash bin", "túi rác": "trash bag",
+    "bình cứu hỏa": "fire extinguisher", "bình cứu hoả": "fire extinguisher", "bình xịt": "spray bottle",
+    "bình giữ nhiệt": "thermos", "phích nước": "thermos flask", "ấm nước": "kettle", "ấm đun nước": "kettle", "nồi": "pot",
+    "chảo": "frying pan", "thớt": "cutting board", "rổ": "basket", "xô": "bucket",
+    "máy in": "printer", "máy chiếu": "projector", "máy ảnh": "camera", "máy quạt": "fan", "quạt": "fan",
+    "máy giặt": "washing machine", "máy hút bụi": "vacuum cleaner", "máy điều hòa": "air conditioner",
+    "điều hòa": "air conditioner", "máy tính bảng": "tablet computer", "máy tính để bàn": "desktop computer",
+    "máy tính cầm tay": "calculator", "máy tính bỏ túi": "calculator",
+    "loa": "speaker", "tai nghe": "headphones", "ổ cắm": "power outlet", "dây sạc": "charging cable",
+    "sạc dự phòng": "power bank", "đèn bàn": "desk lamp", "đèn ngủ": "night lamp", "đèn pin": "flashlight", "đèn": "lamp",
+    "micro": "microphone",
+    "thang": "ladder", "chổi": "broom", "cây lau nhà": "mop", "bàn là": "clothes iron", "bàn ủi": "clothes iron",
+    "búa": "hammer", "tua vít": "screwdriver", "kìm": "pliers", "băng dính": "roll of tape", "băng keo": "roll of tape",
+    "hộp dụng cụ": "toolbox", "xe đẩy": "cart",
+    "gối": "pillow", "chăn": "blanket", "mền": "blanket", "thảm": "rug", "rèm cửa": "curtain", "gương": "mirror",
+    "cửa sổ": "window", "cửa ra vào": "door", "tủ quần áo": "wardrobe", "tủ sách": "bookcase", "kệ sách": "bookshelf",
+    "giá sách": "bookshelf", "ngăn kéo": "drawer", "bảng trắng": "whiteboard", "bức tranh": "painting", "tấm ảnh": "photo",
+    "giày": "shoes", "dép": "slippers", "mũ bảo hiểm": "helmet", "mũ": "hat", "nón": "hat", "nón bảo hiểm": "helmet",
+    "áo khoác": "jacket", "áo": "shirt", "quần": "trousers", "khăn": "towel", "kính mắt": "glasses",
+    "khẩu trang": "face mask", "ví tiền": "wallet", "bóp tiền": "wallet", "chìa khóa": "keys", "chìa khoá": "keys",
+    "bút bi": "pen", "cây bút": "pen", "bút chì": "pencil", "cục tẩy": "eraser", "quyển vở": "notebook",
+    "sổ tay": "notebook", "vở": "notebook", "tờ giấy": "sheet of paper", "tạp chí": "magazine", "tờ báo": "newspaper",
+    "lon nước": "drink can", "hộp sữa": "milk carton", "cốc giấy": "paper cup", "ly giấy": "paper cup",
+    "khối rubik": "rubik cube", "rubik": "rubik cube", "búp bê": "doll", "trống": "drum", "đàn ghi ta": "guitar",
+    "đàn guitar": "guitar", "bóng bay": "balloon", "cây nến": "candle", "lá cờ": "flag",
 }
 
 _ATTRIBUTE_TOKENS = (
@@ -345,6 +377,38 @@ def _place_back(x: float, y: float, size: tuple[int, int], place: tuple[int, int
     return ((x * SIZE - left) * width / w, (y * SIZE - top) * height / h)
 
 
+TILES, TILE_WIDTH, TILE_EDGE_PX = 3, .4375, 4  # three 560 px tiles of a 1280 px frame, 200 px shared by neighbours
+
+
+def _same_box(a, b) -> bool:
+    """Two detections of one object: strong overlap, or one box nearly inside the other."""
+    inter = max(0., min(a[2], b[2]) - max(a[0], b[0])) * max(0., min(a[3], b[3]) - max(a[1], b[1]))
+    area_a, area_b = (a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1])
+    return inter > .5 * (area_a + area_b - inter) or inter > .8 * min(area_a, area_b)
+
+
+def _candidate(box, name: str, score, size: tuple[int, int], image_id: str, turn_id: str, index: int) -> dict | None:
+    (x0, y0, x1, y1), (w, h) = box, size
+    norm = {
+        "x_min": max(0, min(999, int(round(x0 * 1000 / w)))),
+        "y_min": max(0, min(999, int(round(y0 * 1000 / h)))),
+        "x_max": max(1, min(1000, int(round(x1 * 1000 / w)))),
+        "y_max": max(1, min(1000, int(round(y1 * 1000 / h)))),
+    }
+    if norm["x_min"] >= norm["x_max"] or norm["y_min"] >= norm["y_max"]:
+        return None
+    return {
+        "candidate_id": make_candidate_id(image_id, turn_id, index),
+        "tag": f"R{index}",
+        "image_id": image_id,
+        "turn_id": turn_id,
+        "class_name": name,
+        "score": score,
+        "bbox_px": [round(x0), round(y0), round(x1), round(y1)],
+        "bbox_norm_1000": norm,
+    }
+
+
 _SESSION_CACHE: dict[tuple[str, int], object] = {}
 _CACHE_LOCK = threading.Lock()
 
@@ -373,6 +437,33 @@ class Yolo26Detector:
 
     def detect(self, image_bgr, target_class: str, *, image_id: str, turn_id: str,
                score_threshold: float = 0.25, max_candidates: int = 5) -> list[dict]:
+        """The whole frame plus overlapping full-height tiles: at 640 px a wide frame loses a laptop 3.5 m away."""
+        h, w = image_bgr.shape[:2]
+        spans = [(0, w)]
+        if w > SIZE:
+            width = min(w, int(w * TILE_WIDTH))
+            spans += [(round(i * (w - width) / (TILES - 1)), round(i * (w - width) / (TILES - 1)) + width) for i in range(TILES)]
+        boxes = []
+        for x0, x1 in spans:
+            for score, box in self._boxes(image_bgr[:, x0:x1], target_class, score_threshold):
+                # A tile edge inside the frame cuts objects; the neighbour tile or the whole frame has them complete.
+                if (x0 > 0 and box[0] < TILE_EDGE_PX) or (x1 < w and box[2] > x1 - x0 - TILE_EDGE_PX):
+                    continue
+                boxes.append((score, (box[0] + x0, box[1], box[2] + x0, box[3])))
+        kept = []
+        for score, box in sorted(boxes, key=lambda item: -item[0]):
+            if all(not _same_box(box, other) for _, other in kept):
+                kept.append((score, box))
+        found = []
+        for score, (x0, y0, x1, y1) in kept[:max_candidates]:
+            n_idx = len(found) + 1
+            candidate = _candidate((x0, y0, x1, y1), target_class, round(score, 4), (w, h), image_id, turn_id, n_idx)
+            if candidate is not None:
+                found.append(candidate)
+        return found
+
+    def _boxes(self, image_bgr, target_class: str, score_threshold: float) -> list[tuple]:
+        """(score, pixel box) of one class in one picture, best first."""
         import cv2
         import numpy as np
         h, w = image_bgr.shape[:2]
@@ -402,27 +493,7 @@ class Yolo26Detector:
             x1, y1 = max(0.0, min(float(w), x1)), max(0.0, min(float(h), y1))
             if x1 <= x0 + 1 or y1 <= y0 + 1:
                 continue
-            n_idx = len(found) + 1
-            norm = {
-                "x_min": max(0, min(999, int(round(x0 * 1000 / w)))),
-                "y_min": max(0, min(999, int(round(y0 * 1000 / h)))),
-                "x_max": max(1, min(1000, int(round(x1 * 1000 / w)))),
-                "y_max": max(1, min(1000, int(round(y1 * 1000 / h)))),
-            }
-            if norm["x_min"] >= norm["x_max"] or norm["y_min"] >= norm["y_max"]:
-                continue
-            found.append({
-                "candidate_id": make_candidate_id(image_id, turn_id, n_idx),
-                "tag": f"R{n_idx}",
-                "image_id": image_id,
-                "turn_id": turn_id,
-                "class_name": cls_name,
-                "score": round(score, 4),
-                "bbox_px": [round(x0), round(y0), round(x1), round(y1)],
-                "bbox_norm_1000": norm,
-            })
-            if len(found) >= max_candidates:
-                break
+            found.append((score, (x0, y0, x1, y1)))
         return found
 
 
@@ -571,6 +642,19 @@ def _english_target_hint(query: str) -> str:
     return (" ".join(en_attrs) + " " + parsed.target_class).strip() if en_attrs else parsed.target_class
 
 
+def _post_json(url: str, body: dict, timeout_s: float) -> dict:
+    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except socket.timeout as exc:
+        raise TimeoutError("verifier_timeout") from exc
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, socket.timeout) or "timed out" in str(exc.reason).lower():
+            raise TimeoutError("verifier_timeout") from exc
+        raise ConnectionError(f"verifier_unavailable: {exc}") from exc
+
+
 class QwenHttpVerifier:
     """Local OpenAI-compatible Qwen3-VL verifier (e.g., llama-server)."""
 
@@ -612,7 +696,7 @@ class QwenHttpVerifier:
         timeout = self.timeout_s if timeout_s is None else float(timeout_s)
         tag_to_id = {c["tag"]: c["candidate_id"] for c in candidates}
         tags = list(tag_to_id.keys())
-        en_hint = _english_target_hint(query)
+        en_hint = candidates[0].get("name_en") or _english_target_hint(query)
         target_line = (
             f"Does a tile clearly show a {en_hint}?"
             if en_hint == query.strip()
@@ -646,25 +730,73 @@ class QwenHttpVerifier:
             "grammar": self._build_grammar(tags),
             "messages": [{"role": "user", "content": content}],
         }
-        payload = json.dumps(body).encode("utf-8")
 
         def send():
-            req = urllib.request.Request(
-                self.url, data=payload, headers={"Content-Type": "application/json"}, method="POST"
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-            except socket.timeout as exc:
-                raise TimeoutError("verifier_timeout") from exc
-            except urllib.error.URLError as exc:
-                if isinstance(exc.reason, socket.timeout) or "timed out" in str(exc.reason).lower():
-                    raise TimeoutError("verifier_timeout") from exc
-                raise ConnectionError(f"verifier_unavailable: {exc}") from exc
+            data = _post_json(self.url, body, timeout)
             token = data["choices"][0]["message"]["content"].strip()
             return self._decode_tag_reply(token, tag_to_id, image_id, turn_id)
 
         return _run_cancellable(send, timeout, cancel_event=cancel_event)
+
+
+_REQUEST_WORDS = frozenset("tìm chỉ vào đi tới đến lại gần giúp cho tôi mình cái chiếc con cây đôi quả cuộn tấm bộ một".split())
+
+
+class QwenHttpGrounder:
+    """Proposes boxes for things YOLO has no class for ("bình cứu hỏa"). A proposal only: the verifier still decides on the crops."""
+    BOX = '"{\\"bbox_2d\\": [" n ", " n ", " n ", " n "]}"'
+    GRAMMAR = f'root ::= "[]" | "[" box (", " box){{0,2}} "]"\nbox ::= {BOX}\nn ::= [0-9] | [1-9] [0-9] | [1-9] [0-9] [0-9] | "1000"\n'
+
+    def __init__(self, url: str = DEFAULT_CONFIG["qwen_url"], max_edge: int = 1280):
+        self.url, self.max_edge = url, max_edge
+        self._english: dict[str, str] = {}
+
+    def english(self, query: str, timeout_s: float) -> str:
+        """Short English name of the thing. The verifier refuses half of the right crops when it only gets the Vietnamese words."""
+        if query not in self._english:
+            text = " ".join(_norm(query).split())
+            known = next((p for p in sorted(_PHRASE_TO_ENGLISH, key=len, reverse=True) if _contains_phrase(text, p)), None)
+            hint = f"{known} -> {_PHRASE_TO_ENGLISH[known]}\n" if known else ""
+            if known and set(text.replace(known, " ", 1).split()) <= _REQUEST_WORDS:
+                self._english[query] = _PHRASE_TO_ENGLISH[known]
+                return self._english[query]
+            data = _post_json(self.url, {
+                "temperature": 0, "seed": 42, "max_tokens": 24, "cache_prompt": False,
+                "grammar": 'root ::= [a-z] [a-z ,-]{1,60}\n',
+                "messages": [{"role": "user", "content": (
+                    "Translate the object name from Vietnamese to English. Translate only the words that are there and add nothing: "
+                    "no colour, material or detail that is not in the Vietnamese.\n"
+                    "Tìm cái ghế -> chair\nđi tới hộp quà đỏ -> red gift box\nchỉ vào máy in -> printer\n"
+                    "cái gối xanh lá bên trái -> green pillow on the left\n" + hint + query + " ->")}]}, timeout_s)
+            self._english[query] = " ".join(data["choices"][0]["message"]["content"].split())
+        return self._english[query]
+
+    def __call__(self, image_bgr, query: str, *, image_id: str, turn_id: str, timeout_s: float) -> list[dict]:
+        import cv2
+        name = self.english(query, timeout_s)
+        h, w = image_bgr.shape[:2]
+        scale = min(1.0, self.max_edge / max(h, w))
+        small = cv2.resize(image_bgr, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_AREA) if scale < 1 else image_bgr
+        ok, jpeg = cv2.imencode(".jpg", small, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+        if not ok:
+            raise RuntimeError("failed to encode the view")
+        prompt = (f"Locate every {name} in the image. "
+                  'Output a JSON list like [{"bbox_2d": [x1, y1, x2, y2]}], at most 3 boxes. '
+                  "If no object clearly matches, output [].")
+        body = {"temperature": 0, "seed": 42, "max_tokens": 120, "cache_prompt": False, "grammar": self.GRAMMAR,
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg.tobytes()).decode("ascii")}},
+                    {"type": "text", "text": prompt}]}]}
+        data = _post_json(self.url, body, timeout_s)
+        found = []
+        for item in json.loads(data["choices"][0]["message"]["content"]):
+            x0, y0, x1, y1 = (v / 1000 * side for v, side in zip(item["bbox_2d"], (w, h, w, h)))
+            if x1 <= x0 + 1 or y1 <= y0 + 1 or any(_same_box((x0, y0, x1, y1), c["bbox_px"]) for c in found):
+                continue
+            candidate = _candidate((x0, y0, x1, y1), query, None, (w, h), image_id, turn_id, len(found) + 1)
+            if candidate is not None:
+                found.append({**candidate, "name_en": name})
+        return found
 
 
 def _box_list_from_norm(box: dict) -> list[float]:
@@ -734,7 +866,7 @@ class OpenAIVerifier:
 class FrontGatePipeline:
     """Shared coarse-to-fine evaluation pipeline with bounded fallback and strict turn/ID guards."""
 
-    def __init__(self, config: dict | None = None, *, detector=None, verifier=None, full_image_fallback=None):
+    def __init__(self, config: dict | None = None, *, detector=None, verifier=None, full_image_fallback=None, grounder=None):
         self.config = validate_front_gate_config(config)
         if detector is not None:
             self.detector = detector
@@ -749,6 +881,7 @@ class FrontGatePipeline:
         else:
             self.verifier = None
         self.full_image_fallback = full_image_fallback
+        self.grounder = grounder  # proposes the boxes of things YOLO has no class for
         self._lock = threading.Lock()
         self.reset_stats()
 
@@ -825,8 +958,8 @@ class FrontGatePipeline:
 
     def evaluate_view(self, image_bgr, raw_query: str, *, image_id: str, turn_id: str,
                       action: str | None = None, scope: str | None = None,
-                      cancel_event=None, fallback_budget: int | None = None) -> dict:
-        """Run the shared coarse-to-fine gate on a single frame."""
+                      cancel_event=None, fallback_budget: int | None = None, candidate_filter=None) -> dict:
+        """Run the shared coarse-to-fine gate on a single frame. candidate_filter: which detections the verifier may see."""
         parsed = parse_query(raw_query, action=action)
         if scope is not None:
             parsed = ParsedQuery(parsed.raw_query, parsed.target_class, parsed.class_supported,
@@ -839,9 +972,9 @@ class FrontGatePipeline:
         unassessable_reason = None
         if not quality["ok"]:
             unassessable_reason = quality["reason"]
-        elif not parsed.class_supported:
+        elif not parsed.class_supported and (self.grounder is None or parsed.scene_description):
             unassessable_reason = parsed.unsupported_reason or "unsupported_class"
-        elif self.detector is None:
+        elif parsed.class_supported and self.detector is None:
             unassessable_reason = "detector_unavailable"
 
         detector_ms = 0.0
@@ -851,13 +984,24 @@ class FrontGatePipeline:
             try:
                 with self._lock:
                     self.stats["detector_calls"] += 1
-                candidates = self.detector.detect(
-                    image_bgr, parsed.target_class, image_id=image_id, turn_id=turn_id,
-                    score_threshold=self.config["score_threshold"],
-                    max_candidates=self.config["max_candidates"],
-                )
+                if parsed.class_supported:
+                    candidates = self.detector.detect(
+                        image_bgr, parsed.target_class, image_id=image_id, turn_id=turn_id,
+                        score_threshold=self.config["score_threshold"],
+                        max_candidates=self.config["max_candidates"],
+                    )
+                else:
+                    timeout_s = self.config["verifier_timeout_s"]
+                    candidates = _run_cancellable(
+                        lambda: self.grounder(image_bgr, parsed.raw_query, image_id=image_id, turn_id=turn_id, timeout_s=timeout_s),
+                        timeout_s, cancel_event=cancel_event)
+                if candidate_filter is not None:
+                    candidates = candidate_filter(candidates)
+            except InterruptedError:
+                return self._cancelled_result(image_id=image_id, turn_id=turn_id, parsed=parsed)
             except Exception as exc:
-                unassessable_reason = f"detector_error:{type(exc).__name__}"
+                unassessable_reason = (f"detector_error:{type(exc).__name__}" if parsed.class_supported
+                                       else "verifier_timeout" if isinstance(exc, TimeoutError) else f"verifier_error:{type(exc).__name__}")
                 with self._lock:
                     self.stats["detector_errors"] += 1
             finally:

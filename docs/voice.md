@@ -7,7 +7,8 @@ Runtime `HB` chạy headless, không cần mở Chromium:
 ```text
 Giữ Select
   -> mic ngoài cắm vào PC2, đọc qua ALSA
-  -> OpenAI Realtime nhận tiếng Việt và sinh văn bản
+  -> OpenAI Realtime chép lời
+  -> KB002 (trên robot) trả lời, hoặc chuyển câu đó cho OpenAI Realtime trả lời và gọi công cụ
   -> ElevenLabs biến văn bản thành giọng clone
   -> UnitreeSpeakerBridge
   -> loa robot
@@ -16,6 +17,26 @@ Giữ Select
 OpenAI không tạo giọng khi `tts.provider: "elevenlabs"`. Vì vậy giọng miền
 Nam, âm sắc và độ ổn định phụ thuộc chủ yếu vào mẫu clone, `voice_id` và nhóm
 setting `tts`.
+
+### KB002 trả lời trước
+
+KB002 (`voice/hb_voice/local_talk.py`, lõi ở `voice/hb_voice/kb002/`) chạy khi có assistant và `dialogue` trong
+`assistant/config/model_routing.json` là `kb002`. Nó dùng chung Qwen của `hb_qwen` (cổng 23482).
+
+| Ai trả lời | Loại câu |
+| --- | --- |
+| KB002 | Chào hỏi, chuyện phiếm ngắn, phép tính, tên người nói, trẻ lạc, câu hỏi về sự kiện đã duyệt |
+| OpenAI | Tìm, đi tới, chỉ, cử chỉ, nhìn, dừng, kiến thức chung, kể chuyện, tai nạn, chuyện phiếm trong 30 giây sau câu trả lời của OpenAI, mọi câu KB002 chưa chắc |
+
+- Robot đang làm việc và trong 20 giây sau đó, mọi câu đi thẳng tới OpenAI để lệnh dừng không phải chờ.
+- Qwen chậm quá 1,6 giây hoặc lỗi thì OpenAI trả lời. Sau hai lần liên tiếp, KB002 chỉ dùng luật trong 60 giây.
+- Câu do Qwen viết mà nói robot đã làm hoặc sẽ làm một việc thì bị bỏ, OpenAI trả lời thay.
+- Âm thanh vẫn được gửi tới OpenAI để chép lời, kể cả khi KB002 trả lời.
+- Khi người nói yêu cầu quên, KB002 xóa trí nhớ của nó và xóa cả cuộc trò chuyện trên máy chủ.
+- KB002 cần `tts.provider: "elevenlabs"`.
+- Dữ kiện sự kiện đặt ở `voice/config/events/`, chỉ file `approved` và đang trong thời gian diễn ra được dùng.
+- Về cách cũ: đặt `HB_DIALOGUE=openai` trong `/etc/hb/stack.env` rồi restart `hb_voice`.
+- Log mỗi lượt: `KB002 answers after ...ms: <lý do>` hoặc `KB002 hands over after ...ms: <lý do>`.
 
 ## 2. Yêu cầu trước khi chạy
 
@@ -300,6 +321,8 @@ Thứ tự cắm đúng: **bật mic đeo trước, rồi mới cắm cục thu 
   ElevenLabs khi chọn clone.
 - `voice/hb_voice/app.py`: đặt OpenAI Realtime ở chế độ output text, chèn
   `ElevenLabsTTSService` trước bridge loa và giữ đường rollback OpenAI.
+- `voice/hb_voice/local_talk.py`, `voice/hb_voice/kb002/`: KB002, trả lời tại chỗ hoặc chuyển cho OpenAI.
+- `voice/hb_voice/turn_wire.py`: giữ câu hỏi lại cho KB002 rồi đưa câu trả lời của nó vào cùng đường với OpenAI.
 - `voice/config/tuning.yaml`: chọn provider và điều chỉnh giọng, không chứa secret.
 - `integration/scripts/preflight.sh`: kiểm tra integration ElevenLabs và
   DNS trước khi chạy.

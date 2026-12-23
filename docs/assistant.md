@@ -22,7 +22,7 @@ Giữ `SELECT` trên tay cầm, nói một câu, rồi nhả.
 
 | Bạn nói (ví dụ)                     | Robot làm                                                                                             | Robot trả lời (ví dụ)                           |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
-| "Đi tới bình cứu hỏa"              | Quét đầu ±25°, chưa thấy thì quay thân 180°; quay về phía vật; đi tới khi cách vật khoảng 1 m; chỉ vào vật, nói xong mới hạ tay | "Tới nơi rồi nè, nó đây nè." / "Mình tới gần rồi."     |
+| "Đi tới bình cứu hỏa"              | Nhìn trước mặt, chưa thấy thì quay cả đầu và thân sang trái rồi sang phải (3 ảnh, gần 360°); quay về phía vật, nhìn lại để xác nhận; đi tới khi cách vật khoảng 1 m; chỉ vào vật, nói xong mới hạ tay | "Tới nơi rồi nè, nó đây nè." / "Mình tới gần rồi."     |
 | "Đi tới bình nước" (có hai bình) | Hỏi lại, bạn trả lời "bên trái"/"bên phải"                                                    | "Bạn muốn bình bên trái hay bên phải?"       |
 | (vật bị dời khi robot đang đi)     | Nhìn lại, tìm lại, đổi hướng, đi tới chỗ mới (tối đa 2 lần)                             | "Mình tìm lại được rồi, tới nơi rồi nè." |
 | "Tìm và chỉ vào số 9"              | Quét tìm rồi chỉ tay                                                                               | "Nó ở đằng kia nè."                            |
@@ -40,9 +40,9 @@ một lần, trong 60 s; một từ lửng như "cái" bị từ chối). Chốt
 
 ```text
 SELECT + giọng nói
-  -> hb_voice (OpenAI Realtime; công cụ từ assistant/overlay)
+  -> hb_voice (OpenAI chép lời; KB002 trả lời hoặc chuyển cho OpenAI Realtime; công cụ từ assistant/overlay)
   -> hb_assistant  127.0.0.1:5595           điều phối tác vụ
-       tìm   -> object_search/.venv, r1-p5-agent (đầu, thân, ảnh), OpenAI nhận diện
+       tìm   -> object_search/.venv, r1-p5-agent (đầu, thân, ảnh), YOLO + Qwen tại chỗ
        đi    -> camera + độ sâu (assistant/models/dac01) -> APV 127.0.0.1:5573
   -> hb_high_level  (owner duy nhất gửi rt/lowcmd)
 ```
@@ -88,6 +88,11 @@ Robot được đỡ và **DISARMED** từ bước 2, có người giữ E-stop.
 # 1. Một lần: tạo ~/HB/assistant/.venv và chép mô hình vào ~/HB/assistant/models/dac01
 bash ~/HB/integration/scripts/install_assistant.sh prepare
 
+#    Chép đủ 4 file trong assistant/config/models.sha256 vào ~/HB/assistant/models/ (deploy không chép và không xóa thư mục này).
+#    Build llama-server của llama.cpp b13559 (commit 6a72ead8) có CUDA ngay trên robot, đặt vào ~/HB/assistant/models/qwen/:
+#      cmake -B build -DGGML_CUDA=ON -DBUILD_SHARED_LIBS=OFF && cmake --build build -j4 --target llama-server
+#    CHƯA thử build trên Jetson. Cài lại venv tìm vật để có onnxruntime: bash ~/HB/integration/scripts/install_object_search.sh
+
 # 2. Chỉ khi stack thử nghiệm r1_assistant đang cài (file /etc/r1-assistant/enabled tồn tại): gỡ kích hoạt.
 #    File của nó vẫn nằm trên đĩa.
 A=$(cat /etc/r1-assistant/enabled)
@@ -108,7 +113,10 @@ sudo bash ~/HB/integration/scripts/install_assistant.sh enable --operator-ready
 `check` thử import agent bằng `/usr/bin/python3` (gồm `numpy` và `unitree_sdk2py`). `enable` từ chối khi chưa DISARMED và làm các
 việc sau: ghi lại unit `r1-p5-agent` trỏ tới agent trong `assistant/` rồi restart nó; ghim cấu hình nhìn/chỉ theo `walk_policy` robot đang chọn; ghi cấu hình chạy vào
 `/etc/hb/assistant/`; thêm `R1_APPROACH_PORT=5573`, `R1_APPROACH_ALLOW_NONZERO=1` vào `/etc/hb/stack.env` (bản sao
-`stack.env.assistant.bak`); tắt `hb_local_approach`; restart lần lượt `hb_high_level`, `hb_assistant`, `hb_voice`.
+`stack.env.assistant.bak`); tắt `hb_local_approach`; restart lần lượt `hb_high_level`, `hb_qwen`, `hb_assistant`, `hb_voice`. `hb_qwen` là Qwen3-VL chạy tại chỗ
+(cổng 23482, chỉ loopback); YOLO tìm thô, Qwen xác nhận, vật ngoài 80 loại của YOLO thì Qwen tự tìm trong ảnh. Rảnh tay dùng kiểu chốt
+lượt `s3` và cho chen lời theo `assistant/config/model_routing.json`; đặt `HB_TURN_STRUCTURE=s0` và `HB_BARGE_IN=0` trong `stack.env` để về kiểu cũ.
+KB002 trả lời trước OpenAI theo khóa `dialogue` của cùng file đó ([voice.md](voice.md), mục 1); đặt `HB_DIALOGUE=openai` để tắt.
 
 ### 4.3 Dùng hằng ngày
 

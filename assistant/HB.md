@@ -1,6 +1,6 @@
 # assistant/ trên HB
 
-Tác vụ giọng nói hợp nhất chạy bằng chính dịch vụ HB: **tìm** (quét đầu ±25°, quay thân 180°), **quay thân về
+Tác vụ giọng nói hợp nhất chạy bằng chính dịch vụ HB: **tìm** (3 ảnh phủ khoảng 360°: trước mặt, trái, phải, quay đầu và thân cùng lúc), **quay thân về
 phía vật** (vòng yaw IMU), **đi tới** cách ~1 m (đứng yên nhìn, đi từng đoạn, căn thẳng, tracker làm mới mẫu),
 **tìm lại khi vật bị dời**, **chốt đồng ý camera** (chỉ chụp/gửi ảnh sau một câu nói mới của người dùng) và câu
 trả lời ngắn tự nhiên. Mã xuất từ VLA (`scripts/interaction/export_r1_assistant_hb.py`); không sửa tay trong

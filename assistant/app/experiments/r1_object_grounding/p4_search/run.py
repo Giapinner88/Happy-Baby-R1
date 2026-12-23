@@ -9,7 +9,7 @@ import shlex
 import signal
 import sys
 from backends import Replay,FeedbackReplay,ProcessBackend,AgentBackend,PipelineBackend,FrontGateReplay,FrontGatePipelineBackend
-from front_gate import FrontGatePipeline,validate_front_gate_config
+from front_gate import FrontGatePipeline,QwenHttpGrounder,validate_front_gate_config
 from perception_worker import ViewPool,settings_from_args
 from search import Finished,Search,validate_config
 
@@ -36,6 +36,7 @@ def main():
     p.add_argument('--front-gate',action='store_true',help='Run synchronous head=0 check and YOLO26n coarse filter before verifier')
     p.add_argument('--front-gate-config',type=Path,help='JSON config for YOLO26n front-gate filter and verifier')
     p.add_argument('--current-view-only',action='store_true',help='Check only the current front view without scanning or pointing')
+    p.add_argument('--prefer-heading-deg',type=float,help='Body-frame IMU heading where the object was last seen; candidates there go first')
     p.add_argument('--resume-run',type=Path,help='Reuse two candidate boxes and capture from a prior clarification')
     p.add_argument('--candidate-index',type=int,choices=(0,1))
     p.add_argument('--cancel-file',type=Path)
@@ -85,7 +86,8 @@ def main():
     save('source_sha256.json',{str(f.resolve()):hashlib.sha256(f.read_bytes()).hexdigest() for f in sources})
     pool=None; fg_pipeline=None
     if a.front_gate:
-        fg_pipeline=FrontGatePipeline(fg_cfg or {'enabled':True})
+        local=(fg_cfg or {}).get('verifier_backend','qwen')=='qwen'
+        fg_pipeline=FrontGatePipeline(fg_cfg or {'enabled':True},grounder=QwenHttpGrounder(fg_cfg['qwen_url']) if local and fg_cfg else None)
     fg_scope='current_view' if a.current_view_only else 'search'
     if a.replay:
         scenario=json.loads(a.replay.read_text())
@@ -104,6 +106,7 @@ def main():
         pool=ViewPool(a.perception_workers,settings_from_args(args),a.perception_ready_timeout_s,a.perception_view_timeout_s)
         b=(FrontGatePipelineBackend(transport,out,fg_pipeline,args,pool,turn_id=out.name,scope=fg_scope)
            if fg_pipeline else PipelineBackend(transport,out,args,pool))
+    if a.prefer_heading_deg is not None:b.expected={'heading_deg':a.prefer_heading_deg,'elevation_deg':None,'tolerance_deg':2*c['same_object_deg'],'required':False}
     original=b.cancelled;cancelled=[False]
     b.cancelled=lambda:cancelled[0] or (a.cancel_file is not None and a.cancel_file.exists()) or original()
     handlers={}

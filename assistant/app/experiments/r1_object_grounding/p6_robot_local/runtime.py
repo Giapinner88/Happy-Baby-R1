@@ -613,6 +613,14 @@ class Manager:
             if image is None:raise ValueError('invalid seed')
             # Explicit test seed is CLI-only, unavailable through voice HTTP.
             box=payload.get('_test_bbox')
+            if box is None and 'target' in payload:
+                # The search already chose the object: find that very one again, never choose from the words a second time.
+                from ai_modules.vision.seed_match import match_seed
+                matched=match_seed(payload['target'],image,time.monotonic());atomic(out/'grounding.json',matched)
+                if matched['decision']!='selected':
+                    result_state='NOT_FOUND';answer='Chưa tìm thấy mục tiêu rõ ràng trong ảnh hiện tại.'
+                    raise ValueError('search target '+matched['reason'])
+                box=matched['xyxy']
             if box is None:
                 request=build_request(jpeg,query,(image.shape[1],image.shape[0]),self.config['grounding'])
                 proposal=extract_proposal(query_openai(request,self.config['grounding_timeout_s']),query)
@@ -755,6 +763,7 @@ class Manager:
             if answer is None and not self.accepted:answer='Mình dừng rồi.' if 'cancelled' in reason else 'Mình chưa nhìn rõ chỗ đó nên chưa đi được, bạn thử lại giúp mình nhé.'
             result={'state':result_state,'accepted':self.accepted,'task_id':task_id,'reason':reason,'mode':'execute' if self.config['execute'] else 'shadow','motion_requests_sent':apv.nonzero_sent_count if apv else 0,'motion_requests_acknowledged':commands,'forward_requests_sent':apv.forward_sent_count if apv else 0,'yaw_requests_sent':apv.yaw_sent_count if apv else 0,'stop':stop_result,'physical_arrival_verified':False,'answer':answer or 'Tác vụ đã kết thúc; chưa xác nhận đã tới vật.'}
             if reason=='estimated_visual_goal' and status.get('arrival_look'):result['arrival_look']=status['arrival_look']   # body point of the final standing look, for pointing
+            elif rolling and rolling.measurement:result['last_look']=dict(rolling.measurement)   # where a lost target was, for the next search
             try:atomic(out/'result.json',result)
             except OSError as exc:result['persistence_error']=repr(exc)
             with self.lock:

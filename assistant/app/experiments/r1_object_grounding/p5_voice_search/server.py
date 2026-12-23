@@ -74,7 +74,7 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
                head_only=False, body_turns=1, body_step_deg=None,
                batch_head_capture=False, python_executable=None, cancel_event=None, face_only=False,
                perception_workers=2, worker_ready_timeout_s=10, worker_view_timeout_s=120,
-               front_gate=False, front_gate_config=None, current_view_only=False):
+               front_gate=False, front_gate_config=None, current_view_only=False, prefer_heading_deg=None):
     """Execute bounded P4; result.json is authoritative even if CLI exits nonzero."""
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= 180:
         return {'status': 'rejected', 'answer': 'Yêu cầu tìm vật chưa rõ.'}
@@ -134,6 +134,7 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
     if front_gate:command.append('--front-gate')
     if front_gate_config:command.extend(['--front-gate-config',str(front_gate_config)])
     if current_view_only:command.append('--current-view-only')
+    if prefer_heading_deg is not None:command.append('--prefer-heading-deg=%.3f'%prefer_heading_deg)
     command.extend(['--perception-workers',str(perception_workers),
                     '--perception-ready-timeout-s',str(worker_ready_timeout_s),
                     '--perception-view-timeout-s',str(worker_view_timeout_s)])
@@ -181,6 +182,7 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
             failed_answer=('Đầu robot chưa quay theo lệnh nên chưa chụp được ảnh để chỉ. '
                            'Hãy kiểm tra quyền điều khiển tay và đầu bằng nút START trong chế độ R2+A; '
                            'bật nếu đang tắt, rồi yêu cầu lại.')
+        if 'verifier ' in reason:failed_answer='Mình chưa kiểm tra kỹ được vật trong ảnh, bạn thử lại giúp mình nhé.'
         answers = {
             'found': 'Mình thấy nó ngay trước mặt rồi.' if current_view_only else ('Thấy rồi.' if face_only else 'Nó ở đằng kia nè.'),
             'needs_clarification': result.get('reason') or 'Bạn muốn chọn vật nào?',

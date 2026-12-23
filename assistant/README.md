@@ -196,7 +196,8 @@ Xuất sang HB: `python3 scripts/interaction/export_r1_assistant_hb.py --hb-root
 (bản mirror có `EXPORT.json` ghi hash và commit nguồn), giống quy ước `object_search/`.
 Tìm lại vật bị dời (v19, `search.relocate_rounds` 2, `relocate_time_s` 150): mỗi lượt đi tới kết thúc bằng
 camera (`estimated_visual_goal`) là kết quả cuối. Mất mục tiêu, `NOT_FOUND`, căn thẳng không hội tụ hoặc hết giờ
-nhìn thì chạy lại tìm + quay thân (quét đầu, quay 180°) rồi bắt đầu lượt mới với phép đo mới. Chỉ tìm lại khi STOP và
+nhìn thì chạy lại tìm + quay thân rồi bắt đầu lượt mới với phép đo mới; hướng đo cuối cùng của vật được ưu tiên để không nhầm
+sang vật giống hệt. Chỉ tìm lại khi STOP và
 RELEASE đã được xác nhận và owner còn cho phép.
 Các lượt dùng chung một ngân sách quãng (`max_total_commanded_m`) và thời gian (`relocate_time_s`). Kết quả có `approach_rounds`,
 `camera_confirmed`, `object_moved`. Chưa chạy trên robot.
@@ -215,8 +216,12 @@ chối (fail closed). Lý do: log 21/11 11:37 cho thấy mô hình tự gọi `i
 sự kiện ngắt âm thanh mà không có lời yêu cầu nào được ghi.
 `approach_object` (v11, chế độ execute, `search.approach_search: true`): chạy P4
 `--face-only` (quét đầu/quay thân như tìm vật; khi thấy thì thu tay, đầu về 0°, quay
-thân tới `target_heading_deg` bằng vòng yaw đo được, không chỉ tay), release agent,
-rồi chạy luồng đi tới ở trên. Không thấy vật thì dừng ở bước tìm. P4 gọi agent
+thân tới `target_heading_deg` bằng vòng yaw đo được, không chỉ tay), chụp lại một ảnh và
+chỉ nhận vật nằm đúng hướng đã chọn (`same_object_deg`), release agent,
+rồi chạy luồng đi tới ở trên. Bước đi nhận ảnh và hộp đó (`action.look`) rồi khớp vào khung đầu tiên của nó
+(`ai_modules/vision/seed_match.py`), không chọn lại vật từ câu chữ và không gọi mô hình. Không thấy vật thì dừng ở bước tìm.
+Khi bật front gate, tìm chụp 3 ảnh (`scan_views_deg`: trước mặt, thân +95°/đầu +25°, thân −89°/đầu −35°). Mỗi ảnh
+được YOLO lọc thô trên toàn ảnh và 3 mảnh, sau đó Qwen xác nhận. P4 gọi agent
 qua socket trong cùng tiến trình (`AgentBackend`) thay cho một tiến trình
 `local_bridge.py` mỗi RPC. Preset nhìn lại dùng 3 khung. Chuỗi tìm → quay → đi chưa chạy
 trên robot; bàn giao owner giữa cổng yaw P4 và APV approach chưa được kiểm chứng.
