@@ -476,7 +476,7 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
         low,
     ))
     has_event_level_time = bool(re.search(
-        r"\b(?:giờ mở|giờ đóng|mở cửa|đóng cửa|khai mạc|bế mạc|bắt đầu đón khách|ngừng nhận khách)\b",
+        r"\b(?:giờ mở|giờ đóng|mở cửa|đóng cửa|còn mở|mở sau|mở đến|mở tới|mở lúc|khai mạc|bế mạc|bắt đầu đón khách|ngừng nhận khách)\b",
         low,
     ))
     has_any_time = bool(has_event_level_time or re.search(
@@ -957,6 +957,16 @@ def retrieve_candidates(
     for _, eid, f in scored_all:
         _push(eid, f)
     if not chosen:
+        if len(target_eids) == 1 and (matched or active_event_id in target_eids) and not special_kind:
+            return RetrievalResult(
+                "ambiguous",
+                tuple(target_eids),
+                (),
+                topics=tuple(effective_topics),
+                reason="bm25_empty_in_scope",
+                matched_explicit=bool(matched),
+                in_event_scope=True,
+            )
         st_empty = "missing" if (matched or effective_topics) else "not_event"
         return RetrievalResult(st_empty, tuple(target_eids), topics=tuple(effective_topics), reason="bm25_empty", matched_explicit=bool(matched))
     return RetrievalResult("ambiguous", tuple(target_eids), tuple(chosen), topics=tuple(effective_topics), reason="bm25_top3", matched_explicit=bool(matched), in_event_scope=bool(matched or active_event_id in target_eids))
@@ -971,6 +981,27 @@ def verify_claim_typed(question: str, fact_text: str, typed: dict | None = None)
     q_low = nfc_low(question)
     f_low = nfc_low(fact_text)
     t = typed or {}
+
+    # 0. Open/close time boundary verification ("còn mở sau 16:00 không?")
+    m_qtime = re.search(r"\b(?:còn\s+mở|mở\s+(?:cửa\s+)?(?:sau|đến|tới|lúc))\s+(?:sau\s+|đến\s+|tới\s+|lúc\s+)?(\d{1,2})(?::(\d{2})|\s*(?:giờ|h)\s*(\d{1,2})?)", q_low)
+    if m_qtime:
+        qh = int(m_qtime.group(1))
+        qm = int(m_qtime.group(2) or m_qtime.group(3) or 0)
+        q_min = qh * 60 + qm
+        m_range = re.search(r"từ\s+(\d{1,2})(?::(\d{2})|h(\d{2})?)\s*(?:đến|tới|-)\s*(\d{1,2})(?::(\d{2})|h(\d{2})?)", f_low)
+        if m_range:
+            oh = int(m_range.group(1)); om = int(m_range.group(2) or m_range.group(3) or 0)
+            ch = int(m_range.group(4)); cm = int(m_range.group(5) or m_range.group(6) or 0)
+            open_min = oh * 60 + om
+            close_min = ch * 60 + cm
+            if re.search(r"\bsau\b", q_low) and q_min >= close_min:
+                return f"Không đâu, {fact_text} nên sau {qh:02d}:{qm:02d} hội đã đóng cửa rồi nhé."
+            if q_min < open_min:
+                return f"Chưa đâu, {fact_text} nên lúc {qh:02d}:{qm:02d} hội chưa mở cửa nhé."
+            if q_min < close_min:
+                return f"Có nhé, {fact_text}"
+            if q_min >= close_min:
+                return f"Không đâu, {fact_text}"
 
     # 1. Age boundary verification (RG04: "bé 5 tuổi hay cả bé vừa tròn 6?")
     m_lt = _AGE_LT_RE.search(f_low)

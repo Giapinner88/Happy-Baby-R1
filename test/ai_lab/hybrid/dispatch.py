@@ -1129,8 +1129,9 @@ class Dispatcher:
                 continue
             typed_f = rag_idx.events[eid].typed_by_key.get(f.key) if eid in rag_idx.events else None
             age_boundary_q = bool(typed_f and typed_f.get("exceptions") and re.search(r"\btuổi\b", router.normal(question)))
+            time_boundary_q = bool(f.topic == "time" and re.search(r"\b(?:còn\s+mở|mở\s+(?:cửa\s+)?(?:sau|đến|tới))\b", router.normal(question)) and re.search(r"\d{1,2}(?::\d{2}|\s*(?:giờ|h))", router.normal(question)))
             out_text = raw_text
-            if verify_mode or age_boundary_q:
+            if verify_mode or age_boundary_q or time_boundary_q:
                 any_verified = True
                 det = rag_v4.verify_claim_typed(question, raw_text, typed_f)
                 if det is not None:
@@ -1742,23 +1743,26 @@ class Dispatcher:
                 reply, res.facts, question=question, verify_mode=verify_mode, rag_idx=rag_idx
             )
 
-        # Ambiguous: send ONLY the top <=3 candidates to Qwen under the unified turn budget!
-        cand_events = list(dict.fromkeys(eid for eid, _ in res.facts)) or list(active_ids)
-        try:
-            kind, fid = await self._call_llm(
-                reply,
-                v3.select_fact_in_events,
-                question,
-                prev_user,
-                cand_events,
-                self.knowledge.library,
-                self.v3_llm,
-                step="v3_rag",
-                verify_mode=verify_mode,
-                candidates=res.facts,
-            )
-        except Exception as error:
-            reply.problems.append(("v3_rag", type(error).__name__))
+        # Ambiguous: send ONLY the top <=3 candidates to Qwen (skip Stage 2 when bm25_empty_in_scope has 0 facts!)
+        cand_events = list(res.event_ids) if res.event_ids else (list(dict.fromkeys(eid for eid, _ in res.facts)) or list(active_ids))
+        if res.facts:
+            try:
+                kind, fid = await self._call_llm(
+                    reply,
+                    v3.select_fact_in_events,
+                    question,
+                    prev_user,
+                    cand_events,
+                    self.knowledge.library,
+                    self.v3_llm,
+                    step="v3_rag",
+                    verify_mode=verify_mode,
+                    candidates=res.facts,
+                )
+            except Exception as error:
+                reply.problems.append(("v3_rag", type(error).__name__))
+                kind, fid = "unknown", None
+        else:
             kind, fid = "unknown", None
 
         # Stage 3 true-hybrid recall fallback: if Stage 2 (top-3 BM25) returned UNKNOWN or NOT_EVENT

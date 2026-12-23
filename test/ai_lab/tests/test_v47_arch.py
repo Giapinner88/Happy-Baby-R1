@@ -156,5 +156,36 @@ class TestV47Arch(unittest.TestCase):
         self.assertNotIn("name", t_bot)
 
 
+    def test_time_boundary_open_after_and_bm25_empty_in_scope(self):
+        # 1. Deterministic time boundary check on hours range
+        ans_after = rag_v4.verify_claim_typed(
+            "Hội Sương còn mở sau 16:00 không?",
+            "Hội diễn ra từ 08:30 đến 16:00.",
+        )
+        self.assertIsNotNone(ans_after)
+        self.assertIn("không", ans_after.lower())
+        self.assertIn("đóng cửa", ans_after.lower())
+
+        ans_open = rag_v4.verify_claim_typed(
+            "Hội Sương còn mở lúc 10:00 không?",
+            "Hội diễn ra từ 08:30 đến 16:00.",
+        )
+        self.assertIsNotNone(ans_open)
+        self.assertIn("có", ans_open.lower())
+
+        # 2. bm25_empty inside a matched event stays in_event_scope=True and triggers Stage-3!
+        def llm(messages, *, grammar=None, max_tokens=128):
+            sys_m = messages[0]["content"]
+            for ln in sys_m.splitlines():
+                if ln.startswith("F") and "Tên chính thức" in ln:
+                    return ln.split()[0]
+            return "UNKNOWN"
+
+        with tempfile.TemporaryDirectory() as td:
+            d, ask = _make_world(Path(td), llm)
+            r1, s1 = ask("Trên lịch, Hội Sương viết đủ là gì?")
+            self.assertIn("hội sương", " ".join(s1).lower())
+            self.assertTrue(r1.trace.get("rag_expanded"))
+
 if __name__ == "__main__":
     unittest.main()
