@@ -1,0 +1,32 @@
+{
+  "source_package": "pokemonplus_goc_no_spin_no_lean_12288env_friction08to15_ckpt14500_20261027",
+  "source_motion_sha256": "ad5cdd25acc932e8b20c69e3b2d64e8e433ccff8c38358a133096b44173c08fa",
+  "runtime_motion_sha256": "e69457fddb0eff58f5c7f789bac0406abbcd80882e3f49ff26dc4cb50a6979f6",
+  "keep_frames": 2513,
+  "cut_source_from_s": 50.26,
+  "home_bridge_s": 1.5,
+  "final_hold_s": 0.5,
+  "new_frames": 2613,
+  "new_duration_s": 52.26,
+  "retained_joint_poses_unchanged": true,
+  "audio": {
+    "source_sha256": "377f2b77b46c0448b59ce22012914072cefbe58542bff583c536982f65fc9f38",
+    "runtime_sha256": "7ae29c873a8360386177262d0b62572a8e18c6dbb7048cf7560e6de908cf922d",
+    "trim_s": 52.1,
+    "fade_out_start_s": 48.6,
+    "fade_out_s": 3.5
+  },
+  "simulation": {
+    "randomized_mjlab_64_robots": {
+      "falls": 0,
+      "home_exit_ready_at_end": 57
+    },
+    "run_r1_mujoco": {
+      "nominal": "completed, HomeExit",
+      "motor_delay_15ms": "completed, HomeExit",
+      "motor_gain_0_8": "fell in LOCOMOTION before the dance; dance not tested",
+      "delay_15ms_gain_0_8_mass_1_1": "fell in LOCOMOTION before the dance, same with the source package"
+    }
+  },
+  "hardware": "not_run"
+}

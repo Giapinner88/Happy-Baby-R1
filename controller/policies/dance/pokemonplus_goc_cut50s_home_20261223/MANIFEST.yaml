@@ -1,0 +1,74 @@
+name: pokemonplus_goc_cut50s_home_20261223
+kind: r1_mimic_dance
+status: packaged; hardware_acceptance_pending
+description: 'Pokémon Plus GOC — dừng ở đoạn đánh trống và về HOME
+
+
+  Giữ nguyên policy và checkpoint model_14500.pt của gói pokemonplus_goc_no_spin_no_lean_12288env_friction08to15_ckpt14500_20261027.
+  Không train lại. Reference runtime giữ 2513 frame đầu (50,26 giây), bỏ phần nhảy
+  sau đó, nối về HOME 1,5 giây và giữ yên 0,5 giây. NPZ mới: 2613 frame, 50 Hz, 52,26
+  giây.
+
+
+  Audio cắt còn 52,1 giây và nhỏ dần trong 3,5 giây cuối. env.yaml ghi cấu hình train
+  gốc. Đã chạy hết bài trong MuJoCo với run_r1. Chưa nghiệm thu trên robot thật. Chi
+  tiết ở motion_edit.json.'
+source_run: /home/ubuntu22/train_mujoco/robot_r1/unitree_rl_mjlab_goc/logs/rsl_rl/r1_tracking/2026-10-27_00-01-31_pokemonplus_no_spin_no_lean_goc_12288env_friction08to15_15k_20261027
+metadata_source: /home/ubuntu22/train_mujoco/robot_r1/unitree_rl_mjlab_goc/logs/rsl_rl/r1_tracking/2026-10-27_00-01-31_pokemonplus_no_spin_no_lean_goc_12288env_friction08to15_15k_20261027/2026-10-27_00-01-31_pokemonplus_no_spin_no_lean_goc_12288env_friction08to15_15k_20261027.onnx
+training:
+  repo: unitree_rl_mjlab_goc
+  task: Unitree-R1-Tracking-No-State-Estimation
+  iterations_completed: 14500
+  iterations_target: 15000
+  checkpoint: model_14500.pt
+  notes: 'Runtime reference edited after training: stop source at 50.26s, append 1.5s
+    HOME bridge + 0.5s hold; 52.26s total. Actor/checkpoint unchanged; no retraining.
+    Original training motion SHA256 ad5cdd25acc932e8b20c69e3b2d64e8e433ccff8c38358a133096b44173c08fa.'
+motion:
+  file: pokemon_plus.npz
+  frames: 2613
+  fps: 50.0
+audio: pokemon.mp3
+audio_omission: null
+dimensions:
+  observation: 129
+  action: 24
+  policy_hz: 50.0
+hb:
+  activation: configured
+  slot: dance_2
+  speed: 1.0
+  volume: 0.7
+  trim_deg: 0.0
+  scanner_contract: exactly one root-level .onnx and one root-level .npz
+  hardware_acceptance: pending
+artifacts:
+  policy: policy.onnx
+  motion: pokemon_plus.npz
+  onnx_metadata: onnx_metadata.yaml
+  audio: pokemon.mp3
+  checkpoint: model_14500.pt
+  agent: agent.yaml
+  env: env.yaml
+sha256:
+  DESCRIPTION.md: f3723346e2b52a61101775922e2072668b8fb87068fa91b589796a40a39bba25
+  agent.yaml: 0db8af4cd30e9493c9d9a8b2d45bbddb9a5654d2c4bc819cfd792a9b951928a0
+  env.yaml: 8fe9450f26e4f895b7d61f7ec42fd1d30e510cd6d29694774d25712f53ade5dc
+  model_14500.pt: e04c8e7d067a5df513f9909d245e0ad4fd5e57124080afada756fcf037598ae2
+  motion_edit.json: b78885fffab7ec92ba520193c84e29043fd59846e9cd16b07caedbd47421aeda
+  onnx_metadata.yaml: 5facad36c6e44a7c8e6064390a9d03ce65d5aefc93be94729a1b86fd02ef26fe
+  pokemon.mp3: 7ae29c873a8360386177262d0b62572a8e18c6dbb7048cf7560e6de908cf922d
+  pokemon_plus.npz: e69457fddb0eff58f5c7f789bac0406abbcd80882e3f49ff26dc4cb50a6979f6
+  policy.onnx: cfe4af51241393b5e3abb03e59dcbec439bfca2bce1d352828672d7eed414eaf
+  source.txt: 3ad363609eea6c26830521a657ef3a406704dc17ed5c6098543ebcf31c0cb6cf
+runtime_reference_override:
+  edited_after_training: true
+  policy_retrained: false
+  training_motion_sha256: ad5cdd25acc932e8b20c69e3b2d64e8e433ccff8c38358a133096b44173c08fa
+  runtime_motion_sha256: e69457fddb0eff58f5c7f789bac0406abbcd80882e3f49ff26dc4cb50a6979f6
+  cut_source_from_s: 50.26
+  home_bridge_s: 1.5
+  final_hold_s: 0.5
+  audio_unchanged: false
+  edit_record: motion_edit.json
+  tracking_evaluation: simulation_only
