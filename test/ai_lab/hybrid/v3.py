@@ -89,7 +89,11 @@ class DialogueState:
         return self.user_honorific or "bạn"
 
     def robot_self(self) -> str:
-        return "con" if self.user_honorific in ("ông", "bà", "bác", "chú", "cô", "dì") else "mình"
+        if self.user_honorific in ("ông", "bà", "bác", "chú", "cô", "dì"):
+            return "con"
+        if self.user_honorific in ("anh", "chị"):
+            return "em"
+        return "mình"
 
 
 @dataclass(frozen=True)
@@ -115,23 +119,58 @@ def _enum_grammar(values: Iterable[str]) -> str:
 # ---- Tier 1: Deterministic Grammar Contracts (no prompt drift!) ----
 
 _ELDER_SELF = re.compile(
-    r"(?:^|[,;.!?]\s*)(?:(?:à|ủa|dạ|chào cháu|chào con|chào em|chào bạn)\s+[, ]*)?"
-    r"(?:(ông|bà|bác|chú|cô|dì|anh|chị)\s+(?:tên|là|cảm ơn|nhờ|hỏi|muốn|thích|không|chào|quên|xóa|xoá)|"
+    r"(?:^|[,;.!?]\s*)(?:(?:à|ủa|dạ|chào cháu|chào con|chào em|chào bạn|quên|nhớ|xóa|xoá)\s+[, ]*)?"
+    r"(?:(ông|bà|bác|chú|cô|dì|anh|chị)\s+(?:tên|là|cảm ơn|nhờ|hỏi|muốn|thích|không|chào|quên|xóa|xoá|đố)|"
+    r"tên\s+(?:của\s+)?(ông|bà|bác|chú|cô|dì|anh|chị)\b|"
     r"nhớ giùm (ông|bà|bác|chú|cô|dì|anh|chị)|"
     r"cho (ông|bà|bác|chú|cô|dì|anh|chị)\b)",
+    re.I,
+)
+_EXPLICIT_HONORIFIC_SWITCH = re.compile(
+    r"(?:đừng\s+gọi\s+(?:ông|bà|bác|chú|cô|dì|anh|chị|bạn|em|con|mình)\s*(?:nữa)?\s*[,;]?\s*)?"
+    r"\bgọi\s+(?:mình|tôi|tui|em|con|cháu|tớ|ông|bà|bác|chú|cô|dì|anh|chị)\s+(?:là|bằng)\s+(ông|bà|bác|chú|cô|dì|anh|chị|bạn|em|con)\b",
+    re.I,
+)
+_PEER_SELF_SWITCH = re.compile(
+    r"^(?:à\s+|ừ\s+|mà\s+)?(?:mình|tớ|tui)\s+(?:tên|là|muốn|hỏi|đến|vừa|đố|không|chỉ)\b",
     re.I,
 )
 
 
 def detect_honorific(text: str) -> str | None:
-    """Conservatively detect speaker elder honorifics (works even after a greeting prefix)."""
-    m = _ELDER_SELF.search((text or "").strip())
+    """Conservatively detect speaker honorifics (works across greeting/switch phrasing)."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    ms = _EXPLICIT_HONORIFIC_SWITCH.search(raw)
+    if ms:
+        target = ms.group(1).lower()
+        return None if target in ("bạn", "em", "con") else target
+    m = _ELDER_SELF.search(raw)
     if not m:
         return None
     for g in m.groups():
         if g:
             return g.lower()
     return None
+
+
+def update_honorific(state: DialogueState, text: str) -> None:
+    """Update ``state.user_honorific`` cleanly when the speaker sets, changes, or resets their pronoun."""
+    raw = (text or "").strip()
+    if not raw:
+        return
+    ms = _EXPLICIT_HONORIFIC_SWITCH.search(raw)
+    if ms:
+        target = ms.group(1).lower()
+        state.user_honorific = None if target in ("bạn", "em", "con") else target
+        return
+    hon = detect_honorific(raw)
+    if hon:
+        state.user_honorific = hon
+        return
+    if _PEER_SELF_SWITCH.search(raw) and not re.search(r"\b(?:ông|bà|bác|chú|cô|dì|anh|chị)\b", raw, re.I):
+        state.user_honorific = None
 
 
 def safety_hard_check(text: str) -> tuple[str, str] | None:
@@ -971,6 +1010,40 @@ def check_v3_reply(
         max_tokens=6,
     ) or "").strip()
     return (verdict == "SUPPORTED", "ok" if verdict == "SUPPORTED" else "v3_judge_unsupported")
+
+
+_NEG_GESTURE_AFTER_PEER = (
+    "Hì, {call} trêu {self_w} đúng không? Rồi nha, {self_w} giữ yên ngay đây!",
+    "Ơ vừa mới làm xong đã bảo thôi rồi! Được nè, {self_w} cất tay lại nhé.",
+    "Hiểu rồi nha, {self_w} ngừng ngay đây — {call} chỉ đùa chút thôi đúng hông?",
+    "Ui, {call} đổi ý nhanh ghê! Rồi, {self_w} đứng yên nha.",
+    "Bắt bài rồi nha, {call} đang chọc {self_w} chứ gì! {self_cap} nghỉ tay liền đây.",
+    "Được rồi nè, {self_w} không làm nữa đâu — {call} trêu {self_w} vui quá ha!",
+)
+_NEG_GESTURE_AFTER_ELDER = (
+    "Dạ {self_w} nghe rồi ạ, {self_w} dừng ngay nhé {call}!",
+    "Dạ vâng, {self_w} giữ yên liền để {call} thoải mái nha!",
+    "Hì, {call} nhắc {self_w} dừng là {self_w} cất tay ngay ạ.",
+    "Dạ được rồi ạ, {self_w} không làm nữa đâu {call}.",
+)
+_NEG_GESTURE_CALM = (
+    "Ừ, {self_w} giữ yên nhé.",
+    "Rồi nha, {self_w} không làm đâu.",
+    "Được nè, {self_w} đứng yên chờ {call} nhé.",
+    "Okie {call}, {self_w} tạm nghỉ tay nha.",
+    "Dạ, {self_w} nghe rồi, giữ yên ngay nhé.",
+)
+
+
+def negated_gesture_reply(state: DialogueState, just_performed: bool, turn: int = 0) -> str:
+    call = state.call_user()
+    self_w = state.robot_self()
+    fmt = {"call": call, "call_cap": call.capitalize(), "self_w": self_w, "self_cap": self_w.capitalize()}
+    if just_performed:
+        pool = _NEG_GESTURE_AFTER_ELDER if self_w == "con" else _NEG_GESTURE_AFTER_PEER
+    else:
+        pool = _NEG_GESTURE_CALM
+    return _pick_fresh_fallback(pool, state, fmt, turn)
 
 
 GREET_SAY = (

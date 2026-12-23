@@ -1218,9 +1218,7 @@ class Dispatcher:
             reply.trace["handler"] = "safety_hard"
             return await self._rule(reply, msg)
 
-        hon = v3.detect_honorific(question)
-        if hon:
-            self.v3_state.user_honorific = hon
+        v3.update_honorific(self.v3_state, question)
         call = self.v3_state.call_user()
         self_w = self.v3_state.robot_self()
         said = router.normal(question)
@@ -1310,7 +1308,9 @@ class Dispatcher:
             reply.why = "refusal"
             self.v3_state.last_speech_act = "refusal"
             reply.trace["handler"] = "negated_gesture"
-            return await self._rule(reply, "Ừ, mình giữ yên nhé.")
+            just_did = bool(self.v3_state.last_action and self.v3_state.last_action.get("kind") == "gesture")
+            self.v3_state.last_action = None
+            return await self._rule(reply, v3.negated_gesture_reply(self.v3_state, just_did, self.ledger.turn))
 
         fast_gid = v3.fast_gesture_id(question)
         if fast_gid:
@@ -1361,7 +1361,14 @@ class Dispatcher:
                 if heard.kind == "forgot" and had_link:
                     self.v3_state.person_link = None
                     return await self._rule(reply, "Mình đã quên tên trong phiên này rồi nhé. Bạn có muốn xóa cả hồ sơ nhận diện lưu lâu dài không?")
-                return await self._rule(reply, heard.say or f"{self_w.capitalize()} đã quên thông tin đó rồi nhé.")
+                q_msg = heard.say or f"{self_w.capitalize()} đã quên thông tin đó rồi nhé."
+                if self_w != "mình":
+                    q_msg = re.sub(r"\bmình\b", self_w, q_msg)
+                    q_msg = re.sub(r"\bMình\b", self_w.capitalize(), q_msg)
+                if call != "bạn":
+                    q_msg = re.sub(r"\bbạn\b", call, q_msg)
+                    q_msg = re.sub(r"\bBạn\b", call.capitalize(), q_msg)
+                return await self._rule(reply, q_msg)
             elif heard.kind == "ask" and re.search(r"\bđừng quên\b", said):
                 name = self.memory.facts().get("name")
                 self.v3_state.last_speech_act = "memory_get"
@@ -1576,12 +1583,21 @@ class Dispatcher:
             reply.why = "memory"
             if name:
                 return await self._rule(reply, f"{self_w.capitalize()} nhớ rồi, {call} tên {name} nhé.")
-            return await self._rule(reply, heard.say or f"{self_w.capitalize()} ghi nhận rồi nhé!")
+            mem_msg = heard.say or f"{self_w.capitalize()} ghi nhận rồi nhé!"
+            if self_w != "mình":
+                mem_msg = re.sub(r"\bmình\b", self_w, mem_msg)
+                mem_msg = re.sub(r"\bMình\b", self_w.capitalize(), mem_msg)
+            if call != "bạn":
+                mem_msg = re.sub(r"\bbạn\b", call, mem_msg)
+                mem_msg = re.sub(r"\bBạn\b", call.capitalize(), mem_msg)
+            return await self._rule(reply, mem_msg)
 
         if domain == "gesture":
             if v3.is_single_clause_deferral(question):
                 reply.why = "refusal"
-                return await self._rule(reply, "Ừ, mình giữ yên nhé.")
+                just_did = bool(self.v3_state.last_action and self.v3_state.last_action.get("kind") == "gesture")
+                self.v3_state.last_action = None
+                return await self._rule(reply, v3.negated_gesture_reply(self.v3_state, just_did, self.ledger.turn))
             if v3.is_gesture_repeat(question, self.v3_state.last_action) and "perform_gesture" in self.tools:
                 reply.why = "gesture"
                 await self._wait(reply)
