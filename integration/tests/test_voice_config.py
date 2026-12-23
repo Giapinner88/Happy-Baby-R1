@@ -44,7 +44,7 @@ class VoiceConfigTest(unittest.TestCase):
         config = self.load()
         self.assertTrue(config.model.startswith("gpt-realtime"), config.model)
         self.assertEqual("sage", config.voice)
-        self.assertEqual("openai", config.tts_provider)
+        self.assertEqual("elevenlabs", config.tts_provider)
         self.assertEqual("eleven_flash_v2_5", config.elevenlabs_model)
         self.assertEqual("vi", config.elevenlabs_language)
         self.assertEqual("vi", config.language)
@@ -60,7 +60,7 @@ class VoiceConfigTest(unittest.TestCase):
         self.assertTrue(config.allow_during_startup)
         self.assertEqual(12, config.connect_timeout_s)
         self.assertEqual("medium", config.conversation_vad_eagerness)
-        self.assertTrue(config.conversation_require_external_mic)
+        self.assertFalse(config.conversation_require_external_mic)
         # Chat must continue without advertising a motor-action tool by default.
         self.assertEqual("off", config.gesture_mode)
         self.assertEqual(Path("/run/hb/gesture_owner.sock"), config.gesture_socket)
@@ -269,7 +269,7 @@ class VoiceConfigTest(unittest.TestCase):
         tuning = tuning.replace('source: "alsa_usb"', 'source: "r1_multicast"', 1)
         tuning = tuning.replace(
             "fallback_to_robot_mic: true", "fallback_to_robot_mic: false", 1
-        )
+        ).replace("require_external_mic: false", "require_external_mic: true", 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tuning.yaml"
             path.write_text(tuning)

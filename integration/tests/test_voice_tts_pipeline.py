@@ -104,7 +104,7 @@ class VoiceTtsPipelineTest(unittest.TestCase):
         self.assertEqual([], controller.tools)
         self.assertIsNone(session.tools)
         self.assertIsNone(session.tool_choice)
-        self.assertIsNone(session.output_modalities)
+        self.assertEqual(["text"], session.output_modalities)      # ElevenLabs speaks
 
 
 class DuplicateAnswerTest(unittest.IsolatedAsyncioTestCase):
