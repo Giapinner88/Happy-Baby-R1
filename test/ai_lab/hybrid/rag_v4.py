@@ -29,6 +29,15 @@ _GENERIC_WORDS = frozenset((
     "quầy", "gian", "khu", "nhà", "văn", "hóa", "trung", "tâm", "của", "và", "các",
     "đó", "này", "kia", "ấy", "gì", "đâu", "sao", "nào", "vậy", "nhé", "nha",
 ))
+_BM25_STOP = frozenset((
+    "bạn", "tôi", "mình", "em", "con", "cháu", "anh", "chị", "cô", "chú", "bác", "ông", "bà",
+    "cho", "của", "và", "với", "tại", "ở", "là", "có", "không", "hông", "được", "đến", "tới",
+    "thì", "mà", "này", "đó", "kia", "ấy", "nào", "gì", "sao", "đâu", "mấy", "bao", "nhiêu",
+    "nhé", "nha", "ạ", "vậy", "thế", "đi", "đây", "vào", "ra", "khi", "nếu", "để", "các",
+    "những", "một", "hai", "rồi", "cũng", "vẫn", "đã", "đang", "sẽ", "lẫn", "hay", "hoặc",
+    "khách", "người", "hỏi", "biết", "nói", "giúp", "mọi", "tính", "ghé", "xem", "nghe",
+    "bên", "trong", "ngoài", "trước", "sau", "từ", "đầy", "đủ", "cả", "còn",
+))
 _ORG_STOP = frozenset((
     "đơn", "vị", "tổ", "chức", "là", "do", "và", "đồng", "ban", "hội", "chợ", "phiên",
     "ngày", "lễ", "của", "với", "tại", "cho", "các", "cùng", "được", "này", "đó",
@@ -545,26 +554,27 @@ def retrieve_candidates(
         if len(cand) == 1:
             # Check if a specific sub-entity fact (e.g. policy/activity/photo/lost-child) clearly outscores generic event topic!
             heard_chk = kb._hear(question)
-            if heard_chk and tp in ("place", "time") and not (pending and not topics):
+            explicit_venue = tp == "place" and bool(re.search(r"\b(?:địa chỉ|địa điểm|tổ chức ở đâu)\b", low))
+            if heard_chk and tp in ("place", "time") and not explicit_venue and not (pending and not topics):
                 pl_c, ws_c, _ = heard_chk
                 idx_c = rag_index.lib.index[eid]
-                # Score excluding the event name words so generic event mentions don't inflate dia-chi
                 ev_obj = rag_index.lib.events[eid]
                 ev_names = sorted((tuple(kb._alike(kb.split(n))) for n in (ev_obj.name, *ev_obj.aliases)), key=len, reverse=True)
-                ws_body = kb._without(ws_c, ev_names)
-                if not ws_body:
-                    ws_body = ws_c
-                tp_score = idx_c.score(cand[0].key, ws_body, pl_c)
-                bm_all = []
-                for f_all in ev_obj.facts:
-                    if not _valid_fact(f_all) or f_all.topic == "name":
-                        continue
-                    sc_all = idx_c.score(f_all.key, ws_body, pl_c)
-                    bm_all.append((sc_all, eid, f_all))
-                bm_all.sort(key=lambda r: -r[0])
-                if bm_all and bm_all[0][2].key != cand[0].key and bm_all[0][0] > tp_score * 1.25 and bm_all[0][0] >= 2.0:
-                    top_bm = tuple((e2, f2) for sc2, e2, f2 in bm_all[:max_candidates] if sc2 > 0)
-                    return RetrievalResult("ambiguous", (eid,), top_bm, topics=(tp,), reason="bm25_override_topic", matched_explicit=bool(matched), in_event_scope=in_scope)
+                ws_body = [w for w in kb._without(ws_c, ev_names) if nfc_low(w.exact) not in _BM25_STOP]
+                if ws_body:
+                    tp_score = idx_c.score(cand[0].key, ws_body, pl_c)
+                    bm_all = []
+                    for f_all in ev_obj.facts:
+                        if not _valid_fact(f_all) or f_all.topic == "name":
+                            continue
+                        sc_all = idx_c.score(f_all.key, ws_body, pl_c)
+                        bm_all.append((sc_all, eid, f_all))
+                    bm_all.sort(key=lambda r: -r[0])
+                    if bm_all and bm_all[0][2].key != cand[0].key and bm_all[0][0] > tp_score * 1.25 and bm_all[0][0] >= 2.0:
+                        picked = [(e2, f2) for sc2, e2, f2 in bm_all[:max_candidates] if sc2 > 0]
+                        if all(f2.key != cand[0].key for _, f2 in picked):
+                            picked = picked[:max_candidates - 1] + [(eid, cand[0])]
+                        return RetrievalResult("ambiguous", (eid,), tuple(picked), topics=(tp,), reason="bm25_override_topic", matched_explicit=bool(matched), in_event_scope=in_scope)
             return RetrievalResult("direct", (eid,), ((eid, cand[0]),), topics=(tp,), reason="typed_topic_direct", matched_explicit=bool(matched), in_event_scope=in_scope)
         if not cand:
             return RetrievalResult("missing", (eid,), topics=(tp,), reason=f"missing_topic:{tp}", matched_explicit=bool(matched))
@@ -572,6 +582,19 @@ def retrieve_candidates(
             merch = [f for f in cand if (getattr(f, "structured", None) or {}).get("subject") == "merchandise" or re.search(r"\bbán\b", nfc_low(f.text))]
             if len(merch) == 1:
                 return RetrievalResult("direct", (eid,), ((eid, merch[0]),), topics=(tp,), reason="products_merch_direct", matched_explicit=bool(matched))
+        if tp in ("time", "place"):
+            heard_m = kb._hear(question)
+            if heard_m:
+                pl_m, ws_m, _ = heard_m
+                idx_m = rag_index.lib.index[eid]
+                ws_filt = [w for w in ws_m if nfc_low(w.exact) not in _BM25_STOP] or ws_m
+                ranked_all = sorted(
+                    ((idx_m.score(f_a.key, ws_filt, pl_m), f_a) for f_a in rag_index.lib.events[eid].facts if _valid_fact(f_a) and f_a.topic != "name"),
+                    key=lambda r: -r[0],
+                )
+                top_m = [(eid, f_a) for sc_a, f_a in ranked_all[:max_candidates] if sc_a > 0]
+                if top_m:
+                    return RetrievalResult("ambiguous", (eid,), tuple(top_m), topics=(tp,), reason="bm25_multi_topic", matched_explicit=bool(matched), in_event_scope=in_scope)
         return RetrievalResult("ambiguous", (eid,), tuple((eid, f) for f in cand[:max_candidates]), topics=(tp,), reason="multi_fact_same_topic", matched_explicit=bool(matched), in_event_scope=in_scope)
 
     # Otherwise rank with existing BM25 _Index inside target_eids, cap at max_candidates (3)
