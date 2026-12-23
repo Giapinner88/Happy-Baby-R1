@@ -27,6 +27,10 @@ def validate_config(c):
         raise ValueError('parallel_perception must be bool')
     if type(c.get('early_select_stop',False)) is not bool:
         raise ValueError('early_select_stop must be bool')
+    if type(c.get('front_gate',False)) is not bool:
+        raise ValueError('front_gate must be bool')
+    if type(c.get('current_view_only',False)) is not bool:
+        raise ValueError('current_view_only must be bool')
     if type(c.get('recenter_attempts',2)) is not int or not 0<=c.get('recenter_attempts',2)<=4:
         raise ValueError('invalid recenter_attempts')
     step=c.get('recenter_step_deg',60)
@@ -64,7 +68,8 @@ class Search:
         validate_config(config)
         self.b=backend; self.c=config; self.emit=emit; self.events=[]; self.views=[]
         self.seen=set(); self.count=0; self.capture_count=0; self.travel=0; self.start=backend.now()
-        self.pending=None
+        self.pending=None; self.head_moves=[]; self.scan_head_moves=[]
+        self.front_gate_decisions=[]; self.verifier_calls=0; self.verifier_skipped=0; self.detector_calls=0
 
     def log(self,state,**data):
         event={'time_s':self.b.now()-self.start,'state':state,**data}
@@ -162,9 +167,19 @@ class Search:
         o=self.b.process_view(query,captured) if captured is not None else self.b.observe(query)
         return self.accept_observation(o,head,body,captured)
 
+    def _move_head(self,yaw,*,scan=False):
+        self.head_moves.append(yaw)
+        if scan:self.scan_head_moves.append(yaw)
+        return self.b.move_head(yaw)
+
     def accept_observation(self,o,head,body,captured=None):
         """Validate worker results on the motion/orchestration thread only."""
         self.count+=1;self.check()
+        if o.get('cancelled') is True:raise InterruptedError('cancelled')
+        if o.get('verifier_called') is True:self.verifier_calls+=1
+        elif o.get('verifier_status')=='skipped':self.verifier_skipped+=1
+        if 'gate_status' in o and o.get('gate_status') not in ('unassessable','cancelled'):
+            self.detector_calls+=1
         if o['observation_id'] in self.seen:raise ValueError('reused observation ID')
         self.seen.add(o['observation_id'])
         if not o.get('image_sha256'):raise ValueError('missing image hash')
@@ -193,22 +208,23 @@ class Search:
         self.log('OBSERVATION',observation=o)
         return o
 
-    def parallel_round(self,query,body):
+    def parallel_round(self,query,body,heads=None):
         """Only perception runs in workers; camera/motion and validation stay serial.
 
         Each worker owns a captured image and its recorded pose. All workers are
         joined before any action/body rotation, including cancellation/failure.
         Capture order determines selection, never network completion order.
         """
+        head_list=self.c['head_yaws_deg'] if heads is None else list(heads)
         jobs=[]
         early=self.c.get('early_select_stop',False)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            for head in self.c['head_yaws_deg']:
+            for head in head_list:
                 self.check()
-                if early and self.earlier_view_decided(jobs):break
+                if early and self.earlier_view_decided(jobs,len(head_list)):break
                 if self.count+len(jobs)>=self.c['max_observations']:
                     raise TimeoutError('observation budget')
-                self.log('HEAD_SCAN',target_yaw_deg=head);self.b.move_head(head)
+                self.log('HEAD_SCAN',target_yaw_deg=head);self._move_head(head,scan=True)
                 self.settle(head,body)
                 # Perception of an earlier view may finish while the head settles.
                 if early and self.earlier_view_decided(jobs):break
@@ -224,18 +240,19 @@ class Search:
                 observations.append(self.accept_observation(future.result(),head,body,captured))
         return observations
 
-    def earlier_view_decided(self,jobs):
+    def earlier_view_decided(self,jobs,total=None):
         """True when a finished earlier view already selected a target or asks to clarify.
 
         Skips only views that were not captured yet; every submitted view is still joined and
         validated, in capture order, before any action. Failed workers are left to the join.
         """
+        planned=len(self.c['head_yaws_deg']) if total is None else total
         for head,captured,future in jobs:
             if not future.done() or future.exception() is not None:continue
             decision=future.result().get('decision')
             if decision in ('selected','ask'):
                 self.log('EARLY_SELECT_STOP',decided_head_yaw_deg=head,decision=decision,
-                         skipped_views=len(self.c['head_yaws_deg'])-len(jobs))
+                         skipped_views=planned-len(jobs))
                 return True
         return False
 
@@ -301,21 +318,66 @@ class Search:
                 raise Finished('target_lost_after_recenter','Chưa xác nhận ổn định mục tiêu sau khi xoay thân.')
             observation=second
 
+    def _front_gate_check(self,query,body):
+        """Capture head=0 synchronously and hold head still until perception finishes."""
+        cur=self.state()
+        if abs(cur['head_yaw_deg'])>self.c['head_tolerance_deg']:
+            self.log('CENTER_HEAD');self._move_head(0,scan=False)
+        self.settle(0,body)
+        if hasattr(self.b,'capture_view') and hasattr(self.b,'process_view'):
+            captured=self.capture_staged(0,body,settled=True)
+            self.log('FRONT_HEAD_HELD',head_yaw_deg=0,body_heading_deg=body,image_sha256=captured['image_sha256'])
+            obs=self.observe(query,0,body,captured)
+        else:
+            self.log('FRONT_HEAD_HELD',head_yaw_deg=0,body_heading_deg=body)
+            obs=self.observe(query,0,body)
+        rec={'head_yaw_deg':0,'body_heading_deg':body,'decision':obs['decision'],
+             'gate_status':obs.get('gate_status'),'verifier_status':obs.get('verifier_status'),
+             'verifier_called':obs.get('verifier_called'),'selected_id':obs.get('selected_id'),
+             'image_sha256':obs.get('image_sha256'),'turn_id':obs.get('turn_id'),
+             'detector_ms':obs.get('detector_ms'),'verifier_ms':obs.get('verifier_ms')}
+        self.front_gate_decisions.append(rec)
+        self.log('FRONT_GATE_DECISION',**rec)
+        return obs
+
     def run(self,query):
         status='failed';action=None;reason=None
         try:
             self.check();self.log('REST_ARMS');self.b.rest_arms();initial=self.state()['body_heading_deg'];body=initial
-            offsets=[0]+(self.c['body_offsets_deg'] if self.c['enable_body'] else [])
+            use_gate=self.c.get('front_gate',False)
+            current_only=self.c.get('current_view_only',False)
+            offsets=[0] if current_only else ([0]+(self.c['body_offsets_deg'] if self.c['enable_body'] else []))
             for offset in offsets:
                 self.check();target=initial+offset
                 if offset!=0:
-                    self.log('CENTER_HEAD');self.b.move_head(0);self.settle(0,body)
+                    self.log('CENTER_HEAD');self._move_head(0,scan=False);self.settle(0,body)
                     travel=abs(target-body)
                     if self.travel+travel>self.c['max_body_travel_deg']:raise TimeoutError('body travel budget')
                     self.log('BODY_TURN',target_heading_deg=target)
                     body=self.turn_body(target)
+                round_heads=self.c['head_yaws_deg']
+                if use_gate:
+                    front=self._front_gate_check(query,body)
+                    if front['decision']=='ask':
+                        self.pending=front if len(front.get('candidates',[]))==2 else None
+                        raise Finished('needs_clarification',front.get('clarification'))
+                    if front['decision']=='selected':
+                        if current_only:
+                            raise Finished('found',reason=front.get('reason'),
+                                           action={'status':'observed_front','observation_id':front['observation_id'],
+                                                   'selected_id':front.get('selected_id'),'bbox':front.get('bbox'),
+                                                   'motor_commands_sent':False})
+                        action=self.engage(query,front)
+                        if action is not None:raise Finished('found',action=action)
+                    if current_only:
+                        raise Finished('not_found_in_observed_views',
+                                       front.get('reason') or 'Mình chưa thấy vật phù hợp trong khung hình trước mặt.')
+                    round_heads=[h for h in self.c['head_yaws_deg'] if abs(h)>self.c['head_tolerance_deg']]
+                    if not round_heads:
+                        self.log('SCAN_ROUND_RESULT',body_offset_deg=offset,decision='not_found',views_processed=1)
+                        continue
                 if self.c.get('parallel_perception',False):
-                    observations=self.parallel_round(query,body)
+                    observations=self.parallel_round(query,body,round_heads)
                     for o in observations:
                         if o['decision']=='ask':
                             self.pending=o if len(o.get('candidates',[]))==2 else None
@@ -331,8 +393,8 @@ class Search:
                     if not all(hasattr(self.b,name) for name in ('capture_view','process_view')):
                         raise ValueError('backend does not support staged capture')
                     staged=[]
-                    for head in self.c['head_yaws_deg']:
-                        self.log('HEAD_SCAN',target_yaw_deg=head);self.b.move_head(head)
+                    for head in round_heads:
+                        self.log('HEAD_SCAN',target_yaw_deg=head);self._move_head(head,scan=True)
                         staged.append((head,self.capture_staged(head,body)))
                     self.log('PROCESS_STAGED_VIEWS',capture_count=len(staged))
                     for head,captured in staged:
@@ -346,13 +408,17 @@ class Search:
                     self.log('SCAN_ROUND_RESULT',body_offset_deg=offset,decision='not_found',
                              views_processed=len(staged))
                     continue
-                for head in self.c['head_yaws_deg']:
-                    self.log('HEAD_SCAN',target_yaw_deg=head);self.b.move_head(head)
+                for head in round_heads:
+                    self.log('HEAD_SCAN',target_yaw_deg=head);self._move_head(head,scan=True)
                     o=self.observe(query,head,body)
                     if o['decision']=='ask':
                         self.pending=o if len(o.get('candidates',[]))==2 else None
                         raise Finished('needs_clarification',o.get('clarification'))
                     if o['decision']!='selected':continue
+                    if use_gate:
+                        action=self.engage(query,o)
+                        if action is None:continue
+                        raise Finished('found',action=action)
                     # Confirm from the same settled viewpoint: IoU is meaningful here.
                     # Do not compare pixel boxes across head/body rotations.
                     self.log('CONFIRM',candidate=o['observation_id'])
@@ -364,7 +430,7 @@ class Search:
                     if action is None:continue
                     raise Finished('found',action=action)
                 self.log('SCAN_ROUND_RESULT',body_offset_deg=offset,decision='not_found',
-                         views_processed=len(self.c['head_yaws_deg']))
+                         views_processed=len(round_heads))
             status='not_found_in_observed_views'
         except Finished as done:status=done.status;reason=done.reason;action=done.action
         except InterruptedError as exc:status='cancelled';reason=str(exc)
@@ -398,5 +464,14 @@ class Search:
         return {'status':status,'reason':reason,'action':action,'observations':self.count,
                 'pending_candidates':self.pending,
                 'captures':self.capture_count,
+                'head_moves_deg':list(self.head_moves),
+                'head_turn_count':len(self.head_moves),
+                'scan_head_turn_count':len(self.scan_head_moves),
+                'front_gate':{'enabled':bool(self.c.get('front_gate',False)),
+                              'current_view_only':bool(self.c.get('current_view_only',False)),
+                              'detector_calls':self.detector_calls,
+                              'verifier_calls':self.verifier_calls,
+                              'verifier_skipped':self.verifier_skipped,
+                              'decisions':list(self.front_gate_decisions)},
                 'body_travel_deg':self.travel,'coverage':self.views,'angular_coverage':self.coverage_summary(),
                 'coverage_assumed_fov':True,'hardware_validated':False}

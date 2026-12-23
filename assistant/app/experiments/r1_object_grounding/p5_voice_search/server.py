@@ -73,7 +73,8 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
                bbox_config=None, vision_config=None, output_root,
                head_only=False, body_turns=1, body_step_deg=None,
                batch_head_capture=False, python_executable=None, cancel_event=None, face_only=False,
-               perception_workers=2, worker_ready_timeout_s=10, worker_view_timeout_s=120):
+               perception_workers=2, worker_ready_timeout_s=10, worker_view_timeout_s=120,
+               front_gate=False, front_gate_config=None, current_view_only=False):
     """Execute bounded P4; result.json is authoritative even if CLI exits nonzero."""
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= 180:
         return {'status': 'rejected', 'answer': 'Yêu cầu tìm vật chưa rõ.'}
@@ -93,7 +94,13 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
             PENDING=None;pending=None
     elif pending:
         PENDING=None;pending=None
-    if choice is None and not os.environ.get('OPENAI_API_KEY', '').strip():
+    fg_local = False
+    if front_gate and front_gate_config and Path(front_gate_config).is_file():
+        try:
+            fg_local = json.loads(Path(front_gate_config).read_text()).get('verifier_backend') in ('qwen', 'none')
+        except Exception:
+            fg_local = False
+    if choice is None and not fg_local and not os.environ.get('OPENAI_API_KEY', '').strip():
         return {'status': 'unavailable', 'answer': 'Máy xử lý ảnh chưa có OpenAI API key.'}
     output_root = Path(output_root).resolve()
     output_root.mkdir(parents=True, exist_ok=True)
@@ -124,6 +131,9 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
         command.extend(['--body-step-deg',str(body_step_deg)])
     if batch_head_capture:command.append('--batch-head-capture')
     if face_only:command.append('--face-only')
+    if front_gate:command.append('--front-gate')
+    if front_gate_config:command.extend(['--front-gate-config',str(front_gate_config)])
+    if current_view_only:command.append('--current-view-only')
     command.extend(['--perception-workers',str(perception_workers),
                     '--perception-ready-timeout-s',str(worker_ready_timeout_s),
                     '--perception-view-timeout-s',str(worker_view_timeout_s)])
@@ -160,7 +170,8 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
                          'saved_at':time.monotonic()}
         if status == 'found' and not isinstance(result.get('action'), dict):
             status = 'failed'
-        if status == 'found' and result['action'].get('status') not in (('faced',) if face_only else ('tracking_completed','command_completed')):
+        ok_actions = ('observed_front',) if current_view_only else (('faced',) if face_only else ('tracking_completed','command_completed'))
+        if status == 'found' and result['action'].get('status') not in ok_actions:
             status = 'failed'
         reason=str(result.get('reason') or '')
         failed_answer=('Mình đã xoay về phía mục tiêu nhưng cơ thể chưa ổn định để chụp và chỉ tay.'
@@ -171,7 +182,7 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
                            'Hãy kiểm tra quyền điều khiển tay và đầu bằng nút START trong chế độ R2+A; '
                            'bật nếu đang tắt, rồi yêu cầu lại.')
         answers = {
-            'found': 'Thấy rồi.' if face_only else 'Nó ở đằng kia nè.',
+            'found': 'Mình thấy nó ngay trước mặt rồi.' if current_view_only else ('Thấy rồi.' if face_only else 'Nó ở đằng kia nè.'),
             'needs_clarification': result.get('reason') or 'Bạn muốn chọn vật nào?',
             'needs_body_turn': result.get('reason'),
             'target_unreachable': result.get('reason'),
@@ -184,6 +195,7 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
                 'run': str(output), 'observations': result.get('observations', 0),
                 'cached_candidates':len(PENDING['candidates']) if status=='needs_clarification' and PENDING else 0,
                 'planned_body_travel_deg': result.get('body_travel_deg', 0),
+                'front_gate': result.get('front_gate'),
                 'action': result.get('action') if status == 'found' else None}
     finally:
         ACTIVE = None
@@ -223,7 +235,10 @@ class Handler(BaseHTTPRequestHandler):
                                 head_only=self.server.head_only,
                                 body_turns=self.server.body_turns,
                                 body_step_deg=self.server.body_step_deg,
-                                batch_head_capture=self.server.batch_head_capture)
+                                batch_head_capture=self.server.batch_head_capture,
+                                front_gate=getattr(self.server, 'front_gate', False),
+                                front_gate_config=getattr(self.server, 'front_gate_config', None),
+                                current_view_only=bool(payload.get('current_view_only', False)))
             return self.reply(200, result)
         except Exception:
             return self.reply(500, {'status': 'failed', 'answer': 'Lỗi kết nối tìm vật.'})
@@ -253,6 +268,8 @@ def main():
     parser.add_argument('--body-turns', type=int, default=1)
     parser.add_argument('--body-step-deg', type=float)
     parser.add_argument('--batch-head-capture', action='store_true')
+    parser.add_argument('--front-gate', action='store_true')
+    parser.add_argument('--front-gate-config', type=Path)
     args = parser.parse_args()
     if args.body_turns < 1 or args.body_turns > 5:
         parser.error('--body-turns must be 1..5')
@@ -270,6 +287,8 @@ def main():
     server.head_only, server.body_turns = args.head_only, args.body_turns
     server.body_step_deg=args.body_step_deg
     server.batch_head_capture=args.batch_head_capture
+    server.front_gate=args.front_gate
+    server.front_gate_config=args.front_gate_config
     server.serve_forever()
 
 

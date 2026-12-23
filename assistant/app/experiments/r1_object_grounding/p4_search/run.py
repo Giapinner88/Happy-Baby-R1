@@ -8,7 +8,8 @@ from pathlib import Path
 import shlex
 import signal
 import sys
-from backends import Replay,FeedbackReplay,ProcessBackend,AgentBackend,PipelineBackend
+from backends import Replay,FeedbackReplay,ProcessBackend,AgentBackend,PipelineBackend,FrontGateReplay,FrontGatePipelineBackend
+from front_gate import FrontGatePipeline,validate_front_gate_config
 from perception_worker import ViewPool,settings_from_args
 from search import Finished,Search,validate_config
 
@@ -32,6 +33,9 @@ def main():
     p.add_argument('--head-only',action='store_true')
     p.add_argument('--face-only',action='store_true',help='When found: rest arms, centre head, turn body to the target heading; no pointing')
     p.add_argument('--batch-head-capture',action='store_true',help='Capture all three head views before processing; one selected view is enough')
+    p.add_argument('--front-gate',action='store_true',help='Run synchronous head=0 check and YOLO26n coarse filter before verifier')
+    p.add_argument('--front-gate-config',type=Path,help='JSON config for YOLO26n front-gate filter and verifier')
+    p.add_argument('--current-view-only',action='store_true',help='Check only the current front view without scanning or pointing')
     p.add_argument('--resume-run',type=Path,help='Reuse two candidate boxes and capture from a prior clarification')
     p.add_argument('--candidate-index',type=int,choices=(0,1))
     p.add_argument('--cancel-file',type=Path)
@@ -43,7 +47,9 @@ def main():
     if not 1<=a.perception_ready_timeout_s<=30:p.error('--perception-ready-timeout-s must be 1..30')
     if not 5<=a.perception_view_timeout_s<=120:p.error('--perception-view-timeout-s must be 5..120')
     if a.resume_run and a.candidate_index is None:p.error('--resume-run requires --candidate-index')
-    if not a.replay and not a.resume_run and not os.environ.get('OPENAI_API_KEY','').strip():
+    fg_cfg=validate_front_gate_config(json.loads(a.front_gate_config.read_text())) if a.front_gate_config else None
+    fg_local=bool(a.front_gate and fg_cfg and fg_cfg.get('verifier_backend') in ('qwen','none'))
+    if not a.replay and not a.resume_run and not fg_local and not os.environ.get('OPENAI_API_KEY','').strip():
         p.error('OPENAI_API_KEY is missing on workstation; no robot commands sent. Export it before live search.')
     c=json.loads(a.config.read_text())
     if a.interactive and a.replay:p.error('--interactive requires live backend')
@@ -56,6 +62,8 @@ def main():
     if a.head_only:c['enable_body']=False
     if a.batch_head_capture:c['batch_head_capture']=True
     if a.face_only:c['face_only']=True
+    if a.front_gate:c['front_gate']=True
+    if a.current_view_only:c['current_view_only']=True
     validate_config(c)
     out=a.output_dir.resolve();out.mkdir(parents=True,exist_ok=False)
     def save(name,value):(out/name).write_text(json.dumps(value,ensure_ascii=False,indent=2)+'\n')
@@ -75,9 +83,14 @@ def main():
     snapshot=out/'source_snapshot';snapshot.mkdir()
     for i,f in enumerate(sources):(snapshot/(str(i)+'_'+f.name)).write_bytes(f.read_bytes())
     save('source_sha256.json',{str(f.resolve()):hashlib.sha256(f.read_bytes()).hexdigest() for f in sources})
-    pool=None
+    pool=None; fg_pipeline=None
+    if a.front_gate:
+        fg_pipeline=FrontGatePipeline(fg_cfg or {'enabled':True})
+    fg_scope='current_view' if a.current_view_only else 'search'
     if a.replay:
-        b=FeedbackReplay(json.loads(a.replay.read_text()))
+        scenario=json.loads(a.replay.read_text())
+        b=(FrontGateReplay(scenario,fg_pipeline,turn_id=out.name,scope=fg_scope)
+           if fg_pipeline and scenario.get('views') else FeedbackReplay(scenario))
     else:
         argv=json.loads(a.adapter_argv.read_text())
         if len(argv)>=2 and Path(argv[1]).name=='local_bridge.py':
@@ -89,7 +102,8 @@ def main():
         if a.runtime_root:args+=['--runtime-root',str(a.runtime_root.resolve())]
         if a.bbox_config:args+=['--bbox-config',str(a.bbox_config.resolve())]
         pool=ViewPool(a.perception_workers,settings_from_args(args),a.perception_ready_timeout_s,a.perception_view_timeout_s)
-        b=PipelineBackend(transport,out,args,pool)
+        b=(FrontGatePipelineBackend(transport,out,fg_pipeline,args,pool,turn_id=out.name,scope=fg_scope)
+           if fg_pipeline else PipelineBackend(transport,out,args,pool))
     original=b.cancelled;cancelled=[False]
     b.cancelled=lambda:cancelled[0] or (a.cancel_file is not None and a.cancel_file.exists()) or original()
     handlers={}
@@ -142,6 +156,8 @@ def main():
                 'cancelled':'Đã hủy tìm kiếm.', 'failed':'Tác vụ chưa hoàn thành: '+str(result.get('reason'))}
         result['answer']=answer[result['status']]
         result['mode']='replay' if a.replay else 'external_adapter'
+        if fg_pipeline is not None:
+            result['front_gate_stats']=fg_pipeline.snapshot_stats()
         save('result.json',result);print(json.dumps({'output_dir':str(out),**result},ensure_ascii=False,indent=2))
         return 1 if result['status']=='failed' else 0
     finally:

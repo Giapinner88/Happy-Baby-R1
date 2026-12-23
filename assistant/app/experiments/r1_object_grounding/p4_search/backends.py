@@ -326,3 +326,95 @@ def withdrawn(bbox):
 def math_degrees(value):
     import math
     return math.degrees(value)
+
+
+class FrontGateReplay(FeedbackReplay):
+    """Replay using real frames on disk and the shared FrontGatePipeline (YOLO + verifier)."""
+    def __init__(self,scenario,pipeline,turn_id='replay_t1',scope=None,cancel_event=None):
+        super().__init__(scenario)
+        self.pipeline=pipeline
+        self.turn_id=turn_id
+        self.scope=scope
+        self.cancel_event=cancel_event
+        self.head_history=[]
+        self.observations_log=[]
+    def move_head(self,yaw):
+        self.head_history.append(yaw)
+        return super().move_head(yaw)
+    def _cancelled_fn(self):
+        if self.cancelled():return True
+        if self.cancel_event is None:return False
+        return bool(self.cancel_event() if callable(self.cancel_event) else self.cancel_event.is_set())
+    def _record_for_pose(self,pose):
+        records=self.scenario.get('views',[])
+        for rec in records:
+            exp=rec.get('expected_pose',{})
+            if all(abs(pose.get(k,0)-v)<=1e-6 for k,v in exp.items()):
+                return rec
+        if self.index<len(records):
+            return records[self.index]
+        return None
+    def capture_view(self):
+        import hashlib
+        rec=self._record_for_pose(self.state())
+        if rec is None:raise ValueError('front-gate replay exhausted; missing view')
+        path=Path(rec['image_path'])
+        sha=hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else rec.get('image_sha256','missing')
+        return {'pose':self.state(),'captured_at_s':self.now(),'image_sha256':sha,
+                'image_path':str(path),'_view_index':self.index}
+    def process_view(self,query,captured):
+        import cv2
+        self.index+=1
+        im=cv2.imread(captured['image_path'])
+        if 'latency_s' in self.scenario:self.t+=float(self.scenario['latency_s'])
+        evaluated=self.pipeline.evaluate_view(
+            im,query,image_id=captured['image_sha256'],turn_id=self.turn_id,
+            scope=self.scope,cancel_event=self._cancelled_fn,
+        )
+        obs={'observation_id':'fg_replay_'+str(self.index),
+             'image_sha256':captured['image_sha256'],
+             'pose':captured['pose'],
+             'captured_at_s':captured['captured_at_s'],
+             'target_heading_deg':captured['pose']['body_heading_deg']+captured['pose']['head_yaw_deg'],
+             **evaluated}
+        self.observations_log.append(obs)
+        return obs
+    def observe(self,query):
+        return self.process_view(query,self.capture_view())
+
+
+class FrontGatePipelineBackend(PipelineBackend):
+    """External adapter backend that runs FrontGatePipeline before the full target pipeline."""
+    def __init__(self,transport,output_dir,pipeline,pipeline_args=None,pool=None,
+                 turn_id=None,scope=None,cancel_event=None):
+        super().__init__(transport,output_dir,pipeline_args=pipeline_args,pool=pool)
+        self.pipeline=pipeline
+        self.turn_id=turn_id or self.out.name
+        self.scope=scope
+        self.cancel_event=cancel_event
+    def _cancelled_fn(self):
+        if hasattr(self.transport,'cancelled') and self.transport.cancelled():return True
+        if self.cancel_event is None:return False
+        return bool(self.cancel_event() if callable(self.cancel_event) else self.cancel_event.is_set())
+    def process_view(self,query,captured):
+        import cv2
+        directory=Path(captured['capture_dir']).resolve()
+        index=captured.get('view_id') or self._next_view()
+        frame=directory/'frame.jpg'
+        im=cv2.imread(str(frame))
+        evaluated=self.pipeline.evaluate_view(
+            im,query,image_id=captured['image_sha256'],turn_id=self.turn_id,
+            scope=self.scope,cancel_event=self._cancelled_fn,
+        )
+        out=self.out/('view_%03d'%index)
+        out.mkdir(parents=True,exist_ok=True)
+        (out/'front_gate.json').write_text(json.dumps(evaluated,ensure_ascii=False,indent=2)+'\n')
+        if evaluated.get('cancelled'):
+            raise InterruptedError('cancelled')
+        if evaluated['decision']!='selected':
+            return {'observation_id':'fg_%03d'%index,'image_sha256':captured['image_sha256'],
+                    'pose':captured['pose'],'captured_at_s':captured['captured_at_s'],
+                    'target_heading_deg':captured['pose']['body_heading_deg']+captured['pose']['head_yaw_deg'],
+                    **evaluated}
+        # Only a verified candidate with valid image/turn/candidate_id reaches target geometry planning.
+        return super().process_view(query,captured)

@@ -447,12 +447,23 @@ class RobotBackends:
                 "speech_heard": narration.heard,
                 "compensation": reply.get("compensation"), "max_joint_error_deg": error}
 
-    def _search(self, task, cancel, face_only):
+    def _check_front(self, task, cancel, progress=None):
+        """Check only the current front view via the shared search/front-gate flow (no scan, no pointing)."""
+        return self._search(task, cancel, face_only=False, current_view_only=True)
+
+    def _search(self, task, cancel, face_only, current_view_only=False):
         # This stdlib orchestrator launches image processing in its own env.
         self.search = importlib.import_module("experiments.r1_object_grounding.p5_voice_search.server")
         if cancel.is_set():
             return {"status": "cancelled"}
         settings = self.config["search"]
+        extra = {}
+        if settings.get("front_gate_enabled"):
+            extra["front_gate"] = True
+        if settings.get("front_gate_config"):
+            extra["front_gate_config"] = Path(settings["front_gate_config"])
+        if current_view_only or task.get("current_view_only"):
+            extra["current_view_only"] = True
         with open(self.config["camera_lock"], "a") as lease:
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return self.search.run_search(
@@ -466,7 +477,8 @@ class RobotBackends:
                 python_executable=self.config["search_python"], cancel_event=cancel,
                 face_only=face_only, perception_workers=settings.get("worker_count", 2),
                 worker_ready_timeout_s=settings.get("worker_ready_timeout_s", 10),
-                worker_view_timeout_s=settings.get("worker_view_timeout_s", 120))
+                worker_view_timeout_s=settings.get("worker_view_timeout_s", 120),
+                **extra)
 
     def cancel(self, task):
         if self.config["mode"] == "shadow":
