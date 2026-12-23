@@ -3,6 +3,8 @@
 Chạy từ máy trạm, ở gốc repo. Robot chỉ nhận bản đồng bộ vào `/home/unitree/HB`, không sửa tại chỗ.
 Deploy chép đúng thư mục máy trạm, kể cả thay đổi chưa commit.
 
+> Chạy bản mới cạnh bản gốc mà không ghi đè: [side-by-side.md](side-by-side.md).
+
 ## Lệnh deploy
 
 | Đổi gì | Lệnh | Restart | Cần DISARMED |

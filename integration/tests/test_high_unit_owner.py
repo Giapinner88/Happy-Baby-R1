@@ -37,6 +37,17 @@ class HighUnitOwnerTest(unittest.TestCase):
                 ["bash", "-c", f'source "{CHECK}"; hb_check_high_unit_owner "{HIGH}"'],
                 env=env, capture_output=True, text=True)
 
+    def test_new_tree_checks_its_own_unit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "systemctl"
+            fake.write_text(f'#!/bin/sh\necho "$2" > "{tmp}/unit"\n')
+            fake.chmod(0o755)
+            for name, expected in ((None, "hb_high_level.service"), ("hbnew_high_level.service",) * 2):
+                env = dict(os.environ, HB_SYSTEMCTL=str(fake), **({"HB_HIGH_UNIT": name} if name else {}))
+                subprocess.run(["bash", "-c", f'source "{CHECK}"; hb_check_high_unit_owner "{HIGH}"'], env=env,
+                               capture_output=True)
+                self.assertEqual((Path(tmp) / "unit").read_text().strip(), expected)
+
     def test_installed_unit_passes(self):
         result = self.run_check(CLEAN)
         self.assertEqual(result.returncode, 0, result.stdout)

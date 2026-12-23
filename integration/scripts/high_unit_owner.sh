@@ -8,7 +8,7 @@
 # HB_SYSTEMCTL ghi đè lệnh systemctl (test).
 
 hb_check_high_unit_owner() {
-    local high_dir="$1" unit="hb_high_level.service"
+    local high_dir="$1" unit="${HB_HIGH_UNIT:-hb_high_level.service}"  # HB_new runs it as hbnew_high_level
     local systemctl_bin="${HB_SYSTEMCTL:-systemctl}"
     local expect_bin="$high_dir/build/run_r1" expect_wd="$high_dir/build"
     local show load_state="" dropins="" workdir="" env_line="" exec_paths=() bad=0

@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""Run a second HB tree (HB_new) beside the original one, one at a time.
+
+  sudo python3 ~/HB_new/integration/scripts/hb_switch.py install --operator-ready
+                                            write /etc/hb_new and the hbnew_* units; starts nothing
+  sudo hb-switch check                      run the new tree's own checks; the running version is untouched
+  sudo hb-switch new --operator-ready       stop the original version, start the new one
+  sudo hb-switch old --operator-ready       stop the new version, start the original one
+  hb-switch status                          which version runs
+  sudo hb-switch uninstall                  remove the hbnew_* units (HB_new and /etc/hb_new stay)
+
+The original tree (/home/unitree/HB), /etc/hb and the original units are never written. The new units see
+HB_new as /home/unitree/HB and /etc/hb_new as /etc/hb (systemd BindPaths), so absolute paths in code and
+config need no edits. Only one version may own the motors:
+  * FLAG in /run says "new version". New units start only with it, original units only without it.
+  * The original units get that condition from drop-ins in /run while the new version runs. They must be gone
+    before the original starts: its preflight refuses a hb_high_level that has drop-ins.
+  * No Conflicts=: a start attempt of a blocked original unit would still stop the new controller.
+  * A reboot clears /run, so the robot always boots the original version.
+"""
+import argparse
+import fcntl
+import json
+import os
+import pwd
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+HOME = Path(os.environ.get("HBSW_HOME", "/home/unitree"))
+OLD, NEW = HOME / "HB", HOME / "HB_new"
+RUNS, RUNS_NEW = HOME / "hb_assistant", HOME / "hb_assistant_new"
+ETC = Path(os.environ.get("HBSW_ETC", "/etc"))
+OLD_ETC, NEW_ETC = ETC / "hb", ETC / "hb_new"
+UNIT_DIR = Path(os.environ.get("HBSW_UNIT_DIR", "/etc/systemd/system"))
+RUN = Path(os.environ.get("HBSW_RUN", "/run"))
+RUN_UNIT_DIR = Path(os.environ.get("HBSW_RUN_UNIT_DIR", "/run/systemd/system"))
+SYSTEMCTL = os.environ.get("HBSW_SYSTEMCTL", "systemctl").split()
+QWEN_HEALTH = os.environ.get("HBSW_QWEN_HEALTH", "http://127.0.0.1:23482/health")
+RUN_USER = os.environ.get("HBSW_USER", "unitree")
+TESTING = "HBSW_HOME" in os.environ
+
+FLAG = RUN / "hb_new_active"
+SAVED = RUN / "hb_switch_old_units"
+STATUS = RUN / "hb" / "status.env"
+GUARD = "hb-switch-guard.conf"
+
+# template -> new unit, in start order. Quest teleop and the retired r1-p6-search stay with the original version.
+UNITS = {
+    "hb_integration": "hbnew_integration",
+    "hb_high_level": "hbnew_high_level",
+    "r1-p5-agent": "hbnew_agent",
+    "hb_qwen": "hbnew_qwen",
+    "hb_assistant": "hbnew_assistant",
+    "hb_voice": "hbnew_voice",
+    "hb_voice_presets": "hbnew_voice_presets",
+}
+# Everything of the original version that can use the motors, microphone, speaker, camera or a shared port, or that
+# starts such a unit (Quest wants hb_high_level). Stop order: clients first, the motor owner last.
+OLD_UNITS = ["hb-stack.target"] + [name + ".service" for name in (
+    "hb_teleop_runtime", "hb_voice", "hb_voice_presets", "hb_assistant", "hb_local_approach", "r1-p6-search",
+    "hb_qwen", "r1-p5-agent", "hb_high_level", "hb_integration")]
+NEW_UNITS = [name + ".service" for name in UNITS.values()]
+
+
+class SwitchError(RuntimeError):
+    pass
+
+
+def say(text):
+    try:
+        print("hb-switch: " + text, flush=True)
+    except OSError:
+        pass        # the SSH session is gone; the switch must still finish
+
+
+def interrupted(*_):
+    raise KeyboardInterrupt
+
+
+def systemctl(*args, check=True):
+    done = subprocess.run(SYSTEMCTL + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          universal_newlines=True)
+    if check and done.returncode:
+        raise SwitchError("systemctl %s: %s" % (" ".join(args), done.stdout.strip()))
+    return done.stdout.strip()
+
+
+def show(unit, key):
+    return systemctl("show", unit, "-p", key, check=False).partition("=")[2]
+
+
+def running(unit):
+    return show(unit, "ActiveState") in ("active", "activating", "reloading", "deactivating")
+
+
+# ---------------------------------------------------------------- robot state
+
+
+def controllers():
+    """PIDs of every run_r1, whichever tree or shell started it."""
+    found = []
+    for comm in Path("/proc").glob("[0-9]*/comm"):
+        try:
+            if comm.read_text().strip() == "run_r1" and b"--preflight" not in (comm.parent / "cmdline").read_bytes():
+                found.append(int(comm.parent.name))
+        except OSError:
+            pass
+    return found
+
+
+def disarmed():
+    """True only for a fresh status that says DISARMED; a frozen or missing file is not proof."""
+    try:
+        status = dict(line.split("=", 1) for line in STATUS.read_text(encoding="utf-8", errors="replace").splitlines() if "=" in line)
+        age_ms = time.monotonic() * 1000 - float(status["updated_monotonic_ms"])
+    except (OSError, KeyError, ValueError):
+        return False
+    return (0 <= age_ms < 2000 and status.get("high_alive") == "1" and status.get("high_armed") == "0"
+            and status.get("high_state", "").startswith("DISARMED"))
+
+
+def require_disarmed():
+    if controllers() and not disarmed():
+        raise SwitchError("the controller runs but does not report DISARMED; nothing was changed")
+
+
+def wait(condition, seconds, what):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if condition():
+            return
+        time.sleep(0.2)
+    raise SwitchError(what)
+
+
+# ------------------------------------------------------------------- install
+
+
+def interface():
+    reader = NEW / "integration/scripts/config_reader.sh"
+    done = subprocess.run(["bash", "-c", 'source "$1"; hb_config_get "$2" network_interface', "_", str(reader),
+                           str(NEW / "controller/config/tuning.yaml")], stdout=subprocess.PIPE, universal_newlines=True)
+    return done.stdout.strip() or "eth10"
+
+
+def render(name, text, iface):
+    """The repository's own unit template, renamed and pointed at the new tree."""
+    for old, new in UNITS.items():
+        text = re.sub(r"(?<![\w-])%s\.service" % re.escape(old), new + ".service", text)
+    text = (text.replace("@HB_ROOT@", str(OLD)).replace("@RUN_USER@", RUN_USER).replace("@INTERFACE@", iface)
+            .replace("@APPROACH_PYTHON@", str(OLD / "assistant/.venv/bin/python")))
+    # systemd reads EnvironmentFile= and Condition...= outside the unit's mount namespace.
+    text = re.sub(r"(?m)^(EnvironmentFile=-?)/etc/hb/", lambda m: m.group(1) + str(NEW_ETC) + "/", text)
+    text = re.sub(r"(?m)^ConditionPathExists=.*\n", "", text)
+    text = text.split("[Install]")[0].rstrip() + "\n"       # never started at boot
+    text = text.replace("[Unit]\n", "[Unit]\nConditionPathExists=%s\n" % FLAG, 1)
+    text = re.sub(r"(?m)^Description=", "Description=[HB_new] ", text)
+    tree = "BindReadOnlyPaths" if "ProtectHome=read-only" in text else "BindPaths"
+    extra = ["%s=%s:%s" % (tree, NEW, OLD), "BindReadOnlyPaths=%s:%s" % (NEW_ETC, OLD_ETC),
+             "Environment=HB_HIGH_UNIT=%s.service" % UNITS["hb_high_level"]]
+    if name == "hb_assistant":
+        extra.append("BindPaths=%s:%s" % (RUNS_NEW, RUNS))
+    if name == "hb_voice":
+        extra.append("ReadWritePaths=-/run/hb-approach")    # camera lease shared with the assistant
+    text = text.replace("[Service]\n", "[Service]\n" + "\n".join(extra) + "\n", 1)
+    left = re.search(r"@[A-Z_]+@", text)
+    if left:
+        raise SwitchError("%s: unknown placeholder %s" % (name, left.group()))
+    return text
+
+
+def write(path, text, mode=0o644):
+    temporary = path.with_name(path.name + ".tmp")
+    descriptor = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(str(temporary), mode)
+    os.replace(str(temporary), str(path))
+
+
+def set_env(text, key, value):
+    line = "%s=%s" % (key, value)
+    text, count = re.subn(r"(?m)^%s=.*$" % key, line, text)
+    return text if count else text.rstrip("\n") + "\n" + line + "\n"
+
+
+def install_etc():
+    """Private config of the new version. An existing stack.env is kept; the secrets are never printed."""
+    (NEW_ETC / "assistant").mkdir(parents=True, exist_ok=True)
+    stack = NEW_ETC / "stack.env"
+    if not stack.exists():
+        text = (OLD_ETC / "stack.env").read_text(encoding="utf-8")
+        for key, value in (("R1_APPROACH_PORT", "5573"), ("R1_APPROACH_ALLOW_NONZERO", "1")):
+            text = set_env(text, key, value)
+        write(stack, text, 0o600)
+    port = OLD_ETC / "approach_owner.port"
+    if port.exists():
+        shutil.copyfile(str(port), str(NEW_ETC / port.name))
+    # Same values as install_assistant.sh enable.
+    source = NEW / "assistant/config"
+    robot = json.loads((source / "robot.json").read_text(encoding="utf-8"))
+    robot["mode"] = "execute"
+    profile = json.loads((source / "approach.json").read_text(encoding="utf-8"))
+    profile["execute"] = profile["clear_corridor_confirmed"] = True
+    profile["planner"]["corridor"]["operator_confirmed"] = True
+    profile["gait_approach"]["execute_enabled"] = True
+    for name, value in (("robot.json", robot), ("approach.json", profile)):
+        write(NEW_ETC / "assistant" / name, json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+    write(NEW_ETC / "assistant/adapter_argv.json", (source / "adapter_argv.json").read_text())
+    write(NEW_ETC / "assistant_enabled", "")
+
+
+def install():
+    if FLAG.exists():
+        raise SwitchError("the new version is running; run 'hb-switch old' first")
+    if not (NEW / "integration/systemd").is_dir():
+        raise SwitchError("%s is missing; copy the code first" % NEW)
+    iface = interface()
+    units = {new: render(old, (NEW / "integration/systemd" / (old + ".service.in")).read_text(encoding="utf-8"), iface)
+             for old, new in UNITS.items()}
+    install_etc()
+    user = pwd.getpwnam(RUN_USER)
+    for path in (RUNS_NEW, RUNS_NEW / "runs"):
+        path.mkdir(exist_ok=True)
+        os.chown(str(path), user.pw_uid, user.pw_gid)
+    for name, text in units.items():
+        write(UNIT_DIR / (name + ".service"), text)
+    systemctl("daemon-reload")
+    if not TESTING:     # a root-owned copy: sudo must not run a file that the robot user can edit
+        shutil.copyfile(str(Path(__file__).resolve()), "/usr/local/bin/hb-switch.tmp")
+        os.chmod("/usr/local/bin/hb-switch.tmp", 0o755)
+        os.replace("/usr/local/bin/hb-switch.tmp", "/usr/local/bin/hb-switch")
+    say("installed; nothing was started. Next: hb-switch check")
+
+
+def uninstall():
+    if FLAG.exists():
+        raise SwitchError("the new version is running; run 'hb-switch old' first")
+    for unit in NEW_UNITS:
+        path = UNIT_DIR / unit
+        if path.exists():
+            path.unlink()
+    systemctl("daemon-reload")
+    say("units removed; %s and %s are kept" % (NEW, NEW_ETC))
+
+
+def check():
+    """The new tree's own checks, seen through the same redirect as its services. Sends no motor command."""
+    for unit in NEW_UNITS:
+        if not (UNIT_DIR / unit).exists():
+            raise SwitchError("%s is not installed; run 'hb-switch install'" % unit)
+    if TESTING:
+        return
+    base = ["systemd-run", "--wait", "--pipe", "--quiet", "--collect", "-p", "User=" + RUN_USER,
+            "-p", "SupplementaryGroups=audio", "-p", "BindPaths=%s:%s" % (NEW, OLD),
+            "-p", "BindReadOnlyPaths=%s:%s" % (NEW_ETC, OLD_ETC), "-p", "EnvironmentFile=%s/stack.env" % NEW_ETC,
+            "-E", "HB_HIGH_UNIT=%s.service" % UNITS["hb_high_level"], "-E", "HB_ROOT=" + str(OLD)]
+    for script in (["preflight.sh", "all"], ["install_assistant.sh", "check"]):
+        if subprocess.run(base + ["/bin/bash", str(OLD / "integration/scripts" / script[0])] + script[1:]).returncode:
+            raise SwitchError("%s failed for the new version; the running version was not touched" % script[0])
+    say("check OK")
+
+
+# -------------------------------------------------------------------- switch
+
+
+def block_old():
+    """Runtime-only drop-ins: they add a condition to the original units and vanish on reboot."""
+    for unit in OLD_UNITS:
+        if unit.endswith(".service") and show(unit, "LoadState") == "loaded":
+            folder = RUN_UNIT_DIR / (unit + ".d")
+            folder.mkdir(parents=True, exist_ok=True)
+            write(folder / GUARD, "[Unit]\nConditionPathExists=!%s\n" % FLAG)
+    systemctl("daemon-reload")
+    FLAG.touch()
+
+
+def unblock_old():
+    for unit in OLD_UNITS:
+        folder = RUN_UNIT_DIR / (unit + ".d")
+        if (folder / GUARD).exists():
+            (folder / GUARD).unlink()
+            if not any(folder.iterdir()):
+                folder.rmdir()
+    if FLAG.exists():
+        FLAG.unlink()
+    systemctl("daemon-reload")
+
+
+def stop(units):
+    present = [unit for unit in units if show(unit, "LoadState") == "loaded"]
+    if present:
+        systemctl("stop", *present)
+    alive = [unit for unit in present if running(unit)]
+    if alive:
+        raise SwitchError("still running: " + " ".join(alive))
+    wait(lambda: not controllers(), 15, "a run_r1 process is still alive (PID %s); starting another controller "
+         "would give the motors two owners" % ", ".join(map(str, controllers())))
+
+
+def qwen_ready():
+    try:
+        with urllib.request.urlopen(QWEN_HEALTH, timeout=2) as reply:
+            return reply.status == 200
+    except OSError:
+        return False
+
+
+def start_new():
+    for unit in NEW_UNITS:
+        systemctl("start", unit)
+        if not running(unit):
+            raise SwitchError("%s did not start; see: journalctl -u %s" % (unit, unit))
+        if unit.startswith("hbnew_high_level"):
+            wait(disarmed, 60, "the new controller does not report DISARMED")
+        elif unit.startswith("hbnew_qwen"):
+            wait(qwen_ready, 120, "the vision model does not answer; see: journalctl -u hbnew_qwen")
+    before = {unit: show(unit, "MainPID") for unit in NEW_UNITS}
+    time.sleep(1 if TESTING else 8)     # longer than every RestartSec=: a restart loop shows as a new PID
+    bad = [unit for unit in NEW_UNITS if show(unit, "ActiveState") != "active" or show(unit, "MainPID") != before[unit]]
+    if bad:
+        raise SwitchError("does not stay up: " + " ".join(bad))
+
+
+def start_old():
+    """Stop the new version, then start exactly the original units that ran before the switch."""
+    stop(NEW_UNITS)
+    unblock_old()
+    units = SAVED.read_text().split() if SAVED.exists() else ["hb-stack.target"]
+    systemctl("start", *units)
+    wait(disarmed, 90, "the original controller does not report DISARMED; see: journalctl -u hb_high_level")
+    down = [unit for unit in units if not running(unit)]
+    if down:
+        raise SwitchError("the original version runs, but these units are down: " + " ".join(down))
+    if SAVED.exists():
+        SAVED.unlink()
+
+
+def to_new():
+    if FLAG.exists():
+        raise SwitchError("already on the new version; see 'hb-switch status'")
+    require_disarmed()
+    check()
+    active = [unit for unit in OLD_UNITS if running(unit)]
+    if controllers() and "hb_high_level.service" not in active:
+        raise SwitchError("a run_r1 runs outside hb_high_level; stop it first")
+    require_disarmed()                  # the checks take a while
+    SAVED.write_text("\n".join(active or ["hb-stack.target"]) + "\n")
+    try:
+        block_old()
+        stop(OLD_UNITS)
+        start_new()
+    except (SwitchError, OSError, KeyboardInterrupt) as error:
+        say("new version failed: %s" % (error or "interrupted"))
+        if controllers() and not disarmed():
+            raise SwitchError("the controller does not report DISARMED, so it was left alone. When it is safe: "
+                              "hb-switch old --operator-ready")
+        for name in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(name, signal.SIG_IGN)     # the way back must finish
+        say("going back to the original version")
+        start_old()
+        raise SwitchError("the original version runs again")
+    say("the NEW version runs, DISARMED. Quest is off. A reboot returns to the original version")
+
+
+def to_old():
+    if not FLAG.exists():
+        raise SwitchError("the original version is already selected")
+    require_disarmed()
+    start_old()
+    say("the ORIGINAL version runs, DISARMED")
+
+
+def status():
+    say("selected: %s" % ("NEW " + str(NEW) if FLAG.exists() else "ORIGINAL " + str(OLD)))
+    say("controller PIDs: %s, %s" % (controllers() or "none", "DISARMED" if disarmed() else "not confirmed DISARMED"))
+    for unit in OLD_UNITS + NEW_UNITS:
+        if show(unit, "LoadState") == "loaded":
+            print("  %-32s %s" % (unit, show(unit, "ActiveState")))
+    if len(controllers()) > 1:
+        raise SwitchError("more than one run_r1 is alive: press the E-stop and stop one")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run HB or HB_new, one at a time")
+    parser.add_argument("command", choices=["install", "check", "new", "old", "status", "uninstall"])
+    parser.add_argument("--operator-ready", action="store_true",
+                        help="the robot is supported and someone holds the E-stop")
+    args = parser.parse_args()
+    try:
+        if args.command != "status" and os.geteuid() and not TESTING:
+            raise SwitchError("%s needs sudo" % args.command)
+        if args.command in ("install", "new", "old") and not args.operator_ready:
+            raise SwitchError("%s needs --operator-ready: robot supported, clear area, someone at the E-stop"
+                              % args.command)
+        if args.command == "status":
+            status()
+            return 0
+        with open(str(RUN / "hb_switch.lock"), "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise SwitchError("another hb-switch is running")
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, interrupted)
+            {"install": install, "check": check, "new": to_new, "old": to_old, "uninstall": uninstall}[args.command]()
+    except SwitchError as error:
+        print("hb-switch: ERROR: %s" % error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
