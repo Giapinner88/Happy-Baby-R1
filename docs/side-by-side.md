@@ -93,6 +93,9 @@ sudo hb-switch old --operator-ready
 hb-switch status
 ```
 
+Một dòng trên robot: `~/HB_new/hb_new_start` bật bản mới, `~/HB_new/hb_new_stop` quay về bản gốc. Hai file gọi đúng
+hai lệnh `sudo hb-switch` ở trên, nên chạy chúng là xác nhận robot đang được đỡ và có người giữ E-stop.
+
 - Lệnh từ chối chuyển nếu robot không báo DISARMED hoặc trạng thái đã cũ hơn 2 giây.
 - `new` chạy `check` trước khi dừng bản gốc. Nếu bản mới không chạy ổn định, lệnh tự bật lại bản gốc.
 - Khi quay về, lệnh bật lại đúng các dịch vụ đã chạy trước lúc chuyển.

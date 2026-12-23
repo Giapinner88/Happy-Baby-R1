@@ -92,6 +92,50 @@ class RenderTest(unittest.TestCase):
                     self.assertIn("dependency=%s.service not ready" % name, done.stdout)
 
 
+@unittest.skipUnless(os.name == "posix", "needs bash and symlinks")
+class OneLineScriptTest(unittest.TestCase):
+    """hb_new_start and hb_new_stop, with a fake sudo and hb-switch on PATH."""
+
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp(prefix="hbone."))
+        self.addCleanup(shutil.rmtree, str(self.t))
+        self.fake("sudo", 'echo "sudo $*" >>"$T/calls"; exec "$@"')
+        self.fake("hb-switch", 'if [ "$1" = status ]; then echo "hb-switch: selected: $(cat "$T/selected")"; exit 0; fi\n'
+                               'echo "$*" >>"$T/switched"; exit "${CODE:-0}"')
+
+    def fake(self, name, body):
+        (self.t / name).write_text("#!/bin/sh\n" + body + "\n")
+        (self.t / name).chmod(0o755)
+
+    def run_script(self, name, selected, code=0):
+        (self.t / "selected").write_text(selected)
+        for log in ("calls", "switched"):
+            (self.t / log).write_text("")
+        link = self.t / ("link_" + name)        # through a symlink, from another directory
+        if not link.exists():
+            link.symlink_to(ROOT / name)
+        env = dict(os.environ, T=str(self.t), CODE=str(code), PATH="%s:%s" % (self.t, os.environ["PATH"]))
+        done = subprocess.run(["bash", str(link)], cwd=str(self.t), env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, universal_newlines=True, timeout=30)
+        return done.returncode, done.stdout, (self.t / "calls").read_text(), (self.t / "switched").read_text()
+
+    def test_start_and_stop(self):
+        for name, selected, command in (("hb_new_start", "ORIGINAL", "new"), ("hb_new_stop", "NEW", "old")):
+            for code in (0, 7):
+                got, out, calls, switched = self.run_script(name, selected, code)
+                self.assertEqual(got, code, out)
+                self.assertEqual(calls, "sudo hb-switch %s --operator-ready\n" % command)
+                self.assertEqual(switched, "%s --operator-ready\n" % command)
+                self.assertIn("E-stop", out)
+                self.assertIn("selected:", out)
+
+    def test_already_selected_does_nothing(self):
+        for name, selected in (("hb_new_start", "NEW"), ("hb_new_stop", "ORIGINAL")):
+            got, out, calls, switched = self.run_script(name, selected)
+            self.assertEqual((got, calls, switched), (0, "", ""), out)
+            self.assertIn("không làm gì", out)
+
+
 def user_manager():
     if os.name != "posix" or not shutil.which("systemd-run"):
         return False

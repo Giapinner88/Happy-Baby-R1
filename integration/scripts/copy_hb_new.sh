@@ -26,7 +26,7 @@ $SSH "$ROBOT" '[ ! -L /home/unitree/HB_new ] && [ ! -e /run/hb_new_active ]' \
 STAGE="$(mktemp -d /tmp/hb-new.XXXXXX)"
 chmod 755 "$STAGE"      # rsync gives this mode to the folder on the robot
 trap 'rm -rf -- "$STAGE"' EXIT
-git archive HEAD hb Makefile assistant controller integration object_search teleop voice voice_presets | tar -x -C "$STAGE"
+git archive HEAD hb hb_new_start hb_new_stop Makefile assistant controller integration object_search teleop voice voice_presets | tar -x -C "$STAGE"
 git log -1 --format='%H %cI %s' > "$STAGE/COMMIT"
 # Content comparison without mtimes, as in deploy_stack.sh. Whatever the robot builds or downloads stays.
 rsync -rlpz --checksum --no-times --delete-delay "${DRY[@]}" -e "$SSH" \

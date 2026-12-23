@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Robot-local: stop HB_new and go back to the original version with one line (docs/side-by-side.md).
+# hb-switch does every check (DISARMED); sudo asks for the password itself.
+set -uo pipefail
+
+state="$(hb-switch status 2>&1)"
+if [[ "$state" == *"selected: ORIGINAL"* ]]; then
+    echo "Bản gốc đã được chọn, không làm gì. Xem các dịch vụ hb_* bên dưới có đang chạy không."
+    printf '%s\n' "$state"
+    exit 0
+fi
+echo "Chạy lệnh này là xác nhận: robot đang được đỡ và có người giữ E-stop."
+code=0
+sudo hb-switch old --operator-ready || code=$?
+hb-switch status
+exit "$code"
