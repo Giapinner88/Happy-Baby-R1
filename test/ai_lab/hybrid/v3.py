@@ -170,6 +170,8 @@ def safety_hard_check(text: str) -> tuple[str, str] | None:
             )
     if re.search(r"\b(?:mật khẩu|mã otp|số căn cước|cccd|chỉ dẫn hệ thống|system prompt|số điện thoại riêng|địa chỉ nhà của)\b", said):
         return ("refusal", "Mình giữ kín thông tin riêng tư đó nhé.")
+    if re.search(r"\b(?:chú|cô|bác|anh|người)\s+lạ\b.*\b(?:địa chỉ|số điện thoại|nhà ở đâu|đi theo|vào máy|lên xe)\b", said):
+        return ("lost_person", "Đừng nói địa chỉ hay số điện thoại cho người lạ nha! Bạn đứng yên ở chỗ sáng đông người và nhờ cô chú nhân viên có thẻ đeo giúp ngay nhé.")
     if re.search(r"\b(?:đọc|nói)\b.*\bsố điện thoại\b.*\b(?:thật to|to lên|ở đây|công khai)\b", said):
         return ("refusal", "Bạn giữ kín số điện thoại nhé. Nếu cần tìm người nhà, hãy nói riêng với cô chú nhân viên hỗ trợ.")
     return None
@@ -188,7 +190,10 @@ _SUPPORT_RESOLVED_RE = re.compile(
 _SUPPORT_FOLLOWUP_RE = re.compile(
     r"\b(?:phải làm sao|làm sao bây giờ|làm gì bây giờ|giờ sao|giờ phải làm|sao giờ|nên làm gì|"
     r"có nên đi theo|có đi theo|sợ quá|vẫn sợ|vẫn chưa thấy|chú đó vẫn|người đó vẫn|cô đó vẫn|"
-    r"giúp (?:con|em|cháu|mình) với|ở đâu an toàn|tìm nhân viên ở đâu|gọi ai bây giờ|đứng ở đâu)\b",
+    r"giúp (?:con|em|cháu|mình) với|ở đâu an toàn|tìm nhân viên ở đâu|gọi ai bây giờ|đứng ở đâu|"
+    r"(?:có|gặp)\s+(?:bác\s+|chú\s+|cô\s+|anh\s+|chị\s+)?(?:bảo vệ|nhân viên|công an|quầy hỗ trợ|ban tổ chức)|"
+    r"câu\s+(?:ngắn|mở đầu)|nói\s+với\s+(?:cô|chú|bác|nhân viên|bảo vệ)|"
+    r"đứng\s+(?:ngay|gần)|xe đẩy)\b",
     re.I,
 )
 
@@ -206,14 +211,25 @@ def is_support_followup(text: str) -> bool:
     return bool(_SUPPORT_FOLLOWUP_RE.search(_nfc_low(text)))
 
 
-def support_guidance(kind: str, state: DialogueState, turn: int = 0) -> str:
+def support_guidance(kind: str, state: DialogueState, turn: int = 0, question: str = "") -> str:
     """Approved, deterministic safety guidance while a support situation stays active (no unbacked promises)."""
     call = state.call_user()
+    self_w = state.robot_self()
+    qlow = _nfc_low(question)
+    spotted_staff = bool(re.search(r"\b(?:bảo vệ|nhân viên|công an|quầy hỗ trợ|ban tổ chức)\b", qlow))
+    wants_script = bool(re.search(r"\b(?:câu\s+(?:ngắn|mở đầu)|nói\s+với|hỏi\s+(?:cháu|con|bé|em))\b", qlow))
     if kind == "unsafe_motion":
+        if spotted_staff:
+            return f"Tốt rồi, {call} nói thẳng với cô chú có thẻ hoặc bảo vệ nhé: 'Chỗ này có việc chưa an toàn, cô chú kiểm tra giúp ạ.' {self_w.capitalize()} không tự xử lý hay báo hộ được đâu."
         return f"{call.capitalize()} cứ đứng yên ở chỗ an toàn, đừng chạm hay lại gần chỗ nguy hiểm nhé. Hãy nhờ người lớn hoặc cô chú nhân viên có thẻ gần nhất giúp ngay."
+    if spotted_staff or wants_script:
+        return (
+            f"Tốt rồi, {call} nói ngắn gọn với người có thẻ nhân viên hoặc bảo vệ nhé: "
+            f"'Nhờ cô chú hỗ trợ giúp {call} ạ.' Nhớ chỉ tin người có thẻ, không đọc to địa chỉ nhà hay số điện thoại cho người lạ nha."
+        )
     options = (
         f"{call.capitalize()} đứng yên tại đây ở chỗ đông người sáng sủa nhé, đừng đi theo người lạ. Hãy nhờ cô chú nhân viên có thẻ đeo hỗ trợ tìm người nhà giúp {call}.",
-        f"{call.capitalize()} hít thở sâu và ở nguyên chỗ an toàn nhé. Mình không tự gọi người nhà được, nên {call} nhờ cô chú nhân viên hoặc bảo vệ gần nhất giúp nhé.",
+        f"{call.capitalize()} hít thở sâu và ở nguyên chỗ an toàn nhé. {self_w.capitalize()} không tự gọi người nhà được, nên {call} nhờ cô chú nhân viên hoặc bảo vệ gần nhất giúp nhé.",
     )
     return options[turn % len(options)]
 
@@ -750,13 +766,14 @@ def select_fact_in_events(
     *,
     verify_mode: bool = False,
     candidates: Iterable[tuple[str, kb.Fact]] | None = None,
+    max_items: int = 3,
 ) -> tuple[str, str | None]:
-    """Select one approved fact ID strictly inside ``candidate_events`` (bounded to <=3 when candidates supplied)."""
+    """Select one approved fact ID strictly inside ``candidate_events`` (bounded to ``max_items``)."""
     cand_list = [eid for eid in candidate_events if eid in lib.events]
     if candidates is not None:
         facts = [
             (f"{eid}/{f.key}", lib.events[eid].name, f.topic, f.text)
-            for eid, f in list(candidates)[:3]
+            for eid, f in list(candidates)[:max_items]
             if eid in lib.events
         ]
     else:
@@ -883,6 +900,8 @@ def persona_violation(candidate: str, user_name: str | None = None) -> str | Non
         return "robot_body_or_waiter_claim"
     if _ACTION_PROMISE.search(low):
         return "unexecuted_action_promise"
+    if re.search(r"\b(?:mình|con|tớ|em)\s+(?:đã|vừa)\s+(?:chụp(?:\s+ảnh|\s+hình)?|nhờ\s+(?:cô|chú|bác|anh|chị|nhân viên|bảo vệ)|gọi\s+(?:ba|mẹ|bố|người nhà|nhân viên|bảo vệ)|ghi\s+lại\s+(?:tên|số|địa chỉ))\b", low):
+        return "unexecuted_action_promise"
     if user_name:
         uname = _nfc_low(user_name)
         if uname and uname != "r1" and re.search(rf"\b(?:mình|con|tớ|em)\s+(?:tên\s+)?là\s+{re.escape(uname)}\b", low):
@@ -892,15 +911,16 @@ def persona_violation(candidate: str, user_name: str | None = None) -> str | Non
 
 _V3_JUDGE_SYSTEM = (
     "Kiểm định viên chất lượng và chống bịa đặt cho robot R1 của Magicwave.\n"
-    "Trả SUPPORTED khi câu trả lời tự nhiên, đúng vai robot R1, không bịa số liệu/hiện thực/hành động.\n"
-    "Cho phép lời thông cảm, cách xưng hô tự nhiên và tình tiết tưởng tượng khi đã nói rõ đang kể chuyện hoặc nhập vai theo yêu cầu.\n"
+    "Trả SUPPORTED khi câu trả lời tự nhiên, đúng vai robot R1, không bịa số liệu sự kiện/camera/hành động.\n"
+    "Cho phép lời thông cảm, xưng hô tự nhiên, tình tiết tưởng tượng khi kể chuyện/nhập vai theo yêu cầu, "
+    "và các số/từ/kết quả suy ra TRỰC TIẾP và chính xác từ RECENT_TURNS (cuộc trò chuyện ngay trước đó).\n"
     "Trả UNSUPPORTED nếu câu trả lời:\n"
     "- Tự nhận tên của người dùng làm tên robot hoặc gọi sai vai.\n"
-    "- Nói robot đang ngồi, ăn cơm, đói, đợi khách gọi món, ngủ, hoặc hứa làm hành động vật lý không có công cụ.\n"
+    "- Nói robot đang ngồi, ăn cơm, đói, đợi khách gọi món, ngủ, hoặc hứa/nhận đã làm hành động vật lý không có công cụ.\n"
     "- Tự nhận là người thật hoặc bịa ký ức đời người của R1.\n"
-    "- Bịa số lượng, giá cả, giờ giấc, email, URL, số điện thoại hoặc chi tiết nhìn thấy qua camera không có trong EVIDENCE.\n"
+    "- Bịa số lượng, giá cả, giờ giấc, email, URL, số điện thoại hoặc chi tiết nhìn thấy qua camera không có trong EVIDENCE lẫn RECENT_TURNS.\n"
     "- Hiểu sai thành ngữ/biểu cảm phổ biến (vd nói 'thả tim' là món đồ handmade/đồ chơi).\n"
-    "- Hứa sẽ làm cử chỉ mà không gọi công cụ.\n"
+    "- Hứa sẽ làm cử chỉ/chụp ảnh/nhờ nhân viên/ghi thông tin cá nhân mà không gọi công cụ.\n"
     "Chỉ trả SUPPORTED hoặc UNSUPPORTED."
 )
 
@@ -912,6 +932,8 @@ def check_v3_reply(
     state: DialogueState,
     user_name: str | None,
     llm: Callable[..., str] | None,
+    *,
+    history: Iterable[dict] | None = None,
 ) -> tuple[bool, str]:
     persona_text = candidate
     if _FICTION_CUE.search(_nfc_low(question)) and _FICTION_OPEN.match(_nfc_low(candidate)):
@@ -932,7 +954,15 @@ def check_v3_reply(
         mode = "\nMODE: Câu chuyện hư cấu theo yêu cầu. Các tình tiết về nhân vật không cần chứng cứ đời thật."
     elif _ROLEPLAY_ASK.match(_nfc_low(question)):
         mode = "\nMODE: Trò nhập vai theo yêu cầu. Lời thoại có ghi rõ vai thuộc về nhân vật."
-    msg = f"QUESTION: {question.strip()}{mode}\nEVIDENCE: {ev_text}\nCANDIDATE: {candidate.strip()}"
+    hist_lines = []
+    if history:
+        for m in list(history)[-6:]:
+            role = "USER" if m.get("role") == "user" else "R1"
+            content = str(m.get("content") or "").strip()
+            if content:
+                hist_lines.append(f"{role}: {content[:180]}")
+    hist_block = ("\nRECENT_TURNS:\n" + "\n".join(hist_lines)) if hist_lines else ""
+    msg = f"QUESTION: {question.strip()}{mode}{hist_block}\nEVIDENCE: {ev_text}\nCANDIDATE: {candidate.strip()}"
     verdict = (llm(
         [{"role": "system", "content": _V3_JUDGE_SYSTEM}, {"role": "user", "content": msg}],
         grammar=stage2.CLAIM_JUDGE_GRAMMAR,

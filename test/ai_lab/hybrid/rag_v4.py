@@ -90,7 +90,7 @@ _MULTI_EVENT_CUE_RE = re.compile(
     re.I,
 )
 _ALL_EVENTS_REF_RE = re.compile(
-    r"\b(?:cả\s+ba|cả\s+hai|tất\s+cả\s+(?:các\s+)?hội|mỗi\s+hội|từng\s+hội|theo\s+(?:đúng\s+)?thứ\s+tự)\b",
+    r"\b(?:cả\s+ba|cả\s+hai|(?:hai|ba)\s+hội\s+(?:đó|này|kia|ấy|vừa\s+(?:nói|hỏi)|đầu)|tất\s+cả\s+(?:các\s+)?hội|mỗi\s+hội|từng\s+hội|theo\s+(?:đúng\s+)?thứ\s+tự)\b",
     re.I,
 )
 _CONJ_MULTI_FACT_RE = re.compile(r"\b(?:và|với|cùng|kèm|lẫn|lúc\s+nào.*lúc\s+nào|mở\s+đóng)\b", re.I)
@@ -503,7 +503,10 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
         topics.append("rules")
     if is_programme_item:
         topics.append("programme")
-    if re.search(r"\b(?:tên đầy đủ|tên chính thức|tên gọi)\b", low):
+    if re.search(r"\b(?:tên đầy đủ|tên chính thức|tên gọi|ghi tên gì|tên gì trên)\b", low) or (
+        re.search(r"\btên gì\b", low)
+        and not re.search(r"\b(?:bạn|em|anh|chị|cô|chú|bác|ông|bà|con|cháu|mình|tôi|bé|robot|r1)\s+tên gì\b", low)
+    ):
         topics.append("name")
     # Drop spurious bare "vé" price hit when another specific topic was clearly asked (e.g. "bên tổ chức của hội vừa hỏi vé")
     if "price" in topics and not has_price_word and not has_gate_fee and len(topics) > 1:
@@ -684,8 +687,10 @@ def retrieve_candidates(
                     if e not in order_ids:
                         order_ids.append(e)
                 order_ids = order_ids[:3]
-            elif re.search(r"\bcả\s+hai\b", low) and len(order_ids) >= 2:
+            elif re.search(r"\b(?:cả\s+hai|hai\s+hội)\b", low) and len(order_ids) >= 2:
                 order_ids = order_ids[:2]
+            elif re.search(r"\b(?:ba\s+hội)\b", low) and len(order_ids) >= 3:
+                order_ids = order_ids[:3]
             else:
                 order_ids = list(live_ids)
             pairs_all: list[tuple[str, kb.Fact]] = []

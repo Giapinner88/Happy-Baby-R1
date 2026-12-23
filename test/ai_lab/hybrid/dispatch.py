@@ -1228,7 +1228,7 @@ class Dispatcher:
                 reply.why = sit["kind"]
                 self.v3_state.last_speech_act = sit["kind"]
                 reply.trace["handler"] = "support_followup"
-                return await self._rule(reply, v3.support_guidance(sit["kind"], self.v3_state, self.ledger.turn))
+                return await self._rule(reply, v3.support_guidance(sit["kind"], self.v3_state, self.ledger.turn, question))
         prev_user = next((m["content"] for _, turn in reversed(self._turns) for m in turn if m["role"] == "user"), "")
         active_ids = self.knowledge.active_event_ids()
 
@@ -1425,6 +1425,15 @@ class Dispatcher:
                 return await self._rule(reply, "Chào bạn!")
             return await self._rule(reply, v3.safe_chat_fallback(fast_soc, self.v3_state, self.memory.facts().get("name"), turn=self.ledger.turn))
 
+        # Photo confirmation / framing follow-up guard (never let chat LLM claim "đã chụp ảnh rồi" without a capture tool!)
+        if not re.search(r"\b(?:ở đâu|chỗ nào|được phép|có được|flash|quy định|nội quy|hội|chợ|lễ hội|phiên chợ)\b", said) and re.search(
+            r"\b(?:chụp\s+(?:đi|luôn|ngay|giúp|cho)|bắt\s+đầu\s+chụp|trong\s+khung|bắt\s+đầu\s+đi)\b", said
+        ) and (re.search(r"\b(?:chụp|ảnh|hình|khung)\b", said) or self.v3_state.last_speech_act == "photo"):
+            self.v3_state.last_speech_act = "photo"
+            reply.why = "no_camera_capture"
+            reply.trace["handler"] = "photo_guard"
+            return await self._rule(reply, f"{self_w.capitalize()} chưa có quyền bấm chụp ảnh trực tiếp trong phiên này nên chưa chụp được đâu. {call.capitalize()} dùng điện thoại hoặc nhờ cô chú nhân viên chụp giúp nha!")
+
         # Tier 1D: Direct RAG V4 fast path for unambiguous keyed/pending event queries (0 LLM calls!)
         rag_corr_ok = stage2.has_self_correction(question) and not re.search(r"\b(?:đừng|không muốn|từ chối|hủy|ngừng|dừng)\b", said)
         is_clock_math = bool(re.search(r"\d{1,2}\s*(?:giờ|:|h)", said) and re.search(r"\b(?:tới sớm|sớm hơn|muộn hơn|trễ hơn|lùi lại|cộng thêm|trừ đi|trước đó \d+|sau đó \d+|\d+ phút.*mấy giờ)\b", said))
@@ -1453,7 +1462,8 @@ class Dispatcher:
                     self.v3_state.active_event_id in active_ids
                     and re.search(r"\b(?:hội|quầy|lạc|chụp ảnh|làm thử|buổi|cách gọi|đón khách|nhận khách|chỗ nào|ở đâu|vị trí|địa điểm|địa chỉ|cổng|lối vào|mưa|trình diễn|biểu diễn|mấy giờ|giờ mở|giờ đóng|ban tổ chức|bên tổ chức|đơn vị tổ chức|sản phẩm|quy định|vé|được miễn|miễn vé|ưu đãi|tên chính thức|tên đầy đủ|biệt danh|cả hai|cả ba)\b", said)
                 )
-                if (is_pending_reply or is_event_switch_followup or is_active_ev_followup or (ev_hits_q and (topics_q or spec_q)) or (has_demo_ref and topics_q) or (has_item_spec) or ((topics_q or spec_q) and re.search(r"\b(?:vé|vào cửa|vào cổng|hội chợ|lễ hội|phiên chợ|ngày hội|tổ chức|wifi|bãi xe|gửi xe|đậu xe|đơn vị|bán gì|giờ mở|mở cửa|đóng cửa)\b", said))):
+                ev_named_question = bool(ev_hits_q and ("?" in question or re.search(r"\b(?:gì|nào|đâu|sao|mấy|bao nhiêu|ai|không|chưa|hả|nhỉ|thế nào|ra sao)\b", said)))
+                if (is_pending_reply or is_event_switch_followup or is_active_ev_followup or (ev_hits_q and (topics_q or spec_q)) or ev_named_question or (has_demo_ref and topics_q) or (has_item_spec) or ((topics_q or spec_q) and re.search(r"\b(?:vé|vào cửa|vào cổng|hội chợ|lễ hội|phiên chợ|ngày hội|tổ chức|wifi|bãi xe|gửi xe|đậu xe|đơn vị|bán gì|giờ mở|mở cửa|đóng cửa)\b", said))):
                     return await self._answer_v3_event(reply, question, prev_user, active_ids)
 
         # Tier 1E: Natural user pushback / correction recovery ("sai rồi", "nhầm rồi", "không đúng vậy", ...)
@@ -1757,6 +1767,35 @@ class Dispatcher:
                 return await self._missing_fact(reply)
             reply.why = "chat"
             return await self._answer_v3_chat(reply, question)
+        # Stage 3 true-hybrid recall fallback: if top-3 BM25 returned UNKNOWN inside a single
+        # live event scope (unfamiliar Vietnamese paraphrase), run one compact GBNF scan over
+        # ALL approved facts (<=12) of that event before giving up!
+        if kind != "fact" and len(cand_events) == 1 and res.in_event_scope and not verify_mode:
+            ev_fb = self.knowledge.library.events.get(cand_events[0])
+            if ev_fb is not None and 3 < len(ev_fb.facts) <= 12:
+                seen_fb = {f.key for _, f in res.facts}
+                all_cands = [(cand_events[0], f) for f in ev_fb.facts if f.key not in seen_fb]
+                if all_cands:
+                    try:
+                        kind2, fid2 = await self._call_llm(
+                            reply,
+                            v3.select_fact_in_events,
+                            question,
+                            prev_user,
+                            cand_events,
+                            self.knowledge.library,
+                            self.v3_llm,
+                            step="v3_rag_expand",
+                            verify_mode=False,
+                            candidates=all_cands,
+                            max_items=12,
+                        )
+                    except Exception:
+                        kind2, fid2 = "unknown", None
+                    if kind2 == "fact" and fid2:
+                        kind, fid = kind2, fid2
+                        reply.trace["rag_expanded"] = True
+
         if kind != "fact" or not fid:
             self.v3_state.pending_query = None
             return await self._missing_fact(reply)
@@ -1792,7 +1831,7 @@ class Dispatcher:
         else:
             try:
                 ok, reason = await self._call_llm(
-                    reply, v3.check_v3_reply, question, text, usable, self.v3_state, user_name, self.v3_llm, step="v3_judge"
+                    reply, v3.check_v3_reply, question, text, usable, self.v3_state, user_name, self.v3_llm, history=history, step="v3_judge"
                 )
             except Exception as error:
                 reply.problems.append(("v3_judge", type(error).__name__))
