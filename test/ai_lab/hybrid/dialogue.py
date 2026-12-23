@@ -9,6 +9,58 @@ _LOOK_AGAIN = {
     "người": "Bạn muốn mình nhìn lại rồi đếm thử không?",
     "ngón": "Bạn đưa tay lên để mình đếm lại nha?",
 }
+GESTURE_SPOKEN_BY_ID = {
+    "wave": (
+        "{self_cap} vẫy tay chào {call} nè!",
+        "Chào {call} nha, {self_w} vẫy tay đây!",
+        "Hế lô {call}, {self_w} giơ tay chào {call} nhé!",
+        "{self_cap} gửi {call} một cái vẫy tay thật tươi nha!",
+        "Xin chào {call} nhé!",
+    ),
+    "heart": (
+        "Thả tim tặng {call} nè!",
+        "Gửi {call} một trái tim siêu to nhé!",
+        "{self_cap} tặng {call} chiếc tim nha!",
+        "Bắn tim cho {call} đây nè!",
+        "Một trái tim nhỏ xinh dành cho {call} nhé!",
+    ),
+    "handshake": (
+        "Bắt tay làm quen với {call} nhé!",
+        "Rất vui được bắt tay {call} nha!",
+        "{self_cap} đưa tay bắt tay {call} nè!",
+        "Hợp tác vui vẻ nhé {call}!",
+        "Bắt tay một cái thật thân thiện nào {call}!",
+    ),
+    "cool_pose": (
+        "Để {self_w} tạo dáng thật ngầu cho {call} xem nha!",
+        "Một, hai, ba… tạo dáng nè {call}!",
+        "{self_cap} làm dáng chuẩn rồi đó, {call} thấy ngầu hông?",
+        "Tạo dáng cực chất tặng {call} nhé!",
+        "Chuẩn bị nhé {call}, {self_w} lên dáng ngay đây!",
+    ),
+    "determined": (
+        "Cố lên nhé {call}, {self_w} cổ vũ hết mình nè!",
+        "Quyết tâm nào {call} ơi!",
+        "{self_cap} giơ nắm tay tiếp thêm năng lượng cho {call} nha!",
+        "Làm được mà {call}, cố lên nha!",
+        "Năng lượng đầy bình luôn, cố lên nhé {call}!",
+    ),
+    "give_gift": (
+        "Tặng {call} một món quà nhỏ nè!",
+        "{self_cap} gửi {call} phần quà nha, nhận lấy nhé!",
+        "Một món quà xinh từ {self_w} dành tặng {call} nè!",
+        "Gửi tặng {call} nhé, chúc {call} thật vui nha!",
+        "{self_cap} trao quà cho {call} đây nè!",
+    ),
+}
+
+
+def gesture_say(gesture_id: str, call: str = "bạn", self_w: str = "mình", turn: int = 0) -> str:
+    pool = GESTURE_SPOKEN_BY_ID.get(gesture_id)
+    if not pool:
+        return ""
+    fmt = {"call": call, "call_cap": call.capitalize(), "self_w": self_w, "self_cap": self_w.capitalize()}
+    return _pick(pool, turn).format(**fmt)
 _UNCLEAR = {
     "người": (
         "Mình nhìn chưa rõ hết mọi người, bạn đứng thoáng ra một chút để mình xem lại nhé.",
@@ -89,31 +141,65 @@ def count(evidence, turn=0, previous=None):
                 "Ôi, mình nhìn quanh chưa thấy ai đứng trước mặt cả.",
                 "Chỗ trước mặt mình hiện chưa có ai đâu nè.",
                 "Mình ngó thử rồi mà chưa thấy ai ở đây cả.",
-                "Trước mặt mình đang vắng tanh, chưa thấy ai hết nha.",
+                "Trước mặt mình đang vắng, chưa thấy ai hết nha.",
+                "Lúc này chưa có ai đứng trong tầm nhìn của mình đâu.",
+                "Ủa, trống trơn à, mình chưa thấy ai hết nhé.",
+                "Chỗ này tạm thời chưa thấy bóng ai nha.",
             ), turn)
         if previous is not None and type(previous) is int and previous != n:
             if n < previous:
-                return "Giờ còn %d người nhé." % n
-            return "Giờ có thêm %d người, thành %d người nhé." % (n - previous, n)
+                return _pick((
+                    "Giờ còn %d người nhé.",
+                    "Bớt đi rồi, hiện chỉ còn %d người thôi nha.",
+                    "Mình nhìn lại thấy còn %d người nè.",
+                    "Lúc này giảm xuống còn %d người rồi đó.",
+                    "Ồ, giờ còn lại %d người thôi.",
+                ), turn) % n
+            diff = n - previous
+            return _pick((
+                "Giờ có thêm %d người, thành %d người nhé.",
+                "Mới vào thêm %d người nữa, tổng là %d người nha.",
+                "Đông hơn rồi, tăng %d người nên giờ có %d người nè.",
+                "Thêm %d người so với lúc nãy, tổng cộng %d người nhé.",
+                "Mình đếm lại là %d người, nhiều hơn trước %d người đó.",
+            ), turn) % ((n, diff) if turn % 5 == 4 else (diff, n))
         return _pick((
             "Mình thấy %d người ở trước mặt nhé.",
             "Có %d người trước mặt nè.",
             "Mình đếm được %d người nha.",
             "Trước mặt mình đang có %d người.",
+            "Nhìn nhanh thì có %d người ở đây đó.",
+            "Hiện tại có %d người đang đứng trước mình nè.",
+            "Mình vừa đếm kỹ rồi, %d người nhé.",
+            "Cả thảy %d người trong khung nhìn nha.",
+            "Ồ, có %d người trước mặt mình nè.",
         ), turn) % n
     if n == 0:
         return _pick((
             "Ơ, bạn đang nắm tay lại mà, chưa xòe ngón nào đâu nè.",
             "Mình thấy bạn đang nắm tay lại rồi, chưa xòe ngón nào đâu.",
             "Bạn đang nắm chặt tay mà, đâu có giơ ngón nào đâu nha.",
+            "Chưa có ngón nào xòe ra hết đó bạn ơi.",
+            "Tay đang khép lại rồi nên là 0 ngón nhé.",
+            "Mình chưa thấy ngón nào giơ lên cả nha.",
         ), turn)
     if previous is not None and type(previous) is int and previous != n:
-        return "Giờ là %d ngón tay nhé." % n
+        return _pick((
+            "Giờ là %d ngón tay nhé.",
+            "Đổi rồi nè, giờ bạn đang giơ %d ngón nha.",
+            "Mình nhìn lại thấy %d ngón tay rồi.",
+            "Hiện tại là %d ngón tay đó.",
+            "Cập nhật nhé, đang có %d ngón tay nè.",
+        ), turn) % n
     return _pick((
         "Mình thấy %d ngón tay nhé.",
         "Bạn đang giơ %d ngón tay nè.",
         "Có %d ngón tay nha.",
         "Mình đếm được %d ngón tay.",
+        "Nhìn rõ rồi, %d ngón tay đó.",
+        "Đúng %d ngón tay đang xòe ra nhé.",
+        "Mình soi thấy %d ngón nè.",
+        "Tay bạn đang giơ %d ngón nha.",
     ), turn) % n
 
 
@@ -153,6 +239,9 @@ def past(value, turn=0, unclear=False):
         "Hồi nãy mình nhớ là có %s %s nha.",
         "Mới vừa rồi mình thấy %s %s nè.",
         "Mình vẫn nhớ rõ, lúc nãy là %s %s đó bạn.",
+        "Lần trước mình ghi nhận là %s %s nhé.",
+        "Theo trí nhớ vừa rồi thì là %s %s nha.",
+        "Trước đó một chút là %s %s đó.",
     ), turn) % (spoken(value.amount), value.unit)
 
 
@@ -162,4 +251,6 @@ def look_again(unit):
 LOST_PERSON_SAY = (
     "Đừng lo nhé, bạn đứng yên ở đây một chút rồi gọi cô chú nhân viên gần nhất giúp tìm người nhà nha.",
     "Mình không biết người nhà bạn đang ở đâu, bạn ở nguyên chỗ an toàn và nhờ nhân viên ban tổ chức hỗ trợ nhé.",
+    "Bình tĩnh nha, bạn cứ đứng yên chỗ đông người sáng sủa rồi nhờ cô chú có thẻ nhân viên hỗ trợ tìm giúp nhé.",
+    "Mình không tự gọi người nhà được, nên bạn ở yên ngay đây và báo bác bảo vệ hoặc nhân viên gần nhất nha.",
 )

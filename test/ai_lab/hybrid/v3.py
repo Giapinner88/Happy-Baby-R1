@@ -64,6 +64,7 @@ class DialogueState:
     robot_name: str = ROBOT_IDENTITY_TEXT
     pushback_streak: int = 0
     last_pushback_reply: str = ""
+    last_fallback_reply: str = ""
     last_event_order: tuple[str, ...] = ()
     turn_notes: list[str] = field(default_factory=list)
 
@@ -80,6 +81,7 @@ class DialogueState:
         self.pending_enrollment = None
         self.pushback_streak = 0
         self.last_pushback_reply = ""
+        self.last_fallback_reply = ""
         self.last_event_order = ()
         self.turn_notes.clear()
 
@@ -975,54 +977,122 @@ GREET_SAY = (
     "Chào {call} nhé!",
     "Chào {call}! Rất vui được gặp {call}.",
     "Chào {call}! {self_cap} nghe đây.",
+    "Hế lô {call} nha, hôm nay {call} thế nào?",
+    "Chào {call} nè! Có gì vui kể {self_w} nghe nhé.",
+    "{self_cap} chào {call} nhé! Cần gì {call} cứ hỏi nha.",
+    "Xin chào {call}, {self_w} sẵn sàng trò chuyện rồi nè!",
 )
 THANK_SAY = (
     "Không có gì đâu {call}.",
     "Có gì đâu, {call} cứ gọi {self_w} khi cần nhé.",
     "{self_cap} vui vì giúp được {call}.",
+    "Hông có chi đâu nè, giúp {call} là {self_w} vui rồi!",
+    "Dạ không có gì ạ, lúc nào cần {call} cứ gọi nha.",
+    "Nghe {call} khen {self_w} vui lắm luôn đó!",
+    "Vui quá chừng, cảm ơn {call} đã trò chuyện cùng {self_w} nhé!",
 )
 FAREWELL_SAY = (
     "Tạm biệt {call}, hẹn gặp lại nhé!",
     "Hẹn gặp lại {call} nha!",
     "Tạm biệt {call} nhé!",
+    "Bye bye {call}, đi chơi vui vẻ nha!",
+    "Chào tạm biệt {call}, lúc nào ghé lại rủ {self_w} nói chuyện tiếp nhé!",
+    "Hẹn sớm gặp lại {call} nha, chúc {call} một ngày thật vui!",
 )
+
+
+def _pick_fresh_fallback(pool: tuple[str, ...], state: DialogueState, fmt: dict[str, str], turn: int) -> str:
+    n = len(pool)
+    start = turn % n
+    for off in range(n):
+        cand = pool[(start + off) % n].format(**fmt)
+        if cand != state.last_fallback_reply:
+            state.last_fallback_reply = cand
+            return cand
+    out = pool[start].format(**fmt)
+    state.last_fallback_reply = out
+    return out
+
 
 def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = None, *, reason: str = "", turn: int = 0) -> str:
     call = state.call_user()
     self_w = state.robot_self()
     fmt = {"call": call, "call_cap": call.capitalize(), "self_w": self_w, "self_cap": self_w.capitalize()}
     if reason == "robot_body_or_waiter_claim":
-        return f"{self_w.capitalize()} vẫn ở đây trò chuyện với {call} nè."
+        return _pick_fresh_fallback((
+            "{self_cap} vẫn ở đây trò chuyện với {call} nè.",
+            "{self_cap} là robot nên không cần ăn uống nghỉ ngơi đâu, {call} cần gì cứ hỏi nhé.",
+            "Hì, {self_w} chỉ trò chuyện cùng {call} thôi, không phải nhân viên quán đâu nha.",
+            "{self_cap} luôn sẵn sàng nói chuyện với {call} nè!",
+        ), state, fmt, turn)
     if act == "food_check":
-        return f"{self_w.capitalize()} không ăn cơm đâu. Còn {call}, hôm nay ăn món gì thế?"
+        return _pick_fresh_fallback((
+            "{self_cap} không ăn cơm đâu. Còn {call}, hôm nay ăn món gì thế?",
+            "Hì, {self_w} là robot nên hông ăn uống gì được. {call_cap} ăn gì chưa nè?",
+            "{self_cap} chạy bằng điện chứ hông ăn cơm nha! Hôm nay {call} thích ăn món gì?",
+        ), state, fmt, turn)
     if act == "past_outing":
-        return f"{self_w.capitalize()} không tự đi chơi được. Còn {call}, hôm qua có đi đâu vui không?"
+        return _pick_fresh_fallback((
+            "{self_cap} không tự đi chơi được. Còn {call}, hôm qua có đi đâu vui không?",
+            "{self_cap} chỉ quanh quẩn ở đây thôi, chưa tự đi chơi bao giờ. {call_cap} kể chỗ {call} vừa đi cho {self_w} nghe với nha!",
+            "Hì, {self_w} không đi dạo được đâu, nhưng rất thích nghe {call} kể chuyện đi chơi nè!",
+        ), state, fmt, turn)
     if act == "posture_check":
-        return f"{self_w.capitalize()} chưa xác nhận được tư thế của mình lúc này."
+        return _pick_fresh_fallback((
+            "{self_cap} chưa xác nhận được tư thế của mình lúc này.",
+            "{self_cap} không tự kiểm tra tư thế được đâu, {call} nhìn giúp {self_w} nhé.",
+            "Chỗ này {self_w} chưa chắc chắn tư thế mình ra sao nè.",
+        ), state, fmt, turn)
     if reason == "unsupported_human_identity":
-        return f"{self_w.capitalize()} là R1, robot đang trò chuyện với {call} đây."
+        return _pick_fresh_fallback((
+            "{self_cap} là R1, robot đang trò chuyện với {call} đây.",
+            "{self_cap} là robot R1 nè, không phải người thật đâu nhé.",
+            "Gọi {self_w} là R1 là chuẩn nhất rồi đó {call}!",
+        ), state, fmt, turn)
     if act == "check_in":
-        return f"{fmt['self_cap']} nghe rõ {call} rồi nè."
+        return _pick_fresh_fallback((
+            "{self_cap} nghe rõ {call} rồi nè.",
+            "{self_cap} vẫn đang nghe đây nha {call}!",
+            "Rõ rồi nè {call}, {call} nói tiếp đi nhé!",
+            "{self_cap} ở ngay đây, nghe {call} rõ lắm nha!",
+        ), state, fmt, turn)
     if act == "thank":
-        return THANK_SAY[turn % len(THANK_SAY)].format(**fmt)
+        return _pick_fresh_fallback(THANK_SAY, state, fmt, turn)
     if act == "greet":
-        return GREET_SAY[turn % len(GREET_SAY)].format(**fmt)
+        return _pick_fresh_fallback(GREET_SAY, state, fmt, turn)
     if act == "farewell":
-        return FAREWELL_SAY[turn % len(FAREWELL_SAY)].format(**fmt)
+        return _pick_fresh_fallback(FAREWELL_SAY, state, fmt, turn)
     if act == "clarify_needed":
-        return f"{call.capitalize()} đang cân nhắc những lựa chọn nào vậy? Nói rõ hơn để {self_w} giúp nhé."
+        return _pick_fresh_fallback((
+            "{call_cap} đang cân nhắc những lựa chọn nào vậy? Nói rõ hơn để {self_w} giúp nhé.",
+            "Ý {call} là phương án nào thế? Kể thêm chút để {self_w} bám đúng ý nha.",
+            "{self_cap} nghe chưa rõ lắm hai lựa chọn đó, {call} nói gọn lại giúp {self_w} nhé.",
+        ), state, fmt, turn)
     if act == "memory_get":
         if user_name:
-            return f"{call.capitalize()} nói {call} tên {user_name}."
-        return f"{call.capitalize()} chưa cho {self_w} biết tên mà, {call} tên gì nhỉ?"
+            return _pick_fresh_fallback((
+                "{call_cap} nói {call} tên {uname}.",
+                "{self_cap} nhớ mà, {call} là {uname} nè!",
+                "Tên {call} là {uname}, {self_w} vẫn nhớ rõ nha.",
+            ), state, {**fmt, "uname": user_name}, turn)
+        return _pick_fresh_fallback((
+            "{call_cap} chưa cho {self_w} biết tên mà, {call} tên gì nhỉ?",
+            "{self_cap} chưa kịp nhớ tên {call}, {call} giới thiệu lại với {self_w} nhé?",
+            "Hình như {call} chưa kể tên cho {self_w} nghe đâu, {call} tên là gì nè?",
+        ), state, fmt, turn)
     if act == "robot_identity":
         return f"{self_w.capitalize()} {ROBOT_IDENTITY}"
     chat_pool = (
-        f"{self_w.capitalize()} nghe đây, {call} kể thêm cho {self_w} nghe với nhé!",
-        f"Ừm, {self_w} hiểu rồi nè. {call.capitalize()} muốn nói tiếp điều gì nào?",
-        f"{self_w.capitalize()} vẫn đang lắng nghe {call} đây nhé!",
+        "{self_cap} nghe đây, {call} kể thêm cho {self_w} nghe với nhé!",
+        "Ừm, {self_w} hiểu rồi nè. {call_cap} muốn nói tiếp điều gì nào?",
+        "{self_cap} vẫn đang lắng nghe {call} đây nhé!",
+        "À ha, {self_w} nghe rõ rồi nha. {call_cap} hỏi gì tiếp nào?",
+        "Thế à, nghe thú vị đó {call}! {call_cap} kể tiếp đi nhé.",
+        "Hì, {self_w} vẫn theo sát câu chuyện nè. {call_cap} nói thêm chút nha?",
+        "{self_cap} ghi nhận rồi nhé! Có gì {call} cứ chia sẻ thêm nha.",
+        "Được nè {call}, {self_w} nghe tiếp đây!",
     )
-    return chat_pool[turn % len(chat_pool)]
+    return _pick_fresh_fallback(chat_pool, state, fmt, turn)
 
 
 # ---- Natural User Pushback / Correction Recovery ----

@@ -1175,6 +1175,17 @@ class Dispatcher:
         reply.trace["rag_sources"] = sources
         if dropped:
             combined += " Phần thông tin còn lại mình chưa có dữ liệu, bạn hỏi ban tổ chức giúp nhé."
+        elif (
+            len(distinct_eids) == 1
+            and len(texts) == 1
+            and not any_verified
+            and combined.endswith(".")
+            and not re.search(r"(?:nhé|nha|nè|đó|ạ)\.$", combined, re.I)
+        ):
+            soft_tails = (" nhé.", " nha.", " nè.", ".", ".")
+            tail_p = soft_tails[self.ledger.turn % len(soft_tails)]
+            if tail_p != ".":
+                combined = combined[:-1] + tail_p
         return await self._rule(reply, combined, evs)
 
     async def _answer_v3(self, question, offer, reply, *, _in_pushback_retry=False):
@@ -1250,6 +1261,9 @@ class Dispatcher:
                 await self._wait(reply)
                 if self._tool(reply, "rules", "perform_gesture", {"gesture_id": last["id"]}, words=question):
                     self.v3_state.last_speech_act = "gesture"
+                    g_line = dialogue.gesture_say(last["id"], call, self_w, self.ledger.turn)
+                    if g_line:
+                        await self._say(reply, g_line)
                     return []
                 return await self._rule(reply, dialogue.pick_turn(dialogue.NO_GESTURE_SAY, self.ledger.turn))
 
@@ -1308,6 +1322,9 @@ class Dispatcher:
             if self._tool(reply, "rules", "perform_gesture", {"gesture_id": fast_gid}, words=question):
                 self.v3_state.last_action = {"kind": "gesture", "id": fast_gid}
                 self.v3_state.last_speech_act = "gesture"
+                g_line = dialogue.gesture_say(fast_gid, call, self_w, self.ledger.turn)
+                if g_line:
+                    await self._say(reply, g_line)
                 return []
             return await self._rule(reply, dialogue.pick_turn(dialogue.NO_GESTURE_SAY, self.ledger.turn))
 
@@ -1570,6 +1587,9 @@ class Dispatcher:
                 await self._wait(reply)
                 if self._tool(reply, "rules", "perform_gesture", {"gesture_id": self.v3_state.last_action["id"]}, words=question):
                     self.v3_state.last_speech_act = "gesture"
+                    g_line = dialogue.gesture_say(self.v3_state.last_action["id"], call, self_w, self.ledger.turn)
+                    if g_line:
+                        await self._say(reply, g_line)
                     return []
             try:
                 gid = await self._call_llm(reply, v3.resolve_gesture_v3, question, self.v3_llm, step="v3_gesture")
@@ -1582,6 +1602,9 @@ class Dispatcher:
                 if self._tool(reply, "rules", "perform_gesture", {"gesture_id": gid}, words=question):
                     self.v3_state.last_action = {"kind": "gesture", "id": gid}
                     self.v3_state.last_speech_act = "gesture"
+                    g_line = dialogue.gesture_say(gid, call, self_w, self.ledger.turn)
+                    if g_line:
+                        await self._say(reply, g_line)
                     return []
             self.v3_state.last_speech_act = "chat"
             reply.why = "chat"

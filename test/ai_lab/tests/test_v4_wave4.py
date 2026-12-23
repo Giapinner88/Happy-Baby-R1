@@ -102,7 +102,7 @@ def test_natural_count_first_and_delta_wording():
     w3.ask("Có mấy người trước mặt?")
     w3.sees = [2]
     r_drop = w3.ask("Còn bây giờ?")
-    assert "giờ còn 2 người" in r_drop.said[0].lower()
+    assert "còn" in r_drop.said[0].lower() and "2 người" in r_drop.said[0].lower()
 
 
 def test_social_chat_skips_redundant_subclassifier():
