@@ -441,7 +441,8 @@ def retrieve_candidates(
             new_pending = {"topic": effective_topics[0], "subject": "event", "attribute": effective_topics[0], "event_ids": list(matched)} if effective_topics else (dict(pending) if pending else None)
             return RetrievalResult("which_event", tuple(matched), topics=tuple(effective_topics), pending=new_pending, reason=f"ambiguous_{match_kind}", matched_explicit=True, in_event_scope=True)
         target_eids = [matched[0]]
-    elif active_event_id in live_ids and (_DEMO_EVENT_REF.search(low) or re.match(r"^(?:còn|thế|vậy|và|tối|sáng|chiều|địa chỉ|ở đâu|mấy giờ|giá|ai|đơn vị)\b", low) or (effective_topics and not _NAMED_EVENT_CUE.search(question))):
+    elif active_event_id in live_ids and not _NAMED_EVENT_CUE.search(question):
+        # Stay locked to the active event until the speaker names another event or asks to switch
         target_eids = [active_event_id]
     elif len(live_ids) == 1:
         # Check if query contains a capitalized multi-word proper noun (not at sentence start alone) that does NOT match the sole active event!
@@ -548,15 +549,20 @@ def retrieve_candidates(
                 pl_c, ws_c, _ = heard_chk
                 idx_c = rag_index.lib.index[eid]
                 # Score excluding the event name words so generic event mentions don't inflate dia-chi
-                tp_score = idx_c.score(cand[0].key, ws_c, pl_c)
+                ev_obj = rag_index.lib.events[eid]
+                ev_names = sorted((tuple(kb._alike(kb.split(n))) for n in (ev_obj.name, *ev_obj.aliases)), key=len, reverse=True)
+                ws_body = kb._without(ws_c, ev_names)
+                if not ws_body:
+                    ws_body = ws_c
+                tp_score = idx_c.score(cand[0].key, ws_body, pl_c)
                 bm_all = []
-                for f_all in rag_index.lib.events[eid].facts:
-                    if not _valid_fact(f_all):
+                for f_all in ev_obj.facts:
+                    if not _valid_fact(f_all) or f_all.topic == "name":
                         continue
-                    sc_all = idx_c.score(f_all.key, ws_c, pl_c)
+                    sc_all = idx_c.score(f_all.key, ws_body, pl_c)
                     bm_all.append((sc_all, eid, f_all))
                 bm_all.sort(key=lambda r: -r[0])
-                if bm_all and bm_all[0][2].key != cand[0].key and bm_all[0][0] > tp_score * 1.15 and bm_all[0][0] >= 1.5:
+                if bm_all and bm_all[0][2].key != cand[0].key and bm_all[0][0] > tp_score * 1.25 and bm_all[0][0] >= 2.0:
                     top_bm = tuple((e2, f2) for sc2, e2, f2 in bm_all[:max_candidates] if sc2 > 0)
                     return RetrievalResult("ambiguous", (eid,), top_bm, topics=(tp,), reason="bm25_override_topic", matched_explicit=bool(matched), in_event_scope=in_scope)
             return RetrievalResult("direct", (eid,), ((eid, cand[0]),), topics=(tp,), reason="typed_topic_direct", matched_explicit=bool(matched), in_event_scope=in_scope)
