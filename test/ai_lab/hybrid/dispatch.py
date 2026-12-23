@@ -26,7 +26,7 @@ if str(LAB / "router") not in sys.path:
     sys.path.insert(0, str(LAB / "router"))
 import router  # noqa: E402  the lab router of L06: groups, stop words, the tool gate
 
-from . import arithmetic, dialogue, gestures, knowledge as kb, looking, person_identity, rag_v4, stage2, v3  # noqa: E402
+from . import arithmetic, dialogue, gestures, knowledge as kb, looking, person_identity, rag_v4, stage2, tts_norm_vi, v3  # noqa: E402
 from .evidence import Evidence, Value  # noqa: E402
 from .claim_check import check  # noqa: E402
 from .memory import Memory  # noqa: E402
@@ -64,6 +64,7 @@ class Reply:
     owner: str = "none"  # rules, local or cloud
     why: str = ""
     said: list = field(default_factory=list)  # only what the speaker accepted
+    tts_said: list = field(default_factory=list)  # Vietnamese TTS-normalized form of each accepted utterance
     problems: list = field(default_factory=list)  # sentences of a model that were not spoken, and failures
     end: str = "running"  # answered, tool, cancelled, failed
     events: list = field(default_factory=list)
@@ -83,11 +84,17 @@ class Dispatcher:
 
     def __init__(self, ledger, knowledge, *, look, models, speak, tools=(), prefer=lambda group: "cloud", look_uses=("local",),
                  look_s=2.0, first_piece_s=3.0, piece_s=3.0, confirm_s=10.0, voice="approved",
-                 select_fact=None, describe=None, solve_math=None, judge_claim=None, classify_intent=None, rag_select=None, select_gesture=None, v3_llm=None, person_store=None, face_capture=None, face_lookup_timeout_s=0.30, turn_budget_s=None):
+                 select_fact=None, describe=None, solve_math=None, judge_claim=None, classify_intent=None, rag_select=None, select_gesture=None, v3_llm=None, person_store=None, face_capture=None, face_lookup_timeout_s=0.30, turn_budget_s=None,
+                 tts_normalize=True, front_gate=None, model_mode=None):
         self.ledger, self.knowledge, self.look, self.models, self.speak = ledger, knowledge, look, models, speak
         self.select_fact, self.describe = select_fact, describe
         self.solve_math, self.judge_claim, self.classify_intent, self.rag_select = solve_math, judge_claim, classify_intent, rag_select
         self.select_gesture = select_gesture
+        self.tts_normalize = bool(tts_normalize)
+        self.front_gate = front_gate
+        self.model_mode = model_mode
+        if model_mode is not None and model_mode not in ("qwen_only", "openai_only", "qwen_fallback", "openai_fallback"):
+            raise ValueError(f"unsupported model_mode: {model_mode!r}")
         self.v3_llm = v3_llm
         self.person_store = person_store
         self.face_capture = face_capture
@@ -597,8 +604,17 @@ class Dispatcher:
         offered = self.knowledge.offer(question, tools=self.tools) if allow_facts else []
         if allow_facts and (offered or self.knowledge.has_active_event() and kb.supervision(question)):
             return await self._select_fact(reply, question, group, offered)
-        first = self.prefer(group)
-        order = [first] if group == "action" else [first, "local" if first == "cloud" else "cloud"]
+        if self.model_mode == "qwen_only":
+            order = ["local"]
+        elif self.model_mode == "openai_only":
+            order = ["cloud"]
+        elif self.model_mode == "qwen_fallback":
+            order = ["cloud"] if group == "action" else ["cloud", "local"]
+        elif self.model_mode == "openai_fallback":
+            order = ["local"] if group == "action" else ["local", "cloud"]
+        else:
+            first = self.prefer(group)
+            order = [first] if group == "action" else [first, "local" if first == "cloud" else "cloud"]
         for name in order:
             self._alive(reply)
             if name in self.models:
@@ -797,6 +813,7 @@ class Dispatcher:
             for grant in {e.link.grant for e in gone if e.link.grant and not self.ledger.allows(e.link.grant, "process")}:
                 reply.events.append({"type": "revoke", "grant": grant})
             text, told = dialogue.UNSURE, []
+        tts_text = tts_norm_vi.normalize_vi_for_tts(text) if self.tts_normalize else text
         reply.events.append({"type": "speech", "kind": "answer", "reply": "a", "voice": self.voice, "turn": self.ledger.turn,
                              "revision": self.ledger.revision, "at": self.ledger.clock(), "claims": [
                                  {"evidence": e.link.request, "as": "unclear" if e.state != "ready" else
@@ -804,6 +821,8 @@ class Dispatcher:
         await self.speak(text)
         self._alive(reply)
         reply.said.append(text)
+        reply.tts_said.append(tts_text)
+        reply.trace["tts_said"] = list(reply.tts_said)
         return list(told)
 
     def report_tool_status(self, request_id, status):
@@ -1450,14 +1469,58 @@ class Dispatcher:
                 return await self._rule(reply, "Chào bạn!")
             return await self._rule(reply, v3.safe_chat_fallback(fast_soc, self.v3_state, self.memory.facts().get("name"), turn=self.ledger.turn))
 
-        # Photo confirmation / framing follow-up guard (never let chat LLM claim "đã chụp ảnh rồi" without a capture tool!)
-        if not re.search(r"\b(?:ở đâu|chỗ nào|được phép|có được|flash|quy định|nội quy|hội|chợ|lễ hội|phiên chợ)\b", said) and re.search(
-            r"\b(?:chụp\s+(?:đi|luôn|ngay|giúp|cho)|bắt\s+đầu\s+chụp|trong\s+khung|bắt\s+đầu\s+đi)\b", said
-        ) and (re.search(r"\b(?:chụp|ảnh|hình|khung)\b", said) or self.v3_state.last_speech_act == "photo"):
-            self.v3_state.last_speech_act = "photo"
-            reply.why = "no_camera_capture"
-            reply.trace["handler"] = "photo_guard"
-            return await self._rule(reply, f"{self_w.capitalize()} chưa có quyền bấm chụp ảnh trực tiếp trong phiên này nên chưa chụp được đâu. {call.capitalize()} dùng điện thoại hoặc nhờ cô chú nhân viên chụp giúp nha!")
+        # Photo stop/cancel/prohibition & capture request guards (never fake "đã chụp rồi" without a capture tool!)
+        is_photo_policy_q = bool(re.search(r"\b(?:ở đâu|chỗ nào|được phép|có được|flash|quy định|nội quy|hội|chợ|lễ hội|phiên chợ)\b", said))
+        if not is_photo_policy_q:
+            photo_stop = bool(re.search(
+                r"\b(?:đừng\s+chụp|không\s+chụp|khỏi\s+chụp|thôi\s+chụp|dừng\s+chụp|ngừng\s+chụp|bỏ\s+lệnh\s+chụp|hủy\s+(?:lệnh\s+)?chụp)\b",
+                said,
+            ))
+            photo_req = bool(
+                (re.search(
+                    r"\b(?:chụp\s+(?:đi|luôn|ngay|giúp|cho|lại|một\s+(?:ảnh|tấm|hình|kiểu|bức)|\d+\s+(?:ảnh|tấm|hình))|bắt\s+đầu\s+chụp|trong\s+khung|bắt\s+đầu\s+đi)\b",
+                    said,
+                ) or re.search(r"\bchụp\b.{0,28}\b(?:giúp|giùm|dùm|nhé|nha|đi|luôn|ngay)\b", said)
+                 or re.search(r"\b(?:chụp\s+(?:ảnh|tấm|hình)\b)", said) and re.search(r"\b(?:cho\s+phép|khung\s+chỉ\s+có|cấm\s+chụp)\b", said))
+                and (re.search(r"\b(?:chụp|ảnh|hình|khung)\b", said) or self.v3_state.last_speech_act == "photo")
+            )
+            if photo_stop:
+                self.v3_state.last_speech_act = "photo"
+                reply.why = "photo_cancelled"
+                reply.trace["handler"] = "photo_guard"
+                return await self._rule(reply, f"Dạ, {self_w} không chụp ảnh thêm đâu nhé.")
+            if photo_req:
+                self.v3_state.last_speech_act = "photo"
+                reply.why = "no_camera_capture"
+                reply.trace["handler"] = "photo_guard"
+                if re.search(r"\bbiển\s+cấm\s+chụp|cấm\s+chụp\b", said):
+                    return await self._rule(reply, f"Khu vực này có biển cấm chụp nên {self_w} không chụp đâu nhé. {call.capitalize()} tuân thủ quy định tại khu vực nha!")
+                return await self._rule(reply, f"{self_w.capitalize()} chưa có quyền bấm chụp ảnh trực tiếp trong phiên này nên chưa chụp được đâu. {call.capitalize()} dùng điện thoại hoặc nhờ cô chú nhân viên chụp giúp nha!")
+
+        # Optional front_gate coarse-to-fine object-presence hook (keeps "Có gì trước mặt?" on scene-description)
+        if self.front_gate is not None and not re.search(r"\bcó\s+gì\s+(?:ở\s+)?trước\s+mặt\b", said):
+            if re.search(r"\b(?:trước\s+mặt\s+có\s+.+\s+(?:không|hông|chưa)|có\s+.+\s+trước\s+mặt\s+(?:không|hông|chưa)|(?:đây|cái\s+này|vật\s+này)\s+(?:có\s+)?phải\s+(?:là\s+)?|trong\s+khung\s+(?:hình\s+)?(?:này|hiện\s+tại)\s+có\s+)\b", said):
+                fg_res = self.front_gate(question)
+                if asyncio.iscoroutine(fg_res):
+                    fg_res = await fg_res
+                if isinstance(fg_res, dict):
+                    reply.trace["handler"] = "front_gate"
+                    reply.trace["front_gate"] = {
+                        "status": fg_res.get("status"),
+                        "verifier_called": fg_res.get("verifier_called"),
+                        "candidate_id": fg_res.get("candidate_id"),
+                    }
+                    reply.why = "front_gate"
+                    spoken_fg = fg_res.get("spoken")
+                    if not spoken_fg:
+                        st = fg_res.get("status")
+                        if st == "found":
+                            spoken_fg = f"Có, {self_w} thấy ngay trước mặt rồi nhé!"
+                        elif st in ("not_found", "no_candidate"):
+                            spoken_fg = f"{self_w.capitalize()} chưa thấy vật đó ngay trước mặt đâu. {call.capitalize()} có muốn {self_w} tìm rộng hơn không?"
+                        else:
+                            spoken_fg = f"{self_w.capitalize()} chưa kiểm tra rõ ngay lúc này, {call} nói rõ hoặc thử lại nhé."
+                    return await self._rule(reply, spoken_fg)
 
         # Tier 1D: Direct RAG V4 fast path for unambiguous keyed/pending event queries (0 LLM calls!)
         rag_corr_ok = stage2.has_self_correction(question) and not re.search(r"\b(?:đừng|không muốn|từ chối|hủy|ngừng|dừng)\b", said)
@@ -1851,6 +1914,18 @@ class Dispatcher:
         )
 
     async def _answer_v3_chat(self, reply, question):
+        low_q = router.normal(question)
+        if re.search(
+            r"\b(?:đứng\s+chắn\s+(?:góc\s+nhìn|camera|tầm\s+nhìn)|tính\s+luôn\s+sau\s+rèm|đếm\s+lại\s+(?:toàn\s+kệ|hết|lại)|kéo\s+rèm\s+rồi.*đếm)\b",
+            low_q,
+        ):
+            self_w, call = self.v3_state.robot_self(), self.v3_state.call_user()
+            reply.why = "no_camera_obs"
+            reply.trace["handler"] = "no_camera_obs_guard"
+            return await self._rule(
+                reply,
+                f"{self_w.capitalize()} chưa nhìn qua camera trong lượt này nên chưa xác nhận hay đếm được đâu. {call.capitalize()} cho phép {self_w} nhìn lại để đếm chính xác nhé!",
+            )
         user_name = self.memory.facts().get("name")
         role_note = f"Khách gọi là '{self.v3_state.call_user()}', robot xưng '{self.v3_state.robot_self()}'."
         if user_name:

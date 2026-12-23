@@ -1,0 +1,22 @@
+{
+  "schema": "hb_tts_voice.v1",
+  "_comment": "Cau hinh rieng cho giong noi dau ra cua robot. Chinh tai day roi restart hoac nap profile; API key/voice_id ElevenLabs van doc tu env.",
+  "provider": "elevenlabs",
+  "language": "vi",
+  "normalize_vi": true,
+  "response_volume_percent": 100,
+  "response_gain": 1.0,
+  "elevenlabs": {
+    "model": "eleven_flash_v2_5",
+    "voice_id_env": "ELEVENLABS_VOICE_ID",
+    "stability": 0.75,
+    "similarity_boost": 0.85,
+    "speed": 1.05,
+    "use_speaker_boost": true,
+    "first_chunk": "sentence"
+  },
+  "openai": {
+    "voice": "sage",
+    "speed": 1.05
+  }
+}

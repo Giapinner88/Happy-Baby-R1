@@ -1,0 +1,29 @@
+{
+  "schema": "hb_model_routing.v1",
+  "_comment": "Chinh 'mode' de doi nhanh: qwen_only | openai_only | qwen_fallback | openai_fallback. Khong dat API key tai day (doc tu env OPENAI_API_KEY).",
+  "mode": "qwen_only",
+  "qwen": {
+    "model": "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+    "mmproj": "mmproj-Qwen3VL-4B-Instruct-F16.gguf",
+    "url": "http://127.0.0.1:23482/v1/chat/completions",
+    "ctx": 2048,
+    "n_parallel": 1,
+    "gpu_layers": 99,
+    "timeout_s": 20.0
+  },
+  "openai": {
+    "model": "gpt-6.1-sol",
+    "realtime_model": "gpt-realtime-2.1",
+    "timeout_s": 12.0
+  },
+  "front_gate_backend": "auto",
+  "turn_taking": {
+    "structure": "s3",
+    "barge_in": true,
+    "turn_model": "duplexturn-nano"
+  },
+  "range_calibration": {
+    "enabled": false,
+    "_note": "Can thu du lieu hieu chuan DAC thuc te tren robot R1 truoc khi bat."
+  }
+}

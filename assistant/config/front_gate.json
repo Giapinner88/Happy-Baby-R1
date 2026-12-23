@@ -1,0 +1,21 @@
+{
+  "enabled": true,
+  "yolo_model_path": "/home/unitree/HB/models/yolo26n/yolo.onnx",
+  "yolo_threads": 2,
+  "score_threshold": 0.25,
+  "max_candidates": 5,
+  "crop_padding_fraction": 0.12,
+  "tile_size": 256,
+  "blur_laplacian_min": 40.0,
+  "min_brightness": 12.0,
+  "max_brightness": 248.0,
+  "verifier_backend": "qwen",
+  "qwen_url": "http://127.0.0.1:23482/v1/chat/completions",
+  "verifier_timeout_s": 20.0,
+  "max_fallback_calls": 1,
+  "fallback_on_unsupported": true,
+  "fallback_on_detector_error": true,
+  "fallback_on_blur": false,
+  "include_context_always": false,
+  "jpeg_quality": 85
+}

@@ -13,7 +13,7 @@ echo "$out"
 model="$a/models/qwen3-vl-4b-instruct/1cd86afb9a95c410a6038ab3b40d8b578c892266"
 { git -C "$here" rev-parse HEAD; git -C "$here" status --porcelain; sha256sum "$here"/*.py "$cases"/*.json; } > "$out/made_with"
 CUDA_VISIBLE_DEVICES="$gpu" "$a/environments/llama.cpp-b13559/build/bin/llama-server" --host 127.0.0.1 --port 19874 -np 1 -c 4096 -ngl 99 -cram 0 \
-    -m "$model/Qwen3VL-4B-Instruct-Q8_0.gguf" >"$out/server.log" 2>&1 &
+    -m "$model/${HB_QWEN_MODEL:-Qwen3VL-4B-Instruct-Q4_K_M.gguf}" >"$out/server.log" 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || true; wait "$server" || true' EXIT
 for _ in {1..90}; do

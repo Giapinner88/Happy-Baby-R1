@@ -126,6 +126,34 @@ class VoiceConfig:
 
         openai = _section(raw, "openai", path)
         tts = _section(raw, "tts", path)
+        audio_raw = _section(raw, "audio", path)
+        tts_override_path = os.getenv("HB_TTS_CONFIG", "").strip()
+        if tts_override_path:
+            override_file = Path(tts_override_path)
+            if not override_file.is_file():
+                raise VoiceConfigError(f"HB_TTS_CONFIG file not found: {override_file}")
+            import json as _json
+            tts_cfg = _json.loads(override_file.read_text(encoding="utf-8"))
+            if tts_cfg.get("schema") != "hb_tts_voice.v1":
+                raise VoiceConfigError("HB_TTS_CONFIG schema must be 'hb_tts_voice.v1'")
+            if "provider" in tts_cfg:
+                tts = {**tts, "provider": tts_cfg["provider"]}
+            if "language" in tts_cfg:
+                tts = {**tts, "language": tts_cfg["language"]}
+            if isinstance(tts_cfg.get("elevenlabs"), dict):
+                el = tts_cfg["elevenlabs"]
+                for k in ("model", "stability", "similarity_boost", "speed", "use_speaker_boost", "first_chunk"):
+                    if k in el:
+                        tts = {**tts, k: el[k]}
+            if isinstance(tts_cfg.get("openai"), dict):
+                oa = tts_cfg["openai"]
+                for k in ("voice", "speed"):
+                    if k in oa:
+                        openai = {**openai, k: oa[k]}
+            for k in ("response_volume_percent", "response_gain"):
+                if k in tts_cfg:
+                    audio_raw = {**audio_raw, k: tts_cfg[k]}
+            raw = {**raw, "audio": audio_raw}
         input_config = _section(raw, "input", path)
         audio = _section(raw, "audio", path)
         logging = _section(raw, "logging", path)

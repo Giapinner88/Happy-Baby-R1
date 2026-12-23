@@ -37,6 +37,13 @@ def load(path):
             value = search.get(name, default)
             if type(value) not in (int, float) or not low <= value <= high:
                 raise ValueError("invalid search." + name)
+        if "front_gate_enabled" in search and type(search["front_gate_enabled"]) is not bool:
+            raise ValueError("invalid search.front_gate_enabled")
+        if "front_gate_config" in search and (not isinstance(search["front_gate_config"], str) or not Path(search["front_gate_config"]).is_absolute()):
+            raise ValueError("absolute path required: search.front_gate_config")
+    for name in ("model_routing_config", "tts_voice_config"):
+        if name in config and (not isinstance(config[name], str) or not Path(config[name]).is_absolute()):
+            raise ValueError("absolute path required: " + name)
     return config
 
 
