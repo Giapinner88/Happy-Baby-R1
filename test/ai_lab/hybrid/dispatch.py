@@ -1165,7 +1165,7 @@ class Dispatcher:
             combined += " Phần thông tin còn lại mình chưa có dữ liệu, bạn hỏi ban tổ chức giúp nhé."
         return await self._rule(reply, combined, evs)
 
-    async def _answer_v3(self, question, offer, reply):
+    async def _answer_v3(self, question, offer, reply, *, _in_pushback_retry=False):
         """Hierarchical 3-tier architecture: Deterministic contracts -> Coarse 7-domain router -> Isolated handlers."""
         group = self._route(question)
         reply.why = group.group
@@ -1444,6 +1444,25 @@ class Dispatcher:
                 )
                 if (is_pending_reply or is_event_switch_followup or is_active_ev_followup or (ev_hits_q and (topics_q or spec_q)) or (has_demo_ref and topics_q) or (has_item_spec) or ((topics_q or spec_q) and re.search(r"\b(?:vé|vào cửa|vào cổng|hội chợ|lễ hội|phiên chợ|ngày hội|tổ chức|wifi|bãi xe|gửi xe|đậu xe|đơn vị|bán gì|giờ mở|mở cửa|đóng cửa)\b", said))):
                     return await self._answer_v3_event(reply, question, prev_user, active_ids)
+
+        # Tier 1E: Natural user pushback / correction recovery ("sai rồi", "nhầm rồi", "không đúng vậy", ...)
+        if not _in_pushback_retry and not stage2.is_lost_person(question):
+            is_pb, pb_tail = v3.split_user_pushback(question)
+            if is_pb:
+                if pb_tail:
+                    prefix = v3.pushback_ack_prefix(self.v3_state, self.ledger.turn)
+                    self.v3_state.pushback_streak += 1
+                    reply.trace["pushback_retry"] = True
+                    await self._say(reply, prefix.strip())
+                    if v3._PUSHBACK_COUNT_RETRY_RE.search(pb_tail) and self.v3_state.last_count_unit in ("người", "ngón"):
+                        self.v3_state.last_speech_act = "count_now"
+                        return await self._count(reply, self.v3_state.last_count_unit, pb_tail)
+                    return await self._answer_v3(pb_tail, offer, reply, _in_pushback_retry=True)
+                msg = v3.natural_pushback_reply(self.v3_state, self.ledger.turn)
+                reply.why = "correction_ack"
+                reply.trace["handler"] = "pushback_bare"
+                return await self._rule(reply, msg)
+            self.v3_state.pushback_streak = 0
 
         # Tier 2: Coarse 7-domain router (~260 prompt tokens, 1-2 output tokens).
         try:

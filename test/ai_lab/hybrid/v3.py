@@ -62,6 +62,8 @@ class DialogueState:
     person_link: dict | None = None  # {"person_id": str, "call_name": str, "version": int}
     pending_enrollment: dict | None = None  # {"request_id": str, "step": str, "name": str|None, "is_child": bool, "turn": int}
     robot_name: str = ROBOT_IDENTITY_TEXT
+    pushback_streak: int = 0
+    last_pushback_reply: str = ""
     turn_notes: list[str] = field(default_factory=list)
 
     def reset(self) -> None:
@@ -75,6 +77,8 @@ class DialogueState:
         self.pending_query = None
         self.person_link = None
         self.pending_enrollment = None
+        self.pushback_streak = 0
+        self.last_pushback_reply = ""
         self.turn_notes.clear()
 
     def call_user(self) -> str:
@@ -987,3 +991,160 @@ def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = N
         f"{self_w.capitalize()} vẫn đang lắng nghe {call} đây nhé!",
     )
     return chat_pool[turn % len(chat_pool)]
+
+
+# ---- Natural User Pushback / Correction Recovery ----
+
+_USER_SELF_BLAME_RE = re.compile(
+    r"^(?:à\s+|ờ\s+|ôi\s+)?(?:mình|tôi|tui|em|anh|chị|cô|chú|bác|con|cháu)\s+(?:nói|hỏi|nhớ|gõ|tính|đếm|nhấn)?\s*(?:sai|nhầm|lộn)\b",
+    re.I,
+)
+_PUSHBACK_HEAD_RE = re.compile(
+    r"^(?:(?:không|hông|chưa|đâu|ôi|ui|ủa|ơ|à|trời|này|ơi|ê|bạn\s+ơi|r1\s+ơi|robot\s+ơi)[\s,!.]*){0,3}"
+    r"(?:"
+    r"(?:bạn|em|con|mày|r1|robot)\s+(?:nói|trả\s+lời|tính|đếm|đọc|nhớ|nghe|hiểu|nhận|đoán|tra)?\s*(?:bị\s+)?(?:sai|nhầm|lộn|trật|lệch|chưa\s+đúng|không\s+đúng|chưa\s+chuẩn|không\s+chuẩn)"
+    r"|(?:nói|trả\s+lời|tính|đếm|đọc|nhớ|nghe|hiểu|nhận|đoán|tra)\s+(?:bị\s+)?(?:sai|nhầm|lộn|trật|lệch)\s*(?:rồi|mất\s+rồi|bét|bét\s+rồi|lất|quá)?"
+    r"|(?:bị\s+)?(?:sai|nhầm|lộn|trật)\s*(?:rồi|mất\s+rồi|bét(?:\s+rồi)?|lất(?:\s+rồi)?|lắm(?:\s+rồi)?|quá(?:\s+rồi)?|hết\s+rồi)"
+    r"|(?:ý\s+(?:mình|tôi|tui|em|anh|chị|cô|chú|bác|con)\s+)?(?:không|chưa|đâu(?:\s+có)?|chẳng)\s+(?:đúng|chuẩn|phải\s+(?:vậy|thế|thế\s+này|cái\s+đó|cái\s+này))"
+    r"|chưa\s+(?:đúng|chuẩn|trúng)(?:\s+(?:đâu|rồi|nè|nha|nhé|ạ))?"
+    r"|không\s+(?:đúng|chuẩn)(?:\s+(?:đâu|rồi|nè|nha|nhé|ạ))?"
+    r"|đâu\s+(?:có\s+)?(?:đúng|phải\s+(?:vậy|thế))(?:\s+đâu)?"
+    r"|sai\s+(?:với\s+ý|ý)"
+    r")"
+    r"(?:\s+(?:rồi|mất\s+rồi|đâu|nè|nha|nhé|ạ|đấy|đó|á|à|cơ|mà|bạn\s+ơi|ơi|r1\s+ơi))*"
+    r"(?:[\s,.:;!?…–—-]+(.*))?$",
+    re.I | re.S,
+)
+_EMPTY_PUSHBACK_TAIL_RE = re.compile(
+    r"^(?:đâu|rồi|nè|nha|nhé|ạ|ơi|bạn\s+ơi|r1\s+ơi|đấy|đó|à|á|mà|cơ|nhỉ|thôi|luôn|hết|hết\s+rồi|mất\s+rồi|nữa|lại|làm\s+lại|xem\s+lại|kiểm\s+lại|kiểm\s+tra\s+lại|sửa\s+lại|nói\s+lại|trả\s+lời\s+lại|cho\s+đúng|đi|đi\s+nào|với|giúp|giúp\s+(?:mình|tôi|em|con|cô|chú|bác))[\s,.:;!?…]*$",
+    re.I,
+)
+_PUSHBACK_COUNT_RETRY_RE = re.compile(
+    r"\b(?:đếm\s+lại|nhìn\s+lại|coi\s+lại|soi\s+lại|quan\s+sát\s+lại)\b",
+    re.I,
+)
+
+_PUSHBACK_ACK_PREFIXES = (
+    "Ồ xin lỗi {call}, ",
+    "À {self_w} nhầm mất rồi, ",
+    "Cảm ơn {call} nhắc ngay nha, ",
+    "Ơ để {self_w} sửa lại liền, ",
+    "Ủa vậy hả, {self_w} kiểm lại theo ý {call} đây: ",
+    "Dạ {self_w} nhận lỗi nhé, ",
+)
+
+_PUSHBACK_FACT_POOL = (
+    "Ồ, {self_w} xin lỗi nha — {call} thấy chỗ nào chưa khớp vậy? {call_cap} nhắc rõ tên hội hoặc mục cần hỏi để {self_w} tra lại bản chính thức nhé.",
+    "Ơ, cảm ơn {call} nhắc {self_w} kiểm lại cho chắc! {call_cap} đang hỏi sự kiện nào hay thông tin nào để {self_w} xem lại ngay nè?",
+    "Vậy là {self_w} có thể tra nhầm mục rồi. {call_cap} chỉ rõ giúp {self_w} phần chưa đúng để {self_w} đối chiếu lại, hoặc nhờ ban tổ chức xác nhận cho chuẩn nha.",
+    "Ủa, thế thông tin {call} đang cần là phần khác à? {call_cap} nói ngắn lại giúp {self_w}, {self_w} không dám đoán bừa đâu.",
+)
+_PUSHBACK_COUNT_POOL = (
+    "Ơ, chắc góc nhìn vừa rồi của {self_w} bị sót rồi! {call_cap} muốn {self_w} đếm lại ngay bây giờ không?",
+    "Ôi xin lỗi {call}, ánh sáng hoặc góc đứng có thể làm {self_w} nhìn lệch. {call_cap} đứng gọn chút rồi bảo {self_w} đếm lại nhé?",
+    "Cảm ơn {call} nhắc nhé, {self_w} không dám khẳng định số cũ nữa đâu. Khi nào sẵn sàng, {call} nói 'đếm lại' để {self_w} xem kỹ hơn nha.",
+    "Ủa {self_w} nhìn nhầm à? Để {self_w} rút lại số vừa rồi — {call} muốn {self_w} đếm lại người hay ngón tay đây?",
+)
+_PUSHBACK_MATH_POOL = (
+    "Ôi, {self_w} có thể nghe lệch mất một con số rồi! {call_cap} đọc lại gọn phép tính giúp {self_w} nha, lần này {self_w} tính chậm và kỹ lại.",
+    "Xin lỗi {call} nhé, để {self_w} kiểm lại từ đầu. {call_cap} cho {self_w} nghe lại các số và phép tính muốn làm được không?",
+    "Ủa vậy hả, chắc {self_w} lộn bước tính rồi! {call_cap} đang muốn giữ số nào và cộng, trừ, nhân hay chia vậy?",
+    "Cảm ơn {call} bắt lỗi kịp nha! {call_cap} đọc số hoặc đáp án {call} tính ra giúp {self_w}, mình đối chiếu lại cho chuẩn nè.",
+)
+_PUSHBACK_MEMORY_POOL = (
+    "Xin lỗi {call}, {self_w} nhớ nhầm mất rồi! {call_cap} nhắc lại đúng giúp {self_w} nha.",
+    "Ôi {self_w} xin lỗi, chắc {self_w} nghe lộn rồi. {call_cap} nói lại tên hoặc điều {call} muốn {self_w} nhớ nhé?",
+    "Cảm ơn {call} đính chính liền nha! Đúng ra {self_w} nên gọi hoặc nhớ là gì nhỉ?",
+)
+_PUSHBACK_GESTURE_POOL = (
+    "Ồ, {self_w} làm chưa đúng ý {call} rồi. {call_cap} muốn {self_w} vẫy tay, thả tim, bắt tay hay tạo dáng kiểu khác nè?",
+    "Xin lỗi {call}, chắc {self_w} hiểu nhầm động tác! {call_cap} nói rõ lại cử chỉ {call} muốn xem nhé.",
+    "Ơ vậy là lệch sóng mất rồi — {call} bảo lại tên động tác để {self_w} xem có làm được không nha.",
+)
+_PUSHBACK_GENERAL_POOL = (
+    "Ồ, {self_w} xin lỗi nha, chắc {self_w} hiểu trật ý {call} rồi. {call_cap} nói rõ hơn một chút giúp {self_w} được không?",
+    "Ơ, {self_w} nhầm chỗ nào thế {call}? {call_cap} chỉnh giúp {self_w} để lần này {self_w} đáp cho chuẩn nha.",
+    "Ôi chết, {self_w} bắt sóng lệch mất rồi! Đúng ra {call} muốn nói hay hỏi chuyện gì nhỉ?",
+    "Cảm ơn {call} nhắc ngay nha! Vậy {call} sửa lại giúp {self_w} ý đúng là sao nhé?",
+    "Dạ, {self_w} xin lỗi {call}, chắc {self_w} nghe chưa tới ý. {call_cap} nhắc chậm giúp {self_w} lại câu hỏi nha.",
+    "Hì, bị {call} bắt bài rồi! {self_w} làm lại nha — {call} muốn {self_w} trả lời theo hướng nào đây?",
+)
+_PUSHBACK_REPEAT_POOL = (
+    "Ủa vẫn chưa trúng à, {self_w} ngại quá! {call_cap} nói thẳng ý chính hoặc đáp án giúp {self_w} nha, {self_w} theo đúng ý {call} luôn.",
+    "Ôi {self_w} lại lệch tiếp rồi, xin lỗi {call} nhiều nha! {call_cap} gợi ý ngắn một câu thôi để {self_w} bám đúng ý {call} nhé.",
+    "Thật sự xin lỗi {call}, {self_w} chưa bắt đúng ý {call} sau hai lần liền. {call_cap} chia nhỏ từng ý giúp {self_w} được không?",
+)
+
+
+def _pick_non_repeating(pool: tuple[str, ...], state: DialogueState, fmt: dict[str, str], turn: int) -> str:
+    n = len(pool)
+    start = (turn + state.pushback_streak) % n
+    for off in range(n):
+        cand = pool[(start + off) % n].format(**fmt)
+        if cand != state.last_pushback_reply:
+            return cand
+    return pool[start].format(**fmt)
+
+
+def split_user_pushback(text: str) -> tuple[bool, str]:
+    """Detect user pushback on the robot's previous answer.
+
+    Returns ``(matched, inline_tail)`` where ``inline_tail`` is non-empty only when
+    the speaker provided a substantive follow-up/correction clause right after the pushback.
+    Excludes user self-corrections ("mình nói sai rồi") and questions/safety handled elsewhere.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return False, ""
+    if _USER_SELF_BLAME_RE.search(raw):
+        return False, ""
+    m = _PUSHBACK_HEAD_RE.match(raw)
+    if not m:
+        return False, ""
+    tail = (m.group(1) or "").strip()
+    if not tail:
+        return True, ""
+    if _EMPTY_PUSHBACK_TAIL_RE.match(tail):
+        return True, ""
+    # If the user explicitly asks to recount right after pushback, pass it through
+    if _PUSHBACK_COUNT_RETRY_RE.search(tail):
+        return True, tail
+    # Ignore trivial filler words
+    words = re.findall(r"[^\W_]+", tail, re.UNICODE)
+    if len(words) < 2 and not re.search(r"\d", tail):
+        return True, ""
+    tail = re.sub(r"\s+(?:cơ\s+mà|cơ|đấy|chứ|nè|nha|nhé|ạ)[!.?]*$", "", tail, flags=re.I).strip()
+    return True, tail
+
+
+def pushback_ack_prefix(state: DialogueState, turn: int) -> str:
+    call = state.call_user()
+    self_w = state.robot_self()
+    fmt = {"call": call, "call_cap": call.capitalize(), "self_w": self_w, "self_cap": self_w.capitalize()}
+    return _PUSHBACK_ACK_PREFIXES[(turn + state.pushback_streak) % len(_PUSHBACK_ACK_PREFIXES)].format(**fmt)
+
+
+def natural_pushback_reply(state: DialogueState, turn: int) -> str:
+    """Choose a diverse, context-aware, non-repeating response when told the robot was wrong."""
+    call = state.call_user()
+    self_w = state.robot_self()
+    fmt = {"call": call, "call_cap": call.capitalize(), "self_w": self_w, "self_cap": self_w.capitalize()}
+    state.pushback_streak += 1
+    act = state.last_speech_act or ""
+    if state.pushback_streak >= 2:
+        pool = _PUSHBACK_REPEAT_POOL
+    elif act in ("fact_lookup", "fact_verify", "which_event"):
+        pool = _PUSHBACK_FACT_POOL
+    elif act in ("count_now", "count_past", "obs_now", "obs_past"):
+        pool = _PUSHBACK_COUNT_POOL
+    elif act in ("math", "sum", "number"):
+        pool = _PUSHBACK_MATH_POOL
+    elif act in ("memory_get", "memory_set"):
+        pool = _PUSHBACK_MEMORY_POOL
+    elif act == "gesture":
+        pool = _PUSHBACK_GESTURE_POOL
+    else:
+        pool = _PUSHBACK_GENERAL_POOL
+    reply_text = _pick_non_repeating(pool, state, fmt, turn)
+    state.last_pushback_reply = reply_text
+    return reply_text
