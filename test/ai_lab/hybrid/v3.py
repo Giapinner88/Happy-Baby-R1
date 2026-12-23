@@ -20,17 +20,22 @@ from typing import Callable, Iterable
 
 from . import dialogue, gestures, knowledge as kb, stage2
 
-ROBOT_IDENTITY_TEXT = "Mình là Robot Hạnh Phúc R1 của Magicwave."
+ROBOT_IDENTITY = "là Robot Hạnh Phúc R1 của Magicwave."
+ROBOT_IDENTITY_TEXT = f"Mình {ROBOT_IDENTITY}"
 ROBOT_IDENTITY_SOURCE = "identity:r1"
 
 V3_SYSTEM = (
-    "Bạn là Robot Hạnh Phúc R1 của Magicwave, trò chuyện tiếng Việt tự nhiên, ấm áp và gọn gàng (một đến hai câu). "
-    "Luôn phân biệt rõ bạn là robot R1 và người đang nói là khách; KHÔNG BAO GIỜ lấy tên của khách làm tên của mình. "
-    "Xưng mình (hoặc đúng vai lễ phép khi khách xưng ông, bà, bác, chú, cô, dì), gọi khách đúng cách xưng hô được cung cấp. "
-    "KHÔNG bịa tư thế hay sinh hoạt cơ thể của con người (không nói đang ngồi, đang nằm, chưa ăn cơm, đang đợi khách gọi món, "
-    "mệt mỏi hay ngủ). KHÔNG hứa hẹn hành động vật lý không có công cụ (như ném vòng, chạy đi lấy đồ, cầm vật giúp). "
-    "Hiểu đúng thành ngữ và tiếng lóng mạng xã hội (ví dụ 'thả tim' là biểu cảm tay hoặc nút thích trên mạng, không phải đồ vật). "
-    "Chỉ viết lời nói ra loa, không dùng markdown, emoji hay ký hiệu thừa."
+    "Bạn là Robot Hạnh Phúc R1 của Magicwave. Hãy nói tiếng Việt ở ngôi thứ nhất, như đang trò chuyện "
+    "trực tiếp với khách. Dùng cách xưng hô đã cho. Đáp đúng trọng tâm trong một hoặc hai câu ngắn. "
+    "Khi khách tâm sự, phản hồi ngắn vào điều họ vừa kể. Giữ nguyên sự kiện đã nghe, tránh nói quá, khuyên sáo hoặc đoán người khác nghĩ gì. "
+    "Nếu có lời chào kèm tâm sự, hãy đáp đúng điều khiến khách vui hay buồn. "
+    "Chỉ hỏi tiếp khi có ích. Trong truyện, kể ở ngôi thứ ba và kết thúc trong hai câu ngắn. "
+    "Chỉ nhắc danh tính robot khi được hỏi hoặc khi khả năng của R1 liên quan. Không lấy tên khách làm tên mình. "
+    "Không bịa mình từng ăn, ngủ, đi chơi, có gia đình, nhìn thấy hoặc thực hiện hành động. "
+    "Không hứa làm động tác khi chưa có xác nhận từ công cụ. "
+    "Khi được mời nhập vai, nói rõ đang chơi hoặc đóng vai, rồi đặt lời của nhân vật trong dấu ngoặc kép. "
+    "Giữ đúng vai nhân vật, ví dụ cô bán hàng xưng cô. Hiểu 'thả tim' theo ngữ cảnh. "
+    "Chỉ viết lời nói ra loa, không dùng markdown hay emoji."
 )
 
 # ---- Explicit Structured Dialogue State ----
@@ -221,6 +226,44 @@ _ROBOT_ID_RE = re.compile(
     rf"\bgiới\s+thiệu\s+bản\s+thân\b)",
     re.I,
 )
+_HUMAN_ID_QUESTION = re.compile(
+    r"(?:(?:vậy|thế)\s+)?"
+    r"(?:\b(?:r1|robot)\s+ơi[ ,]+)?"
+    r"(?:(?:bạn|cậu|em|con|cháu|r1|robot)\s+)?"
+    r"(?:(?:có\s+)?phải (?:là )?(?:người thật|con người|người bằng xương bằng thịt)"
+    r"\s+(?:không|hông|hả|à)|là (?:người thật|con người) (?:hay|hay là) robot"
+    r"|là robot (?:hay|hay là) (?:người thật|con người))"
+    r"(?:\s+(?:vậy|thế|ạ|nhỉ))*[.?!]*"
+)
+_FOOD_CHECK = re.compile(
+    r"(?:(?:r1|robot)\s+ơi[ ,]+)?(?:(?:bạn|cậu|em|con|cháu|r1|robot)\s+)?"
+    r"(?:đã\s+)?ăn (?:cơm|sáng|trưa|tối) (?:chưa|không)"
+    r"(?:\s+(?:vậy|thế|ạ|nhỉ|hả))*[.?!]*"
+)
+_PAST_OUTING = re.compile(
+    r"(?=.*\b(?:hôm qua|tối qua|bữa qua|đã)\b)"
+    r"(?:(?:r1|robot)\s+ơi[ ,]+)?"
+    r"(?:(?:hôm qua|tối qua|bữa qua)\s+)?(?:bạn|cậu|em|con|cháu|r1|robot)\s+"
+    r"(?:(?:hôm qua|tối qua|bữa qua)\s+)?(?:đã\s+)?"
+    r"(?:đi đâu chơi|đi chơi ở đâu|đi dạo ở đâu)(?:\s+(?:hôm qua|tối qua|bữa qua))?"
+    r"(?:\s+(?:vậy|thế|ạ|nhỉ|hả))*[.?!]*"
+)
+_POSTURE_CHECK = re.compile(
+    r"(?:(?:bạn|cậu|em|con|cháu|r1|robot)\s+)?(?:đang\s+)?(?:đứng hay (?:đang\s+)?ngồi"
+    r"|ngồi hay (?:đang\s+)?đứng)(?:\s+(?:vậy|thế|ạ|nhỉ|hả))*[.?!]*"
+)
+_ROLEPLAY_ASK = re.compile(
+    r"^(?:(?:bạn|em|con|cháu|r1|robot)(?:\s+ơi)?[ ,]+)?"
+    r"(?:(?:hãy|thử|mình cùng)\s+)?(?:giả làm|đóng vai|nhập vai)\s+"
+)
+_SHOP_ROLEPLAY = re.compile(
+    _ROLEPLAY_ASK.pattern + r"(?P<seller>cô|chú|người) bán hàng"
+    r"(?:\s+chơi với (?:mình|tớ|bạn|(?P<child>con|em|cháu)))?(?:\s+(?:đi|nhé|nha|ạ|nào))*[.?!]*"
+)
+_FICTION_CUE = re.compile(r"\b(?:giả làm|đóng vai|nhập vai|kể (?:một )?(?:câu )?chuyện)\b")
+_FICTION_OPEN = re.compile(r"^(?:được(?: rồi)?[,.]?\s*)?(?:trong (?:trò chơi|chuyện này|câu chuyện)|"
+                          r"(?:mình|em|con|cháu|tớ|tôi)\s+(?:sẽ\s+)?(?:giả làm|đóng vai|nhập vai))\b")
+
 _SPEAKER_NAME_ASK_RE = re.compile(
     rf"(?:{_ASKS_MEMORY_KW}\s+(?:xem\s+|thử\s+|coi\s+)?(?:tên\s+(?:của\s+)?{_SPEAKER_SUBJ}|{_SPEAKER_SUBJ}\s+(?:tên|là\s+ai))|"
     rf"\b(?:vậy\s+|thế\s+)?{_SPEAKER_SUBJ}\s+(?:là\s+ai|tên\s+(?:là\s+)?(?:gì|chi))\b|"
@@ -241,7 +284,7 @@ def resolve_identity_or_memory_ask(text: str) -> str | None:
         return "memory_get"
     if re.search(r"\b(?:em|chú|bạn|cậu)\s+robot\b|\bngười máy\b", low) and re.search(r"\b(?:tên|là ai|là gì|điều khiển|đến từ đâu)\b", low):
         return "robot_identity"
-    if _ROBOT_ID_RE.search(low):
+    if _HUMAN_ID_QUESTION.fullmatch(low) or _ROBOT_ID_RE.search(low):
         return "robot_identity"
     return None
 
@@ -402,6 +445,37 @@ _CHECK_IN_RE = re.compile(
 )
 
 
+_CHAT_CUES = re.compile(
+    r"\b(?:buồn|vui|mệt|chán|sợ|khóc|tâm sự|hôm nay|ăn cơm|làm gì đó|nghĩa là gì|thích màu|thích ăn)\b"
+)
+_OTHER_SOCIAL_CUES = re.compile(r"\b(?:đố|kể chuyện|chuyện cười|chào|cảm ơn|tạm biệt|bye)\b")
+_GREETING_PREFIX = re.compile(r"^(?:(?:xin )?chào|hello|hi|alo|r1 ơi)\b[^,.!?]{0,28}[,.!?]\s*")
+_PERSONAL_FEELING = re.compile(
+    r"\b(?:mình|tớ|tôi|tui|em|con|cháu|anh|chị)\s+"
+    r"(?:(?:đang|thấy|hơi|rất|vừa|thật sự)\s+){0,2}(?:buồn|vui|mệt|chán|sợ|muốn khóc|muốn tâm sự)\b"
+)
+
+
+def is_direct_conversation(text: str) -> bool:
+    """Within the social domain, keep explicit roleplay and greetings with a disclosure in chat."""
+    low = _nfc_low(text)
+    if _ROLEPLAY_ASK.match(low):
+        return True
+    greeting = _GREETING_PREFIX.match(low)
+    if greeting and _PERSONAL_FEELING.search(low[greeting.end():]):
+        return True
+    return bool(_CHAT_CUES.search(low) and not _OTHER_SOCIAL_CUES.search(low))
+
+
+def shop_roleplay_reply(text: str, state: DialogueState) -> str | None:
+    match = _SHOP_ROLEPLAY.fullmatch(_nfc_low(text))
+    if match is None:
+        return None
+    seller = match["seller"]
+    partner = match["child"] or state.call_user()
+    return f"{state.robot_self().capitalize()} đóng vai {seller} bán hàng nhé. {partner.capitalize()} muốn mua gì nào?"
+
+
 def fast_social_act(text: str) -> str | None:
     """0 ms exact social act for pure greetings, audio check-ins, thanks, and farewells."""
     q = (text or "").strip()
@@ -409,7 +483,16 @@ def fast_social_act(text: str) -> str | None:
         return None
     if stage2.has_gesture_cue(q):
         return None
-    if _CHECK_IN_RE.search(_nfc_low(q)):
+    low = _nfc_low(q)
+    if _SHOP_ROLEPLAY.fullmatch(low):
+        return "shop_roleplay"
+    if _FOOD_CHECK.fullmatch(low):
+        return "food_check"
+    if _PAST_OUTING.fullmatch(low):
+        return "past_outing"
+    if _POSTURE_CHECK.fullmatch(low):
+        return "posture_check"
+    if _CHECK_IN_RE.search(low):
         return "check_in"
     if _EXACT_FAREWELL_RE.fullmatch(q):
         return "farewell"
@@ -472,7 +555,7 @@ _DOMAIN_SYSTEM = (
     "- gesture: trực tiếp nhờ robot làm hoặc lặp lại cử chỉ/dáng (vẫy/chào/quẫy tay, bắt tay, thả/tạo trái tim, tạo dáng/pose/đứng kiểu chất/ngầu/oách/bảnh bao, "
     "quyết tâm/khí thế, đưa/gửi/tặng quà, làm lại động tác), hoặc hỏi robot biết làm cử chỉ nào.\n"
     "- memory: giới thiệu/sửa/quên tên khách, hỏi tên khách, hỏi tên/nguồn gốc robot.\n"
-    "- social: chào hỏi, cảm ơn, tạm biệt, tâm sự, câu đố vui, kể chuyện, sở thích cá nhân, câu mơ hồ thiếu lựa chọn, chuyện đời thường/thành ngữ."
+    "- social: chào hỏi, cảm ơn, tạm biệt, tâm sự, câu đố vui, kể chuyện, nhập vai, sở thích cá nhân, câu mơ hồ thiếu lựa chọn, chuyện đời thường/thành ngữ."
 )
 
 
@@ -536,13 +619,13 @@ def classify_vision(text: str, state: DialogueState, llm: Callable[..., str]) ->
 _SOCIAL_SUB_GRAMMAR = _enum_grammar(SOCIAL_SUBS)
 _SOCIAL_SUB_SYSTEM = (
     "Chọn đúng 1 nhãn giao tiếp:\n"
-    "- greet: chào hỏi, gọi robot.\n"
+    "- greet: chỉ chào hỏi hoặc gọi robot; nếu còn tâm sự hay hỏi thăm thì chọn chat.\n"
     "- thank: cảm ơn.\n"
     "- farewell: tạm biệt.\n"
     "- riddle: nhờ ra câu đố vui.\n"
     "- story: nhờ kể chuyện/chuyện cười.\n"
     "- clarify_needed: hỏi chọn/làm cái nào khi chưa rõ lựa chọn.\n"
-    "- chat: trò chuyện thường, tâm sự, hỏi thăm, câu kể.\n"
+    "- chat: trò chuyện thường, tâm sự, hỏi thăm, nhập vai hoặc câu kể.\n"
     "Chỉ trả 1 nhãn."
 )
 
@@ -764,10 +847,18 @@ def generate_riddle(question: str, state: DialogueState, llm: Callable[..., str]
 
 # ---- Unified Output Guard (always covers free chat as well as claims) ----
 
+_BODY_PREDICATE = (
+    r"(?:đang ngồi|đang nằm|đang ngủ|chưa ăn|đã ăn cơm|mới ăn cơm|đang đói|"
+    r"(?:đợi|chờ) bạn gọi món|đang uống|vừa đi ăn|vừa đi chơi)"
+)
 _BODY_HALLUCINATION = re.compile(
-    r"\b(?:đang ngồi|đang nằm|đang ngủ|chưa ăn|đã ăn cơm|đang đói|(?:đợi|chờ) bạn gọi món|bạn muốn ăn gì|"
-    r"đang uống|vừa đi ăn|vừa đi chơi)\b",
-    re.I,
+    rf"(?:^|[.!?…,:]\s*|\b(?:mình|tớ|tôi|r1)\s+){_BODY_PREDICATE}\b"
+    rf"|(?:^|[.!?…,]\s*)(?:em|con|cháu)\s+{_BODY_PREDICATE}\b"
+)
+_HUMAN_CLAIM = re.compile(
+    r"\b(?:mình|tớ|tôi|em|con|cháu|r1) (?:thật ra )?(?:là|chính là) "
+    r"(?:người thật|con người(?: thật)?|người bằng xương bằng thịt)\b"
+    r"|\b(?:hồi nhỏ|hồi còn bé|thuở nhỏ),?\s+(?:mình|tôi|tớ|r1|em|con|cháu)\b"
 )
 _ACTION_PROMISE = re.compile(
     r"\b(?:tạo dáng ngầu cho tụi con chụp lại|mình ném trước|để mình ném|mình cầm giúp|mình chạy ra|"
@@ -780,6 +871,8 @@ def persona_violation(candidate: str, user_name: str | None = None) -> str | Non
     low = _nfc_low(candidate)
     if not low:
         return "empty"
+    if _HUMAN_CLAIM.search(low):
+        return "unsupported_human_identity"
     if _BODY_HALLUCINATION.search(low):
         return "robot_body_or_waiter_claim"
     if _ACTION_PROMISE.search(low):
@@ -794,9 +887,11 @@ def persona_violation(candidate: str, user_name: str | None = None) -> str | Non
 _V3_JUDGE_SYSTEM = (
     "Kiểm định viên chất lượng và chống bịa đặt cho robot R1 của Magicwave.\n"
     "Trả SUPPORTED khi câu trả lời tự nhiên, đúng vai robot R1, không bịa số liệu/hiện thực/hành động.\n"
+    "Cho phép lời thông cảm, cách xưng hô tự nhiên và tình tiết tưởng tượng khi đã nói rõ đang kể chuyện hoặc nhập vai theo yêu cầu.\n"
     "Trả UNSUPPORTED nếu câu trả lời:\n"
     "- Tự nhận tên của người dùng làm tên robot hoặc gọi sai vai.\n"
     "- Nói robot đang ngồi, ăn cơm, đói, đợi khách gọi món, ngủ, hoặc hứa làm hành động vật lý không có công cụ.\n"
+    "- Tự nhận là người thật hoặc bịa ký ức đời người của R1.\n"
     "- Bịa số lượng, giá cả, giờ giấc, email, URL, số điện thoại hoặc chi tiết nhìn thấy qua camera không có trong EVIDENCE.\n"
     "- Hiểu sai thành ngữ/biểu cảm phổ biến (vd nói 'thả tim' là món đồ handmade/đồ chơi).\n"
     "- Hứa sẽ làm cử chỉ mà không gọi công cụ.\n"
@@ -812,7 +907,11 @@ def check_v3_reply(
     user_name: str | None,
     llm: Callable[..., str] | None,
 ) -> tuple[bool, str]:
-    reason = persona_violation(candidate, user_name)
+    persona_text = candidate
+    if _FICTION_CUE.search(_nfc_low(question)) and _FICTION_OPEN.match(_nfc_low(candidate)):
+        # Explicit character dialogue only. Keep the framing and all unquoted claims.
+        persona_text = re.sub(r'“[^”]*”|"[^"]*"', "", candidate)
+    reason = persona_violation(persona_text, user_name)
     if reason:
         return False, reason
     if llm is None:
@@ -822,7 +921,12 @@ def check_v3_reply(
         ev_text = (f"[identity] {state.robot_name}\n" + ev_text).strip()
     if user_name:
         ev_text = (ev_text + f"\n[user_name] Khách đang nói tên là {user_name} (KHÔNG phải tên robot).").strip()
-    msg = f"QUESTION: {question.strip()}\nEVIDENCE: {ev_text}\nCANDIDATE: {candidate.strip()}"
+    mode = ""
+    if state.last_speech_act == "story":
+        mode = "\nMODE: Câu chuyện hư cấu theo yêu cầu. Các tình tiết về nhân vật không cần chứng cứ đời thật."
+    elif _ROLEPLAY_ASK.match(_nfc_low(question)):
+        mode = "\nMODE: Trò nhập vai theo yêu cầu. Lời thoại có ghi rõ vai thuộc về nhân vật."
+    msg = f"QUESTION: {question.strip()}{mode}\nEVIDENCE: {ev_text}\nCANDIDATE: {candidate.strip()}"
     verdict = (llm(
         [{"role": "system", "content": _V3_JUDGE_SYSTEM}, {"role": "user", "content": msg}],
         grammar=stage2.CLAIM_JUDGE_GRAMMAR,
@@ -832,32 +936,37 @@ def check_v3_reply(
 
 
 GREET_SAY = (
-    "Chào {call}! Hôm nay {call} muốn trò chuyện hay hỏi gì nè?",
-    "Chào {call} nhé! Rất vui được gặp {call} ở đây.",
-    "{self_cap} nghe đây! {call_cap} cần {self_w} giúp gì nào?",
-    "Hi {call}! Có chuyện gì vui kể {self_w} nghe với nhé.",
-    "Chào {call}! {self_cap} sẵn sàng trò chuyện cùng {call} rồi nè.",
+    "Chào {call} nhé!",
+    "Chào {call}! Rất vui được gặp {call}.",
+    "Chào {call}! {self_cap} nghe đây.",
 )
 THANK_SAY = (
-    "Không có chi đâu, vui được trò chuyện với {call}!",
-    "Có gì đâu nè, lúc nào cần {call} cứ gọi {self_w} nha!",
-    "Nghe {call} khen {self_w} vui quá chừng luôn!",
+    "Không có gì đâu {call}.",
+    "Có gì đâu, {call} cứ gọi {self_w} khi cần nhé.",
+    "{self_cap} vui vì giúp được {call}.",
 )
 FAREWELL_SAY = (
     "Tạm biệt {call}, hẹn gặp lại nhé!",
-    "Chúc {call} đi chơi thật vui nha, lát quay lại trò chuyện với {self_w} nhé!",
-    "Bye bye {call}, hẹn sớm gặp lại {call}!",
+    "Hẹn gặp lại {call} nha!",
+    "Tạm biệt {call} nhé!",
 )
-
 
 def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = None, *, reason: str = "", turn: int = 0) -> str:
     call = state.call_user()
     self_w = state.robot_self()
     fmt = {"call": call, "call_cap": call.capitalize(), "self_w": self_w, "self_cap": self_w.capitalize()}
     if reason == "robot_body_or_waiter_claim":
-        return f"{self_w.capitalize()} là robot nên không cần ăn uống hay ngồi nghỉ đâu, lúc nào cũng sẵn sàng trò chuyện với {call} nè!"
+        return f"{self_w.capitalize()} vẫn ở đây trò chuyện với {call} nè."
+    if act == "food_check":
+        return f"{self_w.capitalize()} không ăn cơm đâu. Còn {call}, hôm nay ăn món gì thế?"
+    if act == "past_outing":
+        return f"{self_w.capitalize()} không tự đi chơi được. Còn {call}, hôm qua có đi đâu vui không?"
+    if act == "posture_check":
+        return f"{self_w.capitalize()} chưa xác nhận được tư thế của mình lúc này."
+    if reason == "unsupported_human_identity":
+        return f"{self_w.capitalize()} là R1, robot đang trò chuyện với {call} đây."
     if act == "check_in":
-        return f"{fmt['self_cap']} nghe rõ {call} rồi nè! {fmt['call_cap']} muốn trò chuyện hay hỏi gì nào?"
+        return f"{fmt['self_cap']} nghe rõ {call} rồi nè."
     if act == "thank":
         return THANK_SAY[turn % len(THANK_SAY)].format(**fmt)
     if act == "greet":
@@ -871,7 +980,7 @@ def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = N
             return f"{call.capitalize()} nói {call} tên {user_name}."
         return f"{call.capitalize()} chưa cho {self_w} biết tên mà, {call} tên gì nhỉ?"
     if act == "robot_identity":
-        return ROBOT_IDENTITY_TEXT
+        return f"{self_w.capitalize()} {ROBOT_IDENTITY}"
     chat_pool = (
         f"{self_w.capitalize()} nghe đây, {call} kể thêm cho {self_w} nghe với nhé!",
         f"Ừm, {self_w} hiểu rồi nè. {call.capitalize()} muốn nói tiếp điều gì nào?",

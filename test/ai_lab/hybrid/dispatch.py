@@ -1363,7 +1363,7 @@ class Dispatcher:
             link = self.ledger.ask(v3.ROBOT_IDENTITY_SOURCE, "reported", budget_s=30, keep=False)
             ev = Evidence(link, "reported", "ready", "curated", Value(v3.ROBOT_IDENTITY_TEXT, "", "robot"), now, now + 30)
             self.ledger.post(ev)
-            return await self._rule(reply, v3.ROBOT_IDENTITY_TEXT, [ev])
+            return await self._rule(reply, v3.safe_chat_fallback("robot_identity", self.v3_state), [ev])
         if id_or_mem == "memory_get":
             self.v3_state.last_speech_act = "memory_get"
             reply.why = "memory"
@@ -1403,6 +1403,8 @@ class Dispatcher:
         if fast_soc is not None:
             self.v3_state.last_speech_act = fast_soc
             reply.why = "chat"
+            if fast_soc == "shop_roleplay" and (spoken_role := v3.shop_roleplay_reply(question, self.v3_state)):
+                return await self._rule(reply, spoken_role)
             if fast_soc == "greet" and self.person_store is not None and self.face_capture is not None and self.person_store.has_active_profiles():
                 sample = await self._capture_face(reply, "lookup")
                 m = self.person_store.match_sample(sample)
@@ -1504,7 +1506,7 @@ class Dispatcher:
                 link = self.ledger.ask(v3.ROBOT_IDENTITY_SOURCE, "reported", budget_s=30, keep=False)
                 ev = Evidence(link, "reported", "ready", "curated", Value(v3.ROBOT_IDENTITY_TEXT, "", "robot"), now, now + 30)
                 self.ledger.post(ev)
-                return await self._rule(reply, v3.ROBOT_IDENTITY_TEXT, [ev])
+                return await self._rule(reply, v3.safe_chat_fallback("robot_identity", self.v3_state), [ev])
             if re.search(r"\?|\b(?:gì|chi|ai|đoán|nhớ)\b", said) and not re.search(r"\btên(?: là)? [ABCDEFGHIJKLMNOPQRSTUVWXYZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞĀĂĄĆĈĊČĎĐĒĔĖĘĚĜĞĠĢĤĦĨĪĬĮİĲĴĶĹĻĽĿŁŃŅŇŊŌŎŐŒŔŖŘŚŜŞŠŢŤŦŨŪŬŮŰŲŴŶŸŹŻŽƁƂƄƆƇƉƊƋƎƏƐƑƓƔƖƗƘƜƝƟƠƢƤƦƧƩƬƮƯƱƲƳƵƷƸƼǄǇǊǍǏǑǓǕǗǙǛǞǠǢǤǦǨǪǬǮǱǴǶǷǸǺǼǾȀȂȄȆȈȊȌȎȐȒȔȖȘȚȜȞȠȢȤȦȨȪȬȮȰȲȺȻȽȾɁɃɄɅɆɈɊɌɎͰͲͶͿΆΈΉΊΌΎΏΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΪΫϏϒϓϔϘϚϜϞϠϢϤϦϨϪϬϮϴϷϹϺϽϾϿЀЁЂЃЄЅІЇЈЉЊЋЌЍЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯѠѢѤѦѨѪѬѮѰѲѴѶѸѺѼѾҀҊҌҎҐҒҔҖҘҚҜҞҠҢҤҦҨҪҬҮҰҲҴҶҸҺҼҾӀӁӃӅӇӉӋӍӐӒӔӖӘӚӜӞӠӢӤӦӨӪӬӮӰӲӴӶӸӺӼӾԀԂԄԆԈԊԌԎԐԒԔԖԘԚԜԞԠԢԤԦԨԪԬԮԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔՕՖႠႡႢႣႤႥႦႧႨႩႪႫႬႭႮႯႰႱႲႳႴႵႶႷႸႹႺႻႼႽႾႿჀჁჂჃჄჅჇჍᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩᎪᎫᎬᎭᎮᎯᎰᎱᎲᎳᎴᎵᎶᎷᎸᎹᎺᎻᎼᎽᎾᎿᏀᏁᏂᏃᏄᏅᏆᏇᏈᏉᏊᏋᏌᏍᏎᏏᏐᏑᏒᏓᏔᏕᏖᏗᏘᏙᏚᏛᏜᏝᏞᏟᏠᏡᏢᏣᏤᏥᏦᏧᏨᏩᏪᏫᏬᏭᏮᏯᏰᏱᏲᏳᏴᏵᲐᲑᲒᲓᲔᲕᲖᲗᲘᲙᲚᲛᲜᲝᲞᲟᲠᲡᲢᲣᲤᲥᲦᲧᲨᲩᲪᲫᲬᲭᲮᲯᲰᲱᲲᲳᲴᲵᲶᲷᲸᲹᲺᲽᲾᲿḀḂḄḆḈḊḌḎḐḒḔḖḘḚḜḞḠḢḤḦḨḪḬḮḰḲḴḶḸḺḼḾṀṂṄṆṈṊṌṎṐṒṔṖṘṚṜṞṠṢṤṦṨṪṬṮṰṲṴṶṸṺṼṾẀẂẄẆẈẊẌẎẐẒẔẞẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ]", question):
                 self.v3_state.last_speech_act = "memory_get"
                 reply.why = "memory"
@@ -1606,7 +1608,7 @@ class Dispatcher:
             return await self._answer_v3_event(reply, question, prev_user, active_ids)
 
         # Social domain: skip extra sub-classifier call on unambiguous conversational chat (saves 1 LLM roundtrip!)
-        if re.search(r"\b(?:buồn|vui|mệt|chán|sợ|khóc|tâm sự|hôm nay|ăn cơm|làm gì đó|nghĩa là gì|thích màu|thích ăn)\b", said) and not re.search(r"\b(?:đố|kể chuyện|chuyện cười|chào|cảm ơn|tạm biệt|bye)\b", said):
+        if v3.is_direct_conversation(question):
             sub = "chat"
         else:
             try:

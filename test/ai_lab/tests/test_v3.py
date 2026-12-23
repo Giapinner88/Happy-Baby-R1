@@ -3,6 +3,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 LAB = Path(__file__).resolve().parents[1]
 if str(LAB) not in sys.path:
     sys.path.insert(0, str(LAB))
@@ -173,3 +175,67 @@ def test_v3_persona_guard_and_temporal_count():
     w = World(sees=[3], v3_llm=_fake_hier_llm(domain="vision", vision="count_past"), prefer=lambda g: "local")
     r = w.ask("Có mấy người trước mặt bạn vậy?")
     assert r.why == "look" and "3" in r.said[0]
+
+
+def test_v4_persona_quick_social_and_identity_never_need_model():
+    def unexpected_model(*args, **kwargs):
+        pytest.fail("simple dialogue must not call Qwen")
+
+    w = World(v3_llm=unexpected_model, prefer=lambda g: "local")
+    w.d.v3_state.user_honorific = "bác"
+    greeting = w.ask("Chào R1!")
+    assert greeting.why == "chat" and "bác" in greeting.said[0]
+    assert "robot" not in greeting.said[0].lower()
+    food = w.ask("Con ăn cơm chưa?")
+    assert food.trace["llm_calls"] == 0
+    assert food.said[0].startswith("Con không ăn cơm đâu.")
+    identity = w.ask("Bạn có phải người thật không?")
+    assert identity.why == "identity" and "R1" in identity.said[0]
+    assert identity.trace["llm_calls"] == 0
+    past = w.ask("Hôm qua bạn đi đâu chơi?")
+    assert past.trace["llm_calls"] == 0 and "không tự đi chơi" in past.said[0]
+    posture = w.ask("Em đang đứng hay đang ngồi vậy?")
+    assert posture.trace["llm_calls"] == 0 and "chưa xác nhận" in posture.said[0]
+    shop = w.ask("Giả làm cô bán hàng chơi với con đi.")
+    assert shop.trace["llm_calls"] == 0 and "đóng vai cô bán hàng nhé. Con muốn mua gì nào?" in shop.said[0]
+    assert not w.d.gate.admitted
+
+
+def test_v4_persona_preserves_empathy_and_rejects_false_identity():
+    assert v3.persona_violation("Mình hiểu, bạn đang ngồi đợi nên thấy mệt.") is None
+    assert v3.persona_violation("Mình là người thật bạn nhé.") == "unsupported_human_identity"
+    assert v3.persona_violation("Hồi nhỏ, mình hay đi học bằng xe đạp.") == "unsupported_human_identity"
+    reply = "Tiếc thật, bạn muốn kể mình nghe không?"
+    w = World(v3_llm=_fake_hier_llm(chat_reply=reply), prefer=lambda g: "local")
+    assert w.ask("Hôm nay mình thua trò ném vòng, buồn ghê.").said == [reply]
+    w.d.v3_llm = _fake_hier_llm(chat_reply="Mình là người thật bạn nhé.")
+    rejected = w.ask("Trò chuyện với mình chút nhé.")
+    assert rejected.said == ["Mình là R1, robot đang trò chuyện với bạn đây."]
+
+
+def test_v4_persona_roleplay_scopes_quotes_and_exits_on_identity_question():
+    role = 'Được, mình đóng vai hướng dẫn viên nhé. “Cô đang ngồi ở quầy, con muốn xem gì nào?”'
+    w = World(v3_llm=_fake_hier_llm(chat_reply=role), prefer=lambda g: "local")
+    r = w.ask("Giả làm hướng dẫn viên chơi với con đi.")
+    assert r.said == [role] and r.trace.get("domain") == "social"
+    assert not w.d.gate.admitted
+    assert w.ask("Bạn có phải người thật không?").why == "identity"
+    assert not v3.check_v3_reply(
+        "Bạn có đang ngồi không?", 'Mình đang ngồi ở đây.', [], v3.DialogueState(), None, None
+    )[0]
+    assert not v3.check_v3_reply(
+        "Giả làm người bán hàng đi.", role + " Mình đang đói.", [], v3.DialogueState(), None, None
+    )[0]
+
+
+def test_v4_persona_greeting_with_disclosure_keeps_the_second_intent():
+    def llm(messages, **kw):
+        prompt = messages[0]["content"]
+        assert "nhãn giao tiếp" not in prompt
+        return fallback(messages, **kw)
+
+    fallback = _fake_hier_llm(chat_reply="Chào bạn. Chắc bạn nhớ bạn ấy lắm nhỉ?")
+    w = World(v3_llm=llm, prefer=lambda g: "local")
+    r = w.ask("Chào R1, hôm nay mình buồn vì bạn thân chuyển trường.")
+    assert r.said == ["Chào bạn. Chắc bạn nhớ bạn ấy lắm nhỉ?"]
+    assert "v3_social" not in r.trace.get("timings_ms", {})
