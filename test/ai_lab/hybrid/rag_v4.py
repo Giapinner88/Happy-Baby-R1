@@ -85,6 +85,19 @@ _EVENT_MARKER_BEFORE = re.compile(
     r"(?:chữ|tên|hội|chợ|phiên|lễ|sự\s+kiện|triển\s+lãm)\s*$",
     re.I,
 )
+_MULTI_EVENT_CUE_RE = re.compile(
+    r"\b(?:và|với|còn|cùng|lẫn|mỗi\s+hội|từng\s+hội|cả\s+hai|cả\s+ba|theo\s+(?:đúng\s+)?thứ\s+tự)\b",
+    re.I,
+)
+_ALL_EVENTS_REF_RE = re.compile(
+    r"\b(?:cả\s+ba|cả\s+hai|tất\s+cả\s+(?:các\s+)?hội|mỗi\s+hội|từng\s+hội|theo\s+(?:đúng\s+)?thứ\s+tự)\b",
+    re.I,
+)
+_CONJ_MULTI_FACT_RE = re.compile(r"\b(?:và|với|cùng|kèm|lẫn|lúc\s+nào.*lúc\s+nào|mở\s+đóng)\b", re.I)
+_OPEN_TIME_CUE_RE = re.compile(r"\b(?:mở(?:\s+cửa)?|bắt\s+đầu|khai\s+mạc)\b", re.I)
+_CLOSE_TIME_CUE_RE = re.compile(r"\b(?:đóng(?:\s+cửa)?|kết\s+thúc|bế\s+mạc)\b", re.I)
+_TIME_PAIR_RE = re.compile(r"\b(?:mở\s+(?:và\s+|đóng)|giờ\s+mở.*giờ\s+đóng|mở\s+cửa.*đóng\s+cửa)\b", re.I)
+_ELLIPTICAL_EVENT_RE = re.compile(r"^(?:còn\s+|thế\s+|vậy\s+)?[^?,.!]+\s+(?:thì\s+sao|ra\s+sao|như\s+thế\s+nào|thế\s+nào)\??$", re.I)
 
 # Vietnamese money / price extraction
 _MONEY_NUM_RE = re.compile(
@@ -305,6 +318,43 @@ class RagIndex:
 
         return self._match_single(text, ev_list)
 
+    def match_all_distinct_events(self, text: str, active_ids: Iterable[str]) -> list[tuple[int, int, str]]:
+        """Find all non-overlapping explicit event/alias mentions ordered by appearance.
+
+        Masks longest matches first so "Hội Mầm Phố Sáng" and "Hội Mầm Phố" in the same
+        utterance both resolve to their distinct event IDs.
+        """
+        ev_list = [e for e in active_ids if e in self.events]
+        if not ev_list:
+            return []
+        if stage2.has_self_correction(text):
+            return []
+        low = nfc_low(text)
+        # Strip negated event clauses so "Hội A, không phải Hội B" is NOT a multi-event query
+        pos = _NEG_EVENT_CLAUSE.sub(lambda m: " " * len(m.group(0)), low)
+        # Collect all candidate phrases across ev_list ordered longest-first
+        candidates: list[tuple[int, str, str]] = []
+        for eid in ev_list:
+            for p in self.events[eid].name_phrases:
+                if p:
+                    candidates.append((len(p), p, eid))
+        candidates.sort(key=lambda r: -r[0])
+
+        masked = list(pos)
+        found: list[tuple[int, int, str]] = []
+        seen_eids: set[str] = set()
+        for _, p, eid in candidates:
+            cur = "".join(masked)
+            for m in re.finditer(rf"(?<!\w){re.escape(p)}(?!\w)", cur):
+                s, e = m.start(), m.end()
+                if eid not in seen_eids:
+                    found.append((s, e, eid))
+                    seen_eids.add(eid)
+                for i in range(s, e):
+                    masked[i] = " "
+        found.sort(key=lambda r: r[0])
+        return found
+
     def _match_single(self, text: str, ev_list: list[str]) -> tuple[list[str], str]:
         stripped = _NEG_EVENT_CLAUSE.sub(" ", text).strip()
         if stripped and stripped != text.strip():
@@ -395,7 +445,7 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
     topics: list[str] = []
     # Separate gate/direction ("vào cổng nào?") from admission pricing ("giá vé", "vào cửa miễn phí?")
     has_price_word = bool(re.search(
-        r"\b(?:giá vé|vé vào|vé cổng|phí vào|tiền vé|bao nhiêu tiền|hết bao nhiêu|mấy tiền|mấy đồng|thu phí|thu vé|thu tiền|miễn phí|miễn vé|mất vé|giá bao nhiêu|thu\s+\d+(?:[.,]\d{3}|\s*(?:k|nghìn|ngàn|triệu|đồng|đ|vnd)))\b",
+        r"\b(?:giá vé|vé vào|vé cổng|phí vào|tiền vé|mua vé|vé cặp|ưu đãi|giảm giá|giảm vé|được miễn|miễn theo|miễn cho|miễn giảm|quy định giá|quy định vé|giá học sinh|bao nhiêu tiền|hết bao nhiêu|mấy tiền|mấy đồng|thu phí|thu vé|thu tiền|miễn phí|miễn vé|mất vé|giá bao nhiêu|thu\s+\d+(?:[.,]\d{3}|\s*(?:k|nghìn|ngàn|triệu|đồng|đ|vnd)))\b",
         low,
     ))
     has_gate_fee = bool(
@@ -420,7 +470,7 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
         low,
     ))
     has_event_place = bool(re.search(
-        r"\b(?:ở đâu|địa điểm|tổ chức ở|chỗ nào|tại đâu|sân nào|sảnh nào|địa chỉ|vị trí|nhà nào|quảng trường nào|khu nào|cổng nào|lối vào|lối nào|cổng vào|cổng thường|vào\s+(?:cổng|cửa)\s+(?:nào|đâu|phía|cạnh|thay)|đường nào|đường gì)\b",
+        r"\b(?:ở đâu|địa điểm|tổ chức ở|chỗ diễn ra|nơi diễn ra|chỗ tổ chức|nơi tổ chức|chỗ nào|tại đâu|sân nào|sảnh nào|địa chỉ|vị trí|nhà nào|quảng trường nào|khu nào|cổng nào|lối vào|lối nào|cổng vào|cổng thường|vào\s+(?:cổng|cửa)\s+(?:nào|đâu|phía|cạnh|thay)|đường nào|đường gì)\b",
         low,
     ))
     has_event_level_time = bool(re.search(
@@ -440,7 +490,16 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
         topics.append("organizers")
     if re.search(r"\b(?:bán gì|có gì bán|đồ gì bán|bán hông|quầy lưu niệm|quầy bán|sản phẩm|gian hàng bán|có đồ gì|món gì)\b", low):
         topics.append("products")
-    if re.search(r"\b(?:nội quy|quy định|lưu ý|được mang|có được)\b", low) or is_weather_rule:
+    has_pricing_rule_only = (
+        "price" in topics
+        and not is_weather_rule
+        and not re.search(r"\b(?:nội quy|lưu ý|được mang|chụp ảnh|chụp hình|quay phim|flash|đi lạc|xe lăn|thang máy|cổng|lối vào)\b", low)
+    )
+    has_non_price_rule_kw = bool(re.search(
+        r"\b(?:nội quy|lưu ý|được mang|quy định(?!\s+(?:giá|vé|phí|ưu đãi|giảm))|có được(?!\s+(?:miễn|giảm|mua)))\b",
+        low,
+    ))
+    if (has_non_price_rule_kw or is_weather_rule) and not has_pricing_rule_only:
         topics.append("rules")
     if is_programme_item:
         topics.append("programme")
@@ -474,6 +533,77 @@ class RetrievalResult:
     in_event_scope: bool = False
 
 
+def _best_fact_for_event_query(
+    rag_index: RagIndex,
+    eid: str,
+    clause: str,
+    topics: list[str],
+    valid_fn,
+) -> list[kb.Fact]:
+    """Select the best 1 (or open+close 2) fact(s) for one event given a clause & topics."""
+    ev = rag_index.lib.events[eid]
+    snap = rag_index.events[eid]
+    cl_low = nfc_low(clause)
+    if not topics:
+        heard = kb._hear(clause)
+        if not heard:
+            return []
+        pl, ws, _ = heard
+        ev_names = sorted((tuple(kb._alike(kb.split(n))) for n in (ev.name, *ev.aliases)), key=len, reverse=True)
+        ws_b = [w for w in kb._without(ws, ev_names) if nfc_low(w.exact) not in _BM25_STOP] or ws
+        idx = rag_index.lib.index[eid]
+        ranked = sorted(((idx.score(f.key, ws_b, pl), f) for f in ev.facts if valid_fn(f)), key=lambda r: -r[0])
+        return [ranked[0][1]] if ranked and ranked[0][0] > 0 else []
+
+    out: list[kb.Fact] = []
+    seen_k: set[str] = set()
+    heard = kb._hear(clause)
+    ev_names = sorted((tuple(kb._alike(kb.split(n))) for n in (ev.name, *ev.aliases)), key=len, reverse=True)
+    idx = rag_index.lib.index[eid]
+    ws_b = [w for w in kb._without(heard[1], ev_names) if nfc_low(w.exact) not in _BM25_STOP] if heard else []
+    pl = heard[0] if heard else ""
+
+    for tp in topics:
+        cands = [f for f in snap.by_topic.get(tp, ()) if valid_fn(f)]
+        if not cands:
+            continue
+        if tp == "time" and len(cands) > 1 and _OPEN_TIME_CUE_RE.search(cl_low) and _CLOSE_TIME_CUE_RE.search(cl_low):
+            open_f = next((f for f in cands if _OPEN_TIME_CUE_RE.search(nfc_low(f.text)) or "mo" in f.key), None)
+            close_f = next((f for f in cands if _CLOSE_TIME_CUE_RE.search(nfc_low(f.text)) or "dong" in f.key), None)
+            for fx in (open_f, close_f):
+                if fx is not None and fx.key not in seen_k:
+                    seen_k.add(fx.key)
+                    out.append(fx)
+            continue
+        if len(cands) == 1:
+            fx = cands[0]
+        else:
+            # Prefer canonical venue fact on generic place questions, else highest BM25
+            def _score_cand(fx: kb.Fact) -> tuple[float, int]:
+                sc = idx.score(fx.key, ws_b, pl) if heard else 0.0
+                tie = 0
+                if tp == "place" and not re.search(r"\b(?:cổng|lối|đường|thang|dốc)\b", cl_low):
+                    tie = 1 if ("dia-diem" in fx.key or "diễn ra" in nfc_low(fx.text)) else 0
+                elif tp == "time":
+                    if _OPEN_TIME_CUE_RE.search(cl_low) and not _CLOSE_TIME_CUE_RE.search(cl_low):
+                        tie = 1 if ("mo" in fx.key or "mở cửa" in nfc_low(fx.text)) else 0
+                    elif _CLOSE_TIME_CUE_RE.search(cl_low) and not _OPEN_TIME_CUE_RE.search(cl_low):
+                        tie = 1 if ("dong" in fx.key or "đóng cửa" in nfc_low(fx.text)) else 0
+                elif tp == "price":
+                    if re.search(r"\b(?:cặp|sớm|ưu đãi)\b", cl_low):
+                        tie = 1 if ("uu-dai" in fx.key or "cặp" in nfc_low(fx.text)) else 0
+                    elif re.search(r"\b(?:học sinh|sinh viên|giảm)\b", cl_low):
+                        tie = 1 if ("giam" in fx.key or "học sinh" in nfc_low(fx.text)) else 0
+                    elif re.search(r"\b(?:miễn|trẻ)\b", cl_low):
+                        tie = 1 if ("mien" in fx.key or "tre" in fx.key or "miễn" in nfc_low(fx.text)) else 0
+                return (sc, tie)
+            fx = max(cands, key=_score_cand)
+        if fx.key not in seen_k:
+            seen_k.add(fx.key)
+            out.append(fx)
+    return out
+
+
 def retrieve_candidates(
     rag_index: RagIndex,
     question: str,
@@ -481,6 +611,7 @@ def retrieve_candidates(
     *,
     now: float | None = None,
     active_event_id: str | None = None,
+    last_event_order: Iterable[str] = (),
     pending: dict | None = None,
     max_candidates: int = 3,
     tools: Iterable[str] = (),
@@ -502,6 +633,75 @@ def retrieve_candidates(
     low = nfc_low(question)
     matched, match_kind = rag_index.match_events(question, live_ids)
     topics, special_kind = detect_requested_topics(question)
+
+    def _valid_fact_early(f: kb.Fact) -> bool:
+        if f.ends is not None and now is not None and now >= f.ends:
+            return False
+        if f.tool and f.tool not in tools_set:
+            return False
+        return True
+
+    # Multi-event explicit query decomposition (e.g. "Hội A và Hội B ở đâu mỗi hội?", "tên cả ba")
+    if not special_kind and not stage2.has_self_correction(question):
+        distinct_mentions = rag_index.match_all_distinct_events(question, live_ids)
+        all_ref = bool(_ALL_EVENTS_REF_RE.search(low)) and len(live_ids) >= 2 and bool(topics)
+        if len(distinct_mentions) >= 2 and _MULTI_EVENT_CUE_RE.search(low):
+            # Split utterance around conjunctions if each event has its own sub-clause
+            raw_clauses = [c.strip() for c in re.split(r"\s*,\s*|\s+còn\s+|\s+và\s+", question, flags=re.I) if c.strip()]
+            clause_ev_pairs: list[tuple[str, str, list[str]]] = []
+            for cl in raw_clauses:
+                cl_hits = rag_index.match_all_distinct_events(cl, live_ids)
+                if len(cl_hits) == 1:
+                    cl_tp, _ = detect_requested_topics(cl)
+                    clause_ev_pairs.append((cl_hits[0][2], cl, cl_tp))
+            pairs_multi: list[tuple[str, kb.Fact]] = []
+            if len(clause_ev_pairs) >= 2:
+                inherited = next((tp for _, _, tp in clause_ev_pairs if tp), topics)
+                for eid_m, cl_m, tp_m in clause_ev_pairs:
+                    use_tp = tp_m or inherited
+                    for fx in _best_fact_for_event_query(rag_index, eid_m, cl_m, use_tp, _valid_fact_early)[:1]:
+                        pairs_multi.append((eid_m, fx))
+            if len(pairs_multi) < len(distinct_mentions):
+                pairs_multi = []
+                for _, _, eid_m in distinct_mentions:
+                    for fx in _best_fact_for_event_query(rag_index, eid_m, question, topics, _valid_fact_early)[:1]:
+                        pairs_multi.append((eid_m, fx))
+            if len(pairs_multi) >= 2:
+                eids_ordered = tuple(dict.fromkeys(e for e, _ in pairs_multi))
+                return RetrievalResult(
+                    "multi_direct",
+                    eids_ordered,
+                    tuple(pairs_multi[:4]),
+                    topics=tuple(topics),
+                    reason="multi_event_direct",
+                    matched_explicit=True,
+                    in_event_scope=True,
+                )
+        elif all_ref and not distinct_mentions:
+            order_ids = [e for e in last_event_order if e in live_ids]
+            if re.search(r"\bcả\s+ba\b", low) and len(live_ids) >= 3:
+                for e in live_ids:
+                    if e not in order_ids:
+                        order_ids.append(e)
+                order_ids = order_ids[:3]
+            elif re.search(r"\bcả\s+hai\b", low) and len(order_ids) >= 2:
+                order_ids = order_ids[:2]
+            else:
+                order_ids = list(live_ids)
+            pairs_all: list[tuple[str, kb.Fact]] = []
+            for eid_a in order_ids:
+                for fx in _best_fact_for_event_query(rag_index, eid_a, question, topics, _valid_fact_early)[:1]:
+                    pairs_all.append((eid_a, fx))
+            if len(pairs_all) >= 2:
+                return RetrievalResult(
+                    "multi_direct",
+                    tuple(e for e, _ in pairs_all),
+                    tuple(pairs_all[:4]),
+                    topics=tuple(topics),
+                    reason="multi_event_all_direct",
+                    matched_explicit=True,
+                    in_event_scope=True,
+                )
 
     # Check if user explicitly named an event NOT in live_ids (RG07: unknown, disabled, expired)
     if not matched and not _DEMO_EVENT_REF.search(low):
@@ -622,6 +822,18 @@ def retrieve_candidates(
             return RetrievalResult("multi_direct", (eid,), tuple(chosen), topics=tuple(effective_topics), reason="multi_topic_direct")
         if chosen and missing_topics and not ambiguous_topics:
             return RetrievalResult("multi_direct", (eid,), tuple(chosen), topics=tuple(effective_topics), reason="partial:" + ",".join(missing_topics))
+        if ambiguous_topics and _CONJ_MULTI_FACT_RE.search(low):
+            resolved_multi = _best_fact_for_event_query(rag_index, eid, question, effective_topics, _valid_fact)
+            if len(resolved_multi) >= 2:
+                return RetrievalResult(
+                    "multi_direct",
+                    (eid,),
+                    tuple((eid, f) for f in resolved_multi[:3]),
+                    topics=tuple(effective_topics),
+                    reason="multi_topic_resolved_direct",
+                    matched_explicit=bool(matched),
+                    in_event_scope=bool(matched or active_event_id == eid),
+                )
 
     # Single-event single-topic direct answer (0 LLM calls!), gated by fast RAM BM25 cross-check!
     in_scope = bool(matched or (active_event_id in live_ids and target_eids == [active_event_id]))
@@ -660,6 +872,18 @@ def retrieve_candidates(
             merch = [f for f in cand if (getattr(f, "structured", None) or {}).get("subject") == "merchandise" or re.search(r"\bbán\b", nfc_low(f.text))]
             if len(merch) == 1:
                 return RetrievalResult("direct", (eid,), ((eid, merch[0]),), topics=(tp,), reason="products_merch_direct", matched_explicit=bool(matched))
+        if tp == "time" and len(cand) >= 2 and _OPEN_TIME_CUE_RE.search(low) and _CLOSE_TIME_CUE_RE.search(low):
+            pair_t = _best_fact_for_event_query(rag_index, eid, question, ["time"], _valid_fact)
+            if len(pair_t) >= 2:
+                return RetrievalResult(
+                    "multi_direct",
+                    (eid,),
+                    tuple((eid, f) for f in pair_t[:2]),
+                    topics=("time",),
+                    reason="time_open_close_direct",
+                    matched_explicit=bool(matched),
+                    in_event_scope=in_scope,
+                )
         if tp in ("time", "place"):
             heard_m = kb._hear(question)
             if heard_m:

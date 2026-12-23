@@ -1154,13 +1154,24 @@ class Dispatcher:
             last_eid, last_tp = eid, f.topic
         if not evs:
             return await self._missing_fact(reply)
+        distinct_eids = list(dict.fromkeys(e for e, _ in pairs))
+        if len(distinct_eids) >= 2:
+            self.v3_state.last_event_order = tuple(dict.fromkeys((*distinct_eids, *self.v3_state.last_event_order)))
+            combined_parts = []
+            for (eid_p, _), txt_p in zip(pairs, texts):
+                ev_p = self.knowledge.library.events.get(eid_p)
+                combined_parts.append(f"{ev_p.name}: {txt_p}" if ev_p else txt_p)
+            combined = " ".join(combined_parts)
+        else:
+            if last_eid:
+                self.v3_state.last_event_order = tuple(dict.fromkeys((*self.v3_state.last_event_order, last_eid)))
+            combined = " ".join(texts)
         self.v3_state.active_event_id = last_eid
         self.v3_state.last_topic = last_tp
         self.v3_state.pending_query = None
         self.v3_state.last_speech_act = "fact_verify" if any_verified else "fact_lookup"
         reply.why = "fact_selected"
         reply.trace["rag_sources"] = sources
-        combined = " ".join(texts)
         if dropped:
             combined += " Phần thông tin còn lại mình chưa có dữ liệu, bạn hỏi ban tổ chức giúp nhé."
         return await self._rule(reply, combined, evs)
@@ -1440,7 +1451,7 @@ class Dispatcher:
                 has_item_spec = bool(spec_q and (spec_q.startswith("item:") or spec_q in ("wifi", "parking", "storage", "volunteer", "restroom", "hotline")))
                 is_active_ev_followup = bool(
                     self.v3_state.active_event_id in active_ids
-                    and re.search(r"\b(?:hội|quầy|lạc|chụp ảnh|làm thử|buổi|cách gọi|đón khách|nhận khách|chỗ nào|ở đâu|vị trí|địa điểm|địa chỉ|cổng|lối vào|mưa|trình diễn|biểu diễn|mấy giờ|ban tổ chức|bên tổ chức|đơn vị tổ chức|sản phẩm|quy định|vé|tên chính thức|tên đầy đủ|biệt danh)\b", said)
+                    and re.search(r"\b(?:hội|quầy|lạc|chụp ảnh|làm thử|buổi|cách gọi|đón khách|nhận khách|chỗ nào|ở đâu|vị trí|địa điểm|địa chỉ|cổng|lối vào|mưa|trình diễn|biểu diễn|mấy giờ|giờ mở|giờ đóng|ban tổ chức|bên tổ chức|đơn vị tổ chức|sản phẩm|quy định|vé|được miễn|miễn vé|ưu đãi|tên chính thức|tên đầy đủ|biệt danh|cả hai|cả ba)\b", said)
                 )
                 if (is_pending_reply or is_event_switch_followup or is_active_ev_followup or (ev_hits_q and (topics_q or spec_q)) or (has_demo_ref and topics_q) or (has_item_spec) or ((topics_q or spec_q) and re.search(r"\b(?:vé|vào cửa|vào cổng|hội chợ|lễ hội|phiên chợ|ngày hội|tổ chức|wifi|bãi xe|gửi xe|đậu xe|đơn vị|bán gì|giờ mở|mở cửa|đóng cửa)\b", said))):
                     return await self._answer_v3_event(reply, question, prev_user, active_ids)
@@ -1678,6 +1689,7 @@ class Dispatcher:
             active_ids,
             now=now_wall,
             active_event_id=self.v3_state.active_event_id,
+            last_event_order=self.v3_state.last_event_order,
             pending=eff_pending,
             max_candidates=3,
             tools=self.tools,

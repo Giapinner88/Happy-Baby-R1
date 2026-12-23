@@ -64,6 +64,7 @@ class DialogueState:
     robot_name: str = ROBOT_IDENTITY_TEXT
     pushback_streak: int = 0
     last_pushback_reply: str = ""
+    last_event_order: tuple[str, ...] = ()
     turn_notes: list[str] = field(default_factory=list)
 
     def reset(self) -> None:
@@ -79,6 +80,7 @@ class DialogueState:
         self.pending_enrollment = None
         self.pushback_streak = 0
         self.last_pushback_reply = ""
+        self.last_event_order = ()
         self.turn_notes.clear()
 
     def call_user(self) -> str:
