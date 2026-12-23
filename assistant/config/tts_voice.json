@@ -1,9 +1,9 @@
 {
   "schema": "hb_tts_voice.v1",
-  "_comment": "Cau hinh rieng cho giong noi dau ra cua robot. Chinh tai day roi restart hoac nap profile; API key/voice_id ElevenLabs van doc tu env.",
+  "_comment": "Cau hinh rieng cho giong noi dau ra cua robot. Mac dinh GIU NGUYEN kien truc TTS tu nhien (normalize_vi=false). Bat normalize_vi=true neu dung Piper/espeak-ng.",
   "provider": "elevenlabs",
   "language": "vi",
-  "normalize_vi": true,
+  "normalize_vi": false,
   "response_volume_percent": 100,
   "response_gain": 1.0,
   "elevenlabs": {

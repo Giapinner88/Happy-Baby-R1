@@ -85,7 +85,7 @@ class Dispatcher:
     def __init__(self, ledger, knowledge, *, look, models, speak, tools=(), prefer=lambda group: "cloud", look_uses=("local",),
                  look_s=2.0, first_piece_s=3.0, piece_s=3.0, confirm_s=10.0, voice="approved",
                  select_fact=None, describe=None, solve_math=None, judge_claim=None, classify_intent=None, rag_select=None, select_gesture=None, v3_llm=None, person_store=None, face_capture=None, face_lookup_timeout_s=0.30, turn_budget_s=None,
-                 tts_normalize=True, front_gate=None, model_mode=None):
+                 tts_normalize=False, front_gate=None, model_mode=None):
         self.ledger, self.knowledge, self.look, self.models, self.speak = ledger, knowledge, look, models, speak
         self.select_fact, self.describe = select_fact, describe
         self.solve_math, self.judge_claim, self.classify_intent, self.rag_select = solve_math, judge_claim, classify_intent, rag_select

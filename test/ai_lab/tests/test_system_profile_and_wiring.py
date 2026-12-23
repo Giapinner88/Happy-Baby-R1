@@ -81,7 +81,7 @@ class SystemProfileTests(unittest.TestCase):
 
         tts = profile.load_tts_voice()
         self.assertEqual(tts["language"], "vi")
-        self.assertTrue(tts["normalize_vi"])
+        self.assertFalse(tts["normalize_vi"])
         self.assertIn(tts["provider"], ("elevenlabs", "openai"))
 
         robot = r1_config.load(ROOT / "assistant/config/robot.json")
@@ -113,7 +113,7 @@ class SystemProfileTests(unittest.TestCase):
         env = profile.build_runtime_env()
         self.assertEqual(env["HB_MODEL_MODE"], "qwen_only")
         self.assertEqual(env["HB_QWEN_MODEL"], "Qwen3VL-4B-Instruct-Q4_K_M.gguf")
-        self.assertEqual(env["HB_TTS_NORMALIZE_VI"], "1")
+        self.assertEqual(env["HB_TTS_NORMALIZE_VI"], "0")
         self.assertEqual(env["HB_TURN_STRUCTURE"], "s3")
         self.assertEqual(env["HB_BARGE_IN"], "1")
         self.assertEqual(env["HB_TURN_MODEL"], "duplexturn-nano")
@@ -122,6 +122,9 @@ class SystemProfileTests(unittest.TestCase):
 class IntegratedDispatcherWiringTests(unittest.TestCase):
     def test_tts_norm_vi_is_emitted_on_reply_and_event(self):
         with tempfile.TemporaryDirectory() as td:
+            d_nat, _ = _make_dispatcher(Path(td), tts_normalize=False)
+            rep_nat = asyncio.run(d_nat.answer("Giá vé Hội Sương bao nhiêu?"))
+            self.assertEqual(rep_nat.tts_said, rep_nat.said)
             d, _ = _make_dispatcher(Path(td), tts_normalize=True)
             rep = asyncio.run(d.answer("Giá vé Hội Sương bao nhiêu?"))
             self.assertTrue(rep.said)
