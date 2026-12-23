@@ -551,6 +551,26 @@ def _run_cancellable(fn, timeout_s: float, cancel_event=None):
     return box["value"]
 
 
+_ATTR_TO_EN = {
+    "đỏ": "red", "xanh dương": "blue", "xanh lam": "blue", "xanh biển": "blue",
+    "xanh lá": "green", "xanh lục": "green", "xanh": "blue or green",
+    "vàng": "yellow", "cam": "orange", "hồng": "pink", "tím": "purple",
+    "nâu": "brown", "đen": "black", "trắng": "white", "xám": "grey", "ghi": "grey",
+    "bạc": "silver", "to": "large", "lớn": "large", "nhỏ": "small", "bé": "small",
+    "cao": "tall", "thấp": "short", "dài": "long", "ngắn": "short",
+    "sáng": "bright", "tối": "dark", "đậm": "dark", "nhạt": "light",
+}
+
+
+def _english_target_hint(query: str) -> str:
+    """Build an English descriptor from parsed class + attributes for Qwen while preserving raw_query."""
+    parsed = parse_query(query)
+    if not parsed.class_supported or not parsed.target_class:
+        return query
+    en_attrs = [_ATTR_TO_EN.get(a, a) for a in parsed.attributes]
+    return (" ".join(en_attrs) + " " + parsed.target_class).strip() if en_attrs else parsed.target_class
+
+
 class QwenHttpVerifier:
     """Local OpenAI-compatible Qwen3-VL verifier (e.g., llama-server)."""
 
@@ -592,12 +612,24 @@ class QwenHttpVerifier:
         timeout = self.timeout_s if timeout_s is None else float(timeout_s)
         tag_to_id = {c["tag"]: c["candidate_id"] for c in candidates}
         tags = list(tag_to_id.keys())
+        en_hint = _english_target_hint(query)
+        target_line = (
+            f"Does a tile clearly show a {en_hint}?"
+            if en_hint == query.strip()
+            else f"Does a tile clearly show a {en_hint}? (Original request: {query})"
+        )
+        parsed_q = parse_query(query)
+        color_note = (
+            f"Pay strict attention to the requested attribute(s): {', '.join(_ATTR_TO_EN.get(a, a) for a in parsed_q.attributes)}. "
+            "Reject if the color/attribute does not clearly match (e.g. do NOT treat red as pink, or blue as red).\n"
+            if parsed_q.attributes else ""
+        )
         prompt = (
-            f"Does a tile clearly show a {query}?\n"
+            f"{target_line}\n"
             f"Tiles are labeled with yellow tags: {', '.join(tags)}.\n"
             "If a second overview image is provided, use it to check relative position.\n"
-            "First verify the object AND ALL requested attributes (especially color, size, position).\n"
-            "- If NO tile clearly matches (wrong color, wrong object, or unclear), reply: NO\n"
+            f"{color_note}"
+            "- If NO tile clearly matches, reply: NO\n"
             + ("- If two or more tiles clearly match equally and the request does not distinguish them, reply: ASK\n"
                if len(tags) >= 2 else "")
             + "- If exactly ONE tile clearly matches, reply: YES <tag> (for example: YES R1)."

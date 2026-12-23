@@ -416,5 +416,52 @@ class FrontGatePipelineBackend(PipelineBackend):
                     'pose':captured['pose'],'captured_at_s':captured['captured_at_s'],
                     'target_heading_deg':captured['pose']['body_heading_deg']+captured['pose']['head_yaw_deg'],
                     **evaluated}
+        # For local verifier backends (qwen/none), bypass OpenAI bbox API by feeding the verified
+        # candidate's bbox_norm_1000 directly into run_bbox(proposal_json=...) + view_core.plan_view.
+        if self.pipeline.config.get('verifier_backend') in ('qwen','none'):
+            return self._plan_local_selected(query,captured,directory,out,evaluated)
         # Only a verified candidate with valid image/turn/candidate_id reaches target geometry planning.
         return super().process_view(query,captured)
+
+    def _plan_local_selected(self,query,captured,directory,out,evaluated):
+        capture=json.loads((directory/'capture.json').read_text())
+        if capture['image_sha256']!=captured.get('image_sha256'):
+            raise ValueError('staged capture changed before local planning')
+        app=Path(__file__).resolve().parents[3]
+        target_root=app/'experiments/r1_target_control'
+        for path in (target_root,app):
+            if str(path) not in sys.path:sys.path.insert(0,str(path))
+        import view_core
+        def option(flag,default):
+            return Path(self.args[self.args.index(flag)+1]) if flag in self.args else Path(default)
+        bbox_cfg=option('--bbox-config',app/'experiments/r1_object_grounding/p2_bbox_baseline/config.json')
+        vision_cfg=option('--vision-config',target_root/'vision_config.json')
+        runtime_root=option('--runtime-root',app/'third_party/Happy-Baby-R1-develop')
+        control_cfg=target_root/'config.json'
+        control,vision,info=view_core.load_setup(control_cfg,vision_cfg,runtime_root)
+        view_core.copy_capture(out,directory)
+        cap_copy,image=view_core.check_capture(out/'capture',control,info)
+        proposal_path=out/'front_gate_proposal.json'
+        proposal={'decision':'selected','label':query,'bbox':evaluated['bbox_norm_1000'],
+                  'clarification':None,'candidates':[]}
+        proposal_path.write_text(json.dumps(proposal,ensure_ascii=False,indent=2)+'\n')
+        bbox_dir=out/'bbox'
+        run_bbox(image=image,query=query,config=bbox_cfg,output_dir=bbox_dir,proposal_json=proposal_path)
+        obs_doc=json.loads((bbox_dir/'observation.json').read_text())
+        if obs_doc['source_sha256']!=cap_copy['image_sha256']:
+            raise ValueError('local proposal observation mismatch')
+        summary=view_core.plan_view(out,bbox_dir,cap_copy,image,query,None,vision,control,info)
+        (out/'pipeline.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2)+'\n')
+        bbox_res=json.loads((bbox_dir/'result.json').read_text())
+        target_heading=captured['pose']['body_heading_deg']
+        geom_path=out/'geometry.json'
+        if geom_path.is_file():
+            geom=json.loads(geom_path.read_text())
+            pt=(geom.get('details') or {}).get('approximate_target_waist_xyz_m')
+            if pt and len(pt)==3 and all(math.isfinite(v) for v in pt):
+                target_heading=captured['pose']['body_heading_deg']+math.degrees(math.atan2(pt[1],pt[0]))
+        obs_id=bbox_res['observation_id']
+        self.plans[obs_id]=out
+        return {'observation_id':obs_id,'image_sha256':cap_copy['image_sha256'],
+                'pose':captured['pose'],'captured_at_s':captured['captured_at_s'],
+                'target_heading_deg':target_heading,**evaluated}

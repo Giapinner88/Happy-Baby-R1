@@ -521,3 +521,47 @@ def test_real_yolo26n_positive_negative_and_blur():
     assert blur["gate_status"] == "unassessable"
     assert blur["fallback_reason"] == "blurry_image"
     assert len(verifier.calls) == 1
+
+
+def test_english_target_hint_preserves_raw_query():
+    assert fg._english_target_hint("Tìm giường") == "bed"
+    assert fg._english_target_hint("Tìm tàu hỏa hồng") == "pink train"
+    assert fg._english_target_hint("Tìm xe buýt xanh dương") == "blue bus"
+    assert fg._english_target_hint("Tìm bình cứu hỏa") == "Tìm bình cứu hỏa"
+    assert fg.parse_query("Tìm tàu hỏa hồng").raw_query == "Tìm tàu hỏa hồng"
+
+
+def test_local_qwen_backend_bypasses_super_process_view(tmp_path, monkeypatch):
+    import backends as bk
+    cap_dir = tmp_path / "cap"
+    cap_dir.mkdir()
+    img = _sharp_image(99)
+    cv2.imwrite(str(cap_dir / "frame.jpg"), img)
+    import hashlib
+    sha = hashlib.sha256((cap_dir / "frame.jpg").read_bytes()).hexdigest()
+    (cap_dir / "capture.json").write_text(json.dumps({"image_sha256": sha}))
+
+    det = _StubDetector({sha: [("chair", 0.9, [100, 100, 300, 300])]})
+    verifier = _RecordingVerifier(
+        lambda **kw: {"verdict": "selected", "selected_id": kw["candidates"][0]["candidate_id"],
+                      "image_id": kw["image_id"], "turn_id": kw["turn_id"]}
+    )
+    pipe = fg.FrontGatePipeline({"enabled": True, "verifier_backend": "qwen"}, detector=det, verifier=verifier)
+    backend = bk.FrontGatePipelineBackend(SimpleNamespace(cancelled=lambda: False), tmp_path / "out", pipe)
+
+    super_called = []
+    local_called = []
+    monkeypatch.setattr(bk.PipelineBackend, "process_view", lambda *a, **kw: super_called.append(True))
+    monkeypatch.setattr(backend, "_plan_local_selected", lambda query, captured, directory, out, evaluated: (
+        local_called.append(evaluated["bbox_norm_1000"]),
+        {"observation_id": "local_1", "image_sha256": sha, "pose": captured["pose"],
+         "captured_at_s": captured["captured_at_s"], "target_heading_deg": 0.0, **evaluated},
+    )[1])
+
+    out = backend.process_view("Tìm ghế", {"capture_dir": str(cap_dir), "image_sha256": sha,
+                                            "pose": {"head_yaw_deg": 0.0, "body_heading_deg": 0.0, "time_s": 0.0},
+                                            "captured_at_s": 0.0})
+    assert not super_called
+    assert len(local_called) == 1
+    assert out["observation_id"] == "local_1"
+    assert out["decision"] == "selected"

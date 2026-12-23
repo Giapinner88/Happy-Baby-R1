@@ -111,7 +111,7 @@ _MULTI_EVENT_CUE_RE = re.compile(
     re.I,
 )
 _ALL_EVENTS_REF_RE = re.compile(
-    r"\b(?:cả\s+ba|cả\s+hai|(?:hai|ba)\s+hội\s+(?:đó|này|kia|ấy|vừa\s+(?:nói|hỏi)|đầu)|tất\s+cả\s+(?:các\s+)?hội|mỗi\s+hội|từng\s+hội|theo\s+(?:đúng\s+)?thứ\s+tự)\b",
+    r"\b(?:cả\s+ba|cả\s+hai|(?:hai|ba)\s+(?:hội|chỗ|bên)(?:\s+(?:đó|này|kia|ấy|vừa\s+(?:nói|hỏi)|đầu))?|tất\s+cả\s+(?:các\s+)?hội|mỗi\s+(?:hội|chỗ|bên)|từng\s+(?:hội|chỗ|bên)|theo\s+(?:đúng\s+)?thứ\s+tự)\b",
     re.I,
 )
 _CONJ_MULTI_FACT_RE = re.compile(r"\b(?:và|với|cùng|kèm|lẫn|lúc\s+nào.*lúc\s+nào|mở\s+đóng)\b", re.I)
@@ -474,13 +474,17 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
         and re.search(r"\b(?:vé|giá|phí|tiền|miễn|mất|thu|tốn|đắt|rẻ|nghìn|ngàn|đồng|vnd|bao nhiêu|mấy)\b", low)
         and not re.search(r"\b(?:vào\s+(?:cổng|cửa)\s+(?:nào|đâu|phía|cạnh|thay))\b", low)
     )
-    has_payment_cue = bool(re.search(r"\b(?:thanh toán|tiền mặt|tiền giấy|chuyển khoản|quẹt thẻ|mã qr|qr|ví điện tử)\b", low))
+    has_payment_cue = bool(re.search(r"\b(?:thanh toán|tiền mặt|tiền giấy|chuyển khoản|quẹt thẻ|mã qr|qr|ví điện tử|trả\s+(?:kiểu\s+gì|bằng\s+gì|thế\s+nào|sao)|cách\s+trả)\b", low))
     has_bare_ticket = bool(
         re.search(r"\bvé\b", low)
         and not has_payment_cue
         and not re.search(r"\b(?:vừa|đã|nãy|mới|hôm\s+qua|trước\s+đó)\s+(?:mình\s+|tôi\s+|em\s+|anh\s+|chị\s+)?hỏi\s+vé\b", low)
     )
-    if (has_price_word or has_gate_fee or has_bare_ticket) and not (has_payment_cue and not re.search(r"\b(?:giá|bao nhiêu|nhiêu|mấy đồng|miễn|giảm|ưu đãi|trẻ|cặp)\b", low)):
+    has_child_add_price = bool(
+        re.search(r"\bthêm\s+(?:một\s+|1\s+)?(?:trẻ|bé)\b", low)
+        and re.search(r"\b(?:tuổi|cộng\s+lại)\b", low)
+    )
+    if (has_price_word or has_gate_fee or has_bare_ticket or has_child_add_price) and not (has_payment_cue and not re.search(r"\b(?:giá|bao nhiêu|nhiêu|mấy đồng|miễn|giảm|ưu đãi|trẻ|cặp)\b", low)):
         topics.append("price")
 
     is_subtopic_rule = bool(re.search(
@@ -493,7 +497,7 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
         low,
     ))
     has_event_place = bool(re.search(
-        r"\b(?:ở đâu|địa điểm|tổ chức ở|chỗ diễn ra|nơi diễn ra|chỗ tổ chức|nơi tổ chức|chỗ nào|chỗ đi|cho\s+(?:em|tôi|mình|cháu|anh|chị|cô|chú)\s+chỗ|tại đâu|sân nào|sảnh nào|địa chỉ|vị trí|nhà nào|quảng trường nào|khu nào|cổng nào|lối vào|lối nào|cổng vào|cổng thường|vào\s+(?:cổng|cửa)\s+(?:nào|đâu|phía|cạnh|thay)|đường nào|đường gì)\b",
+        r"\b(?:ở đâu|địa điểm|tổ chức ở|chỗ diễn ra|nơi diễn ra|chỗ tổ chức|nơi tổ chức|chỗ nào|chỗ đi|cho\s+(?:em|tôi|mình|cháu|anh|chị|cô|chú)\s+chỗ|tại đâu|sân nào|sảnh nào|địa chỉ|vị trí|nhà nào|quảng trường nào|khu nào|cổng nào|lối vào|lối nào|cổng vào|cổng thường|từng\s+(?:cổng|cửa)|vào\s+(?:cổng|cửa)\s+(?:nào|đâu|phía|cạnh|thay)|đường nào|đường gì)\b",
         low,
     ))
     has_event_level_time = bool(re.search(
@@ -511,7 +515,7 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
         topics.append("time")
     if re.search(r"\b(?:ai\s+(?:đứng\s+ra\s+)?tổ\s+chức|(?:tên\s+)?(?:đơn\s+vị|ban|bên|nhóm|đội|cơ\s+quan)\s+tổ\s+chức|(?:đơn\s+vị|bên|cơ\s+quan|nhóm|đội|htx|clb)\s+nào\s+(?:đứng\s+ra\s+)?tổ\s+chức|htx\s+nào|clb\s+nào)\b", low):
         topics.append("organizers")
-    if re.search(r"\b(?:bán gì|có gì bán|đồ gì bán|bán hông|quầy lưu niệm|quầy bán|sản phẩm|gian hàng bán|có đồ gì|món gì)\b", low):
+    if re.search(r"\b(?:bán\s+(?:những\s+)?gì|có\s+(?:những\s+)?gì\s+bán|đồ\s+gì\s+bán|bán\s+hông|quầy\s+lưu\s+niệm|quầy\s+bán|sản\s+phẩm|gian\s+hàng\s+bán|có\s+đồ\s+gì|món\s+gì)\b", low):
         topics.append("products")
     has_pricing_rule_only = (
         "price" in topics
@@ -519,10 +523,12 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
         and not re.search(r"\b(?:nội quy|lưu ý|được mang|chụp ảnh|chụp hình|quay phim|flash|đi lạc|xe lăn|thang máy|cổng|lối vào)\b", low)
     )
     has_non_price_rule_kw = bool(re.search(
-        r"\b(?:nội quy|lưu ý|được mang|quy định(?!\s+(?:giá|vé|phí|ưu đãi|giảm))|có được(?!\s+(?:miễn|giảm|mua)))\b",
+        r"\b(?:nội quy|lưu ý|được mang|nguyên tắc\s+(?:chụp|quay)|quy định(?!\s+(?:giá|vé|phí|ưu đãi|giảm))|có được(?!\s+(?:miễn|giảm|mua)))\b",
         low,
     ))
-    if (has_non_price_rule_kw or is_weather_rule or (has_payment_cue and not has_price_word)) and not has_pricing_rule_only:
+    if (has_non_price_rule_kw or is_weather_rule or has_payment_cue) and (
+        not has_pricing_rule_only or has_payment_cue or re.search(r"\b(?:nguyên tắc|quy định)\s+(?:chụp|quay)\b", low)
+    ):
         topics.append("rules")
     if is_programme_item:
         topics.append("programme")
@@ -711,7 +717,7 @@ def retrieve_candidates(
                     if e not in order_ids:
                         order_ids.append(e)
                 order_ids = order_ids[:3]
-            elif re.search(r"\b(?:cả\s+hai|hai\s+hội)\b", low) and len(order_ids) >= 2:
+            elif re.search(r"\b(?:cả\s+hai|hai\s+(?:hội|chỗ|bên)|mỗi\s+(?:hội|chỗ|bên)|từng\s+(?:hội|chỗ|bên))\b", low) and len(order_ids) >= 2:
                 order_ids = order_ids[:2]
             elif re.search(r"\b(?:ba\s+hội)\b", low) and len(order_ids) >= 3:
                 order_ids = order_ids[:3]
@@ -872,8 +878,8 @@ def retrieve_candidates(
         cand = [f for f in rag_index.events[eid].by_topic.get(tp, ()) if _valid_fact(f)]
         if len(cand) == 1:
             # Check if a specific sub-entity fact (e.g. policy/activity/photo/lost-child) clearly outscores generic event topic!
-            heard_chk = kb._hear(question)
-            explicit_venue = tp == "place" and bool(re.search(r"\b(?:địa chỉ|địa điểm|tổ chức ở đâu)\b", low))
+            heard_chk = kb._hear(eff_question)
+            explicit_venue = tp == "place" and bool(re.search(r"\b(?:địa chỉ|địa điểm|tổ chức ở đâu|chỗ đi|cho\s+(?:em|tôi|mình|cháu|anh|chị|cô|chú)\s+chỗ)\b", low))
             if heard_chk and tp in ("place", "time") and not explicit_venue and not (pending and not topics):
                 pl_c, ws_c, _ = heard_chk
                 idx_c = rag_index.lib.index[eid]
@@ -901,6 +907,32 @@ def retrieve_candidates(
             merch = [f for f in cand if (getattr(f, "structured", None) or {}).get("subject") == "merchandise" or re.search(r"\bbán\b", nfc_low(f.text))]
             if len(merch) == 1:
                 return RetrievalResult("direct", (eid,), ((eid, merch[0]),), topics=(tp,), reason="products_merch_direct", matched_explicit=bool(matched))
+        if tp == "price" and len(cand) >= 2:
+            ev_facts = [f for f in rag_index.lib.events[eid].facts if _valid_fact(f)]
+            adult_f = next((f for f in ev_facts if f.topic == "price" and ("người lớn" in nfc_low(f.text) or f.key == "tickets")), None)
+            child_f = next((f for f in ev_facts if f.topic == "price" and ("trẻ" in nfc_low(f.text) or "child" in f.key)), None)
+            pay_f = next((f for f in ev_facts if f.key == "payment" or re.search(r"\b(?:thanh toán|tiền mặt|chuyển khoản|quẹt thẻ|qr)\b", nfc_low(f.text))), None)
+            asks_pay = bool(re.search(r"\b(?:thanh toán|tiền mặt|chuyển khoản|quẹt thẻ|qr|trả\s+(?:kiểu\s+gì|bằng\s+gì|thế\s+nào|sao)|cách\s+trả)\b", low))
+            asks_adult_and_child = (
+                not re.search(r"\btách\s+riêng\b", low)
+                and (
+                    bool(re.search(r"\b(?:người lớn|một\s+mẹ|một\s+bố|một\s+ba|một\s+lớn)\b", low)
+                         and re.search(r"\b(?:bé|trẻ|\d+\s*tuổi)\b", low))
+                    or bool(re.search(r"\bthêm\s+(?:một\s+|1\s+)?(?:trẻ|bé)\b", low) and re.search(r"\bcộng\s+lại\b", low))
+                )
+            )
+            if adult_f and pay_f and asks_pay and re.search(r"\b(?:giá|bao nhiêu|nhiêu|mua vé|vé người lớn)\b", low):
+                return RetrievalResult(
+                    "multi_direct", (eid,), ((eid, adult_f), (eid, pay_f)),
+                    topics=("price", "rules"), reason="price_and_payment_direct",
+                    matched_explicit=bool(matched), in_event_scope=in_scope,
+                )
+            if adult_f and child_f and asks_adult_and_child:
+                return RetrievalResult(
+                    "multi_direct", (eid,), ((eid, adult_f), (eid, child_f)),
+                    topics=("price",), reason="adult_and_child_tickets_direct",
+                    matched_explicit=bool(matched), in_event_scope=in_scope,
+                )
         if tp == "time" and len(cand) >= 2 and _OPEN_TIME_CUE_RE.search(low) and _CLOSE_TIME_CUE_RE.search(low):
             pair_t = _best_fact_for_event_query(rag_index, eid, question, ["time"], _valid_fact)
             if len(pair_t) >= 2:
@@ -991,7 +1023,10 @@ def retrieve_candidates(
             )
         st_empty = "missing" if (matched or effective_topics) else "not_event"
         return RetrievalResult(st_empty, tuple(target_eids), topics=tuple(effective_topics), reason="bm25_empty", matched_explicit=bool(matched))
-    return RetrievalResult("ambiguous", tuple(target_eids), tuple(chosen), topics=tuple(effective_topics), reason="bm25_top3", matched_explicit=bool(matched), in_event_scope=bool(matched or active_event_id in target_eids))
+    in_ev_scope = bool(matched or active_event_id in target_eids)
+    if not in_ev_scope and not effective_topics and not special_kind:
+        return RetrievalResult("not_event", (), (), topics=(), reason="bm25_out_of_scope", matched_explicit=False, in_event_scope=False)
+    return RetrievalResult("ambiguous", tuple(target_eids), tuple(chosen), topics=tuple(effective_topics), reason="bm25_top3", matched_explicit=bool(matched), in_event_scope=in_ev_scope)
 
 
 def verify_claim_typed(question: str, fact_text: str, typed: dict | None = None) -> str | None:
