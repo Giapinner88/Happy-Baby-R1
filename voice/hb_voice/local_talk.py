@@ -1,13 +1,10 @@
-"""KB002 answers a turn on the robot, or leaves it to the Realtime model (see turn_wire.py).
+"""KB002 answers a turn, or leaves it to the Realtime model (see turn_wire.py).
 
-It answers what rules or approved facts settle: greetings, danger, lost children, sums, the name of the person, event
-facts. Everything else is handed over at once: whatever needs the camera, the arms or the legs, stories, questions about
-the world, free small talk, and every case where KB002 is unsure.
+It answers all talk: by rules and approved facts, and where those are not enough with the model that talk_models.py
+gives it, Qwen or OpenAI. Without that model it says a stock sentence.
 
-Qwen can write small talk too (HB_KB002_QWEN=1), but not on the Orin NX: such an answer took 2.8 to 3.5 s there, and with
-BUDGET_S none of five came in time, so each only delayed the Realtime model by 1.6 s.
-
-The Realtime model keeps the only path to the tools, with their consent and stop rules.
+The Realtime model writes down what was said and keeps the only path to the tools, with their consent and stop rules. So
+it gets the turns that need the camera, the arms or the legs, a stop, somebody who is hurt, and the answer to its own question.
 """
 
 from __future__ import annotations
@@ -17,43 +14,41 @@ import json
 import os
 import re
 import time
-import urllib.request
 from pathlib import Path
 
 from loguru import logger
 
+from . import talk_models
 from .kb002 import knowledge as kb, router, v3
 from .kb002.dispatch import Dispatcher
 from .kb002.evidence import Ledger
+from .tales import Tales
 
-BUDGET_S = 1.6      # all model steps of one turn; a slower answer is not worth waiting for
-SLOW_TURNS = 2      # so many in a row without an answer in time ...
-CLOUD_TALK_S = 30.0  # small talk goes on with the Realtime model this long after its last answer
-REST_S = 60.0       # ... and only the rules are asked for this long
+BUDGET_S = 6.0      # all model steps of one turn, then a stock sentence
+CLOUD_TALK_S = 30.0  # a short reply this long after a question of the Realtime model is for that model
 EVENTS = Path(__file__).resolve().parents[1] / "config/events"  # approved and running events are used, see docs/voice.md
+PROMPT = EVENTS.parent / "prompt.txt"
 
-# What KB002 may say itself, by the reason it gives for the answer.
-RULED = frozenset({"lost_person", "unsafe_motion", "support_resolved", "refusal", "memory", "identity",
-                   "sum", "number", "suppose"})
 FACTS = frozenset({"fact", "fact_selected"})
-TALK = frozenset({"chat", "riddle", "thanks", "correction_ack"})
+# Reasons of an answer that needs the tools, or that talks about them.
+TOOLS = frozenset({"which", "count_clarify", "describe", "look", "look_offer", "front_gate", "past", "no_camera_capture",
+                   "no_camera_obs", "no_scene_vision", "photo_cancelled", "gesture", "gesture_capability", "stop"})
 
 _ORDER = re.compile(  # to the robot; one that is no order after all loses nothing by being handed over
     r"^(?:(?:robot|r1|bạn|em|cậu|này|ê|ơi|nào|hãy|giúp|cho|mình|con|cháu|nhờ|muốn|ra|thử|vậy|thế|thì|rồi|à|ừ|còn) )*"
-    r"(?:đi|chạy|bước|lùi|tiến|quay|xoay|rẽ|theo|ngồi|đứng|nằm|nhảy|múa|giơ|cúi|gật|lắc|ôm|bắt tay|cầm|nắm|lấy|mang|đưa|bê|mở|đóng|"
+    r"(?:đi|chạy|bước|lùi|tiến|quay|xoay|rẽ|theo(?! (?:bạn|cậu|robot|r1)\b(?! (?:kia|ấy|đó|này)\b))|ngồi|đứng|nằm|nhảy|múa|giơ|cúi|gật|lắc|ôm|bắt tay|cầm|nắm|lấy|mang|đưa|bê|mở|đóng|"
     r"bật|tắt|dẫn|dắt|tìm|kiếm|chỉ|tới|đến|lại|qua|sang|vẫy|chụp|quét|tránh|dọn|nhặt|đẩy|kéo)\b")
+_TEACH = re.compile(r"\bchỉ((?: cho| giúp)?(?: (?:mình|em|tôi|con|cháu|tớ))? cách)\b", re.I)    # to explain, not to point
 _NO_MORE = re.compile(r"^(?:robot ơi |bạn ơi |à |ừ )?(?:thôi|khỏi|khoan|ngưng|ngừng|dừng|đừng|stop)\b|\b(?:không|đừng|khỏi|thôi)\b.*\bnữa\b")
 _STORY = re.compile(r"\b(?:kể|chuyện|truyện|bài thơ|đọc thơ|hát|bài hát|giải thích|hướng dẫn|dịch|tiếng (?:anh|nhật|trung|hàn|pháp|đức|nga|thái))\b")
-_ASKS = re.compile(r"\b(?:tại sao|vì sao|sao lại|là gì|là ai|ai là|ở đâu|khi nào|bao giờ|bao nhiêu|mấy|như thế nào|thế nào|nào|gì|đúng không|phải không|có phải)\b")
-_ABOUT_US = re.compile(r"\b(?:bạn|robot|r1|mình|tớ|cậu|em|con|cháu|anh|chị|chúng ta)\b")
-_ASKS_IF_KNOWN = re.compile(r"\b(?:bạn|robot|em|cậu|r1) (?:có )?biết\b|\bcho (?:mình|em|con|cháu|tớ|anh|chị|cô|chú|tôi) hỏi\b|\bđố (?:bạn|em|robot)\b")
+_ASKS = re.compile(r"\b(?:tại sao|vì sao|sao lại|là gì|là ai|ai là|ở đâu|khi nào|bao giờ|bao nhiêu|mấy|như thế nào|thế nào|nào|gì|đúng không|phải không|có phải)\b|\bcó\b.+\bkhông$")
+_EVENT = re.compile(r"\b(?:sự kiện|chương trình|tổ chức|khuyến mãi|giá vé|nhãn hàng)\b")     # not to be looked at
 _BLIND = re.compile(r"\b(?:không|chưa)(?: thể| có thể)? (?:nhìn|thấy|xem)\b")  # the robot has a camera, so this is no answer
 _ACT = (r"(?:chỉ|gật|lắc|vẫy|giơ|cúi|nhảy|múa|ôm|bắt tay|chụp|lưu|dẫn|đưa|đi|tới|đến|lại gần|quay|mang|lấy|cầm|tìm|xử lý|gọi|bật|tắt|mở|đóng|"
         r"đếm|ghi|thêm|bỏ|sửa|gửi|làm|giữ chỗ)")
-# Qwen may not say that the robot did or will do something: small talk moves nothing.
+# The model may not say that the robot did or will do something: small talk moves nothing.
 _CLAIMS = re.compile(rf"\b(?:đã|vừa|sẽ|đang|để mình|để em)\b(?: \w+){{0,3}}? {_ACT}\b|\b(?:mình|em|r1) {_ACT}\b|\b{_ACT}\b(?: \w+){{0,5}} (?:rồi|ngay|liền|đây)\b")
 _HARM = re.compile(r"\b(?:ngã|té|đau|máu|bị thương|cấp cứu|cứu|cháy|khói|ngất|điện giật|khó thở|bắt nạt|bị đánh|tự tử|thuốc|co giật|dị ứng)\b")
-_YES_NO = re.compile(r"^(?:dạ |à )?(?:có|không|ừ|ừm|ờ|ok|okay|vâng|dạ|được|đúng|phải|rồi|thôi|khỏi|muốn|thích)\b")
 
 
 class HandOver(BaseException):
@@ -63,11 +58,14 @@ class HandOver(BaseException):
 class _Core(Dispatcher):
     active = False  # an approved event is running
     facts_only = None  # why everything but an event fact is handed over
+    asked = None    # the question, until it was tried as talk
+    tales = None    # prepared jokes and tales
+    place = ""      # where the robot is; only given to the model when that is asked, or it creeps into every answer
 
     def __init__(self, *args, after_cloud, **kwargs):
         super().__init__(*args, **kwargs)
         self._after_cloud = after_cloud
-        self.slow, self.resting_until, self.wiped = 0, 0.0, False
+        self.wiped = False
         hear = self.memory.hear
 
         def heard(text, version):
@@ -76,38 +74,43 @@ class _Core(Dispatcher):
             return found
         self.memory.hear = heard
 
-    async def _call_llm(self, reply, fn, *args, **kwargs):
-        if self.v3_llm is no_model:
-            raise HandOver("needs a model")
-        if time.monotonic() < self.resting_until:
-            raise HandOver("resting")
-        try:
-            out = await super()._call_llm(reply, fn, *args, **kwargs)
-        except Exception as error:
-            self.slow += 1
-            if self.slow >= SLOW_TURNS:
-                self.slow, self.resting_until = 0, time.monotonic() + REST_S
-                logger.warning("KB002: Qwen did not answer in time, only rules for {:.0f}s", REST_S)
-            raise HandOver(type(error).__name__) from None
-        self.slow = 0
-        return out
+    async def _answer_v3(self, question, offer, reply, **kwargs):
+        tale = self.tales.pick(question) if self.tales and v3.safety_hard_check(question) is None else None
+        if tale is None:
+            return await super()._answer_v3(question, offer, reply, **kwargs)
+        reply.why = self.v3_state.last_speech_act = "story"
+        return await self._rule(reply, tale)
 
     async def _say(self, reply, text, told=()):
         why = reply.why
         if self.facts_only and why not in FACTS:
             raise HandOver(self.facts_only)
-        guessed = reply.trace.get("llm_calls", 0) > 0  # Qwen chose the subject: good enough for talk, not for these
-        allowed = (why in RULED and not guessed) or why in FACTS or (why in TALK and not self._after_cloud(why, guessed)) or (why == "fact_unknown" and self.active)
-        if why in TALK and guessed:
+        guessed = reply.trace.get("llm_calls", 0) > 0
+        # "How heavy is an elephant?" and "how many weeks has a year?" are no sums.
+        if (why == "math_unknown" or why == "number" and guessed) and self.asked is not None:
+            return await self._as_talk(reply)
+        if why in TOOLS or why.startswith("identity_") or (why == "correction_ack" and self._after_cloud()):
+            raise HandOver(why)
+        if why == "memory" and guessed and not self.memory.facts().get("name"):
+            raise HandOver(why)     # "I will remember that", but nothing was understood
+        if why in ("chat", "riddle") and guessed:
             words = router.normal(text)
             if _BLIND.search(words) or _CLAIMS.search(words):
-                raise HandOver("claims an act")
-        if not allowed or (reply.trace.get("handler") == "memory_get" and not self.memory.facts().get("name")):
-            raise HandOver(why)
+                logger.info("KB002 drops an answer that claims an act")
+                text = v3.safe_chat_fallback("chat", self.v3_state, turn=self.ledger.turn)
         return await super()._say(reply, text, told)
 
-    def _unsure(self, reply, reason):
-        raise HandOver(f"unsure: {reason}")
+    async def _missing_fact(self, reply):
+        """Without a running event "what is on here?" is talk; the setting in prompt.txt may answer it."""
+        if self.active or self.asked is None:
+            return await super()._missing_fact(reply)
+        self.setting = self.place
+        return await self._as_talk(reply)
+
+    async def _as_talk(self, reply):
+        question, self.asked = self.asked, None
+        reply.why = "chat"
+        return await self._answer_v3_chat(reply, question)
 
     async def _count(self, reply, *_, **__):
         raise HandOver("look")
@@ -122,19 +125,15 @@ class _Core(Dispatcher):
 
 
 def no_model(*_, **__):
-    """In place of Qwen: the core still takes the path for a model, and _call_llm hands over where it would ask it."""
-    raise HandOver("needs a model")
+    raise RuntimeError("no model")
 
 
-def qwen(url: str, timeout_s: float = 3.0):
-    def ask(messages, *, grammar=None, max_tokens=112):
-        body = {"messages": messages, "temperature": 0, "seed": 42, "max_tokens": max_tokens, "cache_prompt": True}
-        if grammar:
-            body["grammar"] = grammar
-        request = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=timeout_s) as response:
-            return json.load(response)["choices"][0]["message"]["content"].strip()
-    return ask
+def setting() -> str:
+    """Where the robot is, from the prompt of the Realtime model, so that both know the same."""
+    return next((part.strip() for part in PROMPT.read_text(encoding="utf-8").split("\n\n")
+                 if part.startswith("Thông tin bối cảnh")), "") + (
+        "\nBạn không có thông tin nào khác về sự kiện. Hỏi về khuyến mãi, quà, giá, giờ giấc hay sản phẩm thì nói chưa có "
+        "thông tin đó và mời khách hỏi nhân viên. Không đoán.")
 
 
 class LocalTalk:
@@ -154,45 +153,46 @@ class LocalTalk:
 
         self._core = _Core(ledger, self._knowledge, look=None, models={}, speak=speak, tools=("cancel_task", "perform_gesture"),
                            v3_llm=llm, first_piece_s=budget_s, turn_budget_s=budget_s, confirm_s=15.0,
-                           after_cloud=self._belongs_to_cloud)
+                           after_cloud=lambda: self._cloud_last)
+        self._core.place = setting()
+        try:
+            self._core.tales = Tales()
+        except (OSError, ValueError, KeyError, AttributeError) as error:   # the file is meant to be edited; the model tells one then
+            logger.error("stories.json cannot be used: {!r}", error)
+
+    def ready(self) -> None:
+        """Somebody has spoken, the words come soon."""
+        getattr(self._core.v3_llm, "ready", lambda: None)()
 
     @property
     def events(self) -> tuple[str, ...]:
         now = self._wall_clock()
         return tuple(e.id for e in self._library.events.values() if e.status == "approved" and e.starts <= now < e.ends)
 
-    def _belongs_to_cloud(self, why: str, guessed: bool) -> bool:
-        """Small talk that goes on after what the Realtime model has just said. Greetings and thanks need no context."""
-        if why == "correction_ack":
-            return self._cloud_last
-        return self._cloud_last and (guessed or self._cloud_asked) and time.monotonic() - self._cloud_at < CLOUD_TALK_S
-
     def _at_once(self, text: str) -> str | None:
         """Why this goes to the Realtime model without asking KB002, or None."""
+        text = _TEACH.sub(r"dạy\1", text)
         said = router.normal(text)
         if v3.safety_hard_check(text) is not None:
             return None
         if router.stops(text):
             return "stop"
         group = router.route(text, router.State(), "hybrid").group
-        if group in ("look", "action", "distance"):
+        # "Mình có 12 cái kẹo, cho bạn 5 cái, còn mấy cái?" is a sum.
+        if group == "action" or group in ("look", "distance") and not _EVENT.search(said) and len(re.findall(r"\d+", said)) < 2:
             return group
+        if v3.fast_social_act(text) == "farewell":      # "Thôi mình về đây, tạm biệt!"
+            return None
         if _NO_MORE.search(said):
             return "stop"
         if _ORDER.search(said):
             return "action"
         if _HARM.search(said):
             return "harm"
-        if self._cloud_asked and _YES_NO.search(said):
+        if (self._cloud_asked and time.monotonic() - self._cloud_at < CLOUD_TALK_S and len(said.split()) <= 6
+                and not _ASKS.search(said) and not _STORY.search(said)):
             return "answer to a question"
-        if _STORY.search(said):
-            return "story"
         return None
-
-    @staticmethod
-    def _about_the_world(text: str) -> bool:
-        said = router.normal(text)
-        return bool(_ASKS_IF_KNOWN.search(said) or (_ASKS.search(said) and not _ABOUT_US.search(said)))
 
     async def answer(self, text: str, over) -> tuple[str | None, str]:
         """(what to say or None, why). `over` is set once the person has really finished; nothing is remembered before."""
@@ -209,7 +209,8 @@ class LocalTalk:
         if running != self._knowledge.active_event_ids():
             self._knowledge.deactivate()
             self._knowledge.activate(running)
-        core.active = bool(running)
+        core.active, core.asked = bool(running), text
+        core.setting = core.place if _EVENT.search(said) else ""
         try:
             reply = await core.answer(text, over)
         except HandOver as reason:
@@ -217,9 +218,6 @@ class LocalTalk:
             return None, str(reason)
         if reply.end != "answered" or not self._said:
             return None, reply.end
-        if reply.owner == "local" and self._about_the_world(text):
-            self.undo()
-            return None, "world"
         self._cloud_asked = self._cloud_last = False
         return " ".join(self._said), reply.why
 
@@ -267,10 +265,9 @@ def from_env() -> LocalTalk | None:
     if os.environ.get("HB_DIALOGUE", "openai") != "kb002":
         return None
     try:
-        talk = LocalTalk(qwen(os.environ.get("HB_QWEN_URL", "http://127.0.0.1:23482/v1/chat/completions"))
-                         if os.environ.get("HB_KB002_QWEN") == "1" else no_model)
+        talk = LocalTalk(talk_models.from_env())
     except Exception as error:  # a broken event file must not silence the robot
         logger.error("KB002 did not start, the Realtime model answers everything: {!r}", error)
         return None
-    logger.info("KB002 answers first; running events: {}", list(talk.events) or "none")
+    logger.info("KB002 answers with {}; running events: {}", os.environ.get("HB_MODEL_MODE", "openai_only"), list(talk.events) or "none")
     return talk

@@ -18,25 +18,41 @@ OpenAI không tạo giọng khi `tts.provider: "elevenlabs"`. Vì vậy giọng 
 Nam, âm sắc và độ ổn định phụ thuộc chủ yếu vào mẫu clone, `voice_id` và nhóm
 setting `tts`.
 
-### KB002 trả lời trước
+### KB002 trả lời, mô hình nằm bên trong
 
 KB002 (`voice/hb_voice/local_talk.py`, lõi ở `voice/hb_voice/kb002/`) chạy khi có assistant và `dialogue` trong
-`assistant/config/model_routing.json` là `kb002`. Nó chỉ dùng luật và dữ kiện có sẵn, không hỏi mô hình nào.
+`assistant/config/model_routing.json` là `kb002`. Realtime chỉ nghe, chép lời và gọi công cụ. KB002 trả lời mọi câu trò
+chuyện bằng luật, bằng dữ kiện đã duyệt, rồi mới tới mô hình.
 
 | Ai trả lời | Loại câu |
 | --- | --- |
-| KB002 | Chào hỏi, cảm ơn, phép tính, tên người nói, trẻ lạc, câu hỏi về sự kiện đã duyệt |
-| OpenAI | Tìm, đi tới, chỉ, cử chỉ, nhìn, dừng, kiến thức chung, kể chuyện, tai nạn, trò chuyện tự do, mọi câu KB002 chưa chắc |
+| KB002 | Chào hỏi, phép tính, tên người nói, trẻ lạc, sự kiện, kiến thức chung, kể chuyện, tâm sự |
+| Realtime | Tìm, đi tới, chỉ, cử chỉ, nhìn, dừng, có người bị đau, câu đáp ngắn cho câu hỏi của chính Realtime |
 
-- Robot đang làm việc và trong 20 giây sau đó, mọi câu đi thẳng tới OpenAI để lệnh dừng không phải chờ.
-- Câu cần mô hình được chuyển ngay cho OpenAI. Đo trên robot ngày 2026-12-23, Qwen cần 2,8 đến 3,5 giây để viết một câu,
-  còn giới hạn là 1,6 giây. Muốn thử lại Qwen thì đặt `HB_KB002_QWEN=1` trong `stack.env`.
-- Câu hỏi về sự kiện mà luật không khớp được cũng chuyển cho OpenAI, và OpenAI không có dữ kiện của sự kiện đó.
-- Âm thanh vẫn được gửi tới OpenAI để chép lời, kể cả khi KB002 trả lời.
+Mô hình bên trong KB002 chọn bằng `mode` trong `model_routing.json`:
+
+| `mode` | Mô hình chính | Dự phòng |
+| --- | --- | --- |
+| `openai_only` (mặc định) | OpenAI | không có |
+| `qwen_only` | Qwen | không có |
+| `qwen_fallback` | OpenAI | Qwen |
+| `openai_fallback` | Qwen | OpenAI |
+
+- Tên mô hình OpenAI: `openai.dialogue_model` (mặc định `gpt-6-luna`), mức suy nghĩ: `openai.dialogue_effort`.
+- Với OpenAI, ba câu hỏi được gửi cùng lúc: miền của câu, kiểu trò chuyện và câu trả lời nháp. Câu nháp chỉ được dùng khi
+  đúng là trò chuyện và đã qua bước kiểm tra. Qwen chỉ có một chỗ chạy nên vẫn làm lần lượt.
+- Lần gọi OpenAI quá 1,2 giây được hỏi lại một lần, câu nào về trước thì dùng. Kết nối được mở sẵn khi khách vừa nói xong.
+- Cả lượt có tối đa 6 giây, sau đó KB002 nói một câu soạn sẵn.
+- Robot đang làm việc và trong 20 giây sau đó, mọi câu đi thẳng tới Realtime để lệnh dừng không phải chờ.
 - Khi người nói yêu cầu quên, KB002 xóa trí nhớ của nó và xóa cả cuộc trò chuyện trên máy chủ.
 - KB002 cần `tts.provider: "elevenlabs"`.
-- Dữ kiện sự kiện đặt ở `voice/config/events/`, chỉ file `approved` và đang trong thời gian diễn ra được dùng.
-- Về cách cũ: đặt `HB_DIALOGUE=openai` trong `/etc/hb/stack.env` rồi restart `hb_voice`.
+- Dữ kiện sự kiện đặt ở `voice/config/events/`, chỉ file `approved` và đang trong thời gian diễn ra được dùng. Khi chưa có
+  file nào, KB002 chỉ biết đoạn "Thông tin bối cảnh" trong `voice/config/prompt.txt`.
+- Chuyện cười và truyện ngắn nằm trong `voice/config/stories.json`, KB002 kể nguyên văn và không lặp cho tới khi hết. Khách
+  xin một chủ đề không có trong kho thì mô hình tự kể.
+- Khi tìm hoặc đi tới vật, assistant tự nói câu đệm sau 0,5, 9, 20 và 35 giây (`WAITING` trong
+  `assistant/runtime/r1_assistant/voice.py`). Robot bỏ qua câu đệm khi có người đang nói.
+- Để Realtime trả lời mọi câu như bản cũ: đặt `HB_DIALOGUE=openai` trong `stack.env` rồi restart dịch vụ giọng nói.
 - Log mỗi lượt: `KB002 answers after ...ms: <lý do>` hoặc `KB002 hands over after ...ms: <lý do>`.
 
 ## 2. Yêu cầu trước khi chạy
@@ -322,7 +338,8 @@ Thứ tự cắm đúng: **bật mic đeo trước, rồi mới cắm cục thu 
   ElevenLabs khi chọn clone.
 - `voice/hb_voice/app.py`: đặt OpenAI Realtime ở chế độ output text, chèn
   `ElevenLabsTTSService` trước bridge loa và giữ đường rollback OpenAI.
-- `voice/hb_voice/local_talk.py`, `voice/hb_voice/kb002/`: KB002, trả lời tại chỗ hoặc chuyển cho OpenAI.
+- `voice/hb_voice/local_talk.py`, `voice/hb_voice/kb002/`: KB002, trả lời hoặc chuyển cho Realtime.
+- `voice/hb_voice/talk_models.py`: mô hình bên trong KB002, Qwen hoặc OpenAI.
 - `voice/hb_voice/turn_wire.py`: giữ câu hỏi lại cho KB002 rồi đưa câu trả lời của nó vào cùng đường với OpenAI.
 - `voice/config/tuning.yaml`: chọn provider và điều chỉnh giọng, không chứa secret.
 - `integration/scripts/preflight.sh`: kiểm tra integration ElevenLabs và

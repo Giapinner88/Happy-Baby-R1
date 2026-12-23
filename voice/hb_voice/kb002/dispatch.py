@@ -27,6 +27,7 @@ from .numbers_vi import find
 
 PEOPLE, FINGERS = "người trong khung", "ngón đang duỗi"
 UNITS, WHICH = ("người", "ngón"), "which"  # an offer names a unit to look for, or asks which one
+CHAT_TOKENS = 88
 BOTH = frozenset(("local", "cloud"))
 _THEN = re.compile(r"\s+(?:rồi|xong)\s+(?=(?:cộng|thêm|bớt|trừ|gấp)\b)")
 _NOW = re.compile(r"^(?:(?:thế|vậy|còn)\s+)?(?:bây giờ|giờ|hiện tại)(?:\s+(?:thì sao|thì|sao|có|mấy|bao nhiêu|người|ngón|tay|vậy|nhỉ|rồi))*$")
@@ -107,6 +108,7 @@ class Dispatcher:
                             "Bạn là robot R1. Đừng tưởng tượng đã ăn, đi chơi, thấy ai, thực hiện động tác, "
                             "hoặc đã ghi nhớ thông tin nếu dữ kiện không xác nhận. "
                             "Nếu được nhờ kể chuyện hay ra câu đố, hãy kể hoặc ra một câu ngắn, phù hợp trẻ em.")
+        self.setting = ""   # where the robot is, for free talk
         self.events, self.busy = [], False
         self.memory = Memory(ledger.session)
         self._turns, self._era = [], 0  # (places that may read it, messages) of each turn; the era goes up when all of it is forgotten
@@ -1570,6 +1572,7 @@ class Dispatcher:
             self.v3_state.pushback_streak = 0
 
         # Tier 2: Coarse 7-domain router (~260 prompt tokens, 1-2 output tokens).
+        self._ask_ahead(question)
         try:
             domain = await self._call_llm(
                 reply, v3.classify_domain, question, self.v3_state, active_ids, self.knowledge.library, prev_user, self.v3_llm, step="v3_domain"
@@ -1631,6 +1634,9 @@ class Dispatcher:
                 ev = Evidence(link, "reported", "ready", "curated", Value(v3.ROBOT_IDENTITY_TEXT, "", "robot"), now, now + 30)
                 self.ledger.post(ev)
                 return await self._rule(reply, v3.safe_chat_fallback("robot_identity", self.v3_state), [ev])
+            if not re.search(r"\b(?:tên|là ai|nhớ (?:mình|em|con|cháu|tôi|tớ|tui))\b(?! (?:mấy|bao nhiêu|thích))", said) and heard_m.kind == "none":
+                reply.why = "chat"      # "how old is my child?" is in the talk, not in the memory of names
+                return await self._answer_v3_chat(reply, question)
             if re.search(r"\?|\b(?:gì|chi|ai|đoán|nhớ)\b", said) and not re.search(r"\btên(?: là)? [ABCDEFGHIJKLMNOPQRSTUVWXYZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞĀĂĄĆĈĊČĎĐĒĔĖĘĚĜĞĠĢĤĦĨĪĬĮİĲĴĶĹĻĽĿŁŃŅŇŊŌŎŐŒŔŖŘŚŜŞŠŢŤŦŨŪŬŮŰŲŴŶŸŹŻŽƁƂƄƆƇƉƊƋƎƏƐƑƓƔƖƗƘƜƝƟƠƢƤƦƧƩƬƮƯƱƲƳƵƷƸƼǄǇǊǍǏǑǓǕǗǙǛǞǠǢǤǦǨǪǬǮǱǴǶǷǸǺǼǾȀȂȄȆȈȊȌȎȐȒȔȖȘȚȜȞȠȢȤȦȨȪȬȮȰȲȺȻȽȾɁɃɄɅɆɈɊɌɎͰͲͶͿΆΈΉΊΌΎΏΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΪΫϏϒϓϔϘϚϜϞϠϢϤϦϨϪϬϮϴϷϹϺϽϾϿЀЁЂЃЄЅІЇЈЉЊЋЌЍЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯѠѢѤѦѨѪѬѮѰѲѴѶѸѺѼѾҀҊҌҎҐҒҔҖҘҚҜҞҠҢҤҦҨҪҬҮҰҲҴҶҸҺҼҾӀӁӃӅӇӉӋӍӐӒӔӖӘӚӜӞӠӢӤӦӨӪӬӮӰӲӴӶӸӺӼӾԀԂԄԆԈԊԌԎԐԒԔԖԘԚԜԞԠԢԤԦԨԪԬԮԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔՕՖႠႡႢႣႤႥႦႧႨႩႪႫႬႭႮႯႰႱႲႳႴႵႶႷႸႹႺႻႼႽႾႿჀჁჂჃჄჅჇჍᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩᎪᎫᎬᎭᎮᎯᎰᎱᎲᎳᎴᎵᎶᎷᎸᎹᎺᎻᎼᎽᎾᎿᏀᏁᏂᏃᏄᏅᏆᏇᏈᏉᏊᏋᏌᏍᏎᏏᏐᏑᏒᏓᏔᏕᏖᏗᏘᏙᏚᏛᏜᏝᏞᏟᏠᏡᏢᏣᏤᏥᏦᏧᏨᏩᏪᏫᏬᏭᏮᏯᏰᏱᏲᏳᏴᏵᲐᲑᲒᲓᲔᲕᲖᲗᲘᲙᲚᲛᲜᲝᲞᲟᲠᲡᲢᲣᲤᲥᲦᲧᲨᲩᲪᲫᲬᲭᲮᲯᲰᲱᲲᲳᲴᲵᲶᲷᲸᲹᲺᲽᲾᲿḀḂḄḆḈḊḌḎḐḒḔḖḘḚḜḞḠḢḤḦḨḪḬḮḰḲḴḶḸḺḼḾṀṂṄṆṈṊṌṎṐṒṔṖṘṚṜṞṠṢṤṦṨṪṬṮṰṲṴṶṸṺṼṾẀẂẄẆẈẊẌẎẐẒẔẞẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ]", question):
                 self.v3_state.last_speech_act = "memory_get"
                 reply.why = "memory"
@@ -1909,6 +1915,30 @@ class Dispatcher:
             reply, ((peid, pfact),), question=question, verify_mode=verify_mode, rag_idx=rag_idx
         )
 
+    def _ask_ahead(self, question):
+        """Most turns are talk: ask for the kind of talk and for an answer together with the domain. What does not fit is dropped."""
+        ahead = getattr(self.v3_llm, "ahead", None)
+        if ahead is None:
+            return
+        asked = [(self._chat_messages(question), {"max_tokens": CHAT_TOKENS})]
+        if not v3.is_direct_conversation(question):
+            v3.classify_social(question, lambda messages, **options: asked.append((messages, options)))
+        ahead(*asked)
+
+    def _chat_messages(self, question):
+        user_name = self.memory.facts().get("name")
+        role_note = f"Khách gọi là '{self.v3_state.call_user()}', robot xưng '{self.v3_state.robot_self()}'."
+        if user_name:
+            role_note += f" Tên của khách là {user_name} (tên robot là R1, KHÔNG phải {user_name})."
+        return [
+            {"role": "system", "content": "\n".join(filter(None, (v3.V3_SYSTEM, self.setting, role_note)))},
+            *self._chat_history(),
+            {"role": "user", "content": question},
+        ]
+
+    def _chat_history(self):
+        return [m for where, turn in self._turns[-3:] if "local" in where for m in turn]
+
     async def _answer_v3_chat(self, reply, question):
         low_q = router.normal(question)
         if re.search(
@@ -1923,17 +1953,9 @@ class Dispatcher:
                 f"{self_w.capitalize()} chưa nhìn qua camera trong lượt này nên chưa xác nhận hay đếm được đâu. {call.capitalize()} cho phép {self_w} nhìn lại để đếm chính xác nhé!",
             )
         user_name = self.memory.facts().get("name")
-        role_note = f"Khách gọi là '{self.v3_state.call_user()}', robot xưng '{self.v3_state.robot_self()}'."
-        if user_name:
-            role_note += f" Tên của khách là {user_name} (tên robot là R1, KHÔNG phải {user_name})."
-        history = [m for where, turn in self._turns[-3:] if "local" in where for m in turn]
-        messages = [
-            {"role": "system", "content": v3.V3_SYSTEM + "\n" + role_note},
-            *history,
-            {"role": "user", "content": question},
-        ]
+        history = self._chat_history()
         try:
-            raw = await self._call_llm(reply, self.v3_llm, messages, step="v3_chat", max_tokens=88)
+            raw = await self._call_llm(reply, self.v3_llm, self._chat_messages(question), step="v3_chat", max_tokens=CHAT_TOKENS)
         except Exception as error:
             reply.problems.append(("v3_chat", type(error).__name__))
             raw = ""
@@ -1944,7 +1966,7 @@ class Dispatcher:
         else:
             try:
                 ok, reason = await self._call_llm(
-                    reply, v3.check_v3_reply, question, text, usable, self.v3_state, user_name, self.v3_llm, history=history, step="v3_judge"
+                    reply, v3.check_v3_reply, question, text, usable, self.v3_state, user_name, self.v3_llm, history=history, setting=self.setting, step="v3_judge"
                 )
             except Exception as error:
                 reply.problems.append(("v3_judge", type(error).__name__))
@@ -1960,6 +1982,7 @@ class Dispatcher:
 _LINK = re.compile(r"!?\[([^\[\]]*)\]\([^()\s]*\)")
 _KEYCAP = re.compile(r"[0-9#*]\ufe0f?\u20e3")
 _CJK_PUNCT = str.maketrans({"。": ".", "！": "!", "？": "?", "，": ",", "、": ",", "；": ";", "：": ":", "　": " ", "×": " nhân ", "÷": " chia ", "→": ", ", "—": ", ", "–": ", "})
+_RANGE = re.compile(r"(\d)\s*[–—]\s*(?=\d)|(?<![\d-])(\d{1,3})-(?=\d{1,3}(?![\d-]))")   # "3–5 tấn"
 _FOREIGN = re.compile(r"[\u2e80-\u303f\u3040-\u30ff\u31f0-\u31ff\u3400-\u9fff"
                       r"\uac00-\ud7af\uf900-\ufaff\uff00-\uffef\U00020000-\U000323af]+")
 _FOREIGN_UNIT = re.compile(rf"[\d\uff10-\uff19]\s*(?:{_FOREIGN.pattern})|(?:{_FOREIGN.pattern})\s*[\d\uff10-\uff19]")
@@ -1968,12 +1991,12 @@ _FOREIGN_MEANING = re.compile(r"[不没无非勿别未禁否只仅每多少半�
 
 def _speakable(text):
     """Remove visual markup and decorative glyphs before checking spoken claims."""
-    text = unicodedata.normalize("NFC", text).translate(_CJK_PUNCT)
+    text = _RANGE.sub(lambda m: f"{m[1] or m[2]} đến ", unicodedata.normalize("NFC", text)).translate(_CJK_PUNCT)
     text = _KEYCAP.sub(" ", _LINK.sub(r"\1", text))
     text = re.sub(r"(?m)^\s*(?:[-•]|#+)\s+|[*_`~]+", "", text)
     if _FOREIGN_UNIT.search(text) or _FOREIGN_MEANING.search(text):
         return ""  # A foreign unit or negation/modal char cannot be dropped safely.
-    text = _FOREIGN.sub(" ", text)
+    text = re.sub(r"“\s*”|\"\s*\"|\(\s*\)", " ", _FOREIGN.sub(" ", text))
     text = "".join(c for c in text if c in "°" or unicodedata.category(c) not in ("So", "Cn", "Co", "Cs", "Cf"))
     text = re.sub(r"\s+([,.!?…])", r"\1", " ".join(_NOTES.sub("thông tin mình có", text).replace("\ufe0f", "").split()))
     text = re.sub(r",+\s*([,.!?…])", r"\1", text)

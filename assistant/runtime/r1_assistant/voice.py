@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import random
 import sys
 import time
 from urllib import error, request
@@ -30,10 +31,8 @@ INSTRUCTIONS = """
   hay "yêu cầu dừng"; không xếp hàng, không tự gọi lại, không chạy việc thứ hai.
 - teleop_on/teleop_unknown: nói tự nhiên đúng ý câu trong answer (nhấn START để tắt điều
   khiển bằng kính); không tự gọi lại cho tới khi người dùng nói lại.
-- Giữ cách xưng hô đang dùng. Khi nhận lời tìm vật, chọn tối đa một câu ngắn theo ngữ cảnh.
-  Có thể nói "Để mình tìm chai nước nhé", "Mình xem thử nha" hoặc "Ừ, để mình tìm giúp bạn".
-  Gọi đúng vật người dùng nêu, tránh lặp nguyên câu mở đầu của lượt trước rồi gọi công cụ ngay.
-  Trong lúc chờ, tránh lặp lời đệm. Chỉ báo đã thấy, đã chỉ hoặc đã tới khi có kết quả tương ứng.
+- Giữ cách xưng hô đang dùng. Khi nhận lời tìm vật hoặc đi tới vật, gọi công cụ ngay, không nói gì trước:
+  hệ thống tự nói câu đệm như "Để mình tìm chai nước nhé" và tự nói tiếp khi tìm lâu. Chỉ báo đã thấy, đã chỉ hoặc đã tới khi có kết quả tương ứng.
 - Khi có kết quả, nói câu trong trường answer. Giữ đầy đủ các lựa chọn nếu công cụ cần hỏi lại.
   Tránh từ kỹ thuật, trừ khi người dùng hỏi.
 - checking là đang kiểm tra, chưa nhận lời đi; accepted chỉ là đã nhận việc, chưa xong; shadow là robot chưa đi. Không tự thử lại khi lỗi
@@ -157,7 +156,46 @@ def spoken(result):
     return out
 
 
+# Said by the robot itself, so that nobody waits in silence. None of them may claim that something was seen or done.
+WAITING = {
+    "find_and_point": (
+        ("Để mình tìm {x} giúp bạn nhé.", "Ừ, để mình xem {x} ở đâu nha.", "Được nè, mình tìm {x} liền đây.",
+         "Để mình ngó quanh xem {x} ở đâu nhé."),
+        ("Mình vẫn đang tìm, bạn chờ mình chút nhé.", "Để mình nhìn kỹ thêm chút nữa nha.", "Mình xem thêm một lát nữa nhé.",
+         "Đợi mình tí nha, mình chưa tìm xong.", "Hơi khó thấy một chút, để mình nhìn lại nhé.")),
+    "approach": (
+        ("Để mình xem {x} ở đâu đã nhé.", "Được nè, để mình tìm {x} trước nha.", "Ừ, chờ mình tìm {x} một chút nhé."),
+        ("Bạn chờ mình thêm chút nhé.", "Mình chưa xong, đợi mình tí nha.", "Mình vẫn đang làm đây, bạn chờ chút nhé.")),
+}
+WAITING_AT_S = (.5, 9., 20., 35.)   # after the task was taken; then silence, or it becomes noise
+_said_last = []
+
+
+def waiting_line(action, number, query):
+    lines = WAITING[action][min(number, 1)]
+    line = random.choice([l for l in lines if l not in _said_last] or lines)
+    _said_last.append(line)
+    del _said_last[:-4]
+    query = " ".join(str(query or "").split())
+    return line.format(x=query if 0 < len(query.split()) <= 6 else "món đó")
+
+
+async def say_waiting(params, action, query, began):
+    """Runs beside the task. A sentence that cannot be said now is left out."""
+    aside = getattr(getattr(params, "llm", None), "aside", None)
+    if aside is None or action not in WAITING:
+        return
+    for number, at in enumerate(WAITING_AT_S):
+        await asyncio.sleep(max(0., began + at - time.monotonic()))
+        try:
+            await aside(waiting_line(action, number, query))
+        except Exception as exc:
+            print("r1_assistant: waiting line: %r" % exc, file=sys.stderr, flush=True)
+            return
+
+
 async def invoke(params, action):
+    waiting = None
     try:
         admitted = await asyncio.to_thread(call, "/tasks", {
             "action": action, "query": params.arguments.get("query", ""),
@@ -167,6 +205,7 @@ async def invoke(params, action):
             return
         task_id = admitted["task_id"]
         began, lost_at = time.monotonic(), None
+        waiting = asyncio.create_task(say_waiting(params, action, params.arguments.get("query", ""), began))
         while time.monotonic() - began < TASK_LIMIT_S:
             left_ms = int((TASK_LIMIT_S - (time.monotonic() - began)) * 1000)
             try:
@@ -183,7 +222,9 @@ async def invoke(params, action):
                 continue
             lost_at = None
             ended = not state.get("active") or state.get("status") == "fault"
-            if ended or "say" in state:  # "say": the arm is on the object now; the task goes on and lowers it without this call
+            if ended or "say" in state:
+                waiting.cancel()
+                # "say": the arm is on the object now; the task goes on and lowers it without this call
                 await params.result_callback(spoken(dict(state.get("result", state) if ended else state["say"], task_id=task_id)))
                 return
         await asyncio.to_thread(call, "/cancel", {"task_id": task_id})
@@ -202,6 +243,9 @@ async def invoke(params, action):
             pass
         await params.result_callback({"status": "unavailable",
                                       "answer": "Chưa xác nhận được tác vụ. Hãy kiểm tra robot hoặc dùng tay cầm để dừng."})
+    finally:
+        if waiting is not None:
+            waiting.cancel()
 
 
 async def find(params):

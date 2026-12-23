@@ -1,7 +1,7 @@
 {
   "schema": "hb_model_routing.v1",
-  "_comment": "Chinh 'mode' de doi nhanh: qwen_only | openai_only | qwen_fallback | openai_fallback. Khong dat API key tai day (doc tu env OPENAI_API_KEY).",
-  "mode": "qwen_only",
+  "_comment": "'mode' chon mo hinh tra loi trong KB002: openai_only = chi OpenAI | qwen_only = chi Qwen | openai_fallback = Qwen chinh, OpenAI du phong | qwen_fallback = OpenAI chinh, Qwen du phong. Ten mo hinh OpenAI: openai.dialogue_model. Sua xong restart dich vu giong noi. Khong dat API key tai day (doc tu env OPENAI_API_KEY).",
+  "mode": "openai_only",
   "qwen": {
     "model": "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
     "mmproj": "mmproj-Qwen3VL-4B-Instruct-F16.gguf",
@@ -13,11 +13,13 @@
   },
   "openai": {
     "model": "gpt-6.1-sol",
+    "dialogue_model": "gpt-6-luna",
+    "dialogue_effort": "none",
     "realtime_model": "gpt-realtime-2.1",
     "timeout_s": 12.0
   },
   "dialogue": "kb002",
-  "front_gate_backend": "auto",
+  "front_gate_backend": "qwen",
   "turn_taking": {
     "structure": "s3",
     "barge_in": true,

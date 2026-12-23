@@ -103,7 +103,7 @@
     "config/adapter_argv.json": "67d2107715d80a73cda5915dbc1375beba67fca4587dc150297dd14ec28898cb",
     "config/approach.json": "fedc90fd6e32dfd848aea05832ca86f2ad78311c4c4ce0dea8bbd6a03bdb3e84",
     "config/front_gate.json": "6e6d2439177a226a73deed31fdee35a576c665ac072be752aa5ac9c99d1f1964",
-    "config/model_routing.json": "cbca2983be9c20fe5268335d4bb528241492425dcca18b4aa3a9dfb42be391e5",
+    "config/model_routing.json": "e4576cc82886801a1f053bf55d1a7bf5727471bf78a967f9449828d59ccc7af5",
     "config/robot.json": "4b6c83f307d0b8ae47daaea7901efead1d5bcbd598422e55bdbb3a38cebc9951",
     "config/tts_voice.json": "06d742c27fc04bb4003cb6dee16a5c67495c3478ab39db844ea4042a39a14f82",
     "overlay/sitecustomize.py": "4d725aa528caea2821d1ff7ca5d6c8667fb6d115c103dbfa8dbac1c6e06770e3",
@@ -114,8 +114,8 @@
     "runtime/r1_assistant/cli.py": "24d022fed44b4d5433c8350d33fbded760ea41834d036261252232c504ce86fa",
     "runtime/r1_assistant/config.py": "be6d2ca48098741e1bdd2492fa051fe85bf0aadce36e4cb176e3c1d6af834ccc",
     "runtime/r1_assistant/deploy.py": "49b51766fdac6d324d9d4525299c7ebbf3dbd110d2a364e6c23e2daec6c0f2b5",
-    "runtime/r1_assistant/profile.py": "7459e2d6c87910bf5a6b09a72347abcf4fb8d60437a763e45e78f873b568d8a5",
+    "runtime/r1_assistant/profile.py": "b6b33d19f48f28330b3c69c6705f478c1fedad1f9ba6e8f5052db3507ddfe119",
     "runtime/r1_assistant/service.py": "50ee93f9489d30cfacc662d3ac9f4536d82142610e642d2c8990960bb63d1120",
-    "runtime/r1_assistant/voice.py": "f2ef885bc8ef45fead060a9ffca0466241833aee372dda9f5eb2d579228205ff"
+    "runtime/r1_assistant/voice.py": "23941f4f6ca6dff84697be3720f136a61b6600a14250de9daa15691b0f8820a5"
   }
 }

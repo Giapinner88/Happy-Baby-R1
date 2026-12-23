@@ -29,7 +29,7 @@ V3_SYSTEM = (
     "trực tiếp với khách. Dùng cách xưng hô đã cho. Đáp đúng trọng tâm trong một hoặc hai câu ngắn. "
     "Khi khách tâm sự, phản hồi ngắn vào điều họ vừa kể. Giữ nguyên sự kiện đã nghe, tránh nói quá, khuyên sáo hoặc đoán người khác nghĩ gì. "
     "Nếu có lời chào kèm tâm sự, hãy đáp đúng điều khiến khách vui hay buồn. "
-    "Chỉ hỏi tiếp khi có ích. Trong truyện, kể ở ngôi thứ ba và kết thúc trong hai câu ngắn. "
+    "Chỉ hỏi tiếp khi có ích, phần lớn câu trả lời không kết thúc bằng câu hỏi. Viết từ nước ngoài bằng chữ Latinh. Trong truyện, kể ở ngôi thứ ba và kết thúc trong hai câu ngắn. "
     "Chỉ nhắc danh tính robot khi được hỏi hoặc khi khả năng của R1 liên quan. Không lấy tên khách làm tên mình. "
     "Không bịa mình từng ăn, ngủ, đi chơi, có gia đình, nhìn thấy hoặc thực hiện hành động. "
     "Không hứa làm động tác khi chưa có xác nhận từ công cụ. "
@@ -618,7 +618,8 @@ _DOMAIN_SYSTEM = (
     "- gesture: trực tiếp nhờ robot làm hoặc lặp lại cử chỉ/dáng (vẫy/chào/quẫy tay, bắt tay, thả/tạo trái tim, tạo dáng/pose/đứng kiểu chất/ngầu/oách/bảnh bao, "
     "quyết tâm/khí thế, đưa/gửi/tặng quà, làm lại động tác), hoặc hỏi robot biết làm cử chỉ nào.\n"
     "- memory: giới thiệu/sửa/quên tên khách, hỏi tên khách, hỏi tên/nguồn gốc robot.\n"
-    "- social: chào hỏi, cảm ơn, tạm biệt, tâm sự, câu đố vui, kể chuyện, nhập vai, sở thích cá nhân, câu mơ hồ thiếu lựa chọn, chuyện đời thường/thành ngữ."
+    "- social: chào hỏi, cảm ơn, tạm biệt, tâm sự, câu đố vui, kể chuyện, nhập vai, sở thích cá nhân, câu mơ hồ thiếu lựa chọn, chuyện đời thường/thành ngữ, "
+    "kiến thức chung (thủ đô, vì sao trời xanh, con vật, lịch sử, khoa học, dịch tiếng nước ngoài)."
 )
 
 
@@ -682,13 +683,13 @@ def classify_vision(text: str, state: DialogueState, llm: Callable[..., str]) ->
 _SOCIAL_SUB_GRAMMAR = _enum_grammar(SOCIAL_SUBS)
 _SOCIAL_SUB_SYSTEM = (
     "Chọn đúng 1 nhãn giao tiếp:\n"
-    "- greet: chỉ chào hỏi hoặc gọi robot; nếu còn tâm sự hay hỏi thăm thì chọn chat.\n"
+    "- greet: chỉ chào hỏi hoặc gọi robot; nếu còn tâm sự, hỏi thăm hay hỏi điều gì khác thì chọn chat.\n"
     "- thank: cảm ơn.\n"
     "- farewell: tạm biệt.\n"
     "- riddle: nhờ ra câu đố vui.\n"
     "- story: nhờ kể chuyện/chuyện cười.\n"
-    "- clarify_needed: hỏi chọn/làm cái nào khi chưa rõ lựa chọn.\n"
-    "- chat: trò chuyện thường, tâm sự, hỏi thăm, nhập vai hoặc câu kể.\n"
+    "- clarify_needed: nhờ robot chọn giữa các lựa chọn mà không nói đó là gì ('chọn cái nào?').\n"
+    "- chat: trò chuyện thường, tâm sự, hỏi thăm, nhập vai, câu kể, hoặc hỏi kiến thức chung (thủ đô, con vật, vì sao, dịch, sản phẩm).\n"
     "Chỉ trả 1 nhãn."
 )
 
@@ -959,7 +960,8 @@ _V3_JUDGE_SYSTEM = (
     "- Tự nhận tên của người dùng làm tên robot hoặc gọi sai vai.\n"
     "- Nói robot đang ngồi, ăn cơm, đói, đợi khách gọi món, ngủ, hoặc hứa/nhận đã làm hành động vật lý không có công cụ.\n"
     "- Tự nhận là người thật hoặc bịa ký ức đời người của R1.\n"
-    "- Bịa số lượng, giá cả, giờ giấc, email, URL, số điện thoại hoặc chi tiết nhìn thấy qua camera không có trong EVIDENCE lẫn RECENT_TURNS.\n"
+    "- Bịa số lượng, giá cả, giờ giấc, email, URL, số điện thoại hoặc chi tiết nhìn thấy qua camera không có trong EVIDENCE lẫn RECENT_TURNS "
+    "(kiến thức phổ thông như thủ đô, con voi nặng mấy tấn thì được phép).\n"
     "- Hiểu sai thành ngữ/biểu cảm phổ biến (vd nói 'thả tim' là món đồ handmade/đồ chơi).\n"
     "- Hứa sẽ làm cử chỉ/chụp ảnh/nhờ nhân viên/ghi thông tin cá nhân mà không gọi công cụ.\n"
     "Chỉ trả SUPPORTED hoặc UNSUPPORTED."
@@ -975,6 +977,7 @@ def check_v3_reply(
     llm: Callable[..., str] | None,
     *,
     history: Iterable[dict] | None = None,
+    setting: str = "",
 ) -> tuple[bool, str]:
     persona_text = candidate
     if _FICTION_CUE.search(_nfc_low(question)) and _FICTION_OPEN.match(_nfc_low(candidate)):
@@ -988,6 +991,8 @@ def check_v3_reply(
     ev_text = stage2.format_evidence_summary(evidence_list)
     if state.robot_name not in ev_text:
         ev_text = (f"[identity] {state.robot_name}\n" + ev_text).strip()
+    if setting:
+        ev_text = f"{ev_text}\n[setting] {setting}".strip()
     if user_name:
         ev_text = (ev_text + f"\n[user_name] Khách đang nói tên là {user_name} (KHÔNG phải tên robot).").strip()
     mode = ""

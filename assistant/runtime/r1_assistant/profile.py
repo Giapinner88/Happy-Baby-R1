@@ -64,6 +64,10 @@ def load_model_routing(path: str | Path | None = None) -> dict[str, Any]:
     if not isinstance(openai.get("model"), str) or not openai["model"].strip():
         raise ValueError("model_routing.openai.model required")
     _check_num(openai.get("timeout_s", 12.0), "openai.timeout_s", 0.5, 120.0)
+    if not isinstance(openai.get("dialogue_model", "gpt-6-luna"), str) or not openai.get("dialogue_model", "gpt-6-luna").strip():
+        raise ValueError("model_routing.openai.dialogue_model must be a model name")
+    if openai.get("dialogue_effort", "none") not in ("none", "low", "medium", "high"):
+        raise ValueError("model_routing.openai.dialogue_effort must be none, low, medium or high")
     fg_backend = raw.get("front_gate_backend", "auto")
     if fg_backend not in FRONT_GATE_BACKENDS:
         raise ValueError(f"front_gate_backend must be one of {FRONT_GATE_BACKENDS}, got {fg_backend!r}")
@@ -139,6 +143,8 @@ def build_runtime_env(
         "HB_QWEN_MODEL": routing["qwen"]["model"],
         "HB_QWEN_URL": routing["qwen"]["url"],
         "HB_DIALOGUE": routing.get("dialogue", "openai"),
+        "HB_TALK_MODEL": routing["openai"].get("dialogue_model", "gpt-6-luna"),
+        "HB_TALK_EFFORT": routing["openai"].get("dialogue_effort", "none"),
         "HB_TTS_CONFIG": str(t_path.resolve()),
         "HB_TTS_NORMALIZE_VI": "1" if tts.get("normalize_vi", True) else "0",
         "HB_TURN_STRUCTURE": tt.get("structure", "s0"),
@@ -152,7 +158,8 @@ def build_runtime_env(
 
 if __name__ == "__main__" and sys.argv[1:] == ["voice"]:  # for run_voice.sh; sound and voice stay in voice/config/tuning.yaml
     for name, value in build_runtime_env().items():
-        if name in ("HB_TURN_STRUCTURE", "HB_BARGE_IN", "HB_TURN_MODEL", "HB_DIALOGUE", "HB_QWEN_URL"):
+        if name in ("HB_TURN_STRUCTURE", "HB_BARGE_IN", "HB_TURN_MODEL", "HB_DIALOGUE", "HB_QWEN_URL",
+                    "HB_MODEL_MODE", "HB_TALK_MODEL", "HB_TALK_EFFORT"):
             print(f"{name}={value}")
 elif __name__ == "__main__":
     print(json.dumps(build_runtime_env(), ensure_ascii=False, indent=2))

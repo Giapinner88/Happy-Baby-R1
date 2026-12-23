@@ -213,6 +213,13 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         for frame in (LLMFullResponseStartFrame(), LLMTextFrame(text), LLMFullResponseEndFrame()):
             await self.push_frame(frame)
 
+    async def aside(self, text: str) -> bool:
+        """Say that a long task still goes on. False: not now."""
+        if self._turns is not None:
+            return await self._turns.wire.aside(text)
+        await self.say(text)
+        return True
+
     async def interrupted(self) -> None:
         """The person spoke over the robot and the server decides about turns: no more of this answer."""
         if self._current_assistant_response is not None or self._current_audio_response is not None:

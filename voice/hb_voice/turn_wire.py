@@ -212,6 +212,7 @@ class TurnWire:
         try:
             if turn.text is None:
                 turn.words = asyncio.Event()
+                self.local.ready()
                 await asyncio.wait_for(turn.words.wait(), TEXT_S)
             if turn.text and turn.text.strip():
                 turn.noted = True
@@ -253,6 +254,20 @@ class TurnWire:
             ("response.done", {"response": {**response, "status": "completed"}}),
         ):
             self._hand_on(json.dumps({"type": kind, "event_id": self._id("event"), **body}), ask)
+
+    async def aside(self, text: str) -> bool:
+        """A sentence of the robot's own while a tool runs. Not while somebody speaks or waits for an answer.
+
+        The server is not told, but a person who speaks over it must cut this sentence and not the answer before it.
+        """
+        turn = self.current
+        if self.hearing or self.checking is not None or self._waiting is not None or turn is None or not (
+                turn.confirmed and self._running and not turn.trying and self.has_answer(turn)):
+            return False
+        self._asks = [*self._asks[-15:], _Ask(turn, self._id("ask"), response_id=self._id("local"), done=True, whole=True,
+                                              text=text, text_kind="text", voiced=True)]
+        await self._service.say(text)
+        return True
 
     def has_answer(self, turn: Turn, *, running: bool = False) -> bool:
         return turn.trying or self._waiting is not None or any(
