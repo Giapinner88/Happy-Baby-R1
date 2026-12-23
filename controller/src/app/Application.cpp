@@ -459,6 +459,13 @@ void Application::HandleTeleopToggle(const InputCommand& cmd) {
                       << " khong ho tro arm overlay/H4 (hoac teleop_h4_enabled=false).\n";
         } else if (teleop_runtime_on_) {
             SetTeleopArmed(false, "START");
+        } else if (state_ == AppState::kLocomotion && loco_mode_ == LocoMode::kWalk &&
+                   !tuning_.teleop_walk_mode_enabled) {
+            // Teleop chỉ ở R2+X; R2+A dành cho tìm/chỉ/đi tới bằng giọng nói.
+            std::cout << "[Teleop] START bi tu choi — teleop chi dung o R2+X "
+                         "(teleop_walk_mode_enabled=false); nhan R2+X roi START.\n";
+            music_.Say(tuning_.voice_teleop_refused, tuning_.voice_volume,
+                       tuning_.voice_speaker_id);
         } else if (state_ == AppState::kLocomotion && loco_swap_pending_) {
             std::cout << "[Teleop] START bi tu choi — dang doi policy locomotion; "
                          "cho robot dung yen va doi xong.\n";

@@ -23,6 +23,8 @@ voice_battery_critical: "src/audio/pincan.mp3"
 voice_zero_torque: "src/audio/zero2.mp3"
 voice_teleop_on: "src/audio/teleop_on.wav"
 voice_teleop_off: "src/audio/teleop_off.wav"
+# START bị từ chối ở R2+A (teleop chỉ ở R2+X): phát lại âm "tắt teleop".
+voice_teleop_refused: "src/audio/teleop_off.wav"
 voice_get_up: ""
 voice_lie_down: ""
 

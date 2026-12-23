@@ -5,9 +5,10 @@
 // (the armfree flat_plus_gait_h4_v1 artifact) and teleop_b (the U1
 // r1_wb_legs_v1_blind artifact, 12 leg actions, leg default differs by 0.048 rad),
 // as in the live config. Checks:
-//   * R2+A and R2+X only select the policy: START follows teleop_lock_base the
-//     same way in both (false: accepted while moving, base keeps velocity;
-//     true: needs zero sticks, then locks base);
+//   * START is refused in R2+A unless teleop_walk_mode_enabled; when enabled,
+//     START follows teleop_lock_base the same way in R2+A and R2+X (false:
+//     accepted while moving, base keeps velocity; true: needs zero sticks, then
+//     locks base);
 //   * a bundle carrying a legacy `teleop_h4: false` line still gets H4;
 //   * losing the remote lets a running dance finish (motion guard still
 //     applies) but never starts one: an announced dance is cancelled and a
@@ -514,7 +515,15 @@ struct ApplicationTestAccess {
         CHECK(a.active_ == a.walk_ctrl_.get());
         CHECK(a.PolicyCaps().h4);
         Wait(600);
+        // Default: teleop only in R2+X. START in R2+A is refused so voice
+        // find/point/approach (R2+A only) never meets teleop.
+        CHECK(!a.tuning_.teleop_walk_mode_enabled);
+        Press(kStart);
+        CHECK(!a.teleop_runtime_on_);
+        Wait(100);
+        a.tuning_.teleop_walk_mode_enabled = true;   // opt-in: previous behaviour
         CheckStartRules();
+        a.tuning_.teleop_walk_mode_enabled = false;
 
         // Request teleop while walking: base stops, swap waits for a stable STAND.
         ly = 0.8f; Wait(800);
