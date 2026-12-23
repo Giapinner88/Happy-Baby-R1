@@ -19,12 +19,15 @@ from . import arithmetic, gestures, knowledge as kb
 # ---- Self-correction and lost-person safety ----
 
 _SELF_CORR = re.compile(
-    r"\b(?:à\s+không|à\s+quên|à\s+nhầm|à\s+lộn|à\s+khoan|nhầm\s+rồi|lộn\s+rồi|quên\s+mất|"
+    r"(?:\b(?:à\s+không|à\s+quên|à\s+nhầm|à\s+lộn|à\s+khoan|ờ\s+khoan|à\s+à|ờ\s+ờ|"
+    r"nhầm\s+rồi|lộn\s+rồi|quên\s+mất|"
+    r"(?:mình|tui|tôi|em|anh|chị|cô|chú|bác|con|cháu)\s+(?:nói\s+|hỏi\s+)?(?:nhầm|lộn)|"
     r"ý\s+(?:mình|tui|tôi|con|em)\s+là|sửa\s+lại(?:\s+là)?|"
     r"à\s+thôi\s+hỏi|xin\s+lỗi\s*,\s*(?=của\b)|thôi\s+(?:đổi|chuyển)\s+(?:thành|sang)|"
-    r"a\s+khong|a\s+quen|a\s+nham|a\s+lon|nham\s+roi|lon\s+roi|"
+    r"a\s+khong|a\s+quen|a\s+nham|a\s+lon|a\s+khoan|nham\s+roi|lon\s+roi|"
+    r"(?:minh|tui|toi|em|anh|chi|co|chu|bac|con|chau)\s+(?:noi\s+|hoi\s+)?(?:nham|lon)|"
     r"y\s+(?:minh|tui|toi|con|em)\s+la|sua\s+lai(?:\s+la)?|"
-    r"thoi\s+(?:doi|chuyen)\s+(?:thanh|sang))\b",
+    r"thoi\s+(?:doi|chuyen)\s+(?:thanh|sang))\b|\bkhoan\s*[,.…:]+)",
     re.I,
 )
 
@@ -33,6 +36,7 @@ _UNACC_CORR_PAIRS = (
     (r"\ba\s+quen\b", "à quên"),
     (r"\ba\s+nham\b", "à nhầm"),
     (r"\ba\s+lon\b", "à lộn"),
+    (r"\ba\s+khoan\b", "à khoan"),
     (r"\bnham\s+roi\b", "nhầm rồi"),
     (r"\blon\s+roi\b", "lộn rồi"),
     (r"\by\s+minh\s+la\b", "ý mình là"),

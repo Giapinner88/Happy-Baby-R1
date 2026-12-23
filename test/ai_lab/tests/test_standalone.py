@@ -23,15 +23,15 @@ from test_evidence_dispatch import World  # noqa: E402  the same fake camera, mo
 
 # Every file of hybrid/ is in one of these lists, so that a new one cannot slip in unchecked.
 RUNTIME = ("__init__.py", "arithmetic.py", "budget.py", "claim_check.py", "dialogue.py", "dispatch.py", "evidence.py", "eyes.py",
-           "filler.py", "gestures.py", "knowledge.py", "looking.py", "memory.py", "numbers_vi.py", "perception.py", "trace.py", "stage2.py", "vlm.py", "v3.py")
+           "filler.py", "gestures.py", "knowledge.py", "looking.py", "memory.py", "numbers_vi.py", "perception.py", "trace.py", "stage2.py", "vlm.py", "v3.py", "rag_v4.py")
 # Offline tools and judges. They have no need of a particular machine either, so they are held to the same rule.
-TOOLS_CHECKED = ("knowledge_import.py", "metrics.py", "oracle.py", "splits.py", "vision_split.py")
+TOOLS_CHECKED = ("knowledge_import.py", "metrics.py", "oracle.py", "splits.py", "vision_split.py", "person_admin.py")
 EXEMPT = {"arithmetic_bench.py": "benchmark", "blind_bench.py": "benchmark", "knowledge_bench.py": "benchmark",
           "vision_bench.py": "benchmark", "look_bench.py": "benchmark",
           "route_bench.py": "benchmark of a llama-server on this machine", "route_run.sh": "benchmark, starts that server",
-          "vision_fetch.py": "fetch script for public pictures", "inventory.py": "records git and GPU of a measurement run"}
+          "vision_fetch.py": "fetch script for public pictures", "inventory.py": "records git and GPU of a measurement run", "person_identity.py": "uses os for atomic chmod 0600 local profile persistence"}
 DATA = ("knowledge/system.txt", "knowledge/general.json", "knowledge/events/*.json", "knowledge/samples/*.json")
-NOT_RUN = ("coverage.md", "SCORING.md", "knowledge/template/*", "knowledge/questions_*.json", "arithmetic_cases/*.json", "vision_manifest.json")  # documents and benchmark cases
+NOT_RUN = ("coverage.md", "SCORING.md", "knowledge/template/*", "knowledge/questions_*.json", "arithmetic_cases/*.json", "vision_manifest.json", "sample_profiles_manifest.json")  # documents and benchmark cases
 # What the dispatcher loads from outside hybrid/.
 OUTSIDE = (LAB / "router/router.py", REPO / "voice/hb_voice/__init__.py", REPO / "voice/hb_voice/config.py",
            REPO / "voice/hb_voice/camera_consent.py")

@@ -1438,7 +1438,7 @@ class Dispatcher:
                 has_item_spec = bool(spec_q and (spec_q.startswith("item:") or spec_q in ("wifi", "parking", "storage", "volunteer", "restroom", "hotline")))
                 is_active_ev_followup = bool(
                     self.v3_state.active_event_id in active_ids
-                    and re.search(r"\b(?:hội|quầy|lạc|chụp ảnh|làm thử|buổi|cách gọi|đón khách|nhận khách|chỗ nào|ở đâu|mấy giờ|ban tổ chức|sản phẩm|quy định)\b", said)
+                    and re.search(r"\b(?:hội|quầy|lạc|chụp ảnh|làm thử|buổi|cách gọi|đón khách|nhận khách|chỗ nào|ở đâu|vị trí|địa điểm|địa chỉ|cổng|lối vào|mưa|trình diễn|biểu diễn|mấy giờ|ban tổ chức|bên tổ chức|đơn vị tổ chức|sản phẩm|quy định|vé|tên chính thức|tên đầy đủ|biệt danh)\b", said)
                 )
                 if (is_pending_reply or is_event_switch_followup or is_active_ev_followup or (ev_hits_q and (topics_q or spec_q)) or (has_demo_ref and topics_q) or (has_item_spec) or ((topics_q or spec_q) and re.search(r"\b(?:vé|vào cửa|vào cổng|hội chợ|lễ hội|phiên chợ|ngày hội|tổ chức|wifi|bãi xe|gửi xe|đậu xe|đơn vị|bán gì|giờ mở|mở cửa|đóng cửa)\b", said))):
                     return await self._answer_v3_event(reply, question, prev_user, active_ids)

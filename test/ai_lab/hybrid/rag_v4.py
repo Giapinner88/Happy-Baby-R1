@@ -71,6 +71,20 @@ _CORR_SPLIT = re.compile(
     re.I,
 )
 _SWITCH_RE = re.compile(r"\b(?:đổi\s+(?:qua|sang)|chuyển\s+(?:sang|qua))\b", re.I)
+_NEG_EVENT_CLAUSE = re.compile(
+    r",?\s*\b(?:chứ\s+)?(?:không|chẳng|chả)\s+(?:phải|hỏi|nói|chọn|lấy)\b[^,;.?!]*",
+    re.I,
+)
+_COMMON_MOD_TOKENS = frozenset((
+    "mới", "cũ", "nhỏ", "lớn", "vui", "đẹp", "hay", "tốt", "xanh", "đỏ", "vàng",
+    "trắng", "đen", "tím", "nâu", "hồng", "sáng", "tối", "chiều", "trưa", "nóng",
+    "lạnh", "xa", "gần", "nhanh", "chậm", "nhiều", "ít", "đông", "vắng", "dài",
+    "ngắn", "cao", "thấp",
+))
+_EVENT_MARKER_BEFORE = re.compile(
+    r"(?:chữ|tên|hội|chợ|phiên|lễ|sự\s+kiện|triển\s+lãm)\s*$",
+    re.I,
+)
 
 # Vietnamese money / price extraction
 _MONEY_NUM_RE = re.compile(
@@ -292,6 +306,27 @@ class RagIndex:
         return self._match_single(text, ev_list)
 
     def _match_single(self, text: str, ev_list: list[str]) -> tuple[list[str], str]:
+        stripped = _NEG_EVENT_CLAUSE.sub(" ", text).strip()
+        if stripped and stripped != text.strip():
+            pos_hits, pos_kind = self._match_single_pos(stripped, ev_list)
+            if pos_hits:
+                return pos_hits, pos_kind
+        return self._match_single_pos(text, ev_list)
+
+    def _token_looks_like_event_ref(self, raw_text: str, tok: str) -> bool:
+        if tok not in _COMMON_MOD_TOKENS:
+            return True
+        nfc = unicodedata.normalize("NFC", raw_text)
+        for m in re.finditer(rf"(?<!\w){re.escape(tok)}(?!\w)", nfc, re.I):
+            word = m.group(0)
+            if word and word[0].isupper():
+                return True
+            before = nfc[:m.start()]
+            if _EVENT_MARKER_BEFORE.search(before):
+                return True
+        return False
+
+    def _match_single_pos(self, text: str, ev_list: list[str]) -> tuple[list[str], str]:
         low = nfc_low(text)
         q_toks = nfc_tokens(text)
 
@@ -310,11 +345,12 @@ class RagIndex:
             top = list(dict.fromkeys(e for l, e in phrase_hits if l == max_len))
             return top, "phrase"
 
-        # Check shared alias collision with ALL distinctive tokens
+        # Check unique distinctive tokens (ignore lowercase common modifiers like "mới bốn tuổi")
         unique_hits: list[str] = []
         for eid in ev_list:
             other = set().union(*(self.events[o].distinctive_tokens for o in ev_list if o != eid)) if len(ev_list) > 1 else set()
-            if q_toks & (self.events[eid].distinctive_tokens - other):
+            cand_toks = q_toks & (self.events[eid].distinctive_tokens - other)
+            if any(self._token_looks_like_event_ref(text, t) for t in cand_toks):
                 unique_hits.append(eid)
         if unique_hits:
             return unique_hits, "token"
@@ -334,7 +370,10 @@ class RagIndex:
             return top, "organizer"
 
         # Check if user used a shared distinctive token belonging to >=2 events (RG09)
-        shared_hits = [eid for eid in ev_list if q_toks & self.events[eid].distinctive_tokens]
+        shared_hits = [
+            eid for eid in ev_list
+            if any(self._token_looks_like_event_ref(text, t) for t in (q_toks & self.events[eid].distinctive_tokens))
+        ]
         if len(shared_hits) > 1:
             return shared_hits, "shared_token"
         return [], "none"
@@ -354,26 +393,62 @@ def detect_requested_topics(text: str) -> tuple[list[str], str | None]:
             return [], fkind
 
     topics: list[str] = []
-    if re.search(r"\b(?:giá vé|vé vào|vào cửa|vào cổng|vé cổng|bao nhiêu tiền|hết bao nhiêu|thu phí|thu vé|thu tiền|miễn phí|giá bao nhiêu|vé|thu\s+\d+(?:[.,]\d{3}|\s*(?:k|nghìn|ngàn|triệu|đồng|đ|vnd)))\b", low):
+    # Separate gate/direction ("vào cổng nào?") from admission pricing ("giá vé", "vào cửa miễn phí?")
+    has_price_word = bool(re.search(
+        r"\b(?:giá vé|vé vào|vé cổng|phí vào|tiền vé|bao nhiêu tiền|hết bao nhiêu|mấy tiền|mấy đồng|thu phí|thu vé|thu tiền|miễn phí|miễn vé|mất vé|giá bao nhiêu|thu\s+\d+(?:[.,]\d{3}|\s*(?:k|nghìn|ngàn|triệu|đồng|đ|vnd)))\b",
+        low,
+    ))
+    has_gate_fee = bool(
+        re.search(r"\b(?:vào cửa|vào cổng)\b", low)
+        and re.search(r"\b(?:vé|giá|phí|tiền|miễn|mất|thu|tốn|đắt|rẻ|nghìn|ngàn|đồng|vnd|bao nhiêu|mấy)\b", low)
+        and not re.search(r"\b(?:vào\s+(?:cổng|cửa)\s+(?:nào|đâu|phía|cạnh|thay))\b", low)
+    )
+    has_bare_ticket = bool(
+        re.search(r"\bvé\b", low)
+        and not re.search(r"\b(?:vừa|đã|nãy|mới|hôm\s+qua|trước\s+đó)\s+(?:mình\s+|tôi\s+|em\s+|anh\s+|chị\s+)?hỏi\s+vé\b", low)
+    )
+    if has_price_word or has_gate_fee or has_bare_ticket:
         topics.append("price")
+
     is_subtopic_rule = bool(re.search(
         r"\b(?:đi lạc|lạc nhau|chụp ảnh|chụp hình|quay phim|hỏi ai|điều kiện|buổi làm thử|cách gọi|ngừng nhận khách|đón khách|bàn thông tin)\b",
         low,
     ))
-    if not is_subtopic_rule and re.search(r"\b(?:ở đâu|địa điểm|tổ chức ở|chỗ nào|tại đâu|sân nào|sảnh nào|địa chỉ)\b", low):
+    is_weather_rule = bool(re.search(r"\b(?:trời mưa|nếu mưa|khi mưa|gặp mưa|mưa lớn|mưa thì|hôm mưa|trời giông)\b", low))
+    is_programme_item = bool(re.search(
+        r"\b(?:chương trình|hoạt động|tiết mục|sự kiện có gì|lịch diễn|trình diễn|biểu diễn|lớp học|lớp ươm|workshop|giao lưu|ca nhạc|múa lân|buổi đổi|buổi nói chuyện)\b",
+        low,
+    ))
+    has_event_place = bool(re.search(
+        r"\b(?:ở đâu|địa điểm|tổ chức ở|chỗ nào|tại đâu|sân nào|sảnh nào|địa chỉ|vị trí|nhà nào|quảng trường nào|khu nào|cổng nào|lối vào|lối nào|cổng vào|cổng thường|vào\s+(?:cổng|cửa)\s+(?:nào|đâu|phía|cạnh|thay)|đường nào|đường gì)\b",
+        low,
+    ))
+    has_event_level_time = bool(re.search(
+        r"\b(?:giờ mở|giờ đóng|mở cửa|đóng cửa|khai mạc|bế mạc|bắt đầu đón khách|ngừng nhận khách)\b",
+        low,
+    ))
+    has_any_time = bool(has_event_level_time or re.search(
+        r"\b(?:mấy giờ|ngày nào|khi nào|lúc nào|thời gian)\b",
+        low,
+    ) or (re.search(r"\blịch\b", low) and not re.search(r"\b(?:biệt danh|tên chính thức|tên đầy đủ|tên gọi)\b", low)))
+
+    if has_event_place and not is_subtopic_rule and not is_weather_rule and not (is_programme_item and not re.search(r"\b(?:địa chỉ|địa điểm)\b", low)):
         topics.append("place")
-    if re.search(r"\b(?:mấy giờ|giờ mở|giờ đóng|mở cửa|đóng cửa|lịch|ngày nào|khi nào|thời gian|khai mạc|bế mạc)\b", low):
+    if (has_event_level_time or (has_any_time and not is_weather_rule and not (is_programme_item and not has_event_level_time))):
         topics.append("time")
-    if re.search(r"\b(?:ai\s+(?:đứng\s+ra\s+)?tổ\s+chức|đơn\s+vị|ban\s+tổ\s+chức|(?:bên|cơ\s+quan|nhóm|đội)\s+nào\s+(?:đứng\s+ra\s+)?tổ\s+chức|htx\s+nào|clb\s+nào)\b", low):
+    if re.search(r"\b(?:ai\s+(?:đứng\s+ra\s+)?tổ\s+chức|(?:tên\s+)?(?:đơn\s+vị|ban|bên|nhóm|đội|cơ\s+quan)\s+tổ\s+chức|(?:đơn\s+vị|bên|cơ\s+quan|nhóm|đội|htx|clb)\s+nào\s+(?:đứng\s+ra\s+)?tổ\s+chức|htx\s+nào|clb\s+nào)\b", low):
         topics.append("organizers")
     if re.search(r"\b(?:bán gì|có gì bán|đồ gì bán|bán hông|quầy lưu niệm|quầy bán|sản phẩm|gian hàng bán|có đồ gì|món gì)\b", low):
         topics.append("products")
-    if re.search(r"\b(?:nội quy|quy định|lưu ý|được mang|có được)\b", low):
+    if re.search(r"\b(?:nội quy|quy định|lưu ý|được mang|có được)\b", low) or is_weather_rule:
         topics.append("rules")
-    if re.search(r"\b(?:chương trình|hoạt động|tiết mục|sự kiện có gì|lịch diễn)\b", low):
+    if is_programme_item:
         topics.append("programme")
-    if re.search(r"\b(?:tên đầy đủ|tên chính thức|tên gọi)\b", low) and not topics:
+    if re.search(r"\b(?:tên đầy đủ|tên chính thức|tên gọi)\b", low):
         topics.append("name")
+    # Drop spurious bare "vé" price hit when another specific topic was clearly asked (e.g. "bên tổ chức của hội vừa hỏi vé")
+    if "price" in topics and not has_price_word and not has_gate_fee and len(topics) > 1:
+        topics = [t for t in topics if t != "price"]
 
     # Distinguish specific item price ("Diều giá bao nhiêu?") from admission ticket price (RG05)
     if "price" in topics and not _ADMISSION_PRICE_RE.search(low) and not re.search(r"\b(?:vé|vào cửa|vào cổng|cổng|vào)\b", low):
@@ -534,15 +609,18 @@ def retrieve_candidates(
         snap = rag_index.events[eid]
         chosen: list[tuple[str, kb.Fact]] = []
         missing_topics: list[str] = []
+        ambiguous_topics: list[str] = []
         for tp in effective_topics:
             cand = [f for f in snap.by_topic.get(tp, ()) if _valid_fact(f)]
             if len(cand) == 1:
                 chosen.append((eid, cand[0]))
-            elif not cand:
+            elif len(cand) > 1:
+                ambiguous_topics.append(tp)
+            else:
                 missing_topics.append(tp)
-        if chosen and not missing_topics:
+        if chosen and not missing_topics and not ambiguous_topics:
             return RetrievalResult("multi_direct", (eid,), tuple(chosen), topics=tuple(effective_topics), reason="multi_topic_direct")
-        if chosen and missing_topics:
+        if chosen and missing_topics and not ambiguous_topics:
             return RetrievalResult("multi_direct", (eid,), tuple(chosen), topics=tuple(effective_topics), reason="partial:" + ",".join(missing_topics))
 
     # Single-event single-topic direct answer (0 LLM calls!), gated by fast RAM BM25 cross-check!
@@ -587,47 +665,70 @@ def retrieve_candidates(
             if heard_m:
                 pl_m, ws_m, _ = heard_m
                 idx_m = rag_index.lib.index[eid]
-                ws_filt = [w for w in ws_m if nfc_low(w.exact) not in _BM25_STOP] or ws_m
+                ev_m = rag_index.lib.events[eid]
+                ev_names_m = sorted((tuple(kb._alike(kb.split(n))) for n in (ev_m.name, *ev_m.aliases)), key=len, reverse=True)
+                ws_filt = [w for w in kb._without(ws_m, ev_names_m) if nfc_low(w.exact) not in _BM25_STOP] or ws_m
                 ranked_all = sorted(
-                    ((idx_m.score(f_a.key, ws_filt, pl_m), f_a) for f_a in rag_index.lib.events[eid].facts if _valid_fact(f_a) and f_a.topic != "name"),
+                    ((idx_m.score(f_a.key, ws_filt, pl_m), f_a) for f_a in ev_m.facts if _valid_fact(f_a) and f_a.topic != "name"),
                     key=lambda r: -r[0],
                 )
                 top_m = [(eid, f_a) for sc_a, f_a in ranked_all[:max_candidates] if sc_a > 0]
                 if top_m:
+                    # Guarantee at least the primary topic facts fit when BM25 misses generic paraphrases
+                    if all(f_a.topic != tp for _, f_a in top_m) and cand:
+                        top_m = top_m[: max_candidates - 1] + [(eid, cand[0])]
                     return RetrievalResult("ambiguous", (eid,), tuple(top_m), topics=(tp,), reason="bm25_multi_topic", matched_explicit=bool(matched), in_event_scope=in_scope)
         return RetrievalResult("ambiguous", (eid,), tuple((eid, f) for f in cand[:max_candidates]), topics=(tp,), reason="multi_fact_same_topic", matched_explicit=bool(matched), in_event_scope=in_scope)
 
-    # Otherwise rank with existing BM25 _Index inside target_eids, cap at max_candidates (3)
+    # Otherwise rank with existing BM25 _Index inside target_eids (strip event name + stopwords), cap at max_candidates (3)
     heard = kb._hear(question)
     scored: list[tuple[float, str, kb.Fact]] = []
+    scored_all: list[tuple[float, str, kb.Fact]] = []
     if heard:
         plain, words, _ = heard
         for eid in target_eids:
             idx = rag_index.lib.index[eid]
-            for f in rag_index.lib.events[eid].facts:
+            ev_b = rag_index.lib.events[eid]
+            ev_names_b = sorted((tuple(kb._alike(kb.split(n))) for n in (ev_b.name, *ev_b.aliases)), key=len, reverse=True)
+            ws_body = [w for w in kb._without(words, ev_names_b) if nfc_low(w.exact) not in _BM25_STOP] or words
+            for f in ev_b.facts:
                 if not _valid_fact(f):
                     continue
-                if effective_topics and f.topic not in effective_topics:
-                    continue
-                sc = idx.score(f.key, words, plain)
+                sc = idx.score(f.key, ws_body, plain)
                 if sc > 0:
-                    scored.append((sc, eid, f))
-    if not scored and effective_topics and len(target_eids) == 1 and heard:
-        plain, words, _ = heard
-        eid = target_eids[0]
-        idx = rag_index.lib.index[eid]
-        for f in rag_index.lib.events[eid].facts:
-            if not _valid_fact(f):
-                continue
-            sc = idx.score(f.key, words, plain)
-            if sc > 0:
-                scored.append((sc, eid, f))
+                    scored_all.append((sc, eid, f))
+                    if not effective_topics or f.topic in effective_topics:
+                        scored.append((sc, eid, f))
     scored.sort(key=lambda r: -r[0])
-    if not scored:
+    scored_all.sort(key=lambda r: -r[0])
+    # Ensure explicitly requested single-fact topics (e.g. "name", "organizers", "programme") stay inside top-3!
+    chosen: list[tuple[str, kb.Fact]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    def _push(eid: str, f: kb.Fact) -> None:
+        if len(chosen) < max_candidates and (eid, f.key) not in seen_keys:
+            seen_keys.add((eid, f.key))
+            chosen.append((eid, f))
+
+    if len(target_eids) == 1 and effective_topics:
+        eid0 = target_eids[0]
+        for tp in effective_topics:
+            tp_cands = [f for f in rag_index.events[eid0].by_topic.get(tp, ()) if _valid_fact(f)]
+            if tp_cands:
+                # Prefer highest-BM25-scoring fact inside this topic
+                best_f = max(
+                    tp_cands,
+                    key=lambda fx: next((sc for sc, e2, f2 in scored if e2 == eid0 and f2.key == fx.key), 0.0),
+                )
+                _push(eid0, best_f)
+    for _, eid, f in scored:
+        _push(eid, f)
+    # Cross-topic BM25 safety net: never starve a strongly matching fact from another topic
+    for _, eid, f in scored_all:
+        _push(eid, f)
+    if not chosen:
         st_empty = "missing" if (matched or effective_topics) else "not_event"
         return RetrievalResult(st_empty, tuple(target_eids), topics=tuple(effective_topics), reason="bm25_empty", matched_explicit=bool(matched))
-    top = scored[:max_candidates]
-    return RetrievalResult("ambiguous", tuple(target_eids), tuple((eid, f) for _, eid, f in top), topics=tuple(effective_topics), reason="bm25_top3", matched_explicit=bool(matched), in_event_scope=bool(matched or active_event_id in target_eids))
+    return RetrievalResult("ambiguous", tuple(target_eids), tuple(chosen), topics=tuple(effective_topics), reason="bm25_top3", matched_explicit=bool(matched), in_event_scope=bool(matched or active_event_id in target_eids))
 
 
 def verify_claim_typed(question: str, fact_text: str, typed: dict | None = None) -> str | None:
