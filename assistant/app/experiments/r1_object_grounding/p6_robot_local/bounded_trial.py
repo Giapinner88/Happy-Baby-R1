@@ -106,10 +106,13 @@ class Feedback:
         return state
 
 
-def owner_ready():
-    status=dict(line.split('=',1) for line in Path('/run/hb/status.env').read_text().splitlines() if '=' in line)
+def owner_ready(path='/run/hb/status.env'):
+    """R2+A, or R2+X while Quest START is off; there the owner itself also needs assist_teleop_mode_enabled."""
+    status=dict(line.split('=',1) for line in Path(path).read_text().splitlines() if '=' in line)
     if not 0<=time.monotonic()-int(status['updated_monotonic_ms'])/1000<=.3:raise ValueError('owner status stale')
-    if any(status.get(k)!=v for k,v in {'high_alive':'1','high_armed':'1','remote_alive':'1','high_state':'LOCOMOTION','high_mode':'walk'}.items()):raise ValueError('owner gate')
+    if any(status.get(k)!=v for k,v in {'high_alive':'1','high_armed':'1','remote_alive':'1','high_state':'LOCOMOTION'}.items()):raise ValueError('owner gate')
+    mode=status.get('high_mode')
+    if mode!='walk' and not (mode=='teleop' and status.get('high_teleop')=='0'):raise ValueError('owner gate')
 
 
 def main():
