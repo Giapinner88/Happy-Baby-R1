@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Voice assistant tasks on HB's own services: find + face + approach + re-find, camera consent gate.
-#   bash install_assistant.sh prepare                      # as unitree, once: HB/assistant/.venv + models/dac01
+#   bash install_assistant.sh prepare                      # as unitree, once: HB/assistant/.venv
 #   bash install_assistant.sh pin                          # as unitree: pin vision/look-at config to HB's walk_policy
-#   bash install_assistant.sh check                        # as unitree: files, envs, depth model, policy pin, owner, voice hook
+#   bash install_assistant.sh check                        # as unitree: files, envs, vision models, policy pin, owner, voice hook
 #   sudo bash install_assistant.sh enable --operator-ready  # DISARMED + supported: render config, start
 #   sudo bash install_assistant.sh disable                 # DISARMED: back to hb_local_approach / object_search voice
-# Self-contained: everything runs from /home/unitree/HB (code, venv, depth model) plus HB's own services; it does not
+# Self-contained: everything runs from /home/unitree/HB (code, venv, vision models) plus HB's own services; it does not
 # use /home/unitree/r1_assistant and refuses to enable while that experimental stack is active.
 # enable: hb_high_level accepts nonzero approach commands (R1_APPROACH_PORT/ALLOW_NONZERO in stack.env),
 # hb_local_approach is stopped (same camera/instance locks), hb_voice loads assistant/overlay (run_voice.sh).
@@ -18,8 +18,6 @@ MARKER=/etc/hb/assistant_enabled
 STACK_ENV=/etc/hb/stack.env
 TMPFILES=/etc/tmpfiles.d/hb-approach.conf
 VENV="$APP/.venv"
-MODEL="$APP/models/dac01"
-LEGACY_MODEL="${LEGACY_DAC_MODEL:-/home/unitree/r1_local_approach/models/dac01}"
 APPROACH_PYTHON="${APPROACH_PYTHON:-$VENV/bin/python}"
 RUN_USER="${RUN_USER:-unitree}"
 die() { echo "install_assistant: $*" >&2; exit 1; }
@@ -41,18 +39,6 @@ as_run_user() {  # the services run as this user; its ~/.local holds unitree_sdk
 
 render_agent_unit() {
     sed "s|@HB_ROOT@|$HB_ROOT|g" "$HB_ROOT/integration/systemd/r1-p5-agent.service.in"
-}
-
-verify_model() {  # signature.json pins dac.onnx; engine.json pins the Jetson-built dac.engine
-    python3 - "$MODEL" <<'PY'
-import hashlib, json, sys
-from pathlib import Path
-p = Path(sys.argv[1])
-signature = json.loads((p / "signature.json").read_text())
-assert hashlib.sha256((p / "dac.onnx").read_bytes()).hexdigest() == signature["onnx_sha256"], "dac.onnx hash differs"
-engine = json.loads((p / "engine.json").read_text())
-assert hashlib.sha256((p / "dac.engine").read_bytes()).hexdigest() == engine["sha256"], "dac.engine hash differs"
-PY
 }
 
 verify_vision_models() {  # Qwen finds and confirms, YOLO proposes, DuplexTurn ends a hands-free turn
@@ -120,21 +106,14 @@ prepare() {
         python3 -m venv --system-site-packages "$VENV"
     fi
     "$VENV/bin/python" -c 'import numpy, cv2, tensorrt' || die "numpy/cv2/tensorrt not importable from $VENV"
-    if [[ ! -f "$MODEL/dac.engine" ]]; then
-        [[ -d "$LEGACY_MODEL" ]] || die "depth model missing: put dac01 (dac.onnx, signature.json, dac.engine, engine.json) in $MODEL, or build it with build_engine.sh"
-        install -d "$(dirname "$MODEL")"
-        cp -a "$LEGACY_MODEL" "$MODEL"      # copy only; the old directory is never modified
-    fi
-    verify_model || die "depth model verification failed in $MODEL"
-    echo "prepare OK: $VENV and $MODEL"
+    echo "prepare OK: $VENV"
 }
 
 check() {
     [[ -f "$APP/EXPORT.json" && -f "$APP/bin/r1-assistant" ]] || die "assistant/ bundle missing; export it from VLA"
     [[ -x "$APPROACH_PYTHON" ]] || die "approach Python missing: $APPROACH_PYTHON (run: bash install_assistant.sh prepare)"
-    [[ -d "$MODEL" ]] && verify_model || die "depth model missing/invalid in $MODEL (run: bash install_assistant.sh prepare)"
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$APP/app:$APP/app/experiments/r1_object_grounding/p6_robot_local" "$APPROACH_PYTHON" -c \
-        'import cv2, numpy, dac_runtime; from ai_modules.vision.feature_target import FeatureTarget' \
+        'import cv2, numpy; from ai_modules.vision.feature_target import FeatureTarget' \
         || die "perception modules do not import with $APPROACH_PYTHON"
     pin_policy --verify || die "policy pin out of date"
     # The owner build must contain the approach receiver (HB develop controller has it; an old build does not).

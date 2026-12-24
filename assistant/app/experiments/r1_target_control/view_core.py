@@ -18,7 +18,7 @@ import traceback
 from ai_modules.vision import openai_grounding as grounding
 from control import runtime_info,limits,validate_target
 from vision_geometry import combined_target,validate_config,camera_pose
-from point_depth import floor_range,measure_range
+from point_depth import floor_range
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
@@ -61,17 +61,6 @@ def read_bbox(directory,capture):
         if result['target']['bbox_normalized_1000']!=proposal['bbox']:
             raise ValueError('target bbox differs from proposal')
     return result,observation,proposal
-
-
-def measure_image_range(path,box,wh,capture,vision):
-    """Depth of the captured JPEG bytes; the sample carries the hash of exactly those bytes."""
-    try:
-        import cv2
-        import numpy as np
-        data=path.read_bytes();image=cv2.imdecode(np.frombuffer(data,np.uint8),cv2.IMREAD_COLOR)
-        if image is None or (image.shape[1],image.shape[0])!=tuple(wh):return {'source':'local_depth','error':'image_mismatch'}
-        return {**measure_range(image,box,capture,vision),'frame_sha256':hashlib.sha256(data).hexdigest()}
-    except Exception as exc:return {'source':'local_depth','error':'depth_unavailable','message':repr(exc)[:300]}
 
 
 @functools.lru_cache(maxsize=None)
@@ -163,9 +152,9 @@ def plan_view(out,bbox,capture,image,query,bbox_run,vision,control,info):
     pixel=grounding.pixel_box(proposal['bbox'],*wh)
     ray=grounding.optical_ray(pixel['center_uv'],wh,cal)
     save(out/'camera_ray.json',ray)
-    # The floor costs no model. The depth model stays the second way: it read 1.1 to 1.6 m for objects at 1.3 to 6.5 m.
+    # Without the floor the arm points with the assumed range, and the result says so.
     range_sample=(floor_range(pixel['xyxy'],wh,capture,info['urdf'],vision,cal)
-                  or measure_image_range(image,pixel['xyxy'],wh,capture,vision))
+                  or {'source':'ground_plane','value_m':None,'error':'floor_unavailable'})
     save(out/'range_sample.json',range_sample)
     combined=combined_target(ray['unit_xyz'],capture,info['urdf'],control,vision,range_sample=range_sample)
     save(out/'geometry.json',combined)

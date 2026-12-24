@@ -1046,13 +1046,6 @@ def test_the_agent_parses_on_the_python_of_the_robot(name):
     ast.parse((APP / name).read_text(), feature_version=(3, 8))
 
 
-def test_the_pointing_depth_model_is_where_the_installer_puts_it():
-    config = json.loads((APP / "experiments/r1_object_grounding/p6_robot_local/config.json").read_text())
-    assert config["model_dir"] == json.loads((ROOT / "assistant/config/approach.json").read_text())["model_dir"]
-    assert 'MODEL="$APP/models/dac01"' in (ROOT / "integration/scripts/install_assistant.sh").read_text()
-    assert config["model_dir"].endswith("/assistant/models/dac01")
-
-
 def test_an_assumed_range_shows_in_the_result_and_in_the_log(robot, tmp_path, monkeypatch, capsys):
     monkeypatch.syspath_prepend(str(APP / "experiments/r1_object_grounding/p4_search"))
     spec = importlib.util.spec_from_file_location("p4_backends", APP / "experiments/r1_object_grounding/p4_search/backends.py")
@@ -1062,11 +1055,11 @@ def test_an_assumed_range_shows_in_the_result_and_in_the_log(robot, tmp_path, mo
     out.mkdir()
     (out / "pipeline.json").write_text('{"status": "planned"}')
     (out / "target.json").write_text(json.dumps({"observation_id": "o", "range_source": "assumed_not_measured", "range_used_m": 1.5,
-                                                 "range_fallback_reason": "depth_unavailable"}))
+                                                 "range_fallback_reason": "floor_unavailable"}))
     pipeline = p4.PipelineBackend(SimpleNamespace(rpc=lambda method, **_: {"status": "command_completed"}), tmp_path)
     pipeline.plans["o"] = out
     robot = robot()
     robot.backend._search = lambda *_, **__: {"status": "found", "action": pipeline.act({"observation_id": "o"})}
     result = robot.backend.run({"action": "find_and_point", "query": "x"}, robot.cancel, lambda state: None)
-    assert result["action"]["range_used_m"] == 1.5 and result["range_fallback_reason"] == "depth_unavailable"
+    assert result["action"]["range_used_m"] == 1.5 and result["range_fallback_reason"] == "floor_unavailable"
     assert "assumed range" in capsys.readouterr().err

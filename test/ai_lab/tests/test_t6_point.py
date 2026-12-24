@@ -2,7 +2,6 @@
 
 The oracle and noisy ranges of the MuJoCo loop enter through the same `range_sample` argument tested here.
 """
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -17,9 +16,6 @@ URDF = ROOT / "assistant/app/assets/R1.urdf"
 CONTROL = json.loads((TARGET / "config.json").read_text())
 SHIPPED = json.loads((TARGET / "vision_config.json").read_text())
 VISION = SHIPPED
-IMAGE = np.zeros((40, 60, 3), np.uint8)
-BOX = [10, 8, 50, 32]
-
 
 @pytest.fixture
 def geometry(monkeypatch):
@@ -43,16 +39,6 @@ def capture(**q):
 def sample(**changes):
     return {"source": "local_depth", "kind": "ray_norm", "value_m": 2.5, "valid_fraction": 1.,
             "frame_sha256": "frame", "capture_monotonic_s": 50., **changes}
-
-
-class Backend:
-    kind = "ray_norm"
-
-    def __init__(self, depth, valid=None):
-        self.value, self.valid = depth, np.ones(depth.shape, bool) if valid is None else valid
-
-    def depth(self, image):
-        return self.value, self.valid
 
 
 def test_range_is_ray_norm(geometry):
@@ -81,54 +67,6 @@ def test_invalid_range_fallback(geometry, bad, reason):
     before = vg.combined_target([0, 0, 1], capture(), URDF, CONTROL, SHIPPED)
     assert plan["joints_rad"] == before["joints_rad"]
     assert (plan["details"]["range_fallback_reason"], plan["details"]["range_is_measured"]) == (reason, False)
-
-
-def test_depth_same_frame(geometry):
-    _, vg, pd = geometry
-    good = pd.measure_range(IMAGE, BOX, capture(), VISION, backend=Backend(np.full((40, 60), 2.)))
-    assert vg.resolve_point_range([0, 0, 1], capture(), VISION, good) == (2., "local_depth", None)
-    other = {**capture(), "image_sha256": "later frame"}
-    assert vg.resolve_point_range([0, 0, 1], other, VISION, good)[2] == "frame_mismatch"
-    later = {**capture(), "rpc_midpoint_proxy_monotonic_s": 50.2}
-    assert vg.resolve_point_range([0, 0, 1], later, VISION, good)[2] == "timestamp_mismatch"
-    wrong = pd.measure_range(IMAGE, BOX, capture(), VISION, backend=Backend(np.full((20, 30), 2.)))
-    assert wrong["error"] == "depth_size_mismatch" and wrong["value_m"] is None
-
-
-def test_depth_uses_the_middle_of_the_box_and_rejects_bad_maps(geometry):
-    _, _, pd = geometry
-    measure = lambda depth, valid=None, box=BOX: pd.measure_range(IMAGE, box, capture(), VISION, backend=Backend(depth, valid))
-    depth = np.full((40, 60), 9.)
-    depth[14:26, 20:40] = 2.
-    assert measure(depth)["value_m"] == 2.
-    holes = np.full((40, 60), 2.)
-    holes[14:26, 20:29] = np.nan
-    assert measure(holes)["error"] == "low_valid_fraction"
-    assert measure(np.full((40, 60), 2.), np.zeros((40, 60), bool))["error"] == "too_few_pixels"
-    assert measure(np.full((40, 60), 2.), box=[10, 10, 16, 16])["error"] == "too_few_pixels"
-    assert measure(np.where(np.arange(60) % 2, 1., 3.) * np.ones((40, 1)))["error"] == "depth_spread"
-    unknown = Backend(depth)
-    unknown.kind = None
-    assert pd.measure_range(IMAGE, BOX, capture(), VISION, backend=unknown)["error"] == "unknown_depth_convention"
-
-
-def test_missing_engine_falls_back(geometry, monkeypatch):
-    _, vg, pd = geometry
-    monkeypatch.setattr(pd, "LOCAL", Path("/nonexistent"))
-    failed = pd.measure_range(IMAGE, BOX, capture(), VISION)
-    assert vg.resolve_point_range([0, 0, 1], capture(), VISION, failed) == (1.5, "assumed_not_measured", "depth_unavailable")
-
-
-def test_convention_needs_metadata_of_the_same_geometry(geometry, tmp_path):
-    _, _, pd = geometry
-    (tmp_path / "geometry.npz").write_bytes(b"grid")
-    assert pd.depth_convention(tmp_path) is None
-    text = {"geometry_sha256": hashlib.sha256(b"grid").hexdigest(),
-            "output": {"name": "range", "units": "unscaled ERP Euclidean range metres; multiply geometry.scale before camera remap"}}
-    (tmp_path / "signature.json").write_text(json.dumps(text))
-    assert pd.depth_convention(tmp_path) == "ray_norm"
-    (tmp_path / "geometry.npz").write_bytes(b"another grid")
-    assert pd.depth_convention(tmp_path) is None
 
 
 @pytest.mark.parametrize("bearing", [-40, 45])

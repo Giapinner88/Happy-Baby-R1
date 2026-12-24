@@ -146,11 +146,7 @@ class OpenCamera(unittest.TestCase):
     def test_the_inputs_are_checked_with_the_spare_or_with_an_own_camera(self):
         import cv2
         import numpy as np
-        model = self.dir / "model"
-        model.mkdir()
-        for name in ("geometry.npz", "dac.engine", "reference_input.npy"):
-            (model / name).touch()
-        config = dict(self.config, model_dir=str(model), camera_lock=str(self.dir / "camera.lock"))
+        config = dict(self.config, camera_lock=str(self.dir / "camera.lock"))
         jpeg, sizes, probes = cv2.imencode(".jpg", np.zeros((72, 128, 3), "uint8"))[1].tobytes(), [], []
         with mock.patch.object(runtime, "check_calibration", lambda _, wh: sizes.append(wh)), \
                 mock.patch.object(runtime, "InputProbe", lambda *a: probes.append(1) or types.SimpleNamespace(image_wh=lambda: (1, 2), close=lambda: None)):

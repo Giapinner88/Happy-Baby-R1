@@ -16,20 +16,18 @@ thư mục này, `EXPORT.json` ghi hash và commit nguồn.
 ## Bật / tắt (robot được đỡ, DISARMED, có người giữ E-stop)
 
 Chạy hoàn toàn từ `/home/unitree/HB`; **không dùng** `/home/unitree/r1_assistant` (stack thử nghiệm) và không phụ
-thuộc gói cũ `r1_local_approach`. Hai thứ cần riêng cho robot nằm dưới `HB/assistant/` và được bỏ qua khi
+thuộc gói cũ `r1_local_approach`. Thứ cần riêng cho robot nằm dưới `HB/assistant/` và được bỏ qua khi
 `./hb deploy assistant` đồng bộ (không bị xóa): `.venv/` (Python dùng gói hệ thống Jetson: NumPy, OpenCV, TensorRT) và
-`models/dac01/` (mô hình độ sâu + engine TensorRT build riêng cho Jetson, không đưa vào git).
+`models/` (YOLO, Qwen, DuplexTurn; không đưa vào git). Khoảng cách chỉ tính theo mặt sàn, không dùng mô hình độ sâu DAC.
 
 ```bash
 ./hb deploy assistant                                    # máy trạm: đồng bộ assistant/ + integration/
-bash ~/HB/integration/scripts/install_assistant.sh prepare   # robot, user unitree, một lần: tạo .venv, chép models/dac01
+bash ~/HB/integration/scripts/install_assistant.sh prepare   # robot, user unitree, một lần: tạo .venv
 bash ~/HB/integration/scripts/install_assistant.sh check     # kiểm tra, chỉ đọc
 sudo bash ~/HB/integration/scripts/install_assistant.sh enable --operator-ready
 sudo bash ~/HB/integration/scripts/install_assistant.sh disable   # quay lại hb_local_approach / object_search voice
 ```
 
-- `prepare` chỉ **chép** mô hình từ `/home/unitree/r1_local_approach/models/dac01` (nếu HB chưa có), kiểm hash
-  `signature.json`/`engine.json`, không sửa thư mục cũ. Nếu robot không có mô hình đó, tự build bằng `build_engine.sh`.
 - `pin` (tự chạy trong `enable`) ghim cấu hình nhìn/chỉ theo `walk_policy` mà **HB trên robot đang chọn**
   (`controller/config/locomotion.yaml`); đổi `walk_policy` sau `./hb deploy controller` thì chạy lại `pin`
   (`check` báo lỗi nếu lệch).

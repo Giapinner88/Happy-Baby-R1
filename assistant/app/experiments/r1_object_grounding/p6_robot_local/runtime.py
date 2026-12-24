@@ -1,6 +1,5 @@
 """Robot-local single-task voice/vision/approach service. Shadow by default."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import collections
 import gc
@@ -15,7 +14,6 @@ import subprocess
 import sys
 import threading
 import time
-import types
 import uuid
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 
@@ -46,7 +44,7 @@ def attach_pose(header,history):
 
 
 def stale_input(stamp,now,max_age_s):
-    """Drop old work before decode/tracking/DAC, without changing its clock."""
+    """Drop old work before decode/tracking, without changing its clock."""
     if not math.isfinite(stamp) or not math.isfinite(now) or now<stamp:
         raise ValueError('invalid input capture clock')
     return now-stamp>max_age_s
@@ -260,20 +258,6 @@ class Sensor:
         end_worker(self.child);SPARE.refill()
 
 
-def run_branches(track,depth,pool=None,*,skip_depth=False):
-    """Join one frame before admitting the next; no pending-frame FIFO."""
-    def timed(call):
-        start=time.perf_counter();result=call()
-        return result,time.perf_counter()-start
-    start=time.perf_counter()
-    future=pool.submit(timed,track) if pool and not skip_depth else None
-    if future is None:tracked,tracking_s=timed(track)
-    result=None;depth_s=None
-    if not skip_depth and (future is not None or tracked[1] is not None):result,depth_s=timed(depth)
-    if future is not None:tracked,tracking_s=future.result()
-    return tracked,result,{'tracking_s':tracking_s,'dac_pipeline_s':depth_s,'branches_wall_s':time.perf_counter()-start}
-
-
 def capture_hz(config,pinned):
     return config.get('tracking_camera_hz',config['camera_hz']) if pinned else config['camera_hz']
 
@@ -379,12 +363,9 @@ class InputProbe:
 
 
 def check_inputs(config,cancel):
-    """What can be known before looking for the object: model files, camera, calibration. Raises.
+    """What can be known before looking for the object: camera, calibration. Raises.
 
-    The depth model is not run here: loading it cost 4 s before anything else began (2026-12-24). The perception process loads it.
-    No walk is accepted without a fresh range, wherever that comes from: see Manager.accept."""
-    for name in ('geometry.npz','dac.engine','reference_input.npy'):
-        if not (ROOT/config['model_dir']/name).is_file():raise FileNotFoundError('model file missing: '+name)
+    No walk is accepted without a fresh range: see Manager.accept."""
     seen=spare_image_wh(config)
     if seen:check_calibration(config,seen)
     else:
@@ -394,63 +375,26 @@ def check_inputs(config,cancel):
     if cancel.is_set():raise ValueError('cancelled during input check')
 
 
-def floor_only(track,mask,pose,floor_range):
-    """Whether this frame needs no depth model: the floor gives the range, or no range could be used at all without a pose."""
-    if mask is None or (pose or {}).get('status')!='diagnostic_pose':return True
-    return floor_range({'status':'floor_only','range_m':None},None,pose,track)[2].get('selected_source')=='ground_plane'
-
-
-class DepthEngine:
-    """The depth model, loaded behind the loop that tracks the object. The floor gives nearly every range, so nothing waits for the
-    model; a frame that needs it before it is there, or after it failed to load, has no range, and no range never starts a motion."""
-    def __init__(self,load):
-        self.model=None;self.state='loading'
-        def run():
-            try:self.model=load();self.state='ready'
-            except BaseException as exc:self.state='failed: '+repr(exc)[:200];print('depth model not loaded: %r'%exc,file=sys.stderr,flush=True)
-        threading.Thread(target=run,daemon=True,name='depth-model').start()
-
-    def close(self):
-        if self.model is not None:self.model.close()
-
-
 def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,task_id,target_ready=None,heartbeat=None,reseed=None,capture_now=None):
-    # Dedicated process: GPU work and Python image processing cannot block control.
+    # Dedicated process: Python image processing cannot block control.
     os.environ['OPENBLAS_NUM_THREADS']='1';os.environ['OMP_NUM_THREADS']='1'
     import cv2
     import numpy as np
-    import dac_runtime
-    from dac_runtime import Geometry,TensorRT
     from ai_modules.vision.feature_target import FeatureTarget
-    from ai_modules.vision.color_target import masked_range
     from ai_modules.vision.range_window import RangeWindow
     from ai_modules.vision.camera_frames import CameraFrames
     from ai_modules.navigation.target_odom import TargetOdom
     from ai_modules.vision.range_calibration import validate_config as validate_range_cal, apply_range_calibration, aim_at_object_center
-    range_cal=validate_range_cal(config.get('range_calibration'),ROOT)
-    cal_matrix=cal_dist=None
-    if range_cal and range_cal.get('ground_plane_enabled'):
+    try:
+        # The floor is the only source of a range: where the object meets it, seen from the camera pose. A frame without it has no range,
+        # and no range never starts a motion. The DAC depth model is gone (2026-12-24): it read about half the true range, was run for
+        # 10 of 538 frames without giving one of them its range, and loading it stopped this loop for up to 1.3 s.
+        range_cal=validate_range_cal(config.get('range_calibration'),ROOT)
+        if not (range_cal and range_cal.get('ground_plane_enabled') and range_cal.get('object_on_floor')):
+            raise ValueError('no range source: range_calibration needs ground_plane_enabled and object_on_floor')
         with np.load(ROOT/config['grounding']['calibration'],allow_pickle=False) as _cal:
             cal_matrix=_cal['camera_matrix'];cal_dist=_cal['dist_coeffs']
-    floor=bool(range_cal and range_cal.get('ground_plane_enabled') and range_cal.get('object_on_floor') and reseed is not None)
-    cv2.setNumThreads(1);engine=None;tracking_pool=None
-    try:
-        geometry=Geometry(ROOT/config['model_dir']/'geometry.npz',config['preprocess_backend'])
-        def load_depth():
-            model=TensorRT(ROOT/config['model_dir']/'dac.engine')
-            warm=np.load(ROOT/config['model_dir']/'reference_input.npy')
-            for _ in range(config['gpu_warmup_runs']):
-                if cancel.is_set():break
-                model.infer(warm)
-            return model
-        if floor:
-            # The import holds the interpreter lock; reading the engine and running it do not. So the import comes before the loop.
-            try:dac_runtime.tensorrt()
-            except Exception as exc:print('depth model not loaded: %r'%exc,file=sys.stderr,flush=True)   # load_depth reports it again
-            engine=DepthEngine(load_depth)
-        else:
-            engine=types.SimpleNamespace(model=load_depth(),state='ready');engine.close=engine.model.close
-            if cancel.is_set():return
+        cv2.setNumThreads(1)
         ready.set()
         seed=None
         while not cancel.is_set() and seed is None:seed=seed_box.read(timeout=.1)
@@ -461,14 +405,11 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
         else:
             from ai_modules.vision.rolling_tracker import RollingTracker
             tracker=RollingTracker(config['tracker'],seed_image,box,reseed.is_set if reseed is not None else None)
-        if config['parallel_tracking']:tracking_pool=ThreadPoolExecutor(max_workers=1)
         window=RangeWindow(config['temporal']);body=CameraFrames(config['body'],ROOT);odom=TargetOdom(config['odom'])
-        previous=last_reported=0;next_depth_at=next_request_at=0.;fence=range_source=shown=slow=None   # slow: why the pictures of this round come at the old rate again
+        previous=last_reported=0;next_request_at=0.;fence=shown=slow=None   # slow: why the pictures of this round come at the old rate again
         recent=collections.deque(maxlen=8);lost_dumped=False   # last JPEGs, saved once if the tracker is lost (diagnosis)
         while not cancel.is_set():
             if heartbeat is not None:heartbeat.value=time.monotonic()   # progress of this loop, not of the verdicts
-            if time.monotonic()<next_depth_at:
-                cancel.wait(min(.1,next_depth_at-time.monotonic()));continue
             if capture_now is not None and fence is None:
                 now=time.monotonic()
                 if now<next_request_at:
@@ -511,27 +452,10 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                 image=cv2.imdecode(np.frombuffer(jpeg,dtype=np.uint8),cv2.IMREAD_COLOR)
                 event['decode_s']=time.perf_counter()-decode_started
                 if image is None:raise ValueError('invalid camera JPEG')
-                stage=time.perf_counter();depth_cycle_started=time.monotonic()
-                # Both branches read this same immutable decoded frame.
-                def depth_frame():
-                    x,_=geometry.prepare(image);prediction=engine.model.infer(x)
-                    return geometry.restore(prediction)
+                stage=time.perf_counter()
                 tracking_only=bool(config.get('tracking_only_after_pin',False) and odom.pinned is not None)
-                def floor_range(estimate,point,pose,track):
-                    return apply_range_calibration(estimate,point,pose,track,cal_matrix,cal_dist,range_cal,object_on_floor=True,image_size_hw=image.shape[:2])
-                # The depth model keeps the GPU busy for 0.13 s of every frame and read about half the true range (2026-12-24):
-                # it runs only for a frame in which the floor gives none.
-                (track,mask),depth_result,timing=run_branches(
-                    lambda:tracker.observe(image,stamp,time.monotonic()),depth_frame,tracking_pool,skip_depth=tracking_only or floor)
-                if floor:
-                    metadata=poses.read()
-                    pose=body.pose_only(attach_pose(header,json.loads(metadata[1]) if metadata else []).get('pose_sync'))
-                    needed=not floor_only(track,mask,pose,floor_range)
-                    if needed:event['depth_model']=engine.state
-                    if needed and engine.model is not None:
-                        depth_started=time.perf_counter();depth_result=depth_frame()
-                        timing['dac_pipeline_s']=time.perf_counter()-depth_started
-                event.update(tracker=track,depth_computed=depth_result is not None,**timing)
+                track,mask=tracker.observe(image,stamp,time.monotonic())
+                event.update(tracker=track,tracking_s=time.perf_counter()-stage)
                 recent.append((sequence,stamp,jpeg))
                 if track.get('status')=='lost' and not lost_dumped:
                     lost_dumped=True
@@ -540,52 +464,28 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                         for number,time_s,data in recent:(folder/('seq%05d_%.3f.jpg'%(number,time_s))).write_bytes(data)
                         (folder/'tracker.json').write_text(json.dumps({'sequence':sequence,'tracker':track,'frames':[n for n,_,_ in recent]},default=str))
                     except Exception:pass   # diagnostics must never affect control
-                if depth_result is not None:ranges,valid=depth_result
                 if mask is None:temporal=window.clear(track.get('reason',track['status']))
                 elif tracking_only:
                     header=matched_pose(header,poses,cancel);event['capture']=header
                     event['body_frame_proposal']=body.pose_only(header.get('pose_sync'))
                     temporal={'status':'tracked_pinned_target','measurement_mode':'tracking_only','has_pinned_target':True,
                               'depth_measured':False,'navigation_ready':False}
-                    event.update(depth_computed=False,inference_total_s=time.perf_counter()-stage)
-                    next_depth_at=0.
+                    event.update(inference_total_s=time.perf_counter()-stage)
                 else:
                     t=time.monotonic()
                     metadata=poses.read()
                     header=attach_pose(header,json.loads(metadata[1]) if metadata else [])
                     event['capture']=header
-                    estimate={'status':'floor_only','range_m':None}
-                    if depth_result is not None:
-                        estimate=masked_range(ranges,valid,mask,config['tracker']['min_depth_valid_fraction'])
-                        support=mask & valid & np.isfinite(ranges)
-                    next_depth_at=0. if floor and depth_result is None else depth_cycle_started+config['min_depth_interval_s']   # it spaces the runs of the depth model
-                    raw_point=None;point=None;body_proposal=None
-                    if estimate['status']=='estimated':
-                        raw_point=np.median(geometry.rays[support]*ranges[support,None],axis=0).tolist()
-                        point=raw_point;body_proposal=body.project(point,header.get('pose_sync'))
-                    if range_cal is not None:
-                        gp_proposal=body_proposal
-                        if gp_proposal is None and range_cal.get('ground_plane_enabled') and range_cal.get('object_on_floor'):
-                            gp_proposal=body.pose_only(header.get('pose_sync'))
-                        estimate,point,cal_meta=apply_range_calibration(
-                            estimate,point,gp_proposal,track,cal_matrix,cal_dist,range_cal,
-                            object_on_floor=range_cal.get('object_on_floor',False),
-                            image_size_hw=image.shape[:2])
-                        event['range_calibration']=cal_meta
-                        if point is not None and cal_meta.get('applied'):
-                            body_proposal=body.project(point,header.get('pose_sync'))
-                            if cal_meta.get('selected_source')=='ground_plane':   # walk to the floor contact, point at the middle
-                                body_proposal=aim_at_object_center(body_proposal,track.get('bbox_xyxy_pixels'),cal_matrix,cal_dist)
-                    event['depth']=estimate
-                    if estimate['range_m'] is not None:
-                        # The floor and the depth model differ by 0.3 m. While the robot walks a change of source is no jump of the object;
-                        # the planner still compares every range with its own prediction. A standing look keeps the check.
-                        source=(event.get('range_calibration') or {}).get('selected_source')
-                        if source!=range_source and reseed is not None and not reseed.is_set():window.values.clear()
-                        range_source=source
+                    pose=body.pose_only(header.get('pose_sync'))
+                    estimate,point,cal_meta=apply_range_calibration(
+                        {'status':'unavailable','range_m':None},None,pose,track,cal_matrix,cal_dist,range_cal,
+                        object_on_floor=True,image_size_hw=image.shape[:2])
+                    if not cal_meta['applied']:cal_meta['selected_source']='none'
+                    event.update(range_calibration=cal_meta,depth=estimate)
+                    # walk to the floor contact, point at the middle
+                    body_proposal=pose if point is None else aim_at_object_center(
+                        body.project(point,header.get('pose_sync')),track.get('bbox_xyxy_pixels'),cal_matrix,cal_dist)
                     temporal=window.update(stamp,time.monotonic(),estimate['range_m'])
-                    if raw_point is not None:
-                        event['raw_point_camera_optical_m']=raw_point
                     if point is not None:
                         event['point_camera_optical_m']=point
                         event['body_frame_proposal']=body_proposal
@@ -601,9 +501,6 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
             if heartbeat is not None:heartbeat.value=time.monotonic()
     except BaseException as exc:
         observations.publish(json.dumps({'task_id':task_id,'error':repr(exc)}).encode())
-    finally:
-        if tracking_pool is not None:tracking_pool.shutdown(wait=False)
-        if engine is not None:engine.close()
 
 
 def odometry_event(odom,header,task_id,sequence,now):

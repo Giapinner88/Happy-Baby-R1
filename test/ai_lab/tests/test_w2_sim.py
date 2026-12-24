@@ -1067,8 +1067,9 @@ def test_perception_skips_pre_fence_rpc_and_admits_next(real_runtime, monkeypatc
 
     runtime = real_runtime
     config = json.loads((ROOT / "assistant/config/approach.json").read_text())
-    config.update(model_dir=str(tmp_path), gpu_warmup_runs=0, parallel_tracking=False)
-    np.save(tmp_path / "reference_input.npy", np.zeros(1))
+    config.update(model_dir=str(tmp_path), gpu_warmup_runs=1)
+    config["grounding"] = dict(config["grounding"], calibration=str(tmp_path / "camera.npz"))
+    np.savez(tmp_path / "camera.npz", camera_matrix=np.eye(3), dist_coeffs=np.zeros(4))
     clock = types.SimpleNamespace(now=10.)
     monkeypatch.setattr(runtime, "time", types.SimpleNamespace(monotonic=lambda: clock.now, perf_counter=lambda: clock.now))
     for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
@@ -1079,11 +1080,6 @@ def test_perception_skips_pre_fence_rpc_and_admits_next(real_runtime, monkeypatc
         setNumThreads=lambda _: None, imread=lambda _: image, imdecode=lambda *_: image, IMREAD_COLOR=1))
     shape = image.shape[:2]
     mask = np.ones(shape, dtype=bool)
-    model = types.SimpleNamespace(infer=lambda _: np.full(shape, 2.), close=lambda: None)
-    geometry = types.SimpleNamespace(prepare=lambda image: (image, None), restore=lambda prediction: (prediction, mask),
-                                     rays=np.ones((*shape, 3)))
-    monkeypatch.setitem(sys.modules, "dac_runtime", types.SimpleNamespace(
-        Geometry=lambda *_: geometry, TensorRT=lambda *_: model))
     tracked = []
 
     def observe(image, stamp, now):

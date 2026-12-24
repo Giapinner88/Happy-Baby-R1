@@ -1,6 +1,5 @@
-"""The range used for pointing, in the search environment: no tensorrt on the path, so no depth model."""
+"""The range used for pointing: from the floor, without any model."""
 import hashlib
-import importlib.util
 import json
 import math
 import sys
@@ -14,7 +13,6 @@ cv2 = pytest.importorskip("cv2")
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "assistant/app"
 CODE = APP / "experiments/r1_target_control"
-DAC = APP / "experiments/r1_object_grounding/p6_robot_local/dac_runtime.py"
 URDF = APP / "assets/R1.urdf"
 CALIBRATION = APP / "data/calibration/r1_camera.npz"
 FLOOR = -0.734
@@ -125,33 +123,10 @@ def test_a_foot_below_the_picture_is_nearer_than_the_floor_there(code, tmp_path)
     assert sample["source"] == "ground_plane_limit" and sample["value_m"] == sample["limit_m"] < 1.5
 
 
-def test_without_the_floor_the_depth_model_and_then_the_assumption(code, tmp_path, monkeypatch):
+def test_without_the_floor_the_arm_uses_the_assumption_and_says_so(code, tmp_path):
     frame, capture, box, _ = scene(code, tmp_path, 2.0)
     capture["state_near_rpc_midpoint_proxy"]["imu_quaternion_wxyz"] = [0.0, 0.0, 0.0, 0.0]
     assert code.depth.floor_range(box, WH, capture, URDF, code.vision, CALIBRATION) is None
     detail = plan(code, tmp_path, frame, capture, box)
     assert (detail["range_source"], detail["range_used_m"]) == ("assumed_not_measured", 1.5)
-    (tmp_path / "again").mkdir()
-    monkeypatch.setattr(code.view, "measure_range", lambda image, box, capture, config: {
-        "source": "local_depth", "kind": "ray_norm", "value_m": 2.2, "valid_fraction": 1.0, "capture_monotonic_s": 5.0})
-    detail = plan(code, tmp_path / "again", frame, capture, box)
-    assert (detail["range_source"], detail["range_used_m"]) == ("local_depth", 2.2)
-
-
-def test_the_depth_engine_finds_the_jetpack_package_outside_the_environment(tmp_path, monkeypatch):
-    fake = tmp_path / "tensorrt.py"
-    fake.write_text("NAME = 'jetpack'\n")
-    monkeypatch.delitem(sys.modules, "tensorrt", raising=False)
-    monkeypatch.setattr(sys, "path", [p for p in sys.path if "dist-packages" not in p])
-    if importlib.util.find_spec("tensorrt"):
-        pytest.skip("this environment has tensorrt")
-    real = importlib.util.spec_from_file_location
-    monkeypatch.setattr(importlib.util, "spec_from_file_location",
-                        lambda name, location, **kw: real(name, str(fake) if name == "tensorrt" else location, **kw))
-    spec = real("dac_runtime_test", DAC)
-    dac = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(dac)
-    try:
-        assert dac.tensorrt().NAME == "jetpack"
-    finally:
-        sys.modules.pop("tensorrt", None)
+    assert detail["range_fallback_reason"] == "floor_unavailable"

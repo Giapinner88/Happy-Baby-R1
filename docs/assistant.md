@@ -53,7 +53,7 @@ SELECT + giọng nói
   -> hb_voice (OpenAI chép lời; KB002 trả lời hoặc chuyển cho OpenAI Realtime; công cụ từ assistant/overlay)
   -> hb_assistant  127.0.0.1:5595           điều phối tác vụ
        tìm   -> object_search/.venv, r1-p5-agent (đầu, thân, ảnh), YOLO + Qwen tại chỗ
-       đi    -> camera + độ sâu (assistant/models/dac01) -> APV 127.0.0.1:5573
+       đi    -> camera + khoảng cách theo mặt sàn -> APV 127.0.0.1:5573
   -> hb_high_level  (owner duy nhất gửi rt/lowcmd)
 ```
 
@@ -68,8 +68,7 @@ SELECT + giọng nói
 ## 4. Cài đặt lần đầu
 
 Yêu cầu: `/etc/hb/stack.env` có `OPENAI_API_KEY`; robot có Internet; `controller/build/run_r1` được build từ
-`develop` (có bộ nhận lệnh đi tới; `check` sẽ báo nếu thiếu); mô hình độ sâu `dac01` có sẵn ở
-`~/r1_local_approach/models/dac01` hoặc được build lại.
+`develop` (có bộ nhận lệnh đi tới; `check` sẽ báo nếu thiếu).
 
 ### 4.1 Máy trạm: đưa mã lên robot
 
@@ -95,7 +94,7 @@ tác vụ tìm hoặc đi tới có thể bị hủy ngay sau khi nhận.
 Robot được đỡ và **DISARMED** từ bước 2, có người giữ E-stop.
 
 ```bash
-# 1. Một lần: tạo ~/HB/assistant/.venv và chép mô hình vào ~/HB/assistant/models/dac01
+# 1. Một lần: tạo ~/HB/assistant/.venv
 bash ~/HB/integration/scripts/install_assistant.sh prepare
 
 #    Chép đủ 4 file trong assistant/config/models.sha256 vào ~/HB/assistant/models/ (deploy không chép và không xóa thư mục này).
@@ -204,7 +203,6 @@ Dữ liệu mỗi lượt ở `~/hb_assistant/runs/`:
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `... r1_assistant stack is installed`     | Làm bước 2 ở mục 4.2                                                                       |
 | `r1-p5-agent is not running`              | Chọn chế độ search (bước 3)                                                               |
-| `depth model missing`                     | Chép `dac01` vào `~/HB/assistant/models/` hoặc build lại, rồi `prepare`              |
 | `policy pin out of date`                  | Đã đổi `walk_policy`: `bash ~/HB/integration/scripts/install_assistant.sh pin`          |
 | `lacks the approach receiver`             | `./hb deploy controller` (đổi controller/policy đang chạy: xem kỹ `./hb diff` trước) |
 | Robot nói "Mình chưa nghe rõ"           | Chốt camera không nhận được câu nói rõ; giữ SELECT và nói lại                      |

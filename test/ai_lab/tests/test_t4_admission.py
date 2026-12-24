@@ -314,9 +314,6 @@ def world(tmp_path, monkeypatch):
     config = json.loads((ROOT / "assistant/config/approach.json").read_text())
     config.update(runs_dir=str(tmp_path / "runs"), active_marker=str(tmp_path / "active"),
                   camera_lock=str(tmp_path / "camera.lock"), model_dir=str(tmp_path / "model"))
-    (tmp_path / "model").mkdir()
-    for name in ("geometry.npz", "dac.engine", "reference_input.npy"):
-        (tmp_path / "model" / name).touch()
     events = []
 
     class FakeAPV:
@@ -388,13 +385,9 @@ def test_input_check_refuses_what_is_missing(world, tmp_path):
     world.config["grounding"]["calibration"] = str(tmp_path / "none.npz")
     with pytest.raises(FileNotFoundError):
         check(world)
-    (tmp_path / "model/dac.engine").unlink()
-    with pytest.raises(FileNotFoundError, match="dac.engine"):
-        check(world)
 
 
-def test_input_check_starts_no_process_and_so_loads_no_depth_model(world):
-    # 24 Dec 2026: loading it here took 4 s of the 17 s between the order and the first step, and the walk loaded it once more
+def test_input_check_starts_no_process(world):
     world.patch.setattr(ThreadContext, "Process", lambda *_, **__: pytest.fail("a process for the input check"))
     check(world)
     assert FakeSensor.last.closed and world.events == []

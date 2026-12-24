@@ -935,10 +935,6 @@ class VisionTaskWorld(VoiceWorld):
         config.update(execute=True, runs_dir=str(self.scratch / "approach_runs"), active_marker=str(self.scratch / "approach.active"),
                       camera_lock=str(self.scratch / "approach.camera.lock"), instance_lock=str(self.scratch / "approach.instance.lock"))
         config["grounding"]["calibration"] = str(self.calibration)
-        config["model_dir"] = str(self.scratch / "model")
-        (self.scratch / "model").mkdir()
-        for name in ("geometry.npz", "dac.engine", "reference_input.npy"):
-            (self.scratch / "model" / name).touch()  # only their presence is checked before the (faked) GPU stage
         path = self.scratch / "approach.json"
         path.write_text(json.dumps(config))
         self.approach_config_path = path
