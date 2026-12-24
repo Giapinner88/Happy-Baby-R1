@@ -97,7 +97,7 @@ def test_a_tale_is_told_without_the_server_and_without_a_model(tmp_path):
 
 
 @pytest.mark.parametrize("order,tool", [("đi tới cái ly", "approach_object"), ("tìm giúp mình cái ghế", "find_and_point"),
-                                        ("vẫy tay đi", "perform_gesture"), ("nhìn xem đây là gì", "inspect_camera")])
+                                        ("nhìn xem đây là gì", "inspect_camera")])
 def test_an_order_is_handed_over_and_runs_once(order, tool, tmp_path):
     async def story(rig):
         rig.server.script[order] = [{"call": tool}]

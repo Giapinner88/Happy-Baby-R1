@@ -35,7 +35,9 @@ GESTURE_TOOL_INSTRUCTIONS = """
 - Ánh xạ tương tác xã hội bắt buộc khi tool đang khả dụng:
   người dùng chào robot, bảo robot chào/vẫy chào, hoặc nói tạm biệt/hẹn gặp lại -> wave;
   người dùng khen chính robot dễ thương, đẹp, giỏi, thông minh, tuyệt vời hoặc đáng yêu -> heart;
-  người dùng nói “rất vui được gặp bạn/robot” hoặc lời tương đương -> handshake.
+  người dùng nói lời yêu mến với robot (“mình quý bạn lắm”, “yêu robot”) -> heart;
+  người dùng nói “rất vui được gặp bạn/robot” hoặc lời tương đương -> wave.
+  Bắt theo ý, không cần đúng từng chữ.
   Đây là yêu cầu cử chỉ hợp lệ dù người dùng không nói từ “động tác”. Không kích hoạt
   khi người dùng chỉ trích dẫn câu của người khác, phủ định hoặc hỏi robot giải thích câu đó.
 - “Alo”, “nghe rõ không”, “bạn có nghe mình nói không” là câu thử tiếng, KHÔNG phải lời chào:
@@ -135,8 +137,8 @@ class GestureToolController:
                     "Chỉ điều khiển chuyển động cơ thể vật lý thuộc đúng các gesture_id "
                     "được liệt kê khi người dùng yêu cầu hoặc mời robot làm, "
                     "kể cả cách nói lịch sự như 'bắt tay với mình được không?'. "
-                    "Chào/tạm biệt ánh xạ wave, nhưng 'alo', 'nghe rõ không' chỉ là thử tiếng: không gọi; lời khen dành cho robot ánh xạ heart; "
-                    "'rất vui được gặp bạn' ánh xạ handshake. "
+                    "Chào/tạm biệt ánh xạ wave, nhưng 'alo', 'nghe rõ không' chỉ là thử tiếng: không gọi; lời yêu mến, lời khen dành cho robot ánh xạ heart; "
+                    "'rất vui được gặp bạn' ánh xạ wave. "
                     "Gọi ngay, không nói lời xác nhận trước khi có kết quả. "
                     "Không dùng cho biểu cảm bằng giọng như cười, reo vui, kể chuyện "
                     "hoặc nói hào hứng; không dùng cho câu phủ định, trích dẫn "

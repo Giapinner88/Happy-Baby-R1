@@ -388,8 +388,8 @@ class TurnTaker:
             self._turn, self._asked = None, False
             return
         self._judge_pause()
-        if (not turn.final or turn.calls) and not self.wire.speech_pending and self._silence_s >= self._action_silence_s():
-            if self._doubt and turn.calls and not turn.refused and not turn.reheard:
+        if (not turn.final or turn.calls or turn.gesture) and not self.wire.speech_pending and self._silence_s >= self._action_silence_s():
+            if self._doubt and (turn.calls or turn.gesture) and not turn.refused and not turn.reheard:
                 if self._faint_quiet_s >= self.rules.complete_s:
                     await self._hear_again(turn)
             elif not self._doubt or turn.refused or turn.reheard or not self.wire.may_act(turn):

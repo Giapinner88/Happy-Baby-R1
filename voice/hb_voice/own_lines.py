@@ -17,6 +17,9 @@ from pathlib import Path
 import numpy as np
 from loguru import logger
 
+from .kb002.gestures import AFTER_SAY
+from .social_gesture import INSTEAD
+
 LEAD_S, TAIL_S = 0.02, 0.15  # silence that stays before and behind the words
 LONGEST_S = 10.0  # a fixed sentence takes 1 to 3 s; what is longer went wrong
 QUIET = 0.02  # of the loudest sample: silence
@@ -37,7 +40,8 @@ DEAF = {
 STOPPING = ("Ừ, mình dừng nha.", "Rồi, mình dừng liền.", "Dạ, mình ngừng ngay.", "Ok, mình dừng đây.", "Mình ngừng liền nha.")
 LOWERING = ("Ừ, mình hạ tay đây.", "Rồi, mình bỏ tay xuống nha.", "Ok, mình hạ tay liền.")
 IDLE, ARM_DOWN = ("Mình đang đứng yên nè.",), ("Tay mình để xuống sẵn rồi nè.",)
-OURS = (*DEAF.values(), *STOPPING, *LOWERING, *IDLE, *ARM_DOWN)
+NO_GESTURE = "Mình chưa làm động tác đó được, bạn đợi mình xíu rồi thử lại nha."
+OURS = (*DEAF.values(), *STOPPING, *LOWERING, *IDLE, *ARM_DOWN, NO_GESTURE, *INSTEAD.values(), *(line for lines in AFTER_SAY.values() for line in lines))
 LINES: tuple[str, ...] = OURS
 order_line = None  # async (tool) -> the confirmation of an order, or None when the order would be refused at once
 

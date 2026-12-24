@@ -1,0 +1,117 @@
+"""A gesture that the words name, a greeting and kind words: by rule, without waiting for the Realtime model."""
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_local_talk import rig_with  # noqa: E402
+from test_turn_taking import ACT, run  # noqa: E402
+from hb_voice import local_talk, social_gesture  # noqa: E402
+from hb_voice.kb002.gestures import AFTER_SAY  # noqa: E402
+
+STARTED = {"perform_gesture": {"ok": True, "status": "accepted"}}
+
+
+@pytest.mark.parametrize("text, gesture, alone", [
+    ("Xin chào robot.", "wave", True), ("rất vui dc gặp bạn", "wave", True), ("Hân hạnh được làm quen với bạn", "wave", True),
+    ("gặp bạn mình vui quá", "wave", True), ("lâu rồi không gặp bạn", "wave", True), ("Chào bạn, hôm nay bạn khỏe không?", "wave", False),
+    ("Tôi rất quý bạn.", "heart", True), ("con thương robot nhất trên đời", "heart", True), ("robot dễ thương quá", "heart", True),
+    ("Cảm ơn bạn, yêu bạn nhiều", "heart", True), ("Bắt tay với tôi.", "handshake", True), ("vẫy tay đi", "wave", True)])
+def test_the_meaning_counts_and_not_the_exact_words(text, gesture, alone):
+    found = local_talk.LocalTalk().quick_gesture(text)
+    assert found[0] == gesture and bool(found[1]) == alone
+
+
+@pytest.mark.parametrize("text", [
+    "Mẹ yêu em lắm", "bạn có yêu tôi không", "Mình không yêu bạn nữa", "tôi ghét bạn", "xin chào tiếng Anh là gì", "mẹ bảo chào bạn đi",
+    "bạn vừa vẫy tay à", "đừng vẫy tay", "tôi thích bạn mặc áo đen kia", "alo alo nghe rõ không", "Chào bạn, đi tới cái ghế đi",
+    "chào bạn, tôi bị ngã đau quá", "dừng lại", "bạn giỏi toán không", ""])
+def test_what_is_no_reason_for_a_gesture(text):
+    assert local_talk.LocalTalk().quick_gesture(text) is None
+
+
+def test_a_social_gesture_is_not_wanted_while_something_runs():
+    talk = local_talk.LocalTalk()
+    assert talk.quick_gesture("xin chào robot", social=False) is None and talk.quick_gesture("vẫy tay đi", social=False)
+
+
+@pytest.mark.parametrize("words, gesture", [("bắt tay với tôi", "handshake"), ("xin chào robot", "wave"), ("mình quý bạn lắm", "heart")])
+def test_it_runs_once_and_no_model_is_asked(words, gesture, tmp_path):
+    async def story(rig):
+        rig.server.script[words] = [{"call": "perform_gesture"}]
+        await rig.say(words)
+        await rig.quiet(ACT)
+        await rig.until(lambda: rig.said)
+        assert rig.ran == ["perform_gesture"] and rig.said[0] in AFTER_SAY[gesture] and len(rig.said) == 1
+        assert rig.server.asked == [] and rig.server.errors == []
+        assert rig.server.conversation == [("user", words), ("assistant", rig.said[0])]
+    run(rig_with(tmp_path, answers=STARTED), story)
+
+
+def test_right_after_a_gesture_the_answer_of_the_model_is_taken_back(tmp_path):
+    """There the server is asked at once, in case it is a stop order: 24 Dec 2026, 20:12:54."""
+    async def story(rig):
+        rig.server.script["bắt tay với tôi"] = [{"call": "perform_gesture"}]
+        for count in (1, 2):
+            await rig.say("bắt tay với tôi")
+            await rig.quiet(ACT)
+            await rig.until(lambda: len(rig.said) == count)
+            await rig.robot_done()
+        assert rig.ran == ["perform_gesture"] * 2 and rig.server.errors == []
+        assert all(said in AFTER_SAY["handshake"] for said in rig.said)
+    run(rig_with(tmp_path, answers=STARTED), story)
+
+
+def test_it_waits_until_the_person_has_finished(tmp_path):
+    async def story(rig):
+        await rig.say("bắt tay với tôi")
+        await rig.quiet(0.3)
+        assert rig.ran == []
+        await rig.say("à thôi đừng")
+        await rig.quiet(ACT)
+        await rig.settle(0.05)
+        assert "perform_gesture" not in rig.ran
+    run(rig_with(tmp_path, answers=STARTED), story)
+
+
+def test_a_stop_order_after_it_still_stops(tmp_path):
+    async def story(rig):
+        await rig.say("vẫy tay đi")
+        await rig.quiet(ACT)
+        await rig.robot_done()
+        await rig.say("dừng lại")
+        await rig.quiet(ACT)
+        await rig.until(lambda: "cancel_task" in rig.ran)
+    rig = rig_with(tmp_path, answers={**STARTED, "cancel_task": {"status": "cancelled"}})
+    async def scripted(rig):
+        rig.server.script["dừng lại"] = [{"call": "cancel_task"}]
+        await story(rig)
+    run(rig, scripted)
+
+
+@pytest.mark.parametrize("words, answer, said", [
+    ("vẫy tay đi", {"ok": False, "status": "busy", "answer": "Mình đang dở tay xíu nha."}, "Mình đang dở tay xíu nha."),
+    ("vẫy tay đi", {"ok": False, "status": "disabled"}, "Mình chưa làm động tác đó được, bạn đợi mình xíu rồi thử lại nha."),
+    ("xin chào robot", {"ok": False, "status": "busy", "answer": "Mình đang dở tay xíu nha."}, social_gesture.INSTEAD["wave"])])
+def test_when_it_does_not_start_the_robot_does_not_claim_it(words, answer, said, tmp_path):
+    async def story(rig):
+        await rig.say(words)
+        await rig.quiet(ACT)
+        await rig.until(lambda: rig.said)
+        assert rig.said == [said]
+    run(rig_with(tmp_path, answers={"perform_gesture": answer}), story)
+
+
+def test_a_greeting_with_a_question_gets_the_answer_and_a_wave(tmp_path):
+    class Talk(local_talk.LocalTalk):
+        async def answer(self, text, over):
+            await over.wait()
+            return "Mình khỏe nha.", "chat"
+
+    async def story(rig):
+        await rig.say("chào bạn, hôm nay bạn khỏe không")
+        await rig.quiet(ACT)
+        await rig.until(lambda: rig.said and rig.ran)
+        assert rig.said == ["Mình khỏe nha."] and rig.ran == ["perform_gesture"] and rig.server.asked == []
+    run(rig_with(tmp_path, local=Talk(), answers=STARTED), story)

@@ -34,7 +34,7 @@ class GestureToolControllerTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("cười", perform_gesture.description)
         self.assertIn("Chào/tạm biệt ánh xạ wave", perform_gesture.description)
         self.assertIn("lời khen dành cho robot ánh xạ heart", perform_gesture.description)
-        self.assertIn("'rất vui được gặp bạn' ánh xạ handshake", perform_gesture.description)
+        self.assertIn("'rất vui được gặp bạn' ánh xạ wave", perform_gesture.description)
         self.assertIn("bắt buộc bằng tiếng Việt", GESTURE_TOOL_INSTRUCTIONS)
         self.assertIn("Không tự gọi get_gesture_status", GESTURE_TOOL_INSTRUCTIONS)
         self.assertIn("để tôi/mình kiểm tra trạng thái", GESTURE_TOOL_INSTRUCTIONS)

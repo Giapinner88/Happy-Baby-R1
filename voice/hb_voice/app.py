@@ -311,13 +311,19 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
 
     async def run_stop_tool(self) -> dict:
         """The same tool the model would call, without the model."""
-        name = next(name for name in self._STOP_TOOLS if name in self._functions)
+        return await self._run_tool(next(name for name in self._STOP_TOOLS if name in self._functions), f"hb-lower-{time.monotonic_ns()}", {})
+
+    async def run_gesture_tool(self, call_id: str, gesture_id: str) -> dict:
+        """The same: every check of the tool and of the gesture owner still applies."""
+        return await self._run_tool("perform_gesture", call_id, {"gesture_id": gesture_id})
+
+    async def _run_tool(self, name: str, call_id: str, arguments: dict) -> dict:
         results = []
 
         async def result(value, **_):
             results.append(value)
         await self._functions[name].handler(types.SimpleNamespace(
-            function_name=name, tool_call_id=f"hb-lower-{time.monotonic_ns()}", arguments={}, llm=self, context=None, result_callback=result))
+            function_name=name, tool_call_id=call_id, arguments=arguments, llm=self, context=None, result_callback=result))
         return results[-1] if results and isinstance(results[-1], dict) else {}
 
     async def interrupted(self) -> None:

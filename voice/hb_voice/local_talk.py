@@ -20,9 +20,9 @@ from pathlib import Path
 
 from loguru import logger
 
-from . import talk_models
+from . import social_gesture, talk_models
 from .camera_consent import clear_order, may_be_order
-from .kb002 import arithmetic, knowledge as kb, router, stage2, v3
+from .kb002 import arithmetic, gestures, knowledge as kb, router, stage2, v3
 from .kb002.dispatch import Dispatcher
 from .kb002.evidence import Ledger
 from .tales import Tales
@@ -249,6 +249,24 @@ class LocalTalk:
         """The gesture that these words ask for beyond doubt. The Realtime model guessed it anew from the sound and sometimes only talked."""
         gesture_id = None if clear_order(text) else v3.fast_gesture_id(text)
         return (GESTURE_TOOL, {"gesture_id": gesture_id}) if gesture_id else None
+
+    def quick_gesture(self, text: str, *, social: bool = True) -> tuple[str, tuple[str, ...], str | None] | None:
+        """(gesture_id, what to say with it, what to say when it cannot run) by rule alone. No sentences: the words also need an answer, the gesture goes beside it.
+        social: a greeting and kind words count as well, not only a request for a gesture."""
+        said = router.normal(text)
+        if v3.safety_hard_check(text) is not None or _HARM.search(said):
+            return None
+        if call := self.gesture(text):
+            gesture_id, alone, instead = call[1]["gesture_id"], True, None
+        elif social and self._at_once(text) in (None, "answer to a question", "sounds like an order") and (found := social_gesture.read(text)):
+            (gesture_id, alone), instead = found, social_gesture.INSTEAD[found[0]]
+        else:
+            return None
+        return gesture_id, gestures.AFTER_SAY[gesture_id] if alone else (), instead
+
+    def did(self, gesture_id: str) -> None:
+        """This gesture ran without KB002: "làm lại đi" means it."""
+        self._core.v3_state.last_action = {"kind": "gesture", "id": gesture_id}
 
     def needs_look(self, text: str) -> bool:
         """Only a picture answers it."""

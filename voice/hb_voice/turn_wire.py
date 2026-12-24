@@ -39,7 +39,7 @@ from pipecat.services.openai.realtime.events import (
 
 from . import inner_text, movement
 from .camera_consent import LOOK_TOOLS, MOVE_TOOLS, TASK_TOOLS, clear_order, is_withdrawal, lowers_arm, may_lower_arm, orders, other_order
-from .own_lines import ARM_DOWN, IDLE, LOWERING, STOPPING, pick
+from .own_lines import ARM_DOWN, IDLE, LOWERING, NO_GESTURE, STOPPING, pick
 
 # Stopping is safe on half a sentence and must never wait.
 GESTURE_TOOL = "perform_gesture"
@@ -56,6 +56,7 @@ CHECK_S = 5.0       # no answer about a short sound: the tools that wait for it 
 PATIENCE_S = 0.3    # unless the next answer has waited this long for it
 TEXT_S = 2.0        # no words from the server by then: it answers without KB002
 ACTING_S = 20.0     # after a tool ran, what is said is mostly about that
+GESTURE_RUNS_S = 10.0  # after a gesture only this long: then "bắt tay lại đi" is a new order, and words first are faster (0.8 s, not 1.9 s)
 TOOL_LIMIT_S = 330.0  # a tool that never reported its end (the longest task may take 320 s)
 RETRY_DELAYS_S = (1.0, 3.0)  # a confirmed question whose answer failed on the server
 QUIET_AFTER_FAILURE_S = 10.0  # no prepared answers for this long after a rate limit
@@ -110,6 +111,7 @@ class Turn:
     went_on: bool = False    # its next answer replaces one that a sound without words cut off
     taken: bool = False      # the robot has said "Ok, có liền nha!" to this order
     late: bool = False       # its words were not there in time, so the server was asked without KB002
+    gesture: tuple | None = None  # LocalTalk.quick_gesture(), found by rule, waits until the person has really finished
     covered: bool = False    # KB002 answered after all: the result of a gesture needs no sentence any more
     prepared: int = 0
     failures: int = 0
@@ -225,6 +227,7 @@ class TurnWire:
         self._running: dict[str, float] = {}  # tools without a result yet, and when they started
         self._ran_at = float("-inf")
         self._last_tool: str | None = None
+        self._refused_calls: set[str] = set()  # they get a result, too, but nothing ran
         self._warm: set[str] = set()  # responses of warm()
         self.used_at = time.monotonic()
         self.hearing = self.missed = self.speech_pending = False
@@ -270,7 +273,8 @@ class TurnWire:
     @property
     def acting(self) -> bool:
         now = time.monotonic()
-        return now - self._ran_at < ACTING_S or any(now - began < TOOL_LIMIT_S for began in self._running.values())
+        recent = GESTURE_RUNS_S if self._last_tool == GESTURE_TOOL else ACTING_S
+        return now - self._ran_at < recent or any(now - began < TOOL_LIMIT_S for began in self._running.values())
 
     def _words_first(self) -> bool:
         """Nothing runs that a stop order could be for, and the robot has just asked where a thing is or whether it may walk, or it has
@@ -324,7 +328,11 @@ class TurnWire:
         turn.trying = False
         logger.info("KB002 {} after {:.0f}ms: {}", "answers" if text else "hands over", (time.monotonic() - began) * 1000, why)
         if text:
+            beside = self._quick(turn) if turn.text else None
             await self._local_say(turn, text)
+            if beside and not beside[1]:    # "Chào bạn, hôm nay có gì chơi?": the answer, and a wave with it
+                turn.gesture = beside
+                await self._gesture_now(turn)
         elif turn is self._pressed or turn is self.current:
             tool, arguments = place or (clear_order(turn.text) if why == "action" or acting and turn.text else None, {})
             if acting and not place and tool == "approach_object":
@@ -340,6 +348,66 @@ class TurnWire:
             else:
                 self._own = ResponseCreateEvent()
             await self._send(self._own)
+
+    # ------------------------------------------------------------------ a gesture without a model
+    def _quick(self, turn: Turn) -> tuple | None:
+        """The gesture that a rule finds in these words. A greeting only while nothing runs and no question of the robot is open."""
+        find = getattr(self.local, "quick_gesture", None)
+        if find is None or not self._service.has_function(GESTURE_TOOL):
+            return None
+        return find(turn.text, social=not self._running and not self._words_first())
+
+    async def _take_gesture(self, turn: Turn) -> bool:
+        """The words have just arrived and a rule knows the gesture: no model is asked, or its answer is taken back."""
+        if turn.listen_in or turn.refused or turn.acted or turn.gesture or self.has_run(turn) or not (self.on or turn.trying):
+            return False
+        if turn is not self.current and turn is not self._pressed or not (turn.text and turn.text.strip()) or is_withdrawal(turn.text):
+            return False
+        if any(ask.turn is turn and ask.voiced and not ask.dead and ask.text.strip() for ask in self._asks):
+            return False  # an answer is being said already
+        found = self._quick(turn)
+        if not found or not found[1]:
+            return False
+        await self.withdraw(turn, question=False)
+        turn.gesture, turn.trying = found, True  # nobody asks the server for an answer
+        logger.info("The words {!r} are the gesture {} by rule", turn.text, found[0])
+        await self._gesture_now(turn)
+        return True
+
+    async def _gesture_now(self, turn: Turn) -> None:
+        """Run it if the person has really finished; otherwise allow_actions() comes back to it."""
+        # Beside an answer that the person hears already, the end that let the answer out is enough.
+        if turn.gesture is None or turn.refused or not (turn.final or turn.confirmed and not turn.gesture[1]):
+            return
+        if self.on and (turn is not self.current or self.hearing or self.speech_pending or self._held_back()):
+            return
+        (gesture_id, lines, instead), turn.gesture = turn.gesture, None
+        call_id = f"hb-gesture-{time.monotonic_ns()}"
+        turn.acted, self._last_tool = True, GESTURE_TOOL
+        self._running[call_id] = time.monotonic()
+        task = asyncio.create_task(self._run_gesture(turn, call_id, gesture_id, lines, instead), name="hb-gesture")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _run_gesture(self, turn: Turn, call_id: str, gesture_id: str, lines: tuple[str, ...], instead: str | None) -> None:
+        try:
+            result = await self._service.run_gesture_tool(call_id, gesture_id)
+        except Exception as error:
+            logger.error("The gesture {} did not start: {!r}", gesture_id, error)
+            result = {}
+        finally:
+            self._running.pop(call_id, None)
+            self._ran_at = time.monotonic()
+        started = result.get("ok") is True and result.get("status") == "accepted"
+        if started:
+            self.local.did(gesture_id)
+        if not lines:
+            return
+        turn.trying = False
+        if self.hearing or turn is not self.current and turn is not self._pressed or turn.stopped or turn.lowered:
+            return
+        await self._local_say(turn, pick(lines) if started else instead or result.get("answer") or NO_GESTURE, own=True)
+        self._asks[-1].ran.add(call_id)  # a promised gesture says its sentence later, see remark()
 
     def _needs_look(self, turn: Turn) -> bool:
         """The answer is in the picture. The model has counted the chairs without one, so it is not left to it."""
@@ -607,7 +675,10 @@ class TurnWire:
         """Every event passes here, also the response.create that Pipecat sends after a tool result."""
         if isinstance(event, ConversationItemCreateEvent) and event.item.type == "function_call_output":
             self._running.pop(event.item.call_id, None)
-            self._ran_at = time.monotonic()
+            if event.item.call_id in self._refused_calls:
+                self._refused_calls.discard(event.item.call_id)
+            else:
+                self._ran_at = time.monotonic()
             inner_text.note(event.item.output)
         if not self.on and self.local is not None:
             return self._admit_pressed(event)
@@ -779,6 +850,12 @@ class TurnWire:
         turn.final = self.on and turn is self.current and not turn.refused
         if turn.final and self._held_back():
             return  # _checked() goes on
+        if turn.gesture is not None and turn.refused:
+            lines, turn.gesture = turn.gesture[1], None
+            if lines:
+                turn.trying = False
+                await self._after_refusal(turn)
+        await self._gesture_now(turn)
         calls, turn.calls = turn.calls, []
         if turn.refused and calls:
             for message, ask in calls:
@@ -791,6 +868,7 @@ class TurnWire:
     async def withdraw(self, turn: Turn, *, question: bool) -> None:
         """Take back every answer to this turn that nobody has heard and, with `question`, what it answered."""
         self._repeat = None
+        turn.gesture = None
         turn.held.clear()
         turn.calls.clear()
         self._stop_trying(turn)
@@ -1105,7 +1183,7 @@ class TurnWire:
                 await self._lower(turn)
             elif self.consent is not None and self.consent.stops_movement(turn.text) and self._service.can_stop():
                 await self._lower(turn, STOPS, NOT_STOPPED)
-            else:
+            elif not await self._take_gesture(turn):
                 self._words_known(turn)
         if owner is None:
             if not self.on:
@@ -1203,6 +1281,7 @@ class TurnWire:
         ask.ran.add(call_id)
         self._service._pending_function_calls.pop(call_id, None)
         self._service.claim_tool_output(call_id)
+        self._refused_calls.add(call_id)
         await self._service.send_tool_output(call_id, NOT_WANTED if unwanted else NOT_FINISHED)
 
     async def _done(self, message, ask: _Ask, response: dict) -> None:
