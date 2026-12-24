@@ -50,6 +50,10 @@ class RenderTest(unittest.TestCase):
             for line in re.findall(r"(?m)^EnvironmentFile=.*$", text):
                 self.assertIn("/etc/hb_new/", line, name)
 
+    def test_only_the_new_voice_has_a_folder_that_a_boot_keeps(self):
+        for name, text in self.units.items():
+            self.assertEqual(re.findall("(?m)^StateDirectory=.*$", text), ["StateDirectory=hbnew_voice"] if name == "hbnew_voice" else [], name)
+
     def test_sandbox_of_the_templates_is_kept(self):
         for old, new in hb_switch.UNITS.items():
             source = source_of(old)
@@ -57,12 +61,26 @@ class RenderTest(unittest.TestCase):
                 self.assertEqual(re.findall("(?m)^%s=.*$" % key, source), re.findall("(?m)^%s=.*$" % key, self.units[new]))
 
     def test_every_original_template_is_blocked_or_known(self):
-        known = {unit.rsplit(".", 1)[0] for unit in hb_switch.OLD_UNITS}
+        known = {unit.rsplit(".", 1)[0] for unit in hb_switch.OLD_UNITS} | {hb_switch.LOG_NAME}     # new version only
         for path in TEMPLATES.glob("*.in"):
             self.assertIn(path.name.rsplit(".", 2)[0], known)
         # The original certificate unit is left alone: it uses no motor or port.
         for path in TELEOP_TEMPLATES.glob("*.in"):
             self.assertIn(path.name.rsplit(".", 2)[0], known | {"hb_teleop_cert"})
+
+    def test_the_power_log_is_no_part_of_the_switch(self):
+        text = hb_switch.render(hb_switch.LOG_NAME, source_of(hb_switch.LOG_NAME), "eth9")
+        self.assertNotIn(hb_switch.LOG_UNIT, hb_switch.NEW_UNITS)
+        self.assertNotRegex(text, r"(?m)^(Wants|Requires|After|Before|BindsTo|Conflicts|WantedBy)=")
+        self.assertIn("ConditionPathExists=/run/hb_new_active\n", text)
+        self.assertIn("BindReadOnlyPaths=/home/unitree/HB_new:/home/unitree/HB\n", text)
+        self.assertIn("CPUQuota=5%\n", text)
+        self.assertIn("--interface eth9\n", text)
+
+    def test_only_the_new_motor_owner_takes_waist_commands(self):
+        for name, text in self.units.items():
+            self.assertEqual("Environment=P4_WAIST_PORT=5574\n" in text, name == "hbnew_high_level", name)
+        self.assertNotIn("P4_WAIST_PORT", source_of("hb_high_level"))
 
     def test_quest_uses_its_own_certificate_and_the_new_controller(self):
         cert, runtime = self.units["hbnew_teleop_cert"], self.units["hbnew_teleop_runtime"]
@@ -90,6 +108,41 @@ class RenderTest(unittest.TestCase):
                 self.assertEqual(done.returncode, 1, done.stdout)
                 for name in names:
                     self.assertIn("dependency=%s.service not ready" % name, done.stdout)
+
+
+class GpuLimitTest(unittest.TestCase):
+    """The GPU clock limit belongs to the new version only."""
+
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp(prefix="hbgpu."))
+        self.addCleanup(shutil.rmtree, str(self.t))
+        for name, value in (("GPU_MAX", self.t / "max_freq"), ("GPU_SAVED", self.t / "saved")):
+            self.addCleanup(setattr, hb_switch, name, getattr(hb_switch, name))
+            setattr(hb_switch, name, value)
+
+    def test_limited_and_given_back(self):
+        hb_switch.GPU_MAX.write_text("918000000\n")
+        hb_switch.limit_gpu()
+        self.assertEqual(int(hb_switch.GPU_MAX.read_text()), hb_switch.GPU_LIMIT_HZ)
+        hb_switch.limit_gpu()       # a second start must not take the limit for the original value
+        hb_switch.restore_gpu()
+        self.assertEqual(int(hb_switch.GPU_MAX.read_text()), 918000000)
+        self.assertFalse(hb_switch.GPU_SAVED.exists())
+
+    def test_a_lower_limit_of_the_original_is_not_raised(self):
+        hb_switch.GPU_MAX.write_text("510000000\n")
+        hb_switch.limit_gpu()
+        self.assertEqual(int(hb_switch.GPU_MAX.read_text()), 510000000)
+        hb_switch.restore_gpu()
+        self.assertEqual(int(hb_switch.GPU_MAX.read_text()), 510000000)
+
+    def test_no_limit_means_no_new_version_but_the_way_back_is_free(self):
+        with self.assertRaises(hb_switch.SwitchError):
+            hb_switch.limit_gpu()
+        hb_switch.restore_gpu()
+        hb_switch.GPU_SAVED.write_text("918000000\n")
+        hb_switch.GPU_MAX.mkdir()       # cannot be written
+        hb_switch.restore_gpu()
 
 
 @unittest.skipUnless(os.name == "posix", "needs bash and symlinks")
@@ -216,10 +269,12 @@ class SwitchTest(unittest.TestCase):
         self.server = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
         self.server.RequestHandlerClass.log_message = lambda *a: None
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.gpu = self.t / "max_freq"
+        self.gpu.write_text("918000000\n")
         self.env = dict(os.environ, HBSW_HOME=str(self.home), HBSW_ETC=str(self.etc), HBSW_RUN=str(self.run_dir),
                         HBSW_UNIT_DIR=str(self.units), HBSW_RUN_UNIT_DIR=str(self.dropins),
                         HBSW_SYSTEMCTL="systemctl --user", HBSW_USER=os.environ.get("USER") or os.getlogin(),
-                        HBSW_QWEN_HEALTH="http://127.0.0.1:%d/" % self.server.server_port)
+                        HBSW_QWEN_HEALTH="http://127.0.0.1:%d/" % self.server.server_port, HBSW_GPU_MAX=str(self.gpu))
         self.ctl("daemon-reload")
         self.ctl("start", "hb-stack.target", "hb_assistant", "hb_teleop_runtime")
         self.until(lambda: "DISARMED" in self.status_text())
@@ -249,7 +304,7 @@ class SwitchTest(unittest.TestCase):
                "RestartSec=0.3\n\n[Install]\nWantedBy=default.target\n" % (wants, command)
 
     def tearDown(self):
-        names = [n + ".service" for n in hb_switch.UNITS] + hb_switch.NEW_UNITS + ["hb-stack.target"]
+        names = [n + ".service" for n in hb_switch.UNITS] + hb_switch.NEW_UNITS + ["hb-stack.target", hb_switch.LOG_UNIT]
         self.ctl("stop", *names)
         for name in names:
             if (self.units / name).exists():
@@ -295,6 +350,7 @@ class SwitchTest(unittest.TestCase):
         return done.stdout
 
     def assert_original_runs(self):
+        self.assertEqual(self.gpu.read_text(), "918000000\n")
         for unit in ("hb_high_level", "hb_voice", "hb_assistant", "hb_teleop_runtime", "r1-p5-agent", "hb_integration"):
             self.assertTrue(self.active(unit), unit)
         self.assertFalse([u for u in hb_switch.NEW_UNITS if self.active(u)])
@@ -322,6 +378,7 @@ class SwitchTest(unittest.TestCase):
         self.assert_original_runs()
         for _ in range(2):
             self.switch("new")
+            self.assertEqual(self.gpu.read_text(), "714000000\n")
             self.until(lambda: (self.t / "saw-hb_voice").read_text() == "HB_new")
             self.assertEqual(len(hb_switch.controllers()), 1)
             self.assertFalse(self.active("hb_high_level"))
@@ -338,6 +395,37 @@ class SwitchTest(unittest.TestCase):
         self.assertFalse(self.active("hbnew_high_level"))
         self.ctl("start", "hbnew_high_level")
         self.assertFalse(self.active("hbnew_high_level"))       # refused in the original mode
+        self.assert_original_files_untouched()
+
+    def test_power_log_runs_with_the_new_version_and_its_failure_changes_nothing(self):
+        # The real unit and script. A user manager cannot set the user or the capability, and needs PrivateUsers for the mounts.
+        template = re.sub("(?m)^(User=|Ambient|CapabilityB).*\n", "", source_of(hb_switch.LOG_NAME)).replace(
+            "[Service]\n", "[Service]\nPrivateUsers=yes\n")
+        path = self.template_path(hb_switch.LOG_NAME)
+        path.write_text(template)
+        shutil.copy(str(ROOT / "integration/scripts/power_log.py"), str(self.home / "HB_new/integration/scripts"))
+        logs = self.home / "HB_new/integration/logs/power"
+        self.assertNotIn("without the power log", self.switch("install"))
+        self.switch("new")
+        self.assertTrue(self.active(hb_switch.LOG_UNIT))
+        self.switch("old")
+        self.until(lambda: not self.active(hb_switch.LOG_UNIT))
+        (log,) = logs.iterdir()
+        self.assertTrue(log.read_text().endswith("# stop\n"))
+        self.assertGreater(len(log.read_text().splitlines()), 20)     # the test switch lasts about 1.5 s
+        self.assert_original_runs()
+        for broken in (re.sub("ExecStart=.*", "ExecStart=/bin/false", template),
+                       re.sub("ExecStart=.*", "ExecStart=/bin/bash -c 'trap \"\" TERM; while :; do sleep 1; done'", template)):
+            path.write_text(broken)
+            self.switch("install")
+            self.assertIn("the NEW version runs", self.switch("new"))
+            self.switch("old")
+            self.assert_original_runs()
+            # Without its unit file systemd forgets the 3 s limit, so let the stuck one end first.
+            self.until(lambda: self.ctl("is-active", hb_switch.LOG_UNIT) in ("inactive", "failed"))
+        path.unlink()
+        self.assertIn("goes on without the power log", self.switch("install"))
+        self.assertFalse((self.units / hb_switch.LOG_UNIT).exists())
         self.assert_original_files_untouched()
 
     def test_quest_follows_the_selected_version(self):

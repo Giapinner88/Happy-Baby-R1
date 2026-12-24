@@ -7,9 +7,10 @@ import time
 import unittest
 from array import array
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
-from pipecat.frames.frames import OutputAudioRawFrame, TTSStoppedFrame
+import numpy as np
+from pipecat.frames.frames import OutputAudioRawFrame, TTSStartedFrame, TTSStoppedFrame
 from pipecat.processors.frame_processor import FrameDirection
 
 HB_ROOT = Path(__file__).resolve().parents[2]
@@ -198,6 +199,109 @@ class UnitreeSpeakerBridgeTest(unittest.IsolatedAsyncioTestCase):
 
         speaker._write_audio_locked.assert_awaited_once_with(frame)
         self.assertFalse(speaker._deferred_audio)
+
+
+class PlaybackTest(unittest.IsolatedAsyncioTestCase):
+    """What the speaker gets, with a bridge that only notes it. One second of sound has 32000 bytes."""
+
+    async def asyncSetUp(self):
+        self.gate = _RecordingGate()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.speaker = UnitreeSpeakerBridge(bridge_path="/none", network_interface="eth10", response_volume_percent=100, response_gain=1.0,
+                                            gate=self.gate, speaking_marker_path=Path(folder.name) / "voice_speaking")
+        self.speaker.push_frame, self.speaker.broadcast_frame = AsyncMock(), AsyncMock()
+        self.tasks, self.written = [], []
+
+        def create_task(work, *_):
+            self.tasks.append(asyncio.ensure_future(work))
+            return self.tasks[-1]
+
+        async def cancel_task(task):
+            task.cancel()
+        self.speaker.create_task, self.speaker.cancel_task = create_task, cancel_task
+        stdin = Mock(write=lambda audio: self.written.append((time.monotonic(), audio)), drain=AsyncMock())
+        self.speaker._ensure_process = AsyncMock(return_value=Mock(stdin=stdin, returncode=None))
+
+        class Same:
+            async def resample(self, audio, *_):
+                return audio
+        self.speaker._resampler = Same()
+
+    async def asyncTearDown(self):
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+
+    async def frame(self, frame):
+        await self.speaker.process_frame(frame, FrameDirection.DOWNSTREAM)
+
+    async def sound(self, samples):
+        await self.frame(OutputAudioRawFrame(audio=np.asarray(samples, np.int16).tobytes(), sample_rate=16000, num_channels=1))
+
+    def holes(self):
+        ends, out = None, []
+        for at, audio in self.written:
+            if ends is not None and at > ends + .02:
+                out.append(round(at - ends, 2))
+            ends = max(at, ends or 0) + len(audio) / 32000
+        return out
+
+    async def test_a_slow_start_of_the_voice_makes_no_hole(self):
+        """01:04:20: 0.4 s of sound, then nothing for 0.6 s."""
+        began = time.monotonic()
+        await self.frame(TTSStartedFrame())
+        await self.sound([5000] * 6400)
+        await asyncio.sleep(.62)
+        await self.sound([5000] * 16000)
+        await self.frame(TTSStoppedFrame())
+        await asyncio.sleep(.6)
+        self.assertEqual(self.holes(), [])
+        self.assertLess(self.written[0][0] - began, .4)
+
+    async def test_enough_sound_starts_at_once(self):
+        for whole, count in ((False, 14000), (True, 3200)):
+            await self.asyncSetUp()
+            began = time.monotonic()
+            await self.frame(TTSStartedFrame())
+            await self.sound([5000] * count)
+            if whole:
+                await self.frame(TTSStoppedFrame())
+            await asyncio.sleep(.1)
+            self.assertLess(self.written[0][0] - began, .08)
+
+    async def take(self, seconds):
+        old, self.gate.snapshot = self.gate.snapshot, GateSnapshot(coordinator_speaker=False)
+        await self.speaker._on_gate_change(old, self.gate.snapshot)
+        await asyncio.sleep(seconds)
+        old, self.gate.snapshot = self.gate.snapshot, GateSnapshot(coordinator_speaker=True)
+        await self.speaker._on_gate_change(old, self.gate.snapshot)
+
+    async def test_after_the_battery_warning_it_begins_the_clause_again(self):
+        """Clauses of 0.6 s, each with a loudness of its own, with 0.12 s of silence between them."""
+        clauses = [[2000 + 1000 * number] * 9600 + [0] * 1920 for number in range(4)]
+        await self.frame(TTSStartedFrame())
+        await self.sound(sum(clauses, []))
+        await self.frame(TTSStoppedFrame())
+        await asyncio.sleep(1.1)  # in the second clause
+        await self.take(.3)
+        before = len(self.written)
+        await asyncio.sleep(2.4)
+        again = np.frombuffer(b"".join(audio for _, audio in self.written[before - 0:]), np.int16)
+        loud = [int(value) for value in again if value]
+        self.assertEqual(sorted(set(loud)), [3000, 4000, 5000])
+        self.assertEqual([loud.count(value) for value in (3000, 4000, 5000)], [9600] * 3)  # the whole clause, nothing lost or twice
+
+    async def test_after_a_long_time_the_rest_is_dropped(self):
+        with patch("hb_voice.output.RESUME_LIMIT_S", .2):
+            await self.frame(TTSStartedFrame())
+            await self.sound([5000] * 32000)
+            await self.frame(TTSStoppedFrame())
+            await asyncio.sleep(.3)
+            await self.take(.3)
+            before = len(self.written)
+            await asyncio.sleep(.3)
+        self.assertEqual(len(self.written), before)
 
 
 class UnitreeSpeakerGainTest(unittest.TestCase):

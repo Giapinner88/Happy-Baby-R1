@@ -1002,7 +1002,8 @@ def real_runtime(monkeypatch):
     return importlib.import_module("runtime")
 
 
-def test_sensor_rolling_priority_and_background(real_runtime, monkeypatch):
+@pytest.mark.parametrize("standing", [False, True])
+def test_sensor_rolling_priority_and_background(real_runtime, monkeypatch, standing):
     from io import StringIO
 
     runtime = real_runtime
@@ -1039,6 +1040,7 @@ def test_sensor_rolling_priority_and_background(real_runtime, monkeypatch):
     monkeypatch.setattr(runtime, "read_packet", lambda *_: next(stream))
     sensor = runtime.Sensor.__new__(runtime.Sensor)
     sensor.child, sensor.cancel, sensor.capture_now = child, cancel, wake
+    sensor.standing = types.SimpleNamespace(is_set=lambda: standing)
     sensor.config = {"camera_hz": 10}
     sensor.history, sensor.log, sensor.target_ready, sensor.error = [], StringIO(), None, None
     sensor.slot, sensor.poses = Recorder(runtime.unpack), Recorder()
@@ -1050,12 +1052,17 @@ def test_sensor_rolling_priority_and_background(real_runtime, monkeypatch):
     assert writes == [b"capture\n"] * len(frames)
     priority = [row["local_requested_monotonic_s"] for row in frames if row["transition_priority_capture"]]
     background = [row["local_requested_monotonic_s"] for row in frames if not row["transition_priority_capture"]]
-    assert priority == pytest.approx([.04, .04 + 1/6, .04 + 2/6])
-    assert all(b - a >= 1/6 - 1e-12 for a, b in zip(priority, priority[1:]))
-    assert background == pytest.approx([0., .14, .04 + 1/6 + .1, .04 + 2/6 + .1])
+    if standing:
+        assert priority == pytest.approx([.04, .06, .26])   # as soon as it is asked for
+    else:
+        assert priority == pytest.approx([.04, .04 + 1/6, .04 + 2/6])
+        assert all(b - a >= 1/6 - 1e-12 for a, b in zip(priority, priority[1:]))
+        assert background == pytest.approx([0., .14, .04 + 1/6 + .1, .04 + 2/6 + .1])
 
 
-def test_perception_skips_pre_fence_rpc_and_admits_next(real_runtime, monkeypatch, tmp_path):
+@pytest.mark.parametrize("same", [False, True])
+def test_perception_skips_pre_fence_rpc_and_admits_next(real_runtime, monkeypatch, tmp_path, same):
+    """same: the camera hands out one picture twice; the second one is no measurement."""
     from ai_modules.vision import rolling_tracker
 
     runtime = real_runtime
@@ -1086,24 +1093,26 @@ def test_perception_skips_pre_fence_rpc_and_admits_next(real_runtime, monkeypatc
     monkeypatch.setattr(rolling_tracker, "RollingTracker", lambda *_: types.SimpleNamespace(observe=observe))
     wake, cancel, ready = threading.Event(), threading.Event(), threading.Event()
     seeds = types.SimpleNamespace(read=lambda timeout: (1, b"[1,1,5,5]"))
+    monkeypatch.setattr(cancel, "wait", lambda delay: setattr(clock, "now", clock.now + delay))
 
     def read(previous, timeout):
         assert wake.is_set()
-        stamp = (9.99, 10.01)[previous]
+        stamp = (9.99, 10.01, 10.2, 10.4)[previous]
         clock.now = stamp + .04
-        return previous + 1, runtime.pack({"event": "image", "ok": True, "local_requested_monotonic_s": stamp}, b"jpeg")
+        return previous + 1, runtime.pack({"event": "image", "ok": True, "local_requested_monotonic_s": stamp, "sha256": "abbc"[previous]}, b"jpeg")
 
     recorded = Recorder()
 
     def publish(value):
         recorded.publish(value)
-        cancel.set()
+        if len(recorded.items) == 1 + same:
+            cancel.set()
 
     runtime.perception(config, types.SimpleNamespace(read=read), types.SimpleNamespace(read=lambda: None),
                        types.SimpleNamespace(publish=publish), cancel, "seed.jpg", seeds, ready, "task",
                        heartbeat=types.SimpleNamespace(value=0.), capture_now=wake)
-    event, = recorded.items
+    event = recorded.items[0]
     assert "error" not in event, event
-    assert tracked == [10.01]
+    assert tracked == ([10.01, 10.4] if same else [10.01])
     assert event["sequence"] == 2 and event["dropped_input_frames"] == 1
     assert event["worker_requested_monotonic_s"] == 10.

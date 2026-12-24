@@ -31,7 +31,7 @@ DESCRIPTION = "S4c: a whole fake search through P5 and P4 with two warm percepti
 QUERY = bench_bbox.RED
 EXPECTED = {"found": "found", "absent": "not_found_in_observed_views", "found_left": "found", "ask": "needs_clarification"}
 SCENES = tuple(EXPECTED)
-MOTION = ("rest_arms", "move_head", "move_body", "capture", "execute_target", "stop", "release")
+MOTION = ("rest_arms", "move_head", "move_waist", "move_body", "capture", "execute_target", "stop", "release")
 
 SHIM_EXTRA = '''
 with open("/proc/self/cmdline", "rb") as _h:
@@ -66,7 +66,7 @@ class Provider(bench_bbox.Provider):
 
 
 class Agent:
-    """The robot agent's socket protocol: the head and body arrive after a fixed time, captures are fake frames."""
+    """The robot agent's socket protocol: head, waist and body arrive after a fixed time, captures are fake frames."""
 
     def __init__(self, frame, head_ms=300, body_ms=600):
         self.frame, self.head_ms, self.body_ms = Path(frame).read_bytes(), head_ms, body_ms
@@ -87,7 +87,7 @@ class Agent:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def reset(self):
-        self.axes = {"head": [0.0, 0.0, 0.0], "body": [0.0, 0.0, 0.0]}  # [from, goal, arrival time]
+        self.axes = {name: [0.0, 0.0, 0.0] for name in ("head", "waist", "body")}  # [from, goal, arrival time]
         self.shots = 0
         del self.log[:]
 
@@ -97,18 +97,24 @@ class Agent:
 
     def state(self):
         return {"time_s": time.monotonic(), "head_yaw_deg": self.angle("head"), "body_heading_deg": self.angle("body"),
-                "head_speed_deg_s": 0.0, "body_speed_deg_s": 0.0, "waist_yaw_deg": 0.0, "waist_speed_deg_s": 0.0}
+                "head_speed_deg_s": 0.0, "body_speed_deg_s": 0.0, "waist_yaw_deg": self.angle("waist"), "waist_speed_deg_s": 0.0,
+                "q": [0.0] * 10 + [math.radians(self.angle("head")), 0.0],  # ten arm joints, head yaw, head pitch
+                "waist_roll_rad": 0.0, "waist_yaw_rad": math.radians(self.angle("waist"))}
+
+    def turn(self, name, goal):
+        delay = self.head_ms if name == "head" else self.body_ms
+        self.axes[name] = [self.angle(name), goal, time.monotonic() + delay / 1000]
 
     def call(self, method, params):
         if method in MOTION:
-            self.log.append([method, params.get("yaw_deg", params.get("heading_deg")), time.monotonic()])
+            self.log.append([method, params.get("yaw_deg", params.get("heading_deg", params.get("waist_deg"))), time.monotonic()])
         if method == "state":
             return self.state()
         if method in ("move_head", "move_body"):
-            name = method[5:]
-            goal = params["yaw_deg" if name == "head" else "heading_deg"]
-            delay = self.head_ms if name == "head" else self.body_ms
-            self.axes[name] = [self.angle(name), goal, time.monotonic() + delay / 1000]
+            self.turn(method[5:], params["yaw_deg" if method == "move_head" else "heading_deg"])
+        if method == "move_waist":
+            self.turn("waist", params["waist_deg"])
+            self.turn("head", params["head_yaw_deg"])
         if method == "capture":
             return self.capture()
         if method == "execute_target":
@@ -128,7 +134,8 @@ class Agent:
             "image_sha256": "0" * 64 if self.fault == "hash" else digest,
             "rpc_midpoint_proxy_monotonic_s": pose["time_s"],
             "state_near_rpc_midpoint_proxy": {"received_monotonic_s": pose["time_s"], "q_rad": {
-                "head_pitch_joint": 0.0, "head_yaw_joint": math.radians(yaw), "waist_roll_joint": 0.0, "waist_yaw_joint": 0.0}}}))
+                "head_pitch_joint": 0.0, "head_yaw_joint": math.radians(yaw), "waist_roll_joint": 0.0,
+                "waist_yaw_joint": pose["waist_yaw_rad"]}}}))
         return {"capture_dir": str(directory), "pose": pose, "captured_at_s": pose["time_s"]}
 
     def next_frame(self):
@@ -235,7 +242,7 @@ def timeline(run):
     """Head turns against worker warm-up, ms from the pool start (search times are shifted by the first REST_ARMS)."""
     rows = [["worker ready", ms] for ms in run["stats"]["ready_ms"]]
     rows += [["%s %s" % (e["state"], e.get("target_yaw_deg", e.get("head_yaw_deg", ""))), round(e["time_s"] * 1000, 1)]
-             for e in run["events"] if e["state"] in ("REST_ARMS", "HEAD_SCAN", "CAPTURED_VIEW")][:5]
+             for e in run["events"] if e["state"] in ("REST_ARMS", "SCAN_VIEW", "CAPTURED_VIEW")][:5]
     rows += [["view %d sent" % v["view_id"], v["sent_ms"]] for v in run["stats"]["views"]]
     return sorted(rows, key=lambda row: row[1])
 

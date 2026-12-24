@@ -90,7 +90,6 @@
    "id": "r1",
    "views": [
     "f1",
-    "f1",
     "f2"
    ],
    "arguments": {
@@ -123,7 +122,7 @@
     "terminal": "not_found_in_observed_views",
     "views": [
      "f1",
-     "f1",
+     "f2",
      "f2",
      "f2",
      "f2",

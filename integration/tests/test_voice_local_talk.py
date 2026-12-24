@@ -14,6 +14,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "voice"), str(ROOT / "assistant/runtime")]
 from hb_voice import local_talk, talk_models  # noqa: E402
+from hb_voice.kb002 import stage2  # noqa: E402
 from r1_assistant import profile  # noqa: E402
 
 
@@ -125,7 +126,8 @@ class TalkTest(unittest.TestCase):
                      "Đi tới chỗ tặng quà đi", "Bên cạnh mình có mấy bé?", "Mình có mấy con gấu bông?", "Vẫy tay rồi ra câu đố đi", "Thôi đừng ra câu đố nữa", "Sự kiện này có ai bị ngã không?", "Chụp ảnh check-in cho mình đi"):
             model = Model()
             self.assertIsNone(ask(local_talk.LocalTalk(model), text)[0], text)
-            self.assertEqual(model.asked, [], text)
+            # only which gesture is meant may be asked
+            self.assertEqual([m for m in model.asked if m[0]["content"] != stage2.GESTURE_SYSTEM], [], text)
 
     def test_an_approved_event_answers_with_its_facts(self):
         path = ROOT / "voice/hb_voice/kb002/knowledge/events/demo-ta-sua.json"

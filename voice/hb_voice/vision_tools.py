@@ -259,6 +259,10 @@ class VisionToolController:
                 ),
                 "response_language": "vi",
             }
+            asked = getattr(params, "arguments", None) or {}
+            if question := asked.get("question"):
+                # The person has only said where to look, see CameraConsent.open_question.
+                result["guidance"] += f' Ảnh chụp {asked.get("where")}. Câu cần trả lời: "{question}". Chỉ nói về phần nhìn thấy trong ảnh.'
             logger.info(
                 "Vision tool got camera frame bytes={} capture_ms={:.1f} sha256={}",
                 len(capture.jpeg),

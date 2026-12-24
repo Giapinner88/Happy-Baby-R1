@@ -399,8 +399,11 @@ def stdin_reader(lines: "queue.Queue[str | None]") -> None:
     lines.put(None)
 
 
+STATE_PERIOD_S = 0.01  # one state for each H4 frame at 100 Hz
+
+
 class LatestLowState:
-    """Callback mailbox; repeated reads cannot extend a stale DDS sample."""
+    """Mailbox of the newest state; repeated reads cannot extend a stale DDS sample."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -415,6 +418,20 @@ class LatestLowState:
     def snapshot(self) -> tuple[Any, float]:
         with self._lock:
             return self._state, self._received_at
+
+
+def poll_state(subscriber: Any, states: LatestLowState, period_s: float = STATE_PERIOD_S) -> None:
+    """Take the newest DDS state about 100 times per second, for ever.
+
+    With a callback the SDK decodes every rt/lowstate message in Python, which kept 93 % of a CPU core busy on the robot
+    with nobody in the headset. The DDS reader keeps the last message only, so nothing old is ever taken here, and an
+    outage still ends in the state watchdog: no message, no new `received_at`.
+    """
+    while True:
+        state = subscriber.Read(1.0)
+        if hasattr(state, "mode_machine"):  # neither None nor the InvalidSample that DDS gives when a writer goes away
+            states.receive(state)
+        time.sleep(period_s)
 
 
 def wait_for_state(states: LatestLowState, timeout_s: float | None = None,
@@ -622,7 +639,8 @@ def main(argv: list[str] | None = None) -> int:
     ChannelFactoryInitialize(0, args.interface)
     subscriber = ChannelSubscriber(STATE_TOPIC, LowState_)
     states = LatestLowState()
-    subscriber.Init(states.receive)
+    subscriber.Init()
+    threading.Thread(target=poll_state, args=(subscriber, states), name="lowstate", daemon=True).start()
     initial_state_timeout_s = (
         None if args.initial_state_timeout_s == 0 else args.initial_state_timeout_s
     )

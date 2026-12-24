@@ -74,6 +74,7 @@ protected:
         r1::obs83::Build(prepared, default_q_, last_action_, frame);
         if (prepared.arm_override_active)
             r1::obs83::MaskArmState(frame, prepared.arm_mask_keep);
+        if (prepared.waist_yaw_hidden) r1::obs83::HideWaistYaw(frame);
         history_.Append(frame);  // exactly once per 50 Hz policy step
         history_.PackTermMajor(packed_);
         obs = packed_;

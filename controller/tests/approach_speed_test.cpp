@@ -1,4 +1,4 @@
-// APV1 receiver limits: 0.40 m/s, 0.30 m/s^2.
+// APV1 receiver limits: 0.40 m/s, 0.30 m/s^2; backwards 0.25 m/s, 0.20 m/s^2.
 // Lease tests use synthetic timestamps and no sleep; only SocketWiring touches loopback UDP.
 // No robot, DDS or network beyond 127.0.0.1.
 #include <cstddef>  // RobotSpec.hpp does not include it
@@ -62,6 +62,7 @@ Lease Armed(uint64_t now, uint64_t& seq) {
 
 void CapsAndSlew() {
     static_assert(kMaxForwardMps == .40f && kMaxForwardAccelMps2 == .30f, "limits");
+    static_assert(kMaxBackwardMps == .25f && kMaxBackwardAccelMps2 == .20f, "limits backwards");
     static_assert(sizeof(Packet) == 40 && sizeof(Ack) == 40 && kMagic == 0x31565041, "APV1 wire layout");
     const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
     const float cap = kMaxForwardMps, accel = kMaxForwardAccelMps2;
@@ -87,11 +88,42 @@ void CapsAndSlew() {
         Lease l = Armed(now, seq);
         assert(Rx(l, Pkt(Command, 2, now + kTick, 0.0149f), now + kTick).status == Stored);
     }
-    {   // never negative, never non-finite, yaw caps and yaw slew unchanged
+    {   // backwards: its own cap and slew, slowing down is free, a change of direction only through zero
         uint64_t seq, now = 1000000;
         Lease l = Armed(now, seq);
         now += kTick;
-        for (float bad : {-1e-6f, -0.01f, -1.f, nan, inf, -inf})
+        assert(Rx(l, Pkt(Command, 2, now, -kMaxBackwardAccelMps2 * 0.05f * 1.05f), now).status == Slew && l.vx() == 0);
+        assert(Rx(l, Pkt(Command, 2, now, -kMaxBackwardAccelMps2 * 0.05f * 0.98f), now).status == Stored && l.vx() < 0);
+        seq = 2;
+        while (l.vx() > -kMaxBackwardMps) {
+            now += kTick;
+            assert(Rx(l, Pkt(Command, ++seq, now, std::max(-kMaxBackwardMps, l.vx() - kMaxBackwardAccelMps2 * 0.045f)), now).status == Stored);
+        }
+        now += kTick;
+        assert(Rx(l, Pkt(Command, ++seq, now, std::nextafter(-kMaxBackwardMps, -1.f)), now).status == Invalid);
+        assert(Rx(l, Pkt(Command, ++seq, now, 0.01f), now).status == Slew && l.vx() == -kMaxBackwardMps);
+        assert(Rx(l, Pkt(Command, ++seq, now, -0.1f), now).status == Stored && l.vx() == -0.1f);
+        assert(Rx(l, Pkt(Command, ++seq, now, 0.f), now).status == Stored && l.vx() == 0);
+        now += kTick;
+        assert(Rx(l, Pkt(Command, ++seq, now, 0.01f), now).status == Stored);
+        assert(Rx(l, Pkt(Command, ++seq, now, -0.001f), now).status == Slew);
+        // The same gates end it: the lease, the stick, the emergency stop, and no permission to move.
+        for (int gate = 0; gate < 4; ++gate) {
+            Lease b = Armed(now, seq);
+            assert(Rx(b, Pkt(Command, 2, now + kTick, -0.009f), now + kTick).status == Stored);
+            const uint64_t t = gate == 0 ? now + kTick + 100001 : now + kTick + 1;
+            b.Tick(t, gate != 3, gate == 1, gate == 2);
+            assert(b.vx() == 0);
+            assert(Rx(b, Pkt(Command, 3, t, -0.001f), t).status == Session);
+        }
+        Lease z = Armed(now, seq);
+        assert(Rx(z, Pkt(Command, 2, now + kTick, -0.001f), now + kTick, true, false, false, false).status == ZeroOnly);
+    }
+    {   // never non-finite, yaw caps and yaw slew unchanged
+        uint64_t seq, now = 1000000;
+        Lease l = Armed(now, seq);
+        now += kTick;
+        for (float bad : {-0.26f, -1.f, nan, inf, -inf})
             assert(Rx(l, Pkt(Command, 2, now, bad), now).status == Invalid);
         for (float bad : {nan, inf, -inf, 0.5001f, -0.5001f, 1.f})
             assert(Rx(l, Pkt(Command, 2, now, 0.f, bad), now).status == Invalid);
@@ -153,7 +185,7 @@ struct Rig {
     bool Step() {
         vx = vy = wz = -1.f;
         owned = rx.Apply(vx, vy, wz, false, true, false);
-        assert(!owned || (vy == 0.f && vx >= 0.f));  // no lateral and no reverse motion, ever
+        assert(!owned || (vy == 0.f && vx >= 0.f));  // no lateral motion, and no reverse that nobody asked for
         return owned;
     }
     Ack Exchange(const Packet& p) {

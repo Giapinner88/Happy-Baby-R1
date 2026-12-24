@@ -176,7 +176,6 @@
     "owner": "teleop:off|task:none",
     "terminal": "needs_clarification",
     "views": [
-     "f1",
      "f1"
     ],
     "acts": 0,

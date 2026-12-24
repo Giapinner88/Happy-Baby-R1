@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import collections
+import gc
 import json
 import math
 import multiprocessing as mp
@@ -14,10 +15,12 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import uuid
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 
 ROOT=Path(__file__).resolve().parents[3];sys.path.insert(0,str(ROOT))
+from ai_modules.navigation import obstacle_stop
 from ai_modules.navigation.latest_slot import LatestSlot
 from ai_modules.vision.camera_shadow_source import read_packet
 
@@ -60,7 +63,19 @@ def handoff_zero(command,controller):
     return dict(command,vx_mps=0.,wz_radps=0.)
 
 
-PRIORITY_CAPTURE_PERIOD_S = 1 / 6
+PRIORITY_CAPTURE_PERIOD_S = .02   # a standing look asks for the next picture as soon as the last one is processed; only a floor, so that no loop spins
+WALK_CAPTURE_PERIOD_S = 1 / 6     # while walking, and for the rest of a round in which the camera could not keep up
+
+
+def capture_period(standing,slow=False):
+    return PRIORITY_CAPTURE_PERIOD_S if standing and not slow else WALK_CAPTURE_PERIOD_S
+
+
+def look_record(stamps,slow,decided=None):
+    """What the camera achieved in one standing look, for the log: nobody has measured it on the robot before."""
+    span=stamps[-1]-stamps[0]
+    return {'pictures':len(stamps),'span_s':round(span,3),'pictures_per_s':round((len(stamps)-1)/span,1) if span>0 else None,
+            'fallback':slow,'planned':decided is not None}
 
 
 def wait_capture(cancel, capture_now, background_at, priority_at):
@@ -84,26 +99,110 @@ def after_capture_fence(stamp, fence):
     return fence is None or stamp >= fence
 
 
+def sensor_command(config):
+    return ['/usr/bin/python3','-u',str(ROOT/config['sensor_worker']),'--interface',config['interface'],'--rpc-timeout-s',str(config['capture_rpc_timeout_s']),'--split-pose','--state-enabled']
+
+
+def open_worker(command,log,timeout_s=5.):
+    child=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log)
+    try:
+        ready,_=read_packet(child.stdout.fileno(),timeout_s)
+        if ready.get('event')!='ready':raise ValueError('sensor handshake')
+    except BaseException:end_worker(child);raise
+    return child
+
+
+def end_worker(child):
+    if child.poll() is None:child.terminate()
+    try:child.wait(timeout=1)
+    except subprocess.TimeoutExpired:child.kill();child.wait()
+    try:child.stdin.close()
+    except OSError:pass   # it was dead with a request still in the pipe
+    child.stdout.close()
+
+
+class SpareCamera:
+    """One camera worker kept open for the next Sensor: opening one takes 1.1 s on the robot, just before the first step.
+
+    It is the same worker with the same pose record and time stamps; idle, it takes no picture and reads no LowState.
+    A spare is handed out only after a new picture with a pose; in any doubt it is thrown away and the Sensor opens its own."""
+    STATE_S=.8;PICTURE_S=.5
+    def __init__(self):self.lock=threading.Lock();self.child=self.command=None;self.closed=True
+
+    def keep(self,command):
+        """From now on one spare stays ready for this command. Returns at once."""
+        with self.lock:self.command=list(command);self.closed=False
+        self.refill()
+
+    def refill(self):
+        if not self.closed:threading.Thread(target=self._open,daemon=True).start()
+
+    def _open(self):
+        with self.lock:
+            if self.closed or (self.child is not None and self.child.poll() is None):return
+            if self.child is not None:end_worker(self.child);self.child=None
+            try:self.child=open_worker(self.command+['--state-on-request'],subprocess.DEVNULL,10.)
+            except Exception as exc:print('spare camera: %r'%exc,file=sys.stderr,flush=True)   # the next Sensor opens its own
+
+    def take(self,command):
+        """An open worker that just delivered a picture with a pose, or None."""
+        if self.closed or command!=self.command or not self.lock.acquire(blocking=False):return None   # still opening: do not wait for it
+        try:child,self.child=self.child,None
+        finally:self.lock.release()
+        if child is None:self.refill();return None
+        try:
+            child.stdin.write(b'state\n');child.stdin.flush()
+            ready,_=read_packet(child.stdout.fileno(),self.STATE_S)
+            if ready.get('event')!='ready' or ready.get('state_enabled') is not True:raise ValueError('no LowState')
+            for _ in range(2):   # the first request after a long idle may time out
+                child.stdin.write(b'capture\n');child.stdin.flush()
+                image,_=read_packet(child.stdout.fileno(),self.PICTURE_S);pose,_=read_packet(child.stdout.fileno(),self.PICTURE_S)
+                if image.get('ok'):break
+            if not image.get('ok') or not (pose.get('pose_sync') or {}).get('state_near_rpc_midpoint_proxy'):raise ValueError('no picture with a pose')
+            return child
+        except Exception as exc:
+            print('spare camera not used: %r'%exc,file=sys.stderr,flush=True);end_worker(child);self.refill();return None
+
+    def look(self,command):
+        """A new picture of the open worker, which stays open and idle for the walk; None: no worker, or no picture. The caller holds the camera lock."""
+        if self.closed or command!=self.command or not self.lock.acquire(blocking=False):return None
+        try:
+            child=self.child
+            if child is None:return None
+            try:
+                for _ in range(2):   # the first request after a long idle may time out
+                    child.stdin.write(b'capture\n');child.stdin.flush()
+                    image,jpeg=read_packet(child.stdout.fileno(),self.PICTURE_S);read_packet(child.stdout.fileno(),self.PICTURE_S)
+                    if image.get('ok'):return jpeg
+                raise ValueError('no picture')
+            except Exception as exc:
+                print('spare camera gives no picture: %r'%exc,file=sys.stderr,flush=True);self.child=None;end_worker(child)
+        finally:self.lock.release()
+        self.refill();return None
+
+    def close(self):
+        with self.lock:
+            self.closed=True;child,self.child=self.child,None
+        if child is not None:end_worker(child)
+
+
+SPARE=SpareCamera()
+
+
 class Sensor:
     def __init__(self,config,slot,poses,cancel,log,target_ready=None,capture_now=None):
         self.capture_now=capture_now;self.log=log
         self.target_ready=target_ready
         self.config=config;self.slot=slot;self.poses=poses;self.cancel=cancel;self.error=None;self.history=[]
         self.camera_capture_s=None;self.camera_timeouts=0   # newest valid image and RPC timeout streak, read by the rolling planner
-        cmd=['/usr/bin/python3','-u',str(ROOT/config['sensor_worker']),'--interface',config['interface'],'--rpc-timeout-s',str(config['capture_rpc_timeout_s']),'--split-pose','--state-enabled']
+        cmd=sensor_command(config)
         if 'rolling' not in config:
             cmd+=['--odom-enabled','--odom-topic','rt/lf/odommodestate']
-        self.child=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log)
-        try:
-            ready,_=read_packet(self.child.stdout.fileno(),5.)
-            if ready.get('event')!='ready':raise ValueError('sensor handshake')
-        except BaseException:
-            self.child.terminate();self.child.wait(timeout=1)
-            self.child.stdin.close();self.child.stdout.close();raise
+        self.child=SPARE.take(cmd) or open_worker(cmd,log)
         self.thread=threading.Thread(target=self.loop,daemon=True);self.thread.start()
 
     def loop(self):
-        timeout_streak=0;timeouts_total=0;previous_image_received=None
+        timeout_streak=0;timeouts_total=0;previous_image_received=None;slow=False;previous_started=-math.inf
         rolling=getattr(self,'capture_now',None) is not None   # the walk asks for frames; without it the camera runs on its own clock
         background_at=priority_at=0.;rpc_count=0;first_rpc=None
         try:
@@ -113,11 +212,12 @@ class Sensor:
                     priority=wait_capture(self.cancel,self.capture_now,background_at,priority_at)
                     if self.cancel.is_set():break
                 odom_only=bool(self.config.get('approach_mode')=='initial_target_then_odom' and self.target_ready is not None and self.target_ready.is_set())
+                standing=rolling and getattr(self,'standing',None) is not None and self.standing.is_set()
                 started=time.monotonic();self.child.stdin.write(b'odom\n' if odom_only else b'capture\n');self.child.stdin.flush()
+                quick=standing and not slow and started-previous_started<WALK_CAPTURE_PERIOD_S-.01;previous_started=started
                 header,jpeg=read_packet(self.child.stdout.fileno(),1.)
                 received=time.monotonic()
                 if rolling:
-                    if priority:priority_at=started+PRIORITY_CAPTURE_PERIOD_S
                     if first_rpc is None:first_rpc=started
                     rpc_count+=1
                     self.log.write(json.dumps(dict(camera_rpc_count=rpc_count, camera_first_request_s=first_rpc,
@@ -126,9 +226,12 @@ class Sensor:
                 header['local_requested_monotonic_s']=started
                 header['transition_priority_capture']=priority
                 timeout=not odom_only and header.get('ok') is False and header.get('code')==3104
-                timeout_streak=timeout_streak+1 if timeout else 0
+                too_fast=timeout and quick   # asked sooner than the camera was ever proven to answer: once a round this is no sign of a dead camera
+                slow=slow or too_fast
+                if not too_fast:timeout_streak=timeout_streak+1 if timeout else 0
+                if rolling and (priority or too_fast):priority_at=started+capture_period(standing,slow)
                 timeouts_total+=int(timeout)
-                header.update(camera_timeout_streak=timeout_streak,camera_timeouts_total=timeouts_total,
+                header.update(capture_too_fast=too_fast,camera_timeout_streak=timeout_streak,camera_timeouts_total=timeouts_total,
                               local_received_monotonic_s=received,request_to_receive_s=received-started)
                 self.camera_timeouts=timeout_streak
                 if header.get('event')=='image' and header.get('ok'):
@@ -146,7 +249,7 @@ class Sensor:
                 hz=self.config.get('odom_hz',20.) if odom_only else capture_hz(self.config,self.target_ready is not None and self.target_ready.is_set())
                 # Only the first timeout in an outage gets an immediate retry.
                 # Requests remain serial; persistent failure returns to normal cadence.
-                retry=timeout_streak==1 and self.config.get('capture_retry_on_timeout',True)
+                retry=timeout_streak==1 and not too_fast and self.config.get('capture_retry_on_timeout',True)
                 delay=0 if retry else max(0,1/hz-(time.monotonic()-started))
                 if rolling:background_at=started if retry else started+1/hz
                 else:self.cancel.wait(delay)
@@ -154,10 +257,7 @@ class Sensor:
 
     def close(self):
         self.cancel.set();self.thread.join(timeout=1.2)
-        if self.child.poll() is None:self.child.terminate()
-        try:self.child.wait(timeout=1)
-        except subprocess.TimeoutExpired:self.child.kill();self.child.wait()
-        self.child.stdin.close();self.child.stdout.close()
+        end_worker(self.child);SPARE.refill()
 
 
 def run_branches(track,depth,pool=None,*,skip_depth=False):
@@ -227,49 +327,34 @@ def owner_permits():
     if read_owner_status().get('high_teleop')=='1':raise ValueError('teleop active')
 
 
+def spare_image_wh(config):
+    """(width, height) of a new picture of the spare camera, or None without a spare. Closing the camera after the check and opening the next
+    one took 1.1 s of a CPU that the search needs, and a short search ended before it was open."""
+    from voice_tools import claim_camera
+    lease=claim_camera(config['camera_lock'])
+    try:jpeg=SPARE.look(sensor_command(config))
+    finally:lease.close()
+    if jpeg is None:return None
+    import cv2
+    import numpy as np
+    image=cv2.imdecode(np.frombuffer(jpeg,dtype=np.uint8),cv2.IMREAD_COLOR)
+    if image is None:raise ValueError('invalid camera JPEG')
+    return image.shape[1],image.shape[0]
+
+
 def check_calibration(config,image_wh):
     from ai_modules.vision import openai_grounding
     openai_grounding.optical_ray([image_wh[0]/2,image_wh[1]/2],tuple(image_wh),ROOT/config['grounding']['calibration'])
 
 
-def probe_depth(config,frames,result,stop):
-    """Own process: one depth pass on a fresh frame, then the GPU is free again."""
-    os.environ['OPENBLAS_NUM_THREADS']='1';os.environ['OMP_NUM_THREADS']='1'
-    model=None
-    try:
-        import cv2
-        import numpy as np
-        from dac_runtime import Geometry,TensorRT
-        folder=ROOT/config['model_dir']
-        geometry=Geometry(folder/'geometry.npz',config['preprocess_backend']);model=TensorRT(folder/'dac.engine')
-        warm=np.load(folder/'reference_input.npy')
-        for _ in range(config['gpu_warmup_runs']):
-            if stop.is_set():return
-            model.infer(warm)
-        previous=0
-        while not stop.is_set():
-            value=frames.read(previous,.1)
-            if value is None:continue
-            previous,payload=value;header,jpeg=unpack(payload)
-            if not header.get('ok') or stale_input(header['local_requested_monotonic_s'],time.monotonic(),config.get('max_input_age_s',config['tracker']['max_age_s'])):continue
-            x,_=geometry.prepare(cv2.imdecode(np.frombuffer(jpeg,dtype=np.uint8),cv2.IMREAD_COLOR))
-            _,valid=geometry.restore(model.infer(x))   # raises on a non-finite or non-positive prediction
-            result.publish(json.dumps({'valid_pixels':int(valid.sum()),'age_s':time.monotonic()-header['local_requested_monotonic_s']}).encode())
-            return
-    except BaseException as exc:result.publish(json.dumps({'error':repr(exc)}).encode())
-    finally:
-        if model is not None:model.close()
-
-
 class InputProbe:
-    """Camera and (unless remembered) depth for one read-only check; holds the camera lock, nothing that can move the robot."""
-    def __init__(self,config,cancel,with_depth=True):
+    """The camera for one read-only check; holds the camera lock, nothing that can move the robot."""
+    def __init__(self,config,cancel):
         from voice_tools import claim_camera
-        self.config=config;self.cancel=cancel;self.sensor=self.worker=self.log=None
+        self.config=config;self.cancel=cancel;self.sensor=self.log=None
         ctx=mp.get_context('spawn');self.stop=ctx.Event();self.lease=claim_camera(config['camera_lock'])
         try:
-            self.frames=LatestSlot(5*1024*1024,ctx);self.result=LatestSlot(4096,ctx)
-            if with_depth:self.worker=ctx.Process(target=probe_depth,args=(config,self.frames,self.result,self.stop),daemon=True);self.worker.start()
+            self.frames=LatestSlot(5*1024*1024,ctx)
             folder=ROOT/config['runs_dir'];folder.mkdir(parents=True,exist_ok=True);self.log=(folder/'input_check.log').open('w')
             self.sensor=Sensor(config,self.frames,LatestSlot(65536,ctx),self.stop,self.log)
         except BaseException:self.close();raise
@@ -284,53 +369,49 @@ class InputProbe:
         if image is None:raise ValueError('invalid camera JPEG')
         return image.shape[1],image.shape[0]
 
-    def depth(self):
-        deadline=time.monotonic()+self.config['gpu_ready_timeout_s']+2.
-        while True:
-            if self.is_set():raise ValueError('cancelled during input check')
-            value=self.result.read(0,.05)
-            if value:return json.loads(value[1])
-            if self.sensor.error:raise ValueError(self.sensor.error)
-            if not self.worker.is_alive() and self.result.read() is None:raise ValueError('depth worker stopped')
-            if time.monotonic()>=deadline:raise TimeoutError('depth check deadline')
-
     def close(self):
         self.stop.set()
         try:
             if self.sensor is not None:self.sensor.close()
-            if self.worker is not None:
-                self.worker.join(timeout=1)
-                if self.worker.is_alive():self.worker.terminate();self.worker.join(timeout=1)
-                if self.worker.is_alive():self.worker.kill();self.worker.join()
         finally:
             if self.log is not None:self.log.close()
             self.lease.close()
 
 
-DEPTH_MEMORY_S=600.
-DEPTH_OK={}   # the one engine whose depth pass last succeeded in this process -> monotonic time
-
-
 def check_inputs(config,cancel):
-    """What can be known before looking for the object: model files, camera, calibration, finite fresh depth. Raises."""
+    """What can be known before looking for the object: model files, camera, calibration. Raises.
+
+    The depth model is not run here: loading it cost 4 s before anything else began (2026-12-24). The perception process loads it.
+    No walk is accepted without a fresh range, wherever that comes from: see Manager.accept."""
     for name in ('geometry.npz','dac.engine','reference_input.npy'):
         if not (ROOT/config['model_dir']/name).is_file():raise FileNotFoundError('model file missing: '+name)
-    engine=(ROOT/config['model_dir']/'dac.engine').stat();key=(config['model_dir'],engine.st_mtime_ns,engine.st_size)
-    remembered=key in DEPTH_OK and 0<=time.monotonic()-DEPTH_OK[key]<DEPTH_MEMORY_S   # loading the engine costs seconds
-    try:
-        probe=InputProbe(config,cancel,not remembered)
-        try:
-            check_calibration(config,probe.image_wh())
-            depth=None if remembered else probe.depth()
+    seen=spare_image_wh(config)
+    if seen:check_calibration(config,seen)
+    else:
+        probe=InputProbe(config,cancel)
+        try:check_calibration(config,probe.image_wh())
         finally:probe.close()
-        if depth is not None:
-            if depth.get('error'):raise ValueError(depth['error'])
-            if depth['valid_pixels']<1 or not 0<=depth['age_s']<=config['temporal']['max_age_s']:raise ValueError('depth unusable on the current frame')
-            DEPTH_OK.clear();DEPTH_OK[key]=time.monotonic()
-    except Exception:
-        if not cancel.is_set():DEPTH_OK.clear()
-        raise
     if cancel.is_set():raise ValueError('cancelled during input check')
+
+
+def floor_only(track,mask,pose,floor_range):
+    """Whether this frame needs no depth model: the floor gives the range, or no range could be used at all without a pose."""
+    if mask is None or (pose or {}).get('status')!='diagnostic_pose':return True
+    return floor_range({'status':'floor_only','range_m':None},None,pose,track)[2].get('selected_source')=='ground_plane'
+
+
+class DepthEngine:
+    """The depth model, loaded behind the loop that tracks the object. The floor gives nearly every range, so nothing waits for the
+    model; a frame that needs it before it is there, or after it failed to load, has no range, and no range never starts a motion."""
+    def __init__(self,load):
+        self.model=None;self.state='loading'
+        def run():
+            try:self.model=load();self.state='ready'
+            except BaseException as exc:self.state='failed: '+repr(exc)[:200];print('depth model not loaded: %r'%exc,file=sys.stderr,flush=True)
+        threading.Thread(target=run,daemon=True,name='depth-model').start()
+
+    def close(self):
+        if self.model is not None:self.model.close()
 
 
 def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,task_id,target_ready=None,heartbeat=None,reseed=None,capture_now=None):
@@ -338,6 +419,7 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
     os.environ['OPENBLAS_NUM_THREADS']='1';os.environ['OMP_NUM_THREADS']='1'
     import cv2
     import numpy as np
+    import dac_runtime
     from dac_runtime import Geometry,TensorRT
     from ai_modules.vision.feature_target import FeatureTarget
     from ai_modules.vision.color_target import masked_range
@@ -350,14 +432,25 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
     if range_cal and range_cal.get('ground_plane_enabled'):
         with np.load(ROOT/config['grounding']['calibration'],allow_pickle=False) as _cal:
             cal_matrix=_cal['camera_matrix'];cal_dist=_cal['dist_coeffs']
-    cv2.setNumThreads(1);model=None;tracking_pool=None
+    floor=bool(range_cal and range_cal.get('ground_plane_enabled') and range_cal.get('object_on_floor') and reseed is not None)
+    cv2.setNumThreads(1);engine=None;tracking_pool=None
     try:
         geometry=Geometry(ROOT/config['model_dir']/'geometry.npz',config['preprocess_backend'])
-        model=TensorRT(ROOT/config['model_dir']/'dac.engine')
-        warm=np.load(ROOT/config['model_dir']/'reference_input.npy')
-        for _ in range(config['gpu_warmup_runs']):
+        def load_depth():
+            model=TensorRT(ROOT/config['model_dir']/'dac.engine')
+            warm=np.load(ROOT/config['model_dir']/'reference_input.npy')
+            for _ in range(config['gpu_warmup_runs']):
+                if cancel.is_set():break
+                model.infer(warm)
+            return model
+        if floor:
+            # The import holds the interpreter lock; reading the engine and running it do not. So the import comes before the loop.
+            try:dac_runtime.tensorrt()
+            except Exception as exc:print('depth model not loaded: %r'%exc,file=sys.stderr,flush=True)   # load_depth reports it again
+            engine=DepthEngine(load_depth)
+        else:
+            engine=types.SimpleNamespace(model=load_depth(),state='ready');engine.close=engine.model.close
             if cancel.is_set():return
-            model.infer(warm)
         ready.set()
         seed=None
         while not cancel.is_set() and seed is None:seed=seed_box.read(timeout=.1)
@@ -370,7 +463,7 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
             tracker=RollingTracker(config['tracker'],seed_image,box,reseed.is_set if reseed is not None else None)
         if config['parallel_tracking']:tracking_pool=ThreadPoolExecutor(max_workers=1)
         window=RangeWindow(config['temporal']);body=CameraFrames(config['body'],ROOT);odom=TargetOdom(config['odom'])
-        previous=last_reported=0;next_depth_at=next_request_at=0.;fence=None
+        previous=last_reported=0;next_depth_at=next_request_at=0.;fence=range_source=shown=slow=None   # slow: why the pictures of this round come at the old rate again
         recent=collections.deque(maxlen=8);lost_dumped=False   # last JPEGs, saved once if the tracker is lost (diagnosis)
         while not cancel.is_set():
             if heartbeat is not None:heartbeat.value=time.monotonic()   # progress of this loop, not of the verdicts
@@ -380,7 +473,7 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                 now=time.monotonic()
                 if now<next_request_at:
                     cancel.wait(next_request_at-now);continue
-                fence=now;next_request_at=now+PRIORITY_CAPTURE_PERIOD_S;capture_now.set()
+                fence=now;standing=reseed is not None and reseed.is_set();next_request_at=now+capture_period(standing,slow);capture_now.set()
             value=frames.read(previous,.1)
             if value is None:continue
             sequence,payload=value;header,jpeg=unpack(payload);stamp=header['local_requested_monotonic_s']
@@ -388,10 +481,16 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                 if cancel.is_set():break
                 if not after_capture_fence(stamp,fence):
                     previous=sequence;continue
+                same=bool(header.get('ok') and header.get('sha256')) and header['sha256']==shown
+                if standing and not slow and (same or header.get('code')==3104):
+                    slow='same_picture' if same else 'timeout';next_request_at=fence+WALK_CAPTURE_PERIOD_S
+                if same:   # the camera has no newer picture yet: it is no second measurement
+                    previous=sequence;fence=None;continue
+                if header.get('ok'):shown=header.get('sha256') or shown
             event={'task_id':task_id,'sequence':sequence,'dropped_input_frames':max(0,sequence-last_reported-1),'local_requested_monotonic_s':stamp,'capture':header,'tracker':None,'depth':None,'body_frame_proposal':None}
             previous=last_reported=sequence
             if capture_now is not None:
-                event.update(worker_requested_monotonic_s=fence,worker_admitted_monotonic_s=time.monotonic())
+                event.update(capture_fallback=slow,worker_requested_monotonic_s=fence,worker_admitted_monotonic_s=time.monotonic())
                 fence=None
             if config.get('approach_mode')=='initial_target_then_odom' and odom.pinned is not None and header.get('event')!='odom':
                 continue  # Discard a final image already in flight when pin completed.
@@ -415,12 +514,24 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                 stage=time.perf_counter();depth_cycle_started=time.monotonic()
                 # Both branches read this same immutable decoded frame.
                 def depth_frame():
-                    x,_=geometry.prepare(image);prediction=model.infer(x)
+                    x,_=geometry.prepare(image);prediction=engine.model.infer(x)
                     return geometry.restore(prediction)
                 tracking_only=bool(config.get('tracking_only_after_pin',False) and odom.pinned is not None)
+                def floor_range(estimate,point,pose,track):
+                    return apply_range_calibration(estimate,point,pose,track,cal_matrix,cal_dist,range_cal,object_on_floor=True,image_size_hw=image.shape[:2])
+                # The depth model keeps the GPU busy for 0.13 s of every frame and read about half the true range (2026-12-24):
+                # it runs only for a frame in which the floor gives none.
                 (track,mask),depth_result,timing=run_branches(
-                    lambda:tracker.observe(image,stamp,time.monotonic()),depth_frame,tracking_pool,skip_depth=tracking_only)
-                event.update(tracker=track,**timing)
+                    lambda:tracker.observe(image,stamp,time.monotonic()),depth_frame,tracking_pool,skip_depth=tracking_only or floor)
+                if floor:
+                    metadata=poses.read()
+                    pose=body.pose_only(attach_pose(header,json.loads(metadata[1]) if metadata else []).get('pose_sync'))
+                    needed=not floor_only(track,mask,pose,floor_range)
+                    if needed:event['depth_model']=engine.state
+                    if needed and engine.model is not None:
+                        depth_started=time.perf_counter();depth_result=depth_frame()
+                        timing['dac_pipeline_s']=time.perf_counter()-depth_started
+                event.update(tracker=track,depth_computed=depth_result is not None,**timing)
                 recent.append((sequence,stamp,jpeg))
                 if track.get('status')=='lost' and not lost_dumped:
                     lost_dumped=True
@@ -443,9 +554,11 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                     metadata=poses.read()
                     header=attach_pose(header,json.loads(metadata[1]) if metadata else [])
                     event['capture']=header
-                    estimate=masked_range(ranges,valid,mask,config['tracker']['min_depth_valid_fraction'])
-                    next_depth_at=depth_cycle_started+config['min_depth_interval_s']
-                    support=mask & valid & np.isfinite(ranges)
+                    estimate={'status':'floor_only','range_m':None}
+                    if depth_result is not None:
+                        estimate=masked_range(ranges,valid,mask,config['tracker']['min_depth_valid_fraction'])
+                        support=mask & valid & np.isfinite(ranges)
+                    next_depth_at=0. if floor and depth_result is None else depth_cycle_started+config['min_depth_interval_s']   # it spaces the runs of the depth model
                     raw_point=None;point=None;body_proposal=None
                     if estimate['status']=='estimated':
                         raw_point=np.median(geometry.rays[support]*ranges[support,None],axis=0).tolist()
@@ -462,6 +575,12 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                         if point is not None and cal_meta.get('applied'):
                             body_proposal=body.project(point,header.get('pose_sync'))
                     event['depth']=estimate
+                    if estimate['range_m'] is not None:
+                        # The floor and the depth model differ by 0.3 m. While the robot walks a change of source is no jump of the object;
+                        # the planner still compares every range with its own prediction. A standing look keeps the check.
+                        source=(event.get('range_calibration') or {}).get('selected_source')
+                        if source!=range_source and reseed is not None and not reseed.is_set():window.values.clear()
+                        range_source=source
                     temporal=window.update(stamp,time.monotonic(),estimate['range_m'])
                     if raw_point is not None:
                         event['raw_point_camera_optical_m']=raw_point
@@ -482,7 +601,7 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
         observations.publish(json.dumps({'task_id':task_id,'error':repr(exc)}).encode())
     finally:
         if tracking_pool is not None:tracking_pool.shutdown(wait=False)
-        if model is not None:model.close()
+        if engine is not None:engine.close()
 
 
 def odometry_event(odom,header,task_id,sequence,now):
@@ -511,8 +630,17 @@ def wait_model_ready(worker,ready,cancel,timeout_s,observations):
     if not worker.is_alive():raise ValueError('GPU worker stopped at ready')
 
 
+def lost_lease(status,stamp,sent,until):
+    """Why the controller no longer holds this session: 'ran_out' (no command came in time), 'taken' (stick, mode or emergency stop, before the
+    lease was over) or None when the reply does not tell. Times in us on the clock both sides share; until: end of the last accepted lease."""
+    if status==11:return 'taken'   # the gate is closed right now
+    if status!=12 or until is None or not sent<=stamp<=time.monotonic_ns()//1000:return None
+    return 'ran_out' if stamp>=until else 'taken'
+
+
 class APV:
     """Robot-local APV1, no SSH or external-clock renewal."""
+    lease_until=None
     def __init__(self,release_after_stop=False):
         import socket,secrets
         self.release_after_stop=release_after_stop
@@ -535,7 +663,9 @@ class APV:
         if len(data)!=40:raise ValueError('owner ACK size')
         magic,version,status,nonce,sequence,stamp,rv,rw=wire.unpack(data)
         if (magic,version,status,nonce,sequence)!=(0x31565041,1,{1:1,2:2,3:3,4:4,5:5}[kind],self.nonce,self.sequence) or not math.isfinite(rv) or not math.isfinite(rw) or abs(rv-vx)>1e-6 or abs(rw-wz)>1e-6:
-            raise ValueError('owner ACK rejected: status=%s requested=(%.6f,%.6f) echoed=(%.6f,%.6f)'%(status,vx,wz,rv,rw))
+            lease=lost_lease(status,stamp,now,self.lease_until) if (magic,version,nonce,sequence)==(0x31565041,1,self.nonce,self.sequence) else None
+            raise ValueError('owner ACK rejected: status=%s requested=(%.6f,%.6f) echoed=(%.6f,%.6f)'%(status,vx,wz,rv,rw)+(' lease=%s'%lease if lease else ''))
+        if kind in (1,2):self.lease_until=now+100000
         return {'kind':kind,'vx_mps':vx,'wz_radps':wz,'status':status,'received_monotonic_s':time.monotonic()}
 
     def close(self):
@@ -550,6 +680,49 @@ class APV:
         self.socket.close();return result
 
 
+def available_mb(path='/proc/meminfo'):
+    try:return next(int(line.split()[1])//1024 for line in open(path) if line.startswith('MemAvailable'))
+    except (OSError,StopIteration,ValueError):return 0
+
+
+class Perception:
+    """The perception process of one approach round, with its shared slots. The depth model loads from here on (2.9 s on the robot), and nothing waits for it."""
+    def __init__(self,config,root,task_id=None,cancel=None):
+        ctx=mp.get_context('spawn');self.config=config;self.task_id=task_id or uuid.uuid4().hex;self.root=Path(root)
+        self.cancel=cancel or ctx.Event();self.frames=LatestSlot(5*1024*1024,ctx);self.poses=LatestSlot(65536,ctx);self.observations=LatestSlot(65536,ctx)
+        self.seed_box=LatestSlot(4096,ctx);self.ready=ctx.Event();self.target_ready=ctx.Event();self.heartbeat=self.reseed=self.capture_now=None
+        rolling='rolling' in config
+        if rolling:self.heartbeat=ctx.Value('d',0.,lock=False);self.reseed=ctx.Event();self.capture_now=ctx.Event()
+        self.worker=ctx.Process(target=perception,args=(config,self.frames,self.poses,self.observations,self.cancel,str(self.root/self.task_id/'seed.jpg'),self.seed_box,self.ready,self.task_id,self.target_ready)
+                                +((self.heartbeat,self.reseed,self.capture_now) if rolling else ()),daemon=True)
+        self.worker.start()
+        self.guard=obstacle_stop.Guard(ctx,config,self.frames,self.poses,self.cancel) if rolling else None   # something in the way
+
+    def fits(self,config):
+        """Alive, unused, and loaded for the same settings; the budgets that differ from round to round are the planner's alone."""
+        def settings(c):
+            c=dict(c);c.pop('rolling_legs_used',None);c.pop('rolling_used_m',None)
+            if 'rolling' in c:c['rolling']={k:v for k,v in c['rolling'].items() if k not in ('max_total_commanded_m','max_duration_s')}
+            return c
+        return self.worker.is_alive() and not self.cancel.is_set() and settings(config)==settings(self.config)
+
+    def close(self):
+        self.cancel.set();self.worker.join(timeout=1)
+        if self.worker.is_alive():self.worker.terminate();self.worker.join(timeout=1)
+        if self.worker.is_alive():self.worker.kill();self.worker.join()
+        if self.guard is not None:self.guard.close()
+
+
+PRELOAD_MIN_MB=1500   # below this the model loads after the search, as before
+
+
+def preload(config):
+    """A Perception that loads while the search still runs, or None: then the round loads its own."""
+    free=available_mb()
+    if free<PRELOAD_MIN_MB:print('depth model not preloaded: %d MB free'%free,file=sys.stderr,flush=True);return None
+    return Perception(config,ROOT/config['runs_dir'])
+
+
 class Manager:
     def __init__(self,config,admit=None):
         # admit: the caller's last word (cancel, teleop) right before the task is accepted; may be asked again.
@@ -559,18 +732,27 @@ class Manager:
         self.marker=Path(config['active_marker']);self.marker.parent.mkdir(parents=True,exist_ok=True)
         self.marker.unlink(missing_ok=True) if sys.version_info>=(3,8) else None
 
+    loaded=None   # a Perception for this round, set before submit; the manager owns it, also when it refuses the task
+
     def submit(self,payload):
+        loaded,self.loaded=self.loaded,None
         query=payload.get('query','')
+        if loaded is not None and not loaded.fits(self.config):loaded.close();loaded=None
+        code,value=self._submit(payload,query,loaded)
+        if code!=202 and loaded is not None:loaded.close()
+        return code,value
+
+    def _submit(self,payload,query,loaded):
         if not isinstance(query,str) or not 1<=len(query.strip())<=200:return 400,{'status':'invalid_query'}
         with self.lock:
             if self.active:return 409,{'status':'busy','answer':'Robot đang xử lý một tác vụ, không xếp hàng yêu cầu mới.'}
             from voice_tools import claim_camera
             try:self.camera_lease=claim_camera(self.config['camera_lock'])
             except BlockingIOError:return 409,{'status':'busy','answer':'Camera đang được tác vụ khác sử dụng.'}
-            self.active=True;self.accepted=False;self.cancel=mp.get_context('spawn').Event();task_id=uuid.uuid4().hex
+            self.active=True;self.accepted=False;self.cancel=loaded.cancel if loaded else mp.get_context('spawn').Event();task_id=loaded.task_id if loaded else uuid.uuid4().hex
             self.status={'state':'CHECKING','task_id':task_id,'mode':'execute' if self.config['execute'] else 'shadow','query':query}
             self.marker.write_text(task_id+'\n')
-        self.task_thread=threading.Thread(target=self.run,args=(task_id,query,payload),daemon=True)
+        self.task_thread=threading.Thread(target=self.run,args=(task_id,query,payload,loaded),daemon=True)
         self.task_thread.start()
         return 202,{'status':'checking','task_id':task_id,'mode':'execute' if self.config['execute'] else 'shadow','answer':'Để mình xem thử đã nhé.' if self.config['execute'] else 'Đang quan sát mục tiêu ở chế độ shadow, robot chưa đi.'}
 
@@ -585,26 +767,27 @@ class Manager:
         if self.admit is not None and not self.admit():raise ValueError('admission refused')
         with self.lock:self.accepted=True
 
-    def run(self,task_id,query,payload):
+    def run(self,task_id,query,payload,loaded=None):
         from ai_modules.navigation.approach_shadow import ApproachShadow
         from ai_modules.navigation.execution_gate import ExecutionGate
         from ai_modules.navigation.turn_approach import TurnThenApproach
         from ai_modules.vision.openai_grounding import build_request,query_openai,extract_proposal,pixel_box
-        ctx=mp.get_context('spawn');frames=LatestSlot(5*1024*1024,ctx);poses=LatestSlot(65536,ctx);observations=LatestSlot(65536,ctx);seed_box=LatestSlot(4096,ctx);ready=ctx.Event();target_ready=ctx.Event()
-        rolling=build_visual_navigation(self.config);heartbeat=reseed=capture_now=last_ack=None
+        rolling=build_visual_navigation(self.config);last_ack=None
         if rolling:
-            from ai_modules.navigation.rolling_approach import DISPATCH_SLACK_S,MEASUREMENT_MAX_AGE_S,wake_time
-            heartbeat=ctx.Value('d',0.,lock=False);reseed=ctx.Event();capture_now=ctx.Event()
-        out=self.root/task_id;sensor=None;worker=None;apv=None;commands=0;reason='task_timeout';stop_result=None;log=None;result_state='STOPPED';answer=None
+            from ai_modules.navigation.rolling_approach import DISPATCH_SLACK_S,MEASUREMENT_MAX_AGE_S,WATCH_AGE_S,wake_time
+        out=self.root/task_id;sensor=None;worker=loaded.worker if loaded else None;apv=None;commands=0;reason='task_timeout';stop_result=None;log=None;result_state='STOPPED';answer=None;collecting=gc.isenabled();looks=[]
         try:
             out.mkdir();atomic(out/'resolved_config.json',self.config);atomic(out/'request.json',{'task_id':task_id,'query':query})
             log=(out/'sensor.log').open('w')
             seed=out/'seed.jpg';startup=time.monotonic()
-            worker=ctx.Process(target=perception,args=(self.config,frames,poses,observations,self.cancel,str(seed),seed_box,ready,task_id,target_ready)+((heartbeat,reseed,capture_now) if rolling else ()));worker.start()
+            loaded=loaded or Perception(self.config,self.root,task_id,self.cancel);worker=loaded.worker
+            frames,poses,observations,seed_box,ready,target_ready=loaded.frames,loaded.poses,loaded.observations,loaded.seed_box,loaded.ready,loaded.target_ready
+            heartbeat,reseed,capture_now,guard=loaded.heartbeat,loaded.reseed,loaded.capture_now,loaded.guard
+            # The camera opens while the model loads. The perception loop alone reports its progress, from its first pass on:
+            # a stamp set here would be old before the object is matched, and the planner would call the worker stalled.
+            sensor=Sensor(self.config,frames,poses,self.cancel,log,target_ready,capture_now);sensor.standing=reseed
             wait_model_ready(worker,ready,self.cancel,self.config['gpu_ready_timeout_s'],observations)
-            if rolling:heartbeat.value=time.monotonic()
             atomic(out/'gpu_ready.json',{'ready':True,'warmup_runs':self.config['gpu_warmup_runs'],'startup_s':time.monotonic()-startup,'ready_monotonic_s':time.monotonic()})
-            sensor=Sensor(self.config,frames,poses,self.cancel,log,target_ready,capture_now)
             header,jpeg=wait_seed_frame(frames,self.cancel,max_age_s=self.config.get('max_input_age_s',self.config['tracker']['max_age_s']))
             import cv2
             import numpy as np
@@ -642,7 +825,7 @@ class Manager:
             recovery=ObservationPolicy(self.config['observation_recovery'])
             previous=0;event=None;last_verdict_capture=None;began=time.monotonic();next_tick=began
             perception_fault_sent=False;worker_fault=False   # the rolling planner ends the task on a perception fault, so that it is reported once
-            owner_trace=collections.deque(maxlen=60);trace_tick=0
+            owner_trace=collections.deque(maxlen=60);trace_tick=0;last_window=fallback=None
             def accept_once(status,now):
                 if self.accepted:return
                 if rolling:
@@ -653,6 +836,7 @@ class Manager:
                 try:self.accept(stamp,point,now,limit)
                 except (TypeError,ValueError):
                     if self.config['execute']:raise   # shadow keeps observing
+            gc.disable()   # one full collection held this loop for 14 to 40 ms and more on a busy machine: the walk then lost its 0.1 s lease
             with (out/'control.jsonl').open('w') as trace, (out/'observations.jsonl').open('w') as diagnostic:
                 while time.monotonic()-began<self.config['task_duration_s']:
                     now=time.monotonic();value=observations.read(previous);incoming=None
@@ -676,9 +860,13 @@ class Manager:
                     computed=time.perf_counter()
                     if rolling:
                         computed_at=time.monotonic()   # the planner's clock is the dispatch clock: nothing slow runs between this update and the send
+                        rolling.blocked=guard.check(rolling,computed_at);rolling.watched=guard.looking(computed_at,WATCH_AGE_S)
                         status=rolling.update(incoming,computed_at,self.cancel.is_set(),camera_capture_s=getattr(sensor,'camera_capture_s',None),camera_timeouts=getattr(sensor,'camera_timeouts',0),
                                              worker_progress_s=heartbeat.value or None,ack=last_ack)
-                        reseed.set() if status['phase']=='LOOK' else reseed.clear()   # a latched tracker may reseed only while the robot stands still
+                        fallback=(incoming or {}).get('capture_fallback') or fallback
+                        if rolling.accepted_window is not last_window:
+                            last_window=rolling.accepted_window;looks.append(look_record(last_window['capture_s'],fallback,last_window['decision_s']))
+                        reseed.set() if status['quick_pictures'] else reseed.clear()   # standing: pictures as fast as they come, and a latched tracker may reseed
                     else:status=recovery.limit(engine.update(event,now,self.cancel.is_set()))
                     status.update(task_id=task_id,mode='execute' if self.config['execute'] else 'shadow',ack=None,
                                   control_compute_s=time.perf_counter()-computed,
@@ -693,7 +881,7 @@ class Manager:
                     command=None
                     if rolling:
                         command=dict(status['proposal'],phase=status['phase'])
-                        status.update(navigation_strategy='rolling_approach',orientation=command)
+                        status.update(navigation_strategy='rolling_approach',orientation=command,obstacle_watch=guard.status())
                     if orient is not None and status['state'] in ('APPROACH','ALIGN'):
                         command=orient.command(status,time.monotonic())
                         status['orientation']=command
@@ -753,17 +941,25 @@ class Manager:
             if 'status' in locals():atomic(out/'last_status.json',status)
         finally:
             if apv is not None:stop_result=apv.close()
+            if reason=='estimated_visual_goal' and status.get('arrival_look'):
+                # STOP and RELEASE are answered: the pointing may start while the camera and the depth worker close (0.45 s on the robot). The task stays active until they have.
+                with self.lock:self.status=dict(status,arrived=True,task_id=task_id,stop=stop_result,motion_requests_sent=apv.nonzero_sent_count if apv else 0)
+            if collecting:gc.enable()
             self.cancel.set()
             if sensor is not None:sensor.close()
             if worker is not None:
                 worker.join(timeout=1)
                 if worker.is_alive():worker.terminate();worker.join(timeout=1)
                 if worker.is_alive():worker.kill();worker.join()
+            if loaded is not None and loaded.guard is not None:loaded.guard.close()
             if log is not None:log.close()
             if answer is None and not self.accepted:answer='Mình dừng rồi.' if 'cancelled' in reason else 'Mình chưa nhìn rõ chỗ đó nên chưa đi được, bạn thử lại giúp mình nhé.'
             result={'state':result_state,'accepted':self.accepted,'task_id':task_id,'reason':reason,'mode':'execute' if self.config['execute'] else 'shadow','motion_requests_sent':apv.nonzero_sent_count if apv else 0,'motion_requests_acknowledged':commands,'forward_requests_sent':apv.forward_sent_count if apv else 0,'yaw_requests_sent':apv.yaw_sent_count if apv else 0,'stop':stop_result,'physical_arrival_verified':False,'answer':answer or 'Tác vụ đã kết thúc; chưa xác nhận đã tới vật.'}
             if reason=='estimated_visual_goal' and status.get('arrival_look'):result['arrival_look']=status['arrival_look']   # body point of the final standing look, for pointing
             elif rolling and rolling.measurement:result['last_look']=dict(rolling.measurement)   # where a lost target was, for the next search
+            if rolling and rolling.obstacle:result['obstacle']=rolling.obstacle
+            if rolling and len(rolling.samples)>1:looks.append(look_record([s[0] for s in rolling.samples],fallback))   # a look that never got its five pictures
+            if looks:result['looks']=looks;print('r1_assistant: standing looks: '+json.dumps(looks),file=sys.stderr,flush=True)
             try:atomic(out/'result.json',result)
             except OSError as exc:result['persistence_error']=repr(exc)
             with self.lock:
@@ -772,11 +968,11 @@ class Manager:
 
 def build_visual_navigation(config):
     """The planner of the visual approach, None for a configuration without a 'rolling' block (odometry presets).
-    rolling_legs_used (set by the caller from earlier rounds) is shared with the leg limit."""
+    rolling_legs_used (set by the caller from earlier rounds) is shared with the leg limit, rolling_used_m with the distance that needs no obstacle watch."""
     if 'visual_segments' in config:raise ValueError('visual_segments was replaced by rolling: start from assistant/config/approach.json')   # never fall back to odometry
     if 'rolling' not in config:return None
     from ai_modules.navigation.rolling_approach import RollingApproach
-    return RollingApproach(config['rolling'],config['planner']['controller'],config.get('rolling_legs_used',0))
+    return RollingApproach(config['rolling'],config['planner']['controller'],config.get('rolling_legs_used',0),config.get('rolling_used_m',0.))
 
 
 def build_navigation(config):

@@ -15,6 +15,8 @@ namespace approach_owner {
 constexpr uint32_t kMagic=0x31565041;
 // Receiver ceilings, not validated walking speeds or stride bounds: 0.40 m/s, 0.30 m/s^2.
 constexpr float kMaxForwardMps=.40f,kMaxForwardAccelMps2=.30f;
+// Backwards nothing sees where the robot goes: only for a short walk that a person ordered and confirmed.
+constexpr float kMaxBackwardMps=.25f,kMaxBackwardAccelMps2=.20f;
 enum Kind:uint16_t { Hello=1, Command=2, Stop=3, Ping=4, Release=5 };
 enum Status:uint16_t { Ready=1, Stored=2, Stopped=3, Pong=4, Released=5, Invalid=10, Gate=11, Session=12, Sequence=13, Expired=14, ZeroOnly=15, Slew=16 };
 struct Packet { uint32_t magic; uint16_t version,kind; uint64_t session,sequence,deadline_us; float vx,wz; };
@@ -28,7 +30,7 @@ public:
         Tick(now,eligible,manual,emergency);
         Ack a{kMagic,1,Invalid,p.session,p.sequence,now,0,0};
         if(p.magic!=kMagic || p.version!=1 || !p.session || !std::isfinite(p.vx) || !std::isfinite(p.wz) ||
-           p.vx<0 || p.vx>kMaxForwardMps || std::abs(p.wz)>.5f)return a;
+           p.vx<-kMaxBackwardMps || p.vx>kMaxForwardMps || std::abs(p.wz)>.5f)return a;
         if(p.deadline_us<=now || p.deadline_us-now>150000){a.status=Expired;return a;}
         if(p.kind==Ping){if(p.vx==0 && p.wz==0)a.status=Pong;return a;}
         if(p.kind==Stop){
@@ -56,7 +58,10 @@ public:
         if(p.sequence<=sequence_){a.status=Sequence;return a;}
         if(!allow_nonzero && (p.vx!=0 || p.wz!=0)){a.status=ZeroOnly;return a;}
         const float dt=now>velocity_time_?static_cast<float>(now-velocity_time_)*1e-6f:0.f;
-        if((p.vx!=0 || p.wz!=0) && (p.vx>vx_+kMaxForwardAccelMps2*dt+1e-6f || std::abs(p.wz-wz_)>dt+1e-6f)){
+        // Slowing down is free in both directions. A change of direction starts from zero.
+        const bool vx_slew=p.vx>0 ? (vx_<0 || p.vx>vx_+kMaxForwardAccelMps2*dt+1e-6f)
+                         : p.vx<0 && (vx_>0 || p.vx<vx_-kMaxBackwardAccelMps2*dt-1e-6f);
+        if((p.vx!=0 || p.wz!=0) && (vx_slew || std::abs(p.wz-wz_)>dt+1e-6f)){
             a.status=Slew;return a;
         }
         sequence_=p.sequence;deadline_=p.deadline_us;vx_=p.vx;wz_=p.wz;

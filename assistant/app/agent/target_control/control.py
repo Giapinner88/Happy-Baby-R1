@@ -1,8 +1,10 @@
 """Target planning and UTL1 packets; no DDS publisher or policy reimplementation."""
+import functools
 import hashlib
 import json
 import math
 from pathlib import Path
+import os
 import struct
 import xml.etree.ElementTree as ET
 
@@ -37,8 +39,17 @@ def runtime_info(root,cfg):
             'runtime_reference_only':True,'note':'Disk artifacts verified; active owner policy is not acknowledged by UTL1.'}
 
 
+@functools.lru_cache(maxsize=8)
+def _parsed(urdf,stamp):return ET.parse(urdf)
+
+
+def read_urdf(urdf):
+    """The solvers below ask for the same file hundreds of times per target."""
+    return _parsed(str(urdf),os.stat(urdf).st_mtime_ns)
+
+
 def limits(urdf,cfg):
-    tree=ET.parse(urdf)
+    tree=read_urdf(urdf)
     result={}
     for name in JOINTS:
         joint=tree.find(f".//joint[@name='{name}']");limit=joint.find('limit')
@@ -90,8 +101,13 @@ def interpolate(start,end,t,duration):
 
 def load_chain(urdf,names):
     """URDF revolute chain as xyz, origin R, unit axis and physical limits."""
+    return list(_chain(str(urdf),os.stat(urdf).st_mtime_ns,tuple(names)))
+
+
+@functools.lru_cache(maxsize=32)
+def _chain(urdf,stamp,names):
     import numpy as np
-    tree=ET.parse(urdf);chain=[];previous_child=None
+    tree=_parsed(urdf,stamp);chain=[];previous_child=None
     for name in names:
         j=tree.find(f".//joint[@name='{name}']")
         if j is None:raise ValueError(f'missing URDF joint {name}')
@@ -148,7 +164,8 @@ def point_arm(urdf,side,target,cfg,seed=None):
         delta=np.linalg.solve(J.T@J+(cfg['ik_damping']+cfg['ik_regularization'])*np.eye(5),-J.T@e-cfg['ik_regularization']*(q-nominal))
         size=np.linalg.norm(delta)
         if size>cfg['ik_step_rad']:delta*=cfg['ik_step_rad']/size
-        q=np.clip(q+delta,lo,hi)
+        before,q=q,np.clip(q+delta,lo,hi)
+        if np.abs(q-before).max()<1e-7:break  # nothing changes any more
     origin,axis=fk(q);direction=target-origin;direction/=np.linalg.norm(direction)
     angle=math.degrees(math.acos(float(np.clip(axis@direction,-1,1))))
     return {'side':side,'frame':'waist_yaw_link','target_xyz_m':target.tolist(),'pointing_origin_m':origin.tolist(),

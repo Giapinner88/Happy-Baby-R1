@@ -1,14 +1,15 @@
-"""YOLO26n on the robot's GPU (TensorRT), with the same outputs as the ONNX Runtime session of front_gate.
+"""YOLO26n or the open-vocabulary YOLOE on the robot's GPU (TensorRT), with the same outputs as the ONNX Runtime session of front_gate.
 
   python3 yolo_engine.py convert yolo.onnx yolo_trt.onnx     workstation with the onnx package
   /usr/bin/python3 yolo_engine.py build yolo_trt.onnx yolo.onnx     on the robot: writes yolo.engine and yolo.engine.json
 
-TensorRT 8.5 on the Jetson cannot read opset 18 (ReduceMax with axes as an input), so convert rewrites it to
+A YOLOE model from export_yoloe.py is ready for TensorRT, so build takes it twice: build yoloe.onnx yoloe.onnx.
+For YOLO26n: TensorRT 8.5 on the Jetson cannot read opset 18 (ReduceMax with axes as an input), so convert rewrites it to
 opset 17 with a fixed batch of one. An engine only runs on the kind of device that built it.
 
 Loading takes about 3 s and every search is a new process, so hb_assistant keeps one process with the engine:
-  python3 yolo_engine.py serve yolo.onnx     answers on SOCKET until its standard input closes
-"""
+  python3 yolo_engine.py serve yolo.onnx [front_gate.json]     answers on SOCKET until its standard input closes
+With front_gate.json the same process also watches the open camera between the searches (watcher.py)."""
 import ctypes
 import hashlib
 import importlib.util
@@ -81,9 +82,9 @@ class EngineSession:
             self._check(self.cuda.cudaMalloc(ctypes.byref(pointer), host.nbytes))
             self.pointers.append(pointer)
             (self.inputs if self.engine.binding_is_input(index) else self.outputs).append((host, pointer))
-        self.outputs.sort(key=lambda item: -item[0].shape[-1])      # 80 class scores, then 4 box values
-        if len(self.inputs) != 1 or [host.shape[-1] for host, _ in self.outputs] != [80, 4]:
-            raise ValueError("not a YOLO26n engine")
+        self.outputs.sort(key=lambda item: -item[0].shape[-1])      # the class scores, then 4 box values
+        if len(self.inputs) != 1 or len(self.outputs) != 2 or not self.outputs[0][0].shape[-1] > self.outputs[1][0].shape[-1] == 4:
+            raise ValueError("not a YOLO detector engine")
 
     @staticmethod
     def _check(status):
@@ -110,7 +111,7 @@ def _read(stream, array):
     return array
 
 
-def serve(model_path, path=None):
+def serve(model_path, path=None, config=None):
     """Greeting: one JSON line with the model hash and output shapes. Then raw float32: a picture in, the outputs back."""
     import numpy as np
     path = Path(path or SOCKET)
@@ -121,7 +122,10 @@ def serve(model_path, path=None):
     shapes = [out.shape for out in session.run(None, {"pixel_values": np.zeros(INPUT, np.float32)})]     # the first run is slow
     greeting = json.dumps({"onnx_sha256": digest(model_path), "shapes": shapes}).encode() + b"\n"
 
+    connected = []
+
     def client(connection):
+        connected.append(connection)        # a search: the watcher waits until it is over
         with connection, connection.makefile("rb") as stream:
             try:
                 connection.sendall(greeting)
@@ -130,6 +134,8 @@ def serve(model_path, path=None):
                     connection.sendall(b"".join(out.tobytes() for out in outputs))
             except OSError:
                 pass        # the search is over
+            finally:
+                connected.remove(connection)
 
     path.unlink(missing_ok=True)
     listener = socket.socket(socket.AF_UNIX)
@@ -143,7 +149,13 @@ def serve(model_path, path=None):
 
     threading.Thread(target=accept, daemon=True).start()
     print("YOLO is ready on the GPU", flush=True)
-    sys.stdin.read()        # the parent holds the other end, so this process never outlives it
+    watcher = None
+    if config is not None:
+        import watcher as module
+        watcher = module.start(session, model_path, config, lambda: len(connected))
+    for line in sys.stdin.buffer:       # the parent holds the other end, so this process never outlives it
+        if watcher:
+            watcher.note(line.decode(errors="replace"))
     path.unlink(missing_ok=True)
     os._exit(0)             # leaving Python while CUDA works can crash
 
@@ -227,6 +239,9 @@ def build(converted, model_path):
 if __name__ == "__main__":
     commands = {"convert": (convert, 2), "build": (build, 2), "serve": (serve, 1)}
     command, count = commands.get(sys.argv[1] if len(sys.argv) > 1 else "", (None, 0))
-    if command is None or len(sys.argv) != 2 + count:
+    arguments = sys.argv[2:]
+    if command is serve and len(arguments) == 2:
+        serve(arguments[0], config=arguments[1])
+    if command is None or len(arguments) != count:
         sys.exit(__doc__)
-    command(*sys.argv[2:])
+    command(*arguments)

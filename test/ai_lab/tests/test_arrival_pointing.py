@@ -27,7 +27,7 @@ TARGET = APP / "experiments/r1_target_control"
 URDF = APP / "assets/R1.urdf"
 sys.path[:0] = [str(APP), str(ROOT / "assistant/runtime"), str(ROOT / "voice"), str(Path(__file__).resolve().parent)]
 from experiments.r1_object_grounding.p6_onboard import local_bridge  # noqa: E402
-from r1_assistant import backends, service, voice as overlay  # noqa: E402
+from r1_assistant import backends, service, trouble, voice as overlay  # noqa: E402
 from test_w2_runtime import Scene, go, world  # noqa: E402,F401  (the real Manager.run with a scripted camera and owner)
 
 CONTROL = json.loads((TARGET / "config.json").read_text())
@@ -125,9 +125,12 @@ def robot(geometry, tmp_path, monkeypatch):
     return lambda **end: Robot(tmp_path, monkeypatch, **end)
 
 
+ARRIVED = backends._SEARCH_ANSWERS["arrived"]
+
+
 def not_pointed(result, kind):
     assert result["status"] == "estimated_goal" and result["pointing"]["status"] == kind and result["pointing"]["reason"]
-    assert result["pointing_accuracy_verified"] is False
+    assert result["pointing_accuracy_verified"] is False and "correction" not in result   # no sentence had promised a pointing yet
     assert result["answer"] == "Tới nơi rồi nè, " + backends.RobotBackends.POINT_ANSWERS[kind]
 
 
@@ -136,7 +139,7 @@ def test_an_arrival_is_followed_by_pointing_after_the_walk_gave_up_its_owner(rob
     result = robot.run()
     assert robot.log == ["walk", "permits", "release", "state", "execute_target", "release"]
     assert result["status"] == "estimated_goal" and result["pointing"]["status"] == "pointed"
-    assert result["answer"] == "Tới nơi rồi nè, nó đây nè." and result["pointing_accuracy_verified"] is False
+    assert result["answer"] in ARRIVED and result["pointing_accuracy_verified"] is False
     assert robot.backend.pointing is False
     # The planned finger ray passes through the measured body point, by independent forward kinematics from the pelvis.
     control, _ = geometry
@@ -196,12 +199,88 @@ def test_out_of_reach_is_still_an_arrival(robot, point):
     assert "execute_target" not in robot.log and robot.backend.pointing is False
 
 
-def test_an_object_on_the_floor_is_pointed_at_with_the_head_at_its_limit(robot, geometry):
+def mounted(robot, folder, tilt):
+    """The backend with a camera that looks `tilt` deg down. The robot's own vision_config.json says 22 and the repository's says 0."""
+    s, c = math.sin(math.radians(tilt)), math.cos(math.radians(tilt))
+    vision = dict(json.loads((TARGET / "vision_config.json").read_text()), optical_to_head_rotation=[[0, -s, c], [-1, 0, 0], [0, -c, -s]])
+    for name, text in {"experiments/r1_target_control/config.json": json.dumps(CONTROL), "assets/R1.urdf": URDF.read_text(),
+                       "experiments/r1_target_control/vision_config.json": json.dumps(vision)}.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text)
+    robot.backend.config["app_root"] = str(folder)
+    return robot
+
+
+@pytest.mark.parametrize("tilt,point,at_limit", [(0, [1., 0., -.6], True), (22, [.7, 0., -.6], True), (22, [1., 0., -.6], False)])
+def test_an_object_on_the_floor_is_pointed_at_with_the_head_at_its_limit(robot, geometry, tmp_path, tilt, point, at_limit):
     control, _ = geometry
-    robot = robot()
-    robot.look["point"] = [1., 0., -.6]
+    robot = mounted(robot(), tmp_path / "app", tilt)
+    robot.look["point"] = point
     assert robot.run()["pointing"]["status"] == "pointed"
-    assert robot.target["joints_rad"]["head_pitch_joint"] == pytest.approx(control.limits(URDF, CONTROL)["head_pitch_joint"][1])
+    limit = control.limits(URDF, CONTROL)["head_pitch_joint"][1]
+    pitch = robot.target["joints_rad"]["head_pitch_joint"]
+    assert pitch == pytest.approx(limit) if at_limit else .3 < pitch < limit - .1   # a tilted camera needs less of the head
+
+
+# ---------------------------------------------------------------- the correction of a sentence that came too early
+def missed(robot, action, error=80., phase="moving", cancel=False, replies=True):
+    """One task whose arm ends `error` deg beside the command. `phase` "moving" lets the sentence out before that is known."""
+    said, moving = [], threading.Event()
+
+    def progress(state):
+        if "say" in state:
+            said.append(state["say"]["answer"])
+            moving.set()
+
+    def execute():
+        if phase:
+            assert moving.wait(3)
+        if cancel:
+            robot.cancel.set()
+        return {"status": "command_completed", "max_joint_error_deg": error}
+    robot.answers["pointing"], robot.answers["execute_target"] = {"phase": phase}, execute
+    robot.backend._search = lambda task, cancel, face_only: {"status": "found", "action": robot.call({"method": "execute_target", "params": {"target": {}}})}
+    return said, robot.backend.run(dict(TASK, action=action), robot.cancel, progress)
+
+
+@pytest.mark.parametrize("action", ["approach", "find_and_point"])
+def test_a_sentence_that_promised_a_pointing_is_corrected_when_the_arm_did_not_follow(robot, action):
+    said, result = missed(robot(), action)
+    assert len(said) == 1 and result["correction"] in trouble.NOT_POINTED
+
+
+@pytest.mark.parametrize("action", ["approach", "find_and_point"])
+@pytest.mark.parametrize("why,case,sentences", [("the pointing worked", {"error": 1.5}, 1), ("nothing was said yet", {"phase": None}, 0),
+                                                ("cancelled or replaced", {"cancel": True}, 1)])
+def test_there_is_no_correction_when(robot, action, why, case, sentences):
+    said, result = missed(robot(), action, **case)
+    assert len(said) == sentences and "correction" not in json.dumps(result), why
+
+
+@pytest.mark.parametrize("action", ["approach", "find_and_point"])
+def test_a_pointing_that_broke_off_after_the_sentence_is_corrected(robot, action):
+    """"Nó đây nè" had started with the arm, then the waist left its band and nothing took the sentence back (2026-12-24)."""
+    robot = robot()
+    error = {"status": "failed", "reason": "waist yaw outside -10..+10deg search assumption: measured=10.457deg"}
+    said, moving = [], threading.Event()
+
+    def progress(state):
+        if "say" in state:
+            said.append(state["say"]["answer"])
+            moving.set()
+
+    def execute():
+        assert moving.wait(3)
+        raise RuntimeError(error["reason"])
+
+    def search(task, cancel, face_only):
+        try:
+            robot.call({"method": "execute_target", "params": {"target": {}}})
+        except RuntimeError:
+            return dict(error)
+    robot.answers["pointing"], robot.answers["execute_target"], robot.backend._search = {"phase": "moving"}, execute, search
+    result = robot.backend.run(dict(TASK, action=action), robot.cancel, progress)
+    assert len(said) == 1 and result["correction"] in trouble.NOT_POINTED
 
 
 def test_refused_arm_is_still_an_arrival(robot):
@@ -223,13 +302,100 @@ def test_a_fault_or_takeover_while_pointing_is_not_a_point(robot, answer):
     assert robot.log[-1] == "release" and robot.backend.pointing is False
 
 
-@pytest.mark.parametrize("moved,kind", [({"stick": True, "turned_deg": 0.}, "arm_refused"), ({"stick": False, "turned_deg": -4.5}, "no_position"),
+@pytest.mark.parametrize("moved,kind", [({"stick": True, "turned_deg": 0.}, "arm_refused"), ({"stick": False, "turned_deg": -31.}, "no_position"),
                                         ({"stick": False, "turned_deg": None}, "no_position")])
 def test_no_pointing_when_the_operator_or_the_body_moved_since_the_look(robot, moved, kind):
     robot = robot()
     robot.arm["moved_since"] = moved
     not_pointed(robot.run(), kind)
     assert "execute_target" not in robot.log
+
+
+def off_target_deg(control, target, waist_yaw_rad, point):
+    """Angle between the planned finger ray and a pelvis_link point, by independent forward kinematics."""
+    side, joints = target["selected_arm"], dict(target["joints_rad"], waist_roll_joint=.04, waist_yaw_joint=waist_yaw_rad)
+    T = transform(["waist_roll_joint", "waist_yaw_joint"] + ["%s_%s_joint" % (side, part) for part in control.ARM_NAMES], joints)
+    line = np.array(point) - (T[:3, 3] + CONTROL["ee_offset_m"] * T[:3, 0])
+    return math.degrees(math.acos(T[:3, 0] @ line / np.linalg.norm(line)))
+
+
+def aside(bearing_deg, z=-.1):
+    return [math.cos(math.radians(bearing_deg)), math.sin(math.radians(bearing_deg)), z]
+
+
+def waist_agent(robot, stops_short_deg=0., body_deg=0., error=None):
+    """The arm agent of a controller that turns the waist; the body may answer with a small turn of its own."""
+    asked, given = [], robot.call
+
+    def call(payload, port=5572, timeout_s=55):
+        if payload["method"] != "move_waist":
+            return given(payload, port, timeout_s)
+        robot.log.append("move_waist")
+        asked.append(payload["params"])
+        if error:
+            raise RuntimeError(error)
+        robot.arm["waist_yaw_rad"] = math.radians(payload["params"]["waist_deg"] - stops_short_deg)
+        robot.arm["moved_since"] = {"stick": False, "turned_deg": robot.arm["moved_since"]["turned_deg"] + body_deg}
+        return {}
+    local_bridge.call_agent = call
+    return asked
+
+
+@pytest.mark.parametrize("bearing", [-100, -60, -35, 25, 60, 100])
+def test_an_object_off_to_the_side_after_the_walk_gets_the_waist_and_then_the_arm(robot, geometry, bearing):
+    robot = robot()
+    robot.look["point"] = aside(bearing)
+    asked, said = waist_agent(robot, stops_short_deg=3., body_deg=2.), []
+    result = robot.backend.run(TASK, robot.cancel, lambda state: said.append(state["say"]["answer"]) if "say" in state else None)
+    assert robot.log == ["walk", "permits", "release", "state", "move_waist", "state", "execute_target", "release"]
+    assert result["pointing"]["status"] == "pointed" and said == [result["answer"]] and said[0] in ARRIVED and "correction" not in result
+    assert 0 < asked[0]["waist_deg"] / bearing < 1
+    assert robot.target["waist_yaw_deg"] == pytest.approx(asked[0]["waist_deg"] - 3)
+    # The plan is for the waist as measured, and for the body as it stands now (.5 deg before the turn, 2 deg during it).
+    assert off_target_deg(geometry[0], robot.target, robot.arm["waist_yaw_rad"], aside(bearing - 2.5)) < 1
+
+
+@pytest.mark.parametrize("bearing", [-30, -10, 0, 10, 19])
+def test_a_small_offset_needs_no_waist(robot, bearing):
+    robot = robot()
+    robot.look["point"] = aside(bearing)
+    asked = waist_agent(robot)
+    assert robot.run()["pointing"]["status"] == "pointed" and not asked and "waist_yaw_deg" not in robot.target
+
+
+@pytest.mark.parametrize("turned", [-20., -4.5, 4.5, 20.])
+def test_a_body_that_turned_after_the_look_is_taken_into_account(robot, geometry, turned):
+    robot = robot()
+    robot.arm["moved_since"] = {"stick": False, "turned_deg": turned}
+    robot.look["point"] = aside(turned)   # now straight ahead
+    assert not waist_agent(robot) and robot.run()["pointing"]["status"] == "pointed" and "move_waist" not in robot.log
+    assert off_target_deg(geometry[0], robot.target, -.08, aside(0)) < 1
+
+
+def test_a_controller_without_a_waist_turn_still_lets_the_arm_point(robot, geometry):
+    robot = robot()
+    robot.look["point"] = aside(-60)
+    waist_agent(robot, error="waist did not move: no waist support on port 5574")
+    assert robot.run()["pointing"]["status"] == "pointed" and "waist_yaw_deg" not in robot.target
+    assert off_target_deg(geometry[0], robot.target, -.08, aside(-60.5)) < 1
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_a_waist_turn_that_ends_early_releases_and_moves_no_arm(robot, cancel):
+    robot = robot()
+    robot.look["point"] = aside(60)
+    waist_agent(robot, error="the operator moved the stick")
+    real = local_bridge.call_agent
+
+    def call(payload, port=5572, timeout_s=55):
+        if payload["method"] == "move_waist" and cancel:
+            robot.cancel.set()
+        return real(payload, port, timeout_s)
+    local_bridge.call_agent = call
+    result = robot.run()
+    assert "execute_target" not in robot.log and robot.log[-1] == "release" and robot.backend.pointing is False
+    assert result["status"] == ("cancelled" if cancel else "estimated_goal")
+    assert ("correction" in result) is not cancel   # the sentence came with the waist
 
 
 def test_an_agent_that_restarts_during_the_pointing_does_not_block_later_tasks(robot):
@@ -356,7 +522,7 @@ def agent(geometry, monkeypatch, tmp_path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     control = geometry[0]
-    packets, mode = [], {"error": None, "sag": SAG, "stick": False}
+    packets, mode = [], {"error": None, "sag": SAG, "stick": False, "lean": (0., 0., 0.), "sway": 0., "rest_yaw": 0.}
     index = control.JOINTS.index("right_elbow_joint")
 
     class State:
@@ -368,8 +534,10 @@ def agent(geometry, monkeypatch, tmp_path):
         def latest(self):
             self.motion.add(time.monotonic(), 0., mode["stick"])
             q = list(packets[-1][1]) if packets and packets[-1][0] else CONTROL["default_arm_rad"] + [0., 0.]
-            q[index] -= mode["sag"] if packets and packets[-1][0] else 0.
-            return {"q": q, "waist_yaw_rad": 0., "waist_roll_rad": 0., "body_heading_deg": 0.}
+            up = bool(packets and packets[-1][0])
+            q[index] -= mode["sag"] + mode["sway"] * math.sin(20 * time.monotonic()) if up else 0.
+            roll, yaw, heading = mode["lean"] if up else (0., mode["rest_yaw"], 0.)   # what gives way under the raised arm
+            return {"q": q, "waist_yaw_rad": yaw, "waist_roll_rad": roll, "body_heading_deg": math.degrees(heading)}
 
     class Wire:
         def sendto(self, data, address):
@@ -402,7 +570,7 @@ def agent(geometry, monkeypatch, tmp_path):
 def test_the_product_sender_corrects_the_hanging_arm_once_and_returns_to_neutral(agent):
     reply = agent.agent.request("execute_target", {"target": agent.agent.target})
     elbow = [q[agent.elbow] for on, q, _ in agent.packets if on]
-    gain = json.loads((TARGET / "vision_config.json").read_text())["point_compensation_gain"]
+    gain = agent.module.SAG_GAIN
     assert reply["status"] == "command_completed" and reply["compensation"]["applied"] is True
     assert max(elbow) == pytest.approx(.9 + gain * SAG, abs=1e-4)
     assert reply["max_joint_error_deg"] == pytest.approx(math.degrees(SAG * (1 - gain)), abs=.05)
@@ -410,6 +578,59 @@ def test_the_product_sender_corrects_the_hanging_arm_once_and_returns_to_neutral
     assert agent.packets[-1][0] == 0 and agent.agent.goal is None   # released by the agent itself, without a release request
     steps = [abs(b - a) for a, b in zip(elbow, elbow[1:])]
     assert all(b >= .9 - 1e-4 for b in elbow[elbow.index(max(elbow)) - 5:elbow.index(max(elbow))]) and max(steps) < .1
+
+
+def test_the_arm_aims_again_from_the_body_that_leaned_under_it(agent, geometry):
+    control, vg = geometry
+    arm = agent.agent
+    point = [1., -.2, .1]
+    start = vg.point_arm(URDF, "right", point, CONTROL)
+    arm.target.update(joints_rad={**start["joints_rad"], "head_yaw_joint": 0., "head_pitch_joint": .2}, approximate_target_waist_xyz_m=point)
+    agent.mode["lean"] = lean = (.05, .05, .03)
+    reply = arm.request("execute_target", {"target": arm.target})
+    assert reply["status"] == "command_completed" and reply["compensation"]["applied"] and reply["max_joint_error_deg"] < .1
+    names = ["right_%s_joint" % part for part in control.ARM_NAMES]
+    held = max((q for on, q, _ in agent.packets if on), key=lambda q: q[agent.elbow])   # with the sag on top of the command
+    measured = dict(zip(control.JOINTS, held))
+    measured["right_elbow_joint"] -= SAG
+
+    def off(joints):
+        """Between the finger and the object, both seen from the room."""
+        T = transform(["waist_roll_joint", "waist_yaw_joint"] + names, dict(joints, waist_roll_joint=lean[0], waist_yaw_joint=lean[1]))
+        turn = np.eye(4)
+        turn[:2, :2] = [[math.cos(lean[2]), -math.sin(lean[2])], [math.sin(lean[2]), math.cos(lean[2])]]
+        T = turn @ T
+        line = vg.waist_to_body(point, dict.fromkeys(("waist_roll_joint", "waist_yaw_joint"), 0.), URDF) - (T[:3, 3] + CONTROL["ee_offset_m"] * T[:3, 0])
+        return math.degrees(math.acos(T[:3, 0] @ line / np.linalg.norm(line)))
+    assert off(start["joints_rad"]) > 2 and off(measured) < .5
+
+
+def test_a_body_that_moved_much_is_no_reason_for_another_pose_of_the_arm(agent):
+    arm = agent.agent
+    state = {"waist_roll_rad": 0., "waist_yaw_rad": 0., "body_heading_deg": 0.}
+    target = dict(arm.target, approximate_target_waist_xyz_m=[1., -.2, .1])
+    assert arm.reaim(target, state, dict(state, waist_yaw_rad=1.)) is None
+    assert arm.reaim(arm.target, state, state) is None   # an older caller sends no point
+
+
+@pytest.mark.parametrize("rest,raised,ok", [(9.6, 10.457, True), (10.6, 12., True), (0., 10.6, False), (9.6, 20., False), (15.5, 15.5, False)])
+def test_the_waist_may_sway_a_little_outside_its_band_while_the_arm_points(agent, rest, raised, ok):
+    arm = agent.agent
+    agent.mode.update(rest_yaw=math.radians(rest), lean=(0., math.radians(raised), 0.))
+    if ok:
+        assert arm.request("execute_target", {"target": arm.target})["status"] == "command_completed"
+    else:
+        with pytest.raises(ValueError, match="waist yaw outside"):
+            arm.request("execute_target", {"target": arm.target})
+    assert arm.point_band is None and arm.goal is None   # afterwards the usual band counts again
+    with pytest.raises(ValueError, match="waist yaw outside -10"):
+        arm.reader.require_safe_waist({"waist_yaw_rad": math.radians(10.457)})
+
+
+def test_an_arm_that_sways_a_little_is_still_corrected(agent):
+    agent.mode["sway"] = .012   # more than the half degree of a quiet arm
+    reply = agent.agent.request("execute_target", {"target": agent.agent.target})
+    assert reply["compensation"]["applied"] is True and reply["max_joint_error_deg"] < 1.2
 
 
 def background(agent):
@@ -583,20 +804,25 @@ def live(robot, agent, tmp_path, monkeypatch):
     return make
 
 
-@pytest.mark.parametrize("action,sentence", [("approach", "Tới nơi rồi nè, nó đây nè."), ("find_and_point", "Nó ở đằng kia nè.")])
-def test_the_sentence_comes_while_the_arm_is_on_the_object_and_the_arm_waits_for_its_end(live, action, sentence):
+@pytest.mark.parametrize("action,sentences", [("approach", ARRIVED), ("find_and_point", backends._SEARCH_ANSWERS["found"])])
+def test_the_sentence_starts_with_the_arm_and_the_arm_waits_for_its_end(live, action, sentences):
     live = live(action)
     live.voice.start()
     live.voice.join(15)
     (told, result, active), = live.said
-    assert result["answer"] == sentence and set(result) == {"status", "answer", "task_id"} and active
-    assert live.agent.agent.pointing["phase"] == "holding"
+    sentence = result["answer"]
+    assert sentence in sentences and set(result) == {"status", "answer", "task_id"} and active
+    assert live.agent.agent.pointing["phase"] == "moving"
     time.sleep(.3)   # the speech service needs a moment
-    quiet = live.speak(3.5)
+    quiet = live.speak(8.)
     task = live.finish()
-    assert live.up_at(told) and live.up_at(quiet)                      # arm on target, then speech, then return
+    started = next(at for on, _, at in live.agent.packets if on)
+    assert abs(started - told) < 1 and not any(on and at <= told and q[live.agent.elbow] == pytest.approx(live.aim(), abs=.1)
+                                               for on, q, at in live.agent.packets)   # with the start of the arm, not after its arrival
+    assert live.up_at(quiet)                                           # arm on target until the end of the speech, then return
     assert not live.up_at(quiet + 1.) and live.agent.packets[-1][0] == 0
     assert len(live.said) == 1 and task["result"]["answer"] == sentence   # said once, although the task ends with the same answer
+    assert "correction" not in task["result"]
     if action == "approach":
         assert task["result"]["pointing"]["speech_heard"] is True and task["result"]["pointing"]["held_s"] > 3.5
 
@@ -655,18 +881,114 @@ def test_waiting_for_the_end_of_a_task_also_ends_when_there_is_something_to_say(
     while not live.hub.active:
         time.sleep(.01)
     state = live.hub.wait_status(live.hub.active["task"]["task_id"], 20000)
-    assert state["active"] and state["say"]["answer"] == "Tới nơi rồi nè, nó đây nè."
+    assert state["active"] and state["say"]["answer"] in ARRIVED
     live.hub.cancel()
     live.finish()
 
 
-def test_an_arm_that_does_not_follow_is_told_as_that_at_once(live):
-    live = live()
+@pytest.mark.parametrize("action", ["approach", "find_and_point"])
+def test_an_arm_that_does_not_follow_comes_down_at_once_and_is_corrected(live, action):
+    live = live(action)
     live.agent.mode["sag"] = .5   # 29 degrees
     live.voice.start()
-    pointing = live.finish()["result"]["pointing"]
-    assert pointing["reason"] == "the arm did not follow the command" and pointing["max_joint_error_deg"] > 20
-    assert [r["answer"] for _, r, _ in live.said] == ["Tới nơi rồi nè, mà mình chỉ tay chưa được."] and "hold" not in live.robot.log
+    result = live.finish()["result"]
+    assert result["correction"] in trouble.NOT_POINTED
+    assert len(live.said) == 1 and "chưa được" not in live.said[0][1]["answer"]   # the early sentence; the correction comes after the task
+    assert "hold" not in live.robot.log and live.robot.log[-1] == "release" and live.agent.packets[-1][0] == 0
+    if action == "approach":
+        assert result["answer"] == "Tới nơi rồi nè, mà mình chỉ tay chưa được."
+        assert result["pointing"]["reason"] == "the arm did not follow the command" and result["pointing"]["max_joint_error_deg"] > 20
+
+
+# ---------------------------------------------------------------- the sentence at the start of a body turn
+def turning(live, tmp_path, then):
+    """A search that accepts an object and turns to it for .6 s. `then` "found" points, any other status ends the search with it."""
+    found, running = live.robot.backend._search, tmp_path / "running"
+    running.mkdir()
+
+    def search(task, cancel, face_only):
+        if task["query"] != "quả bóng":
+            return {"status": "not_found_in_observed_views"}
+        live.robot.backend.search = SimpleNamespace(ACTIVE={"output": running, "cancel": running / "cancel"})
+        try:
+            with (running / "events.jsonl").open("w") as log:
+                for state in ("REST_ARMS", "TARGET_NEEDS_STEPS", "TARGET_TURN"):
+                    time.sleep(.2)
+                    log.write(json.dumps({"round": 1, "state": state}) + "\n")
+                    log.flush()
+                live.turned_at = time.monotonic()
+                if cancel.wait(.6):
+                    return {"status": "cancelled", "answer": "Mình dừng rồi."}
+        finally:
+            live.robot.backend.search.ACTIVE = None
+        return found(task, cancel, face_only) if then == "found" else {"status": then, "answer": "Câu của phần tìm."}
+    live.robot.backend._search = search
+    return live
+
+
+def says_that_it_turns(live):
+    """Runs the voice call to its end: the find is announced at the turn, before the arm gets any command."""
+    live.voice.start()
+    live.voice.join(15)
+    (told, result, active), = live.said
+    assert result["answer"] == backends.TURNING and result["status"] == "found" and active
+    assert 0 <= told - live.turned_at < .5 and not any(on for on, _, _ in live.agent.packets)
+
+
+def test_a_turn_to_the_object_is_announced_and_the_pointing_adds_no_second_sentence(live, tmp_path):
+    live = turning(live("find_and_point"), tmp_path, "found")
+    offered, progress = [], live.robot.backend.run
+    live.robot.backend.run = lambda task, cancel, tell, *more: progress(
+        task, cancel, lambda state: (offered.append(state["say"]["answer"]) if "say" in state else None, tell(state)), *more)
+    says_that_it_turns(live)
+    live.speak(1.)
+    result = live.finish()["result"]
+    assert result["status"] == "found" and "correction" not in result and any(on for on, _, _ in live.agent.packets)
+    assert offered == [backends.TURNING] and len(live.said) == 1
+
+
+@pytest.mark.parametrize("status,text", [("target_lost_after_recenter", backends.AFTER_TURN["target_lost_after_recenter"]),
+                                         ("target_unreachable", "Câu của phần tìm."), ("failed", trouble.NOT_POINTED)])
+def test_an_object_that_is_not_confirmed_after_the_turn_is_corrected(live, tmp_path, status, text):
+    live = turning(live("find_and_point"), tmp_path, status)
+    says_that_it_turns(live)
+    result = live.finish()["result"]
+    assert result["status"] == status and result["correction"] in (text if isinstance(text, tuple) else (text,))
+    assert "thấy rồi" not in result["correction"].lower()
+    assert len(live.said) == 1 and not any(on for on, _, _ in live.agent.packets)
+
+
+def test_an_arm_that_does_not_follow_after_the_turn_is_corrected(live, tmp_path):
+    live = turning(live("find_and_point"), tmp_path, "found")
+    live.agent.mode["sag"] = .5
+    says_that_it_turns(live)
+    assert live.finish()["result"]["correction"] in trouble.NOT_POINTED
+
+
+@pytest.mark.parametrize("how", ["replaced", "cancelled"])
+def test_a_turn_that_another_order_ends_is_not_corrected(live, tmp_path, how):
+    live = turning(live("find_and_point"), tmp_path, "target_lost_after_recenter")
+    says_that_it_turns(live)
+    first = live.hub.active["task"]["task_id"]
+    if how == "replaced":
+        code, reply = live.hub.route("/tasks", {"action": "find_and_point", "query": "cái ghế", "request_id": "r2", "replace": True})
+        assert code == 202 and reply["replaces"] == first
+    else:
+        live.hub.cancel()
+    end = time.monotonic() + 10
+    while (live.hub.active or live.hub.pending) and time.monotonic() < end:
+        time.sleep(.01)
+    old = live.hub.results[first]
+    assert old["status"] == "cancelled" and "correction" not in json.dumps(old) and ("replaced_by" in old) is (how == "replaced")
+    assert len(live.said) == 1
+
+
+def test_without_a_turn_a_search_that_ends_without_a_find_has_no_correction(live):
+    live = live("find_and_point")
+    live.robot.backend._search = lambda task, cancel, face_only: {"status": "not_found_in_observed_views"}
+    live.voice.start()
+    result = live.finish()["result"]
+    assert "correction" not in result and [r["answer"] for _, r, _ in live.said] == [result["answer"]]
 
 
 def test_another_sentence_that_still_plays_is_not_taken_for_ours(tmp_path):

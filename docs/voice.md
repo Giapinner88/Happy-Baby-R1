@@ -50,8 +50,16 @@ Mô hình bên trong KB002 chọn bằng `mode` trong `model_routing.json`:
   file nào, KB002 chỉ biết đoạn "Thông tin bối cảnh" trong `voice/config/prompt.txt`.
 - Chuyện cười và truyện ngắn nằm trong `voice/config/stories.json`, KB002 kể nguyên văn và không lặp cho tới khi hết. Khách
   xin một chủ đề không có trong kho thì mô hình tự kể.
-- Khi tìm hoặc đi tới vật, assistant tự nói câu đệm sau 0,5, 9, 20 và 35 giây (`WAITING` trong
-  `assistant/runtime/r1_assistant/voice.py`). Robot bỏ qua câu đệm khi có người đang nói.
+- Nhận lệnh tìm, đi tới hoặc nhìn thì robot nói ngay một câu nhận lời ngắn, chọn ngẫu nhiên và không nhắc lại yêu cầu (`TAKEN`
+  trong `assistant/runtime/r1_assistant/voice.py`). Phải tìm lâu thì cứ khoảng 5 giây nói thêm một câu, cả lượt nhiều nhất năm
+  câu (`WAITING`). Có người đang nói thì robot im.
+- Khi tác vụ có kết quả, câu đệm đang chờ hoặc đang phát bị cắt ngay để nói kết quả. Log: `the waiting sentence is cut`.
+- Lệnh tìm, chỉ hoặc đi rõ ràng thay việc tìm hoặc đi đang chạy: assistant hủy việc cũ, chờ việc cũ kết thúc và tay được thả
+  (tối đa 12 giây) rồi mới bắt đầu. Quá hạn thì không bắt đầu và robot nói rõ. Cử chỉ và chụp ảnh vẫn phải chờ nhau như cũ.
+- "Thu tay lại", "hạ tay xuống" và câu tương tự gọi thẳng công cụ dừng, không qua mô hình. Log: `The words lower the arm`.
+- Robot nói "Thấy rồi" ngay lúc tay bắt đầu đưa lên và giữ tay tới khi nói xong.
+- Trong 60 giây sau khi chưa tìm thấy vật, câu chỉ có vị trí như "bên phải bạn đấy" hoặc "ở sau lưng" là lệnh tìm lại vật đó ở
+  phía đó. "Bên phải mình" là phía của người nói nên không được dùng làm hướng nhìn.
 - Để Realtime trả lời mọi câu như bản cũ: đặt `HB_DIALOGUE=openai` trong `stack.env` rồi restart dịch vụ giọng nói.
 - Log mỗi lượt: `KB002 answers after ...ms: <lý do>` hoặc `KB002 hands over after ...ms: <lý do>`.
 
@@ -72,8 +80,25 @@ không tự trả lời.
 - Khi có người ngắt lời, câu đang đọc bị hủy và âm thanh tới muộn bị bỏ.
 - Chọn giọng và mô hình ở `tts.reader` trong `voice/config/tuning.yaml`. File `assistant/config/tts_voice.json` có mục
   `openai_reader` tương ứng, chỉ được dùng khi đặt `HB_TTS_CONFIG`. Đặt `fallback: false` để tắt việc tự đổi.
+- Giọng dự phòng được nối sẵn khi `hb_voice` khởi động, nên lúc đổi giọng không mất thêm khoảng 1,4 giây để kết nối.
+- Chọn giọng bằng một tên ở `tts.voice` trong `voice/config/tuning.yaml`: `happybaby`, `marin`, `cedar`, `sage`... Để trống thì theo
+  `tts.provider`. Đổi xong cần khởi động lại `hb_voice`.
 - Log khi đổi: `ElevenLabs is out (<lý do>): the OpenAI reader ... speaks for the rest of this session`.
 - Log khi mô hình đọc khác câu đã cho: `OpenAI reader said something else`.
+
+### Câu có sẵn của robot
+
+Khoảng 175 câu cố định (xác nhận, câu chờ, đã thấy, nhờ tránh đường, dừng) được đọc sẵn một lần rồi giữ trên đĩa, nên phát ra
+ngay, không phải chờ giọng đọc 0,8 đến 1,2 giây.
+
+- Chỗ giữ: `/var/lib/hbnew_voice/own_lines` của HB_new. Systemd tạo thư mục này từ `StateDirectory=hbnew_voice`. Bản HB gốc không
+  có thư mục này. Gỡ hay quay lại bản cũ cũng không xóa nó, vì âm thanh đã trả tiền.
+- Mỗi giọng có một bộ riêng. Bộ của ElevenLabs chỉ được làm sau khi ElevenLabs đã nói trong phiên đó.
+- Các câu còn thiếu được làm lúc yên tĩnh, từng câu một, sau khi robot đã nói câu đầu tiên. Mỗi phiên tối đa 180 lần gọi, mỗi câu
+  tối đa 3 lần gọi tính qua mọi phiên. Khi hết tiền thì dừng sau một lần gọi.
+- `HB_PREPARE_LINES=none` tắt việc làm sẵn. `HB_PREPARE_LINES=all` làm sẵn cả khi không có thư mục cố định, khi đó mỗi lần khởi
+  động lại máy phải trả tiền lại. Bỏ trống là mặc định: chỉ làm sẵn khi có thư mục cố định.
+- Câu trả lời tự do và lời người nói không bao giờ được giữ.
 
 ## 2. Yêu cầu trước khi chạy
 

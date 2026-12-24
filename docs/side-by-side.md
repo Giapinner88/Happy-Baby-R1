@@ -101,3 +101,13 @@ hai lệnh `sudo hb-switch` ở trên, nên chạy chúng là xác nhận robot 
 - Khi quay về, lệnh bật lại đúng các dịch vụ đã chạy trước lúc chuyển.
 - Trong lúc bản mới chạy, mọi lần bật dịch vụ của bản gốc đều bị bỏ qua.
 - Nếu `status` báo nhiều hơn một `run_r1`, nhấn E-stop trước rồi mới xử lý.
+
+## 5. Nhật ký nguồn điện
+
+Khi bản mới chạy, `hbnew_power_log` ghi điện áp, dòng, số lần quá dòng, xung GPU, nhiệt độ, RAM trống và pin (25 dòng mỗi
+giây) vào `~/HB_new/integration/logs/power`. Nó chỉ đọc. Nếu nó lỗi, việc chuyển bản và các dịch vụ khác không đổi. Nó chỉ
+xóa file cũ của chính nó khi tổng vượt 256 MB. Sau khi máy tính tự khởi động lại, xem 5 giây cuối:
+
+```bash
+python3 ~/HB_new/integration/scripts/power_log.py --last
+```

@@ -9,6 +9,14 @@ import math
 import cv2
 import numpy as np
 
+# Part of the object that must stay in the picture. Coming closer, a door or a cabinet no longer fits: the visible part
+# is then the landmark to walk to.
+MIN_VISIBLE, MIN_VISIBLE_PX = .15, 8
+# Coming closer, the camera looks down on the object more steeply, and the stiff comparison with the first picture falls below its floor although
+# the tracker still holds the very same object (three of three losses in the simulation of 2026-12-24, 15:45). Then the first picture may be
+# tilted and stretched a little before it is compared. Right object: 0.47 and more. Random places and other objects: 0.43 at most.
+VIEW_FROM, VIEW_SCORE, VIEW_SHIFT, VIEW_PX = .5, .45, .25, 96   # tried below this plain score; needed; corners may move by this part of the size; longest side compared
+
 
 class FeatureTarget:
     def __init__(self, config, reference, box):
@@ -45,6 +53,14 @@ class FeatureTarget:
         self.points = self.features(self.previous, self.mask(reference.shape[:2], inset=0.))
         if self.points is None or len(self.points) < config['min_features']:
             raise ValueError('insufficient reference features')
+        # Points on the wall behind a slim object move differently while the robot walks. A frame with fewer agreeing points
+        # than min_inlier_ratio, but at least this part, still counts when the picture itself matches well (0 = off).
+        self.checked_ratio = config.get('checked_inlier_ratio', 0.)
+        self.checked_score = config.get('checked_template_score', .8)
+        if type(self.checked_ratio) not in (int, float) or not (self.checked_ratio == 0 or .5 <= self.checked_ratio <= 1):
+            raise ValueError('invalid checked_inlier_ratio')
+        if type(self.checked_score) not in (int, float) or not config['min_template_score'] <= self.checked_score <= 1:
+            raise ValueError('invalid checked_template_score')
         self.last_stamp = None
         self.lost = False
         self.recovery_frames = config.get('recovery_max_frames',0)
@@ -63,6 +79,10 @@ class FeatureTarget:
         if type(self.refresh_score) not in (int,float) or not (self.refresh_score==0 or .8<=self.refresh_score<=1):
             raise ValueError('invalid template_refresh_score')
         if type(self.seed_floor) not in (int,float) or not 0<=self.seed_floor<1:raise ValueError('invalid seed_floor_score')
+        self.refresh_frames=config.get('template_refresh_frames',3)   # tracked frames between two refreshes
+        if type(self.refresh_frames) is not int or not 1<=self.refresh_frames<=10:raise ValueError('invalid template_refresh_frames')
+        side=max(self.template.shape);self.view_step=max(1.,side/VIEW_PX);self.view_warp=None
+        self.seed_view=self.view(self.previous,0.)[0]
         self.seed_template=self.template.copy();self.frames_since_refresh=0;self.refreshes=0
         # Treat a single geometry-gate failure as recoverable (bounded by recovery_max_frames/recovery_max_s).
         self.recover_geometry=bool(config.get('recover_geometry',False))
@@ -75,11 +95,58 @@ class FeatureTarget:
     def mask(self, shape, inset=None):
         if inset is None:
             inset = self.config['depth_inset_fraction']
-        centre = self.corners.mean(axis=0)
-        polygon = centre+(self.corners-centre)*(1-2*inset)
+        corners = np.clip(self.corners, 0, (shape[1], shape[0]))   # the part inside the picture
+        centre = corners.mean(axis=0)
+        polygon = centre+(corners-centre)*(1-2*inset)
         mask = np.zeros(shape, np.uint8)
         cv2.fillConvexPoly(mask, np.rint(polygon).astype(np.int32), 255)
         return mask
+
+    @staticmethod
+    def correlation(patch, template, inside):
+        """Normalised correlation over the pixels that are inside the picture, or None when they say nothing."""
+        if inside.sum() < MIN_VISIBLE_PX**2:
+            return None
+        a, b = patch[inside].astype(np.float64), template[inside].astype(np.float64)
+        a, b = a-a.mean(), b-b.mean()
+        norm = math.sqrt(float(a@a)*float(b@b))
+        return float(a@b)/norm if norm > 0 else None
+
+    def view(self, gray, margin=VIEW_SHIFT):
+        """(the place of the object with `margin` around it, as large as in the first picture or smaller, and which pixels are inside the picture)."""
+        x0, y0 = self.template_coordinates[0, 0, :2]
+        h, w = self.template.shape
+        xx, yy = np.meshgrid(np.arange(x0-margin*w, x0+(1+margin)*w-.5, self.view_step), np.arange(y0-margin*h, y0+(1+margin)*h-.5, self.view_step))
+        at = np.stack((xx, yy, np.ones_like(xx)), axis=-1)@self.cumulative[:2].T
+        inside = (at[..., 0] >= 0) & (at[..., 0] <= gray.shape[1]-1) & (at[..., 1] >= 0) & (at[..., 1] <= gray.shape[0]-1)
+        return cv2.remap(gray, at[..., 0].astype(np.float32), at[..., 1].astype(np.float32), cv2.INTER_LINEAR), inside
+
+    def view_score(self, gray, cumulative):
+        """Correlation with the first picture after a small affine change of view, or None. It starts from the change found last, which grows slowly."""
+        kept, self.cumulative = self.cumulative, cumulative
+        try:
+            wide, inside = self.view(gray)
+        finally:
+            self.cumulative = kept
+        h, w = self.seed_view.shape
+        start, best = np.float32([[1, 0, VIEW_SHIFT*w], [0, 1, VIEW_SHIFT*h]]), None
+        last = start if self.view_warp is None else self.view_warp
+        try:
+            found = cv2.findTransformECC(self.seed_view, wide, last.copy(), cv2.MOTION_AFFINE,
+                                         (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 50, 1e-4), inside.astype(np.uint8), 5)[1]
+        except cv2.error:   # no overlap or no convergence
+            found = last
+        corners, limit = np.array([[0, w, w, 0], [0, 0, h, h], [1, 1, 1, 1]], float), np.array([[VIEW_SHIFT*w], [VIEW_SHIFT*h]])
+        for warp in (found, last):   # the change found last still fits nearly when the search slides off to a skewed one
+            if not np.isfinite(warp).all() or (np.abs((warp-start)@corners) > limit).any():
+                continue
+            seen = cv2.warpAffine(inside.astype(np.uint8), warp, (w, h), flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP).astype(bool)
+            score = self.correlation(cv2.warpAffine(wide, warp, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP), self.seed_view, seen)
+            if score is not None and (best is None or score > best):
+                best, kept = score, warp
+        if best is not None and best >= VIEW_SCORE:
+            self.view_warp = kept
+        return best
 
     def fail(self, reason, **diagnostic):
         self.lost = True
@@ -149,14 +216,20 @@ class FeatureTarget:
         scale = math.hypot(matrix[0, 0], matrix[1, 0])
         proposed = self.corners@matrix[:, :2].T+matrix[:, 2]
         shift = float(np.linalg.norm(proposed.mean(axis=0)-self.corners.mean(axis=0)))
-        if ratio < c['min_inlier_ratio'] or not c['scale_min'] <= scale <= c['scale_max'] or shift > c['max_step_px']:
-            return self.fail('geometry_gate', inlier_ratio=ratio, scale_step=scale, centre_step_px=shift,
-                             gap_s=None if self.last_stamp is None else stamp-self.last_stamp, inliers=int(inliers.sum()), tracked_points=int(valid.sum()))
+        geometry = dict(inlier_ratio=ratio, scale_step=scale, centre_step_px=shift, inliers=int(inliers.sum()), tracked_points=int(valid.sum()),
+                        gap_s=None if self.last_stamp is None else stamp-self.last_stamp)
+        doubtful = ratio < c['min_inlier_ratio']
+        if doubtful and not (self.checked_ratio and ratio >= self.checked_ratio and inliers.sum() >= 2*c['min_features']) \
+                or not c['scale_min'] <= scale <= c['scale_max'] or shift > c['max_step_px']:
+            return self.fail('geometry_gate', **geometry)
         x0, y0 = np.floor(proposed.min(axis=0)).astype(int)
         x1, y1 = np.ceil(proposed.max(axis=0)).astype(int)
         h, w = gray.shape
-        if not (0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h):
-            return self.fail('object_outside_image')
+        full = max(1, (x1-x0)*(y1-y0))
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+        visible = float(max(0, x1-x0)*max(0, y1-y0)/full)
+        if min(x1-x0, y1-y0) < MIN_VISIBLE_PX or visible < MIN_VISIBLE:
+            return self.fail('object_outside_image', visible_fraction=visible)
         # Align the current image to the fixed reference, rather than resizing
         # a rounded bbox (one pixel of rounding can destroy texture correlation).
         step_transform = np.eye(3)
@@ -165,14 +238,19 @@ class FeatureTarget:
         mapped = self.template_coordinates@cumulative[:2].T
         patch = cv2.remap(gray, mapped[..., 0].astype(np.float32), mapped[..., 1].astype(np.float32),
                           cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
-        score = float(cv2.matchTemplate(patch, self.template, cv2.TM_CCOEFF_NORMED)[0, 0])
-        if not math.isfinite(score) or patch.std() < 2 or score < c['min_template_score']:
-            return self.fail('appearance_mismatch', template_score=score if math.isfinite(score) else None, scale_step=scale, centre_step_px=shift)
-        seed_score = None
+        inside = ((mapped[..., 0] >= 0) & (mapped[..., 0] <= w-1) & (mapped[..., 1] >= 0) & (mapped[..., 1] <= h-1))
+        score = self.correlation(patch, self.template, inside)
+        if score is None or patch[inside].std() < 2 or score < c['min_template_score']:
+            return self.fail('appearance_mismatch', template_score=score, scale_step=scale, centre_step_px=shift)
+        seed_score = view_score = None
         if self.refresh_score:
-            seed_score = float(cv2.matchTemplate(patch, self.seed_template, cv2.TM_CCOEFF_NORMED)[0, 0])
-            if not math.isfinite(seed_score) or seed_score < self.seed_floor:
-                return self.fail('appearance_mismatch', seed_template_score=seed_score)
+            seed_score = self.correlation(patch, self.seed_template, inside)
+            if seed_score is not None and seed_score < VIEW_FROM:
+                view_score = self.view_score(gray, cumulative)
+            if seed_score is None or seed_score < self.seed_floor and (view_score is None or view_score < VIEW_SCORE):
+                return self.fail('appearance_mismatch', seed_template_score=seed_score, seed_view_score=view_score)
+        if doubtful and score < self.checked_score:
+            return self.fail('geometry_gate', template_score=score, **geometry)
         self.corners = proposed.astype(np.float32)
         self.cumulative = cumulative
         depth_mask = self.mask(gray.shape).astype(bool)
@@ -181,9 +259,9 @@ class FeatureTarget:
             return self.fail('insufficient_features_after_update')
         self.previous, self.last_stamp, self.box = gray, stamp, (int(x0), int(y0), int(x1), int(y1))
         self.frames_since_refresh += 1
-        if self.refresh_score and score >= self.refresh_score and self.frames_since_refresh >= 3:
-            self.template = patch.copy();self.frames_since_refresh = 0;self.refreshes += 1
-        return {'status': 'tracked', 'seed_template_score': seed_score, 'template_refreshes': self.refreshes, 'target_id': c['target_id'], 'bbox_xyxy_pixels': list(self.box),
+        if self.refresh_score and score >= self.refresh_score and self.frames_since_refresh >= self.refresh_frames:
+            self.template = np.where(inside, patch, self.template);self.frames_since_refresh = 0;self.refreshes += 1
+        return {'status': 'tracked', 'visible_fraction': visible, 'seed_template_score': seed_score, 'seed_view_score': view_score, 'template_refreshes': self.refreshes, 'target_id': c['target_id'], 'bbox_xyxy_pixels': list(self.box),
                 'feature_count': int(len(self.points)), 'inlier_ratio': ratio,
                 'template_score': score, 'scale_step': scale, 'centre_step_px': shift,
                 'mask_pixels': int(depth_mask.sum()), 'mask_kind': 'bbox_interior_proxy_not_segmentation',

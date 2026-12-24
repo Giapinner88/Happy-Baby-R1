@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import types
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,7 +17,7 @@ from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
 from pipecat.workers.runner import WorkerRunner
 
 from hb_voice.app import ServerTurnRealtimeLLMService
-from hb_voice.camera_consent import CameraConsent, is_refusal, requests_look, requests_task
+from hb_voice.camera_consent import CameraConsent, agrees, clear_order, is_refusal, requests_look, requests_task
 from hb_voice.latency import GestureTurnGuardProcessor
 from hb_voice.vision_reply import VisionReplyCoordinator
 from hb_voice.vision_tools import CameraCapture, VisionToolController
@@ -332,7 +333,7 @@ class ConsentTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(tools[1].handler, handler)  # stopping never needs permission
         consent.observe("Tìm quả bóng", "a")
         reply = AsyncMock()
-        await tools[0].handler(SimpleNamespace(result_callback=reply))
+        await tools[0].handler(SimpleNamespace(arguments={"query": "quả bóng"}, result_callback=reply))
         reply.assert_awaited_once_with({"status": "needs_clarification"})
         consent.open_turn()
         consent.observe("Bên trái", "b")
@@ -434,6 +435,16 @@ class HandsFreeActionConsentTest(unittest.IsolatedAsyncioTestCase):
             ("approach_object", "tìm {target} rồi đi tới đó nhé"),
             ("approach_object", "tìm {target}, sau đó đi tới nó"),
             ("find_and_point", "ờ tìm cái {target} ở đằng kia giúp mình với"),
+            # refused on the robot, because the object was compared word by word
+            ("find_and_point", "hãy tìm và chỉ ở {target} đi."),
+            ("find_and_point", "Ờ thế bạn tìm mình cứ hỏi đi"),
+            ("find_and_point", "Ờ tìm và chỉ báo đấy"),
+            ("find_and_point", "thêm vào chỉ vào bình ưa"),
+            ("find_and_point", "bạn thử tìm {target} xem."),
+            ("approach_object", "đi tới gần, đi tới gần"),
+            ("approach_object", "đi tới mình cứ hỏi"),
+            ("approach_object", "bạn ra chỗ {target} giúp mình"),
+            ("approach_object", "đi tới nó"),
         )
         blocked = (
             ("approach_object", "tìm {target}", "unclear"),
@@ -447,7 +458,8 @@ class HandsFreeActionConsentTest(unittest.IsolatedAsyncioTestCase):
             ("approach_object", "tìm và chỉ vào {target}", "unclear"),
             ("approach_object", "tìm và đi tới {target} thôi đừng", "refused"),
             ("approach_object", "nếu tìm và đi tới {target} thì sao", "unclear"),
-            ("approach_object", "đi tới nó", "unclear"),
+            ("approach_object", "kể chuyện về {target} đi", "unclear"),
+            ("find_and_point", "có nên tìm {target} không", "unclear"),
         )
         for target in targets:
             cases = [(tool, template, "granted") for tool, template in permitted] + list(blocked)
@@ -459,29 +471,29 @@ class HandsFreeActionConsentTest(unittest.IsolatedAsyncioTestCase):
                     consent.observe(text, "current")
                     self.assertEqual(await consent.authorize(task=True, tool=tool, query=target), expected)
 
-    async def test_it_means_the_object_named_before(self):
-        async def ask(consent, text, tool, query):
+    async def test_a_plain_yes_answers_only_the_question_that_was_asked(self):
+        async def ask(consent, text, tool, query="bình cứu hỏa"):
             consent.open_turn()
             consent.observe(text, text)
             return await consent.authorize(task=True, tool=tool, query=query)
 
-        for text, tool, query, expected in (
-            ("tìm và đi tới và chỉ vào nó", "approach_object", "bình cứu hỏa", "granted"),
-            ("đi tới đi", "approach_object", "bình cứu hoả", "granted"),
-            ("chỉ vào nó đi", "find_and_point", "bình cứu hỏa", "granted"),
-            ("chỉ vào nó đi", "approach_object", "bình cứu hỏa", "unclear"),
-            ("đi tới nó", "approach_object", "quả bóng", "unclear"),
-            ("đi tới cái... mình chưa nghĩ ra", "approach_object", "bình cứu hỏa", "unclear"),
-            ("Ừ", "approach_object", "bình cứu hỏa", "unclear"),
+        for text, tool, expected in (
+            ("Ừ", "approach_object", "granted"),
+            ("đúng rồi, đi đi", "approach_object", "granted"),
+            ("Ừ", "find_and_point", "unclear"),
+            ("không", "approach_object", "refused"),
+            ("ừ nhưng mà khoan đã", "approach_object", "refused"),
+            ("hôm nay trời đẹp", "approach_object", "unclear"),
         ):
-            with self.subTest(text=text, tool=tool, query=query):
+            with self.subTest(text=text, tool=tool):
                 consent = CameraConsent(local_turns=True, wait_s=0)
-                self.assertEqual(await ask(consent, "bình cứu hỏa ở đâu", "approach_object", "bình cứu hỏa"), "unclear")
-                self.assertEqual(await ask(consent, text, tool, query), expected)
+                self.assertEqual(await ask(consent, "bình cứu hỏa kia kìa", "approach_object"), "unclear")
+                self.assertEqual(await ask(consent, text, tool), expected)
+        self.assertEqual(await ask(CameraConsent(local_turns=True, wait_s=0), "Ừ", "approach_object"), "unclear")
         consent = CameraConsent(local_turns=True, wait_s=0)
-        await ask(consent, "bình cứu hỏa ở đâu", "approach_object", "bình cứu hỏa")
-        self.assertEqual(await ask(consent, "thôi đừng đi", "approach_object", "bình cứu hỏa"), "refused")
-        self.assertEqual(await ask(consent, "đi tới nó", "approach_object", "bình cứu hỏa"), "unclear")
+        await ask(consent, "bình cứu hỏa kia kìa", "approach_object")
+        await ask(consent, "thôi đừng đi", "approach_object")
+        self.assertEqual(await ask(consent, "Ừ", "approach_object"), "unclear")
 
     async def test_people_can_be_looked_for(self):
         for text, query in (("tìm và chỉ vào người đang đứng đi", "người đang đứng"), ("tìm người đi", "người")):
@@ -510,11 +522,270 @@ class HandsFreeActionConsentTest(unittest.IsolatedAsyncioTestCase):
         consent.observe("Ừ", "3")
         self.assertEqual(await consent.authorize(), "unclear")
 
-    async def test_rejects_wrong_target_and_matches_classifier(self):
-        for query, expected in (
-            ("chai nhựa", "unclear"), ("ly", "unclear"), ("cái ly đỏ", "granted"),
-        ):
+    async def test_an_order_needs_a_thing_but_not_its_exact_words(self):
+        for query, expected in (("nó", "unclear"), ("cái gì đó", "unclear"), ("", "unclear"), ("ly", "granted"), ("cái ly đỏ", "granted")):
             with self.subTest(query=query):
                 consent = CameraConsent(local_turns=True)
                 consent.observe("Đi tới cái ly đỏ", "1")
                 self.assertEqual(await consent.authorize(task=True, tool="approach_object", query=query), expected)
+
+
+class AskingBackTest(unittest.IsolatedAsyncioTestCase):
+    """The robot of 2026-12-23 asked "đúng không?" again and again. The sentences are what it heard that evening."""
+
+    def setUp(self):
+        self.consent, self.ran, self.status = CameraConsent(local_turns=True, wait_s=0), [], "found"
+
+    async def say(self, text, query="bình cứu hỏa", tool="find_and_point", status="found", gap=False):
+        """One turn in which the model calls the tool. What it looked for, or what the robot was told instead."""
+        out = []
+
+        async def handler(params):
+            self.ran.append((tool, params.arguments["query"]))
+            await params.result_callback({"status": status, "answer": "."})
+
+        async def result(value, **_):
+            out.append(value)
+        self.consent.open_turn()
+        self.consent.observe(text, f"{len(self.ran)} {text} {id(out)}")
+        self.consent.in_doubt = gap
+        before = len(self.ran)
+        await self.consent._gated(handler, tool=tool)(types.SimpleNamespace(arguments={"query": query}, result_callback=result))
+        return self.ran[-1][1] if len(self.ran) > before else out[0]["status"]
+
+    async def test_a_clear_order_runs_at_once(self):
+        for text, query in (
+            ("tìm bình cứu hỏa", "bình cứu hỏa"), ("hãy hãy chỉ vào ghế đi.", "ghế"), ("Ờ hãy hãy chỉ vào cái ghế đi.", "cái ghế"),
+            ("hãy tìm hiểu, hãy tìm mà chỉ vào cái ghế đi", "cái ghế"), ("Thế thì mời chỉ vào ghế đi.", "ghế"),
+            ("Không không tìm thùng giấy nữa mà tìm cái ghế đi.", "cái ghế"), ("nghe tìm ở chỉ ở bình cứu hỏa đi", "bình cứu hỏa"),
+            ("ê từ mày chỉ có bên cứu hoả đi", "bình cứu hỏa"), ("Bạn hãy lặp lại cánh cửa đi.", "cánh cửa"),
+            ("cái màn hình bên phải ấy", "màn hình bên phải"),
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.assertEqual(await self.say(text, query), query)
+
+    async def test_a_direction_continues_the_search(self):
+        for text, side in (
+            ("Ở sau lưng lưng bạn ấy.", "sau lưng"), ("Ở bên phải", "bên phải"), ("bên phải bạn đấy", "bên phải"), ("bên trái", "bên trái"),
+            ("nó nằm phía tay trái ấy", "bên trái"), ("hình như đằng sau bạn thì phải", "sau lưng"), ("quay sang phải xem", "bên phải"),
+            ("không phải bên trái, bên phải cơ", "bên phải"), ("bình cứu hỏa ở phía sau cơ", "sau lưng"),
+        ):
+            for query in ("bình cứu hỏa", "nó", "bình cứu hỏa " + side):
+                with self.subTest(text=text, query=query):
+                    self.setUp()
+                    await self.say("tìm bình cứu hỏa đi", status="not_found_in_observed_views")
+                    self.assertEqual(self.consent.follow_up(text), ("find_and_point", "bình cứu hỏa " + side))
+                    self.assertEqual(await self.say(text, query), "bình cứu hỏa " + side)
+
+    async def test_the_side_of_a_first_order_reaches_the_search(self):
+        for text, tool, side in (
+            ("đi tới cái ghế sau lưng bạn", "approach_object", "sau lưng"), ("chỉ cái ghế sau lưng bạn", "find_and_point", "sau lưng"),
+            ("tìm cái ghế ở đằng sau đi", "find_and_point", "sau lưng"), ("Đi tới cái ghế phía sau bạn nhé.", "approach_object", "sau lưng"),
+            ("đi tới cái ghế bên trái bạn", "approach_object", "bên trái"), ("chỉ vào cái ghế bên phải của bạn", "find_and_point", "bên phải"),
+            ("chỉ vào cái ghế không phải bên trái mà bên phải ấy", "find_and_point", "bên phải"),
+        ):
+            for query in ("cái ghế", "cái ghế " + side):
+                with self.subTest(text=text, query=query):
+                    self.setUp()
+                    self.assertEqual(await self.say(text, query, tool), "cái ghế " + side)
+
+    async def test_a_side_of_something_else_is_not_the_side_of_the_robot(self):
+        for text in ("đi tới cái ghế bên phải cái bàn", "đi tới cái ghế bên trái chậu cây", "đi tới cái ghế sau lưng mình", "đi tới cái ghế đằng sau tivi",
+                     "đi tới cái ghế", "quay sang phải rồi đi tới cái ghế"):
+            with self.subTest(text=text):
+                self.setUp()
+                self.assertEqual(await self.say(text, "cái ghế", "approach_object"), "cái ghế")
+
+    async def test_the_new_side_replaces_the_old_one(self):
+        await self.say("tìm màn hình bên trái đi", "màn hình bên trái", status="not_found_in_observed_views")
+        self.assertEqual(await self.say("bên phải ấy", "màn hình"), "màn hình bên phải")
+
+    async def test_another_place_is_an_answer_too_but_no_side(self):
+        for text in ("trên bàn kìa", "ở sau lưng mình này", "bên phải cái bàn ấy", "ở góc phòng"):
+            with self.subTest(text=text):
+                self.setUp()
+                await self.say("tìm bình cứu hỏa đi", status="not_found_in_observed_views")
+                self.assertIsNone(self.consent.follow_up(text))
+                self.assertEqual(await self.say(text), "bình cứu hỏa")
+
+    async def test_a_direction_alone_is_nothing_without_a_recent_search(self):
+        self.assertIsNone(self.consent.follow_up("bên phải ấy"))
+        self.assertEqual(await self.say("bên phải ấy", "bên phải"), "needs_confirmation")
+        for found in ("found", "cancelled"):
+            self.setUp()
+            await self.say("tìm bình cứu hỏa đi", status=found)
+            self.assertIsNone(self.consent.follow_up("bên phải ấy"))
+        self.setUp()
+        await self.say("tìm bình cứu hỏa đi", status="not_found_in_observed_views")
+        self.consent._ttl_s = 0
+        self.assertIsNone(self.consent.follow_up("bên phải ấy"))
+
+    async def test_never_the_same_question_twice(self):
+        self.assertEqual(await self.say("ngồi", "màn hình bên phải"), "needs_confirmation")
+        self.assertEqual(self.consent.follow_up("đúng rồi"), ("find_and_point", "màn hình bên phải"))
+        self.assertEqual(await self.say("ngồi đi", "màn hình"), "màn hình")
+
+    async def test_a_yes_keeps_the_side(self):
+        await self.say("ngồi", "màn hình bên phải")
+        self.assertEqual(await self.say("đúng rồi", "màn hình"), "màn hình bên phải")
+
+    async def test_stop_and_no_never_start_anything(self):
+        for text in ("dừng lại", "thôi", "thôi đừng tìm nữa", "đừng tìm", "đừng tìm bình cứu hỏa", "đừng chỉ vào bình cứu hỏa nữa",
+                     "không tìm bình cứu hỏa nữa", "thôi không cần tìm đâu", "đừng tìm bên phải", "đừng chỉ vào đó mà chỉ nhìn thôi",
+                     "tìm bình cứu hỏa thôi khỏi", "không tìm ghế nữa mà đi tới bình cứu hỏa"):
+            for lost in (False, True):
+                with self.subTest(text=text, lost=lost):
+                    self.setUp()
+                    if lost:
+                        await self.say("tìm bình cứu hỏa đi", status="not_found_in_observed_views")
+                    self.assertIsNone(self.consent.follow_up(text))
+                    before = len(self.ran)
+                    for tool in ("find_and_point", "approach_object"):
+                        await self.say(text, tool=tool)
+                    self.assertEqual(len(self.ran), before)
+
+    async def test_talk_and_questions_do_not_start_a_search(self):
+        for text in ("bình cứu hỏa là gì", "mình kể bạn nghe về bình cứu hỏa", "hôm nay trời đẹp", "nếu tìm thấy bình cứu hỏa thì sao"):
+            with self.subTest(text=text):
+                self.setUp()
+                self.assertEqual(await self.say(text), "needs_confirmation")
+
+    async def test_a_walk_is_as_strict_as_before(self):
+        walk = {"tool": "approach_object", "query": "cánh cửa"}
+        self.assertEqual(await self.say("Bạn hãy lặp lại cánh cửa đi.", **walk), "needs_confirmation")
+        for text in ("cánh cửa kia kìa", "hôm nay ở nhà", "bên phải ấy"):  # said after the question, but neither yes nor an order
+            self.assertEqual(await self.say(text, **walk), "needs_confirmation", text)
+        self.assertEqual(await self.say("đúng rồi", **walk), "cánh cửa")
+        self.setUp()
+        self.assertEqual(await self.say("tìm cánh cửa", **walk), "needs_confirmation")
+        self.setUp()
+        await self.say("tìm cánh cửa", "cánh cửa", status="not_found_in_observed_views")
+        self.assertEqual(await self.say("bên phải ấy", **walk), "needs_confirmation")  # a search does not become a walk
+
+    async def test_a_walk_with_a_missing_word_is_asked_back_once(self):
+        walk = {"tool": "approach_object", "query": "cánh cửa"}
+        self.assertEqual(await self.say("đi tới cánh cửa đi", gap=True, **walk), "needs_confirmation")
+        self.assertEqual(await self.say("đúng rồi", **walk), "cánh cửa")
+        self.assertEqual(await self.say("chỉ vào cánh cửa đi", "cánh cửa", gap=True), "cánh cửa")
+
+    async def test_an_ordered_walk_that_found_nothing_goes_on_with_the_direction(self):
+        await self.say("đi tới cánh cửa đi", "cánh cửa", "approach_object", status="not_found")
+        self.assertEqual(await self.say("bên phải ấy", "cánh cửa", "approach_object"), "cánh cửa bên phải")
+
+    async def test_one_yes_is_enough(self):
+        yes = ("đúng", "được", "phải", "đúng rồi", "ừ đúng", "phải rồi", "chuẩn", "chuẩn luôn", "ok em", "Dạ được ạ.", "chính xác", "ừm")
+        no = ("không đúng", "không phải", "chưa đúng", "đúng không", "phải không", "thôi")
+        for text in ("à", "vậy à", "ờ thì", "mình đi", "đúng là đẹp"):
+            self.assertFalse(agrees(text), text)
+        for text in yes + no:
+            with self.subTest(text=text):
+                self.setUp()
+                self.assertEqual(agrees(text), text in yes)
+                self.assertEqual(await self.say("hôm nay trời đẹp", "cái ghế"), "needs_confirmation")
+                self.assertEqual(await self.say(text, "cái ghế") == "cái ghế", text in yes)
+
+    async def test_asking_where_a_thing_is_starts_the_search(self):
+        for text, query in (
+            ("Cái ghế ở đâu?", "cái ghế"), ("ghế đâu rồi", "Ghế"), ("Laptop ở đâu vậy bạn?", "laptop"), ("chai nước đâu", "chai nước"),
+            ("Bạn có biết bình cứu hỏa ở đâu không?", "bình cứu hỏa"), ("cái ba lô màu đỏ nằm chỗ nào", "ba lô đỏ"),
+            ("mình để chìa khóa ở đâu nhỉ", "chìa khóa"), ("cái cốc của mình đâu mất rồi", "cái cốc"), ("cục sạc ở đâu", "cục sạc"),
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.assertEqual(await self.say(text, query), query)
+                self.assertEqual(await self.say(text, query, "approach_object"), "needs_confirmation")  # a walk is as strict as before
+
+    async def test_asking_where_somebody_or_some_place_is_starts_nothing(self):
+        for text, query in (
+            ("Hà Nội ở đâu?", "Hà Nội"), ("Huế ở đâu", "Huế"), ("tháp Eiffel ở đâu", "tháp Eiffel"), ("bạn ở đâu?", "bạn"),
+            ("bạn đang ở đâu vậy", "robot"), ("quê bạn ở đâu", "quê"), ("công ty bạn ở đâu", "công ty"), ("Magicwave ở đâu?", "Magicwave"),
+            ("mẹ mình đâu rồi", "mẹ"), ("chị Lan ở đâu", "chị Lan"), ("nhà vệ sinh ở đâu", "nhà vệ sinh"), ("gửi xe ở đâu", "chỗ gửi xe"),
+            ("mua cái ghế ở đâu", "cái ghế"), ("con hổ sống ở đâu", "con hổ"), ("cái ghế này sản xuất ở đâu", "cái ghế"),
+            ("mình có thấy cái ghế đâu", "cái ghế"), ("cái ghế ở đâu", "cánh cửa"),
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.assertEqual(await self.say(text, query), "needs_confirmation")
+                self.assertIsNone(clear_order(text) if query != "cánh cửa" else None)
+
+
+class NamelessTest(unittest.IsolatedAsyncioTestCase):
+    """2026-12-24: "trong phòng có mấy cái ghế", then "ở đâu". The robot searched for "ở đâu" and pointed at the floor."""
+
+    def setUp(self):
+        self.consent, self.items = CameraConsent(wait_s=.05, local_turns=True), 0
+
+    def hear(self, text):
+        self.items += 1
+        self.consent.open_turn()
+        answer = self.consent.expected(text)
+        self.consent.observe(text, f"nameless{self.items}")
+        return answer
+
+    async def call(self, text, query, tool="find_and_point", status="found"):
+        out, ran = [], []
+
+        async def handler(params):
+            ran.append(params.arguments["query"])
+            await params.result_callback({"status": status, "answer": "."})
+
+        async def result(value, **_):
+            out.append(value)
+        self.hear(text)
+        await self.consent._gated(handler, tool=tool)(types.SimpleNamespace(arguments={"query": query}, result_callback=result))
+        return ran[0] if ran else out[0]["answer"]
+
+    async def test_it_is_the_thing_that_was_named_last(self):
+        for text in ("ở đâu", "Nó đâu?", "nó ở đâu vậy bạn", "chỉ đi", "chỉ cho mình đi", "cái đó đâu", "chỉ cái đó đi", "ở chỗ nào", "bạn có biết nó ở đâu không"):
+            for query in ("ở đâu", "nó", "cái đó", "cái ghế", ""):
+                with self.subTest(text=text, query=query):
+                    self.setUp()
+                    self.hear("trong phòng có mấy cái ghế")
+                    self.assertIn(await self.call(text, query), ("cái ghế",))
+        self.setUp()
+        self.hear("trong phòng có mấy cái ghế")
+        self.assertEqual(self.hear("ở đâu"), ("find_and_point", {"query": "cái ghế"}))
+        self.hear("còn quả bóng thì sao")
+        self.assertEqual(self.hear("ở đâu")[1]["query"], "quả bóng")
+
+    async def test_what_a_task_was_about_counts_as_named(self):
+        await self.call("tìm con vịt vàng đi", "con vịt vàng")
+        self.assertEqual(await self.call("nó đâu rồi", "nó"), "con vịt vàng")
+
+    async def test_without_a_thing_it_asks_which_and_a_yes_is_no_name(self):
+        for text, query in (("ở đâu", "ở đâu"), ("chỉ đi", "nó"), ("tìm đi", "đồ vật"), ("nó đâu", "cái đó")):
+            with self.subTest(text=text):
+                self.setUp()
+                self.assertIsNone(self.hear(text))
+                self.assertIn("vật nào?", await self.call(text, query))
+                self.assertIn("vật nào?", await self.call("ừm", query))
+
+    async def test_an_old_name_does_not_count(self):
+        self.hear("trong phòng có mấy cái ghế")
+        self.consent._topic = self.consent._topic[0], self.consent._topic[1] - 61
+        self.assertIsNone(self.hear("ở đâu"))
+        self.assertIn("vật nào?", await self.call("ở đâu", "ở đâu"))
+
+    async def test_a_thing_only_the_model_can_name(self):
+        """"Cái áo" is in no list: the older name is not taken for it, and the model's one is, because the talk has it."""
+        self.hear("trong phòng có mấy cái ghế")
+        self.hear("cái áo khoác đẹp quá")
+        self.assertIsNone(self.hear("ở đâu"))
+        self.assertEqual(await self.call("nó đâu", "áo khoác"), "áo khoác")
+        self.assertIn("cái đèn", await self.call("nó đâu", "cái đèn"))  # nobody has spoken of it: asked first
+
+    async def test_the_robot_may_have_named_it(self):
+        self.consent.note_assistant("Trong phòng có ba cái ghế nha.")
+        self.assertEqual(await self.call("ở đâu", "ở đâu"), "cái ghế")
+
+    async def test_other_questions_with_where_start_nothing(self):
+        self.hear("trong phòng có mấy cái ghế")
+        for text in ("bạn ở đâu", "bạn đang ở đâu vậy", "đi đâu vậy", "đây là đâu", "mình đang ở đâu", "không biết ở đâu", "đâu có", "Hà Nội ở đâu", "thôi", "đừng chỉ",
+                     "bạn từ đâu đến", "ở đâu bán", "tìm hiểu đi"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.hear(text))
+
+    async def test_a_walk_never_starts_from_it(self):
+        self.hear("trong phòng có mấy cái ghế")
+        self.assertIn("đi tới", await self.call("ở đâu", "cái ghế", "approach_object"))

@@ -6,18 +6,50 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import socket
 import sys
 import threading
 import time
 import uuid
 
+from . import far_lines, trouble, way_lines
+
 
 _SEARCH_ANSWERS = {
+    # Where it is not known how far away the thing is. It may be a person, so no "nó", and it may be beside the robot.
     "found": (
-        "Mình thấy rồi, nó ở đằng kia nè.",
+        "Mình thấy rồi, bạn nhìn theo tay mình nha.",
+        "Thấy rồi, mình chỉ cho bạn nè.",
+        "Bạn nhìn theo tay mình là thấy nè.",
+        "À, mình thấy rồi, ở hướng này nha.",
+        "Đó, chỗ mình đang chỉ đó bạn.",
+    ),
+    "found_near": (
+        "Đây nè, ngay trước mặt mình luôn.",
+        "Thấy rồi, ngay gần mình nè.",
+        "Bạn nhìn chỗ mình chỉ nè, ở gần thôi.",
+        "Bạn ơi, mình thấy ở gần đây nè.",
+        "Đây nè bạn, gần xíu hà.",
+    ),
+    "found_far": (
+        "Mình thấy rồi, ở đằng kia nè.",
         "Thấy rồi, ngay đằng kia bạn ơi.",
-        "Ở kia kìa, mình thấy rồi.",
+        "Bạn nhìn đằng kia kìa, mình thấy rồi.",
+        "Đó, ở đằng kia đó bạn.",
+        "Bạn nhìn theo tay mình, ở đằng kia nè.",
+    ),
+    "arrived": (
+        "Tới nơi rồi nè, ở ngay đây nè.",
+        "Mình tới rồi nha, chỗ này nè.",
+        "Tới rồi bạn ơi, ngay đây luôn.",
+        "Đây nè, mình tới nơi rồi.",
+        "Xong, mình tới nơi rồi, đây nè.",
+        "Tới nơi rồi, ngay trước mặt mình nè.",
+    ),
+    "arrived_again": (  # it was lost on the way and found again
+        "Mình tìm lại được rồi, ở đây nè.",
+        "Thấy lại rồi, mình tới nơi rồi nè.",
     ),
     "not_found_in_observed_views": (
         "Mình chưa thấy. Bạn chỉ giúp mình hướng nào nhé?",
@@ -27,16 +59,45 @@ _SEARCH_ANSWERS = {
 }
 
 
-def _search_answer(task, status):
+NEAR_M, FAR_M = 1.3, 3.
+
+
+def _distance(detail, sample=None):
+    """"near", "far", or None when that is not known. Only a range that rests on the floor counts: the depth model read 1.1 to 1.6 m for
+    things at 1.3 to 6.5 m, and "ground_plane_limit" is a limit. The floor range of a thing on a table is too long, never too short:
+    "near" stays true, "far" does not (a table at 0.25 m, a TV at 4.6 m read as 10.57 m). So "far" needs the range sample of
+    object_range.py, which weighs what the thing stands on; its samples carry "thing"."""
+    metres, source = (detail or {}).get("range_used_m"), (detail or {}).get("range_source")
+    if source not in ("ground_plane", "support_plane") or not isinstance(metres, (int, float)) or not math.isfinite(metres):
+        return None
+    if metres <= NEAR_M:
+        return "near"
+    return "far" if metres >= FAR_M and isinstance((sample or {}).get("thing"), dict) else None
+
+
+def _search_answer(task, status, distance=None):
     """Pick a stable line so the pointing narration and the final status agree."""
+    if status == "found" and distance is not None:
+        status = "found_" + distance
     choices = _SEARCH_ANSWERS[status]
     key = task.get("request_id", "").encode("utf-8")
     index = hashlib.blake2s(key, digest_size=1).digest()[0] % len(choices)
     return choices[index]
 
 
+TURNING = "Thấy rồi, để mình quay lại nhé."
+# hb_voice keeps the sound of these ready, see voice.install.
+PREPARED = (*(line for status in ("found", "found_near", "found_far", "arrived", "arrived_again") for line in _SEARCH_ANSWERS[status]), TURNING)
+# What to say instead when the task ended like this after TURNING; the answers of the last three come from the search itself.
+AFTER_TURN = {"target_lost_after_recenter": "Ơ, quay lại thì mình chưa thấy rõ nó nữa, bạn chỉ lại giúp mình nhé.",
+              "target_unreachable": None, "needs_clarification": None, "needs_body_turn": None}
+
+
 class Narration:
-    """Says one sentence while the arm is on the object, and keeps the arm there until the sentence is over.
+    """Says one sentence as soon as the arm starts towards the object, and keeps the arm there until the sentence is over.
+
+    The arm needs 3 to 5 s to get there. Waiting for that looked like a robot that points and says nothing (2026-12-23).
+    A sentence that is over before the arm arrives changes nothing: the agent holds every target for its own `hold_s`.
 
     step() is called every poll while the arm agent executes a target. hb_voice touches `marker` every 0.25 s while the speaker
     plays and removes it 0.6 s after the last sound, so its end is the end of the sentence. The arm agent lowers the arm by
@@ -52,7 +113,32 @@ class Narration:
         self.agent, self.say, self.marker = agent, say, Path(marker)
         self.since = None      # when the sentence was handed over
         self.refused = None    # joint error of an arm that did not follow
-        self.done = self.heard = False
+        self.done = self.heard = self.arrived = self.turned = False
+
+    def start(self, say):
+        self.earlier = self.speaking()  # another sentence is still playing: ours comes after it
+        self.since = time.monotonic()
+        say()
+
+    def turning(self, say):
+        """The object was accepted and the body starts to turn to it: `say` replaces the sentence at the start of the arm."""
+        if self.since is None:
+            self.turned = True
+            self.start(say)
+
+    def correction(self, error_deg=None, ended=None):
+        """{"correction": ...} for the result when the sentence promised a pointing that did not come, else {}.
+        The sentence is already the answer of the call, so whoever spoke it says this once the task has ended.
+        `ended` is the result of a search, None for a pointing after a walk that failed."""
+        error = error_deg if self.refused is None else self.refused
+        if self.since is None:
+            return {}
+        if error is not None and not error <= self.MAX_JOINT_ERROR_DEG:
+            return {"correction": trouble.not_pointed()}
+        status = (ended or {}).get("status")
+        if status not in ("found", "cancelled"):
+            return {"correction": self.turned and (AFTER_TURN.get(status) or status in AFTER_TURN and ended.get("answer")) or trouble.not_pointed()}
+        return {}
 
     def speaking(self):
         try:
@@ -64,25 +150,27 @@ class Narration:
         if self.done:
             return
         try:
-            if self.since is None:
+            if not self.arrived:
                 arm = self.agent("pointing")
-                if arm.get("phase") != "holding":
+                phase = arm.get("phase")
+                if self.since is None and phase not in ("moving", "holding"):
                     return
-                if not arm["max_joint_error_deg"] <= self.MAX_JOINT_ERROR_DEG:
-                    self.refused, self.done = arm["max_joint_error_deg"], True
-                    self.agent("release")
+                if phase == "holding":
+                    if not arm["max_joint_error_deg"] <= self.MAX_JOINT_ERROR_DEG:
+                        self.refused, self.done = arm["max_joint_error_deg"], True
+                        self.agent("release")
+                        return
+                    self.arrived = True
+                    self.agent("hold", seconds=self.HOLD_S)
+                if self.since is None:
+                    self.start(self.say)
                     return
-                self.agent("hold", seconds=self.HOLD_S)
-                self.earlier = self.speaking()  # another sentence is still playing: ours comes after it
-                self.since = time.monotonic()
-                self.say()
-                return
             speaking = self.speaking()
             if self.earlier:
                 self.earlier = speaking
             elif speaking:
                 self.heard = True
-            elif self.heard or time.monotonic() - self.since > self.START_S:
+            elif self.arrived and (self.heard or time.monotonic() - self.since > self.START_S):
                 self.agent("hold", seconds=0)
                 self.done = True
         except (OSError, RuntimeError, ValueError):
@@ -106,6 +194,11 @@ class RobotBackends:
                 self._agent("release")  # an arm that a previous, dead assistant left pointing
             except Exception:
                 pass  # no agent, or it restarts: then nothing commands the arm
+            try:
+                module = importlib.import_module("runtime")
+                module.SPARE.keep(module.sensor_command(profile))  # the walk finds its camera open
+            except Exception as exc:
+                print("r1_assistant: no spare camera: %r" % exc, file=sys.stderr, flush=True)
 
     def owner(self, command, request_id=None, gesture_id=None):
         request_id = request_id or uuid.uuid4().hex
@@ -129,10 +222,11 @@ class RobotBackends:
     def start_gesture(self, task):
         if self.config["mode"] == "shadow":
             return {"ok": True, "status": "shadow", "executed": False}
+        self.look_ahead(wait=False)
         return self.owner("play", task["request_id"], task["gesture_id"])
 
     def check_inputs(self, task, cancel):
-        """Read-only: raises when calibration, camera or depth cannot support an approach. Nothing moves."""
+        """Read-only: raises when model files, camera or calibration cannot support an approach. Nothing moves."""
         config = json.loads(Path(self.config["approach_config"]).read_text())
         if config["execute"] != (self.config["mode"] == "execute"):
             raise ValueError("assistant/approach mode mismatch")
@@ -142,7 +236,7 @@ class RobotBackends:
         action = task["action"]
         if self.config["mode"] == "shadow" and action != "approach":
             return {"status": "shadow", "executed": False,
-                    "answer": "Chế độ quan sát: robot chưa thực hiện chuyển động."}
+                    "answer": "Bây giờ mình chỉ nhìn thôi, chưa làm động tác được nha."}
         if action == "gesture":
             while True:
                 state = self.owner("status")
@@ -151,23 +245,186 @@ class RobotBackends:
                     raise RuntimeError("gesture status rejected")
                 if state["status"] == "idle":
                     return {"status": "cancelled" if cancel.is_set() else "completed",
-                            "owner": state, "answer": "Cử chỉ đã kết thúc."}
+                            "owner": state, "answer": "Mình làm xong rồi nè."}
                 cancel.wait(self.config["poll_s"]) if not cancel.is_set() else time.sleep(self.config["poll_s"])
+        if action == "turn":
+            return self._turn(task, cancel)
+        self.look_ahead()
+        if action == "walk":
+            return self._walk(task, cancel, progress)
         if action == "find_and_point":
+            self.known = None
             result = self._find_and_point(task, cancel, progress)
+            self._remember(task, result)
             if result.get("status") == "found":
-                result["answer"] = _search_answer(task, "found")
+                result["answer"] = result.pop("said", None) or _search_answer(task, "found", _distance(result.get("action")))
                 result["pointing_accuracy_verified"] = False
                 reason = (result.get("action") or {}).get("range_fallback_reason")
                 if reason:
                     result["range_fallback_reason"] = reason
                     print("r1_assistant: pointed with the assumed range, not a measured one: %s" % reason, file=sys.stderr, flush=True)
-            elif result.get("status") == "not_found_in_observed_views":
+            elif result.get("status") == "not_found_in_observed_views" and not result.get("similar"):
                 result["answer"] = _search_answer(task, "not_found_in_observed_views")
             return result
         if action == "approach":
-            return self._approach(task, cancel, progress, admit)
+            try:
+                return self._approach(task, cancel, progress, admit)
+            finally:
+                self._drop_loaded()  # not found or cancelled: the round that would have used it never came
         raise ValueError("unknown action")
+
+    # "Quay trái", "quay phải": waist and head only, never a step. (waist, head) in degrees, left is positive. The same order once more,
+    # while it still looks there, turns further. The head reaches less far to the left than to the right.
+    VIEWS = {"left": ((45, 20), (85, 25)), "right": ((-45, -20), (-85, -35)),
+             "back": ((-85, -35),)}  # over the right shoulder, as far as it goes: a part of what is behind
+    VIEW_S = 20.    # then it looks ahead again by itself; the arm agent lets go after 35 s without a word from us
+    view = None     # (side, how far) while the waist is turned by such an order
+    view_lock = threading.RLock()
+
+    def look_ahead(self, wait=True):
+        """Ends the look to a side: the waist goes back to the centre before anything else moves."""
+        def back():
+            with self.view_lock:
+                if self.view is not None:
+                    self.view = None
+                    self._release_arm(self.RELEASE_RETRY_S)  # from 85 deg the waist needs longer than one answer of the agent
+        if wait:
+            back()
+        elif self.view is not None:
+            threading.Thread(target=back, daemon=True).start()
+
+    def _turn(self, task, cancel):
+        side = task["query"]
+        with self.view_lock:
+            before, self.view = self.view, None
+        try:
+            if side == "front" or before is None or before[0] != side:
+                self._release_arm(self.RELEASE_RETRY_S)  # to the other side it goes through the centre anyway; also clears an old fault
+            if side == "front":
+                return {"status": "completed", "answer": "Mình nhìn thẳng lại rồi nè."}
+            far = min(before[1] + 1, len(self.VIEWS[side]) - 1) if before and before[0] == side else 0
+            waist, head = self.VIEWS[side][far]
+            if cancel.is_set():
+                return {"status": "cancelled", "answer": "Mình dừng rồi."}
+            head_only = False
+            try:
+                try:
+                    self._agent("move_waist", 12, waist_deg=waist, head_yaw_deg=head)
+                except RuntimeError as exc:
+                    if not far or cancel.is_set() or "waist did not move" in str(exc):
+                        raise
+                    self._release_arm(self.RELEASE_RETRY_S)  # the stick had ended the first look meanwhile: begin again
+                    far, (waist, head) = 0, self.VIEWS[side][0]
+                    self._agent("move_waist", 12, waist_deg=waist, head_yaw_deg=head)
+            except RuntimeError as exc:
+                if "waist did not move" not in str(exc) or cancel.is_set():
+                    raise
+                head_only = True
+                self._agent("move_waist", 12, waist_deg=0, head_yaw_deg=head)
+        except Exception as exc:
+            self._release_arm(self.RELEASE_RETRY_S)
+            if cancel.is_set():
+                return {"status": "cancelled", "answer": "Mình dừng rồi."}
+            return {"status": "failed", "reason": repr(exc), "answer": trouble.say()}
+        if cancel.is_set():  # the cancel came before the goal was there
+            self._release_arm(self.RELEASE_RETRY_S)
+            return {"status": "cancelled", "answer": "Mình dừng rồi."}
+        mine = self.view = (side, far)
+        timer = threading.Timer(self.VIEW_S, self._view_over, (mine,))
+        timer.daemon = True
+        timer.start()
+        return {"status": "completed", "waist_deg": 0 if head_only else waist, "head_yaw_deg": head, "answer": "Mình quay rồi nè."}
+
+    def _view_over(self, mine):
+        with self.view_lock:
+            if self.view is mine:
+                self.view = None
+                try:
+                    self._release_arm(self.RELEASE_RETRY_S)
+                except Exception as exc:
+                    print("r1_assistant: look to the side: %r" % exc, file=sys.stderr, flush=True)
+
+    def _walk(self, task, cancel, progress):
+        """A short straight walk that the person confirmed. Nothing looks at the way."""
+        from experiments.r1_object_grounding.p6_robot_local import straight_walk
+        direction, _, metres = task["query"].partition(" ")
+        module = importlib.import_module("runtime")
+        apv, self.known = None, None  # the direction of the last object is another one after the walk
+        try:
+            straight_walk.check(direction, float(metres))
+            self._release_arm()  # arms and waist are the gait's own while it steps
+            module.owner_permits()
+            if cancel.is_set():
+                return {"status": "cancelled", "answer": "Mình dừng rồi."}
+            apv = module.APV(release_after_stop=True)
+            progress({"phase": "walking"})
+            result = straight_walk.walk(apv, direction, float(metres), cancel)
+            result.update(status="completed" if result["complete"] else "failed",
+                          answer="Xong rồi nè." if result["complete"] else trouble.say())
+        except Exception as exc:
+            result = {"status": "failed", "reason": repr(exc), "answer": trouble.say()}
+            if "owner ACK rejected: status=10 " in str(exc):  # a controller without the backward limit
+                result.update(answer="Mình chưa đi lùi được, nên mình đứng yên nhé.")
+            elif "owner ACK rejected" in str(exc):
+                result.update(owner_revoked=True)  # the reason tells why, see runtime.lost_lease
+            if apv is None and getattr(exc, "apv_cleanup", None):
+                result["stop"] = exc.apv_cleanup
+        finally:
+            if apv is not None:
+                stop = apv.close()
+        if apv is not None:
+            result.update(stop=stop, motion_requests_sent=apv.sequence)
+        if cancel.is_set():
+            result.update(status="cancelled", answer="Mình dừng rồi.")
+        return result
+
+    KNOWN_S = 60.   # a walk to the object that was just found starts without a search
+    known = None     # (words, direction, time) of the object of the last find
+
+    # Where the thing is, seen from the robot. "Bên phải cái bàn" and "sau lưng mình" are no such place.
+    _PLACE = re.compile(r"(?:\s+(?:nằm|ở|phía|đằng|bên|tay|tít))*\s+(?:(?<=bên\s)(?P<right>phải)|(?<=bên\s)(?P<left>trái)|(?<=phía\s)(?:(?P<right2>phải)|(?P<left2>trái))"
+                        r"|(?<=tay\s)(?:(?P<right3>phải)|(?P<left3>trái))|sau\s+lưng|(?<=(?:phía|đằng)\s)sau|(?<=bên\s)sau|sau(?=\s+(?:bạn|robot|em)\b))"
+                        r"(?:\s+(?:của\s+)?(?:bạn|robot|em))?(?:\s+(?:đấy|ấy|đó|kia|này|nhé|nha|đi|với|giúp|ạ))*[\s.!?,]*$", re.IGNORECASE)
+
+    @classmethod
+    def _bare(cls, query):
+        """The thing without the place, which is over once the robot has turned to it."""
+        return cls._PLACE.sub("", query)
+
+    @classmethod
+    def _side(cls, query):
+        """"left", "right", "behind" or None."""
+        place = cls._PLACE.search(query)
+        if place is None:
+            return None
+        return next((name.rstrip("23") for name, word in place.groupdict().items() if word), "behind")
+
+    @classmethod
+    def _words(cls, query):
+        """The thing, without a leading "cái" and without the side."""
+        return re.sub(r"^(?:cái|chiếc|con|quả)\s+", "", cls._bare(" ".join(query.lower().split())))
+
+    def _remember(self, task, result):
+        target = result.get("target") or {}  # also there when the pointing was cut off by the order to walk
+        if all(isinstance(target.get(key), (int, float)) and math.isfinite(target[key]) for key in ("heading_deg", "elevation_deg")):
+            self.known = (self._words(task["query"]), target, time.monotonic(), self._side(task["query"]))
+
+    def _known_target(self, task):
+        """The direction of the object that was just found, for one walk. The walk still sees it in a new picture first."""
+        known, self.known = self.known, None
+        if known and time.monotonic() - known[2] <= self.KNOWN_S and known[0] == self._words(task["query"]):
+            side = self._side(task["query"])
+            if side in (None, known[3]) or self._lies(known[1]["heading_deg"], side):
+                return known[1]
+        return None
+
+    def _lies(self, heading, side):
+        """Whether the found object is on that side of the robot now. "Đi tới cái ghế sau lưng bạn" after the one in front was found means another one."""
+        try:
+            off = (heading - self._agent("state")["body_heading_deg"] + 180) % 360 - 180
+        except Exception:
+            return False  # then the search looks there itself
+        return abs(off) >= 90 if side == "behind" else off * (1 if side == "left" else -1) >= 30
 
     # Reasons a round can end with; see RollingApproach. Any reason starting with "target_lost" is a loss too.
     CAMERA_GOAL = ("estimated_visual_goal", "goal_reached_kinematic")
@@ -176,10 +433,10 @@ class RobotBackends:
     # Ends of a rolling round that are neither arrival nor loss. Anything else, a fault included, gets the generic failure.
     ROLLING_ENDS = {
         "too_close": "Mình đứng hơi gần vật rồi mà không đi lùi được nên dừng ở đây.",
-        "leg_limit": "Mình đã đi hết số lần cho phép mà chưa tới được, bạn thử lại giúp mình nhé.",
         "depth_no_progress": "Mình đi mà thấy vật không gần thêm, nên mình dừng lại, bạn kiểm tra giúp mình nhé.",
-        "insufficient_motion_budget": "Mình đã đi hết quãng được phép mà chưa tới được, bạn thử lại giúp mình nhé.",
     }
+    # Stopped before the object, which is still there: said with what is left, and "đi tiếp đi" goes on without a search.
+    NOT_YET = ("insufficient_motion_budget", "commanded distance budget", "leg_limit", "range_unsure", "visual segment time budget")
 
     def _search_blocked(self, state, config):
         """Why the robot may not look around again after a lost-target round, or None. Search moves it, so ask first."""
@@ -203,8 +460,37 @@ class RobotBackends:
         except Exception:
             return None  # only a preference: the search still looks everywhere
 
+    CAMERA_IN_PELVIS_M = (.0275, .4205)  # ahead and up, head straight ahead: the search measures the elevation from the camera
+
+    def _remember_way(self, task, state):
+        """The robot stopped because something was in the way. "Đi tiếp đi" within KNOWN_S walks to the very same object without a search."""
+        heading, point = self._last_heading(state), (state.get("last_look") or {}).get("point")
+        if heading is not None and point:
+            (ahead, up), away = self.CAMERA_IN_PELVIS_M, math.hypot(point[0], point[1])
+            self.known = (self._words(task["query"]), {"heading_deg": heading, "elevation_deg": math.degrees(math.atan2(point[2] - up, max(away - ahead, .1)))},
+                          time.monotonic(), None)
+
+    loaded = None  # the perception process of the next round, while its depth model loads during the search
+
+    def _load_model(self):
+        """Never a reason to fail: without it the round loads the model itself, after the search."""
+        try:
+            config = json.loads(Path(self.config["approach_config"]).read_text())
+            if self.loaded is not None and self.loaded.fits(config):
+                return  # a second search in the same order; loading again cost 3 s of GPU just before the first step
+            self._drop_loaded()
+            self.loaded = importlib.import_module("runtime").preload(config)
+        except Exception as exc:
+            print("r1_assistant: depth model not preloaded: %r" % exc, file=sys.stderr, flush=True)
+
+    def _drop_loaded(self):
+        loaded, self.loaded = self.loaded, None
+        if loaded is not None:
+            loaded.close()
+
     def _face(self, task, cancel, progress):
         """P4 search in face-only mode, then release the search owner so approach can take the APV."""
+        self._load_model()
         faced = self._search(task, cancel, face_only=True)
         progress({"phase": "search", "search": faced})
         if faced.get("status") == "found":
@@ -221,10 +507,11 @@ class RobotBackends:
         self.approach = module.Manager(config, admit)
         if cancel.is_set():
             return {"status": "cancelled", "active": False}, 0.
+        self.approach.loaded, self.loaded = self.loaded, None  # the manager owns it now
         code, admitted = self.approach.submit({"query": task["query"], **({"target": task["target"]} if "target" in task else {})})
         if code != 202:
             return dict(admitted, active=False), 0.
-        used, legs = 0., 0
+        used, legs, limit, self.asked_way = 0., 0, None, None
         while True:
             if cancel.is_set():
                 self.approach.cancel.set()
@@ -233,14 +520,27 @@ class RobotBackends:
                 used = max(used, float(state["total_commanded_m"]))
             if type(state.get("segment_index")) is int:
                 legs = max(legs, state["segment_index"])
+            limit = state.get("distance_limit_m") or limit
+            if self.asked_way is None and not cancel.is_set() and "obstacle_ahead" in (state.get("stop_reason"), state.get("reason")):
+                # Said while the robot comes to rest, not when the task has closed the camera and the depth model seconds later.
+                self.asked_way = way_lines.sentence(state.get("obstacle"))
+                state = dict(state, say={"status": "blocked", "answer": self.asked_way})
             progress(state)
-            if not state["active"]:
-                # Any other end may hide a depth, worker or camera fault: look at depth again before the next approach.
-                if not (state.get("reason") in self.CAMERA_GOAL or state.get("state") in ("NOT_FOUND", "NEEDS_CLARIFICATION")
-                        or (cancel.is_set() and state.get("accepted"))):
-                    module.DEPTH_OK.clear()
-                return dict(state, legs_used=legs), used
+            if not state["active"] or state.get("arrived"):  # arrived: it stands and has let go of the legs, only the camera still closes
+                return dict(state, legs_used=legs, distance_limit_m=limit), used
             time.sleep(self.config["poll_s"])
+
+    CLOSE_TIMEOUT_S = 10.  # the depth worker is asked, terminated and killed within about 3 s
+
+    def _closed(self):
+        """The final report of the round, once its camera and depth worker are gone: only then may another task start."""
+        end = time.monotonic() + self.CLOSE_TIMEOUT_S
+        while self.approach.snapshot()["active"] and time.monotonic() < end:
+            time.sleep(.02)
+        state = self.approach.snapshot()
+        if state["active"]:
+            raise RuntimeError("the camera of the walk did not close")
+        return state
 
     def _approach(self, task, cancel, progress, admit=None):
         """Find + face, then walk; if the object is gone or moved when a round ends, look for it again and re-approach.
@@ -257,8 +557,12 @@ class RobotBackends:
             raise ValueError("assistant/approach mode mismatch")
         search = execute and settings.get("approach_search", False)
         moved = False
+        known = self._known_target(task)
         if search:
-            faced = self._face(task, cancel, progress)
+            if known:
+                task = dict(task, query=self._bare(task["query"]))
+            faced = self._face(dict(task, known_target=known) if known else task, cancel, progress)
+            task = dict(task, query=self._bare(task["query"]))  # it has turned: "sau lưng" would now be the other way round
             if faced.get("status") == "target_lost_after_recenter" and settings.get("relocate_rounds", 0) and not cancel.is_set():
                 moved = True  # it was seen, but no longer there after the turn: look around once more
                 faced = self._face(task, cancel, progress)
@@ -276,51 +580,68 @@ class RobotBackends:
             rolling = round_config["rolling"]  # one distance, one time and one leg budget shared by all rounds
             rolling["max_total_commanded_m"] = budget - used_total
             rolling["max_duration_s"] = min(rolling["max_duration_s"], max(time_budget - (time.monotonic() - began), 1.))
-            round_config["rolling_legs_used"] = legs_total
+            round_config["rolling_legs_used"], round_config["rolling_used_m"] = legs_total, used_total
             state, used = self._approach_round(task, cancel, progress, round_config, admit)
             used_total += used
+            if len(rounds) == 0 and state.get("distance_limit_m"):
+                budget = min(budget, state["distance_limit_m"])  # what the first look measured bounds the whole order, also after a new search
             legs_total = max(legs_total, state.get("legs_used", 0))
             reason = state.get("reason");kind = state.get("state")
             rounds.append({"reason": reason, "state": kind, "commanded_m": round(used, 3)})
+            stopped = cancel.is_set()
+            if state.get("arrived") and (stopped or not config["execute"]):  # no pointing follows that would give the camera its time to close
+                state = dict(self._closed(), legs_used=state["legs_used"])
             state["approach_rounds"] = rounds
-            if cancel.is_set():
+            if stopped:
                 return dict(state, status="cancelled", answer="Mình dừng rồi.")
             if not config["execute"]:
-                return dict(state, status="shadow", answer="Đã kết thúc quan sát; robot chưa đi tới vật.")
+                return dict(state, status="shadow", answer="Mình nhìn xong rồi, mà mình chưa có đi tới đó nha.")
             if kind == "NEEDS_CLARIFICATION":
                 return dict(state, status="needs_clarification")
             if reason in self.CAMERA_GOAL:
                 intro = "Mình tìm lại được rồi, tới nơi rồi nè, " if moved else "Tới nơi rồi nè, "
-                pointing = self._point(state, cancel, progress, {"status": "estimated_goal", "answer": intro + self.POINT_ANSWERS["pointed"]})
-                answer = intro + self.POINT_ANSWERS.get(pointing["status"], "")
+                arrived = _search_answer(task, "arrived_again" if moved else "arrived")
+                try:
+                    pointing = self._point(state, cancel, progress, {"status": "estimated_goal", "answer": arrived})
+                finally:
+                    closed = self._closed() if state.get("arrived") else state
+                state = dict(closed, legs_used=state.get("legs_used", 0), approach_rounds=rounds)
+                answer = arrived if pointing["status"] == "pointed" else intro + self.POINT_ANSWERS.get(pointing["status"], "")
                 cancelled = pointing["status"] == "cancelled"
                 return dict(state, status="cancelled" if cancelled else "estimated_goal", camera_confirmed=True, object_moved=moved,
                             physical_arrival_verified=False, pointing=pointing, pointing_accuracy_verified=False,
+                            **{k: pointing[k] for k in ("correction",) if k in pointing},
                             answer="Mình dừng rồi." if cancelled else answer)
+            if reason == "obstacle_ahead":
+                self._remember_way(task, state)
+                return dict(state, status="blocked", answer=self.asked_way or way_lines.sentence(state.get("obstacle")))
             lost = kind == "NOT_FOUND" or reason in self.LOST_TARGET or str(reason).startswith("target_lost")
             exhausted = (len(rounds) > relocations or budget - used_total < .3
                          or time_budget - (time.monotonic() - began) < self.MIN_ROUND_S)
             if "owner ACK rejected" in str(reason):
-                # The leg controller revoked the approach session (manual stick input, mode/eligibility change,
-                # emergency stop). Never reopen it automatically: that would override the operator.
-                return dict(state, status="failed", owner_revoked=True,
-                            answer="Mình dừng lại vì tay cầm vừa lấy lại quyền điều khiển. Bạn nói lại khi sẵn sàng nhé.")
+                # The leg controller refused the command (manual stick input, mode/eligibility change, emergency stop, or a
+                # lease that ran out). Never reopen it automatically: that could override the operator.
+                return dict(state, status="failed", owner_revoked=True, answer=trouble.say())
             if exhausted or not lost:
                 if lost:
                     return dict(state, status="not_found", object_moved=moved,
                                 answer="Mình không thấy nó nữa, bạn chỉ lại giúp mình nhé.")
-                return dict(state, status="failed", answer=self.ROLLING_ENDS.get(reason, "Mình chưa đi tới được, bạn thử lại giúp mình nhé."))
+                if reason in self.NOT_YET:
+                    self._remember_way(task, state)
+                    return dict(state, status="failed", answer=far_lines.sentence({} if reason == "range_unsure" else state))
+                return dict(state, status="failed", answer=self.ROLLING_ENDS.get(reason) or trouble.say())
             blocked = self._search_blocked(state, config)
             if blocked:
                 # Searching turns the robot: not before it is known to be stopped and released, and never against the operator.
-                return dict(state, status="failed", search_blocked=blocked,
-                            answer="Mình dừng lại và chưa tìm lại được, bạn nói lại khi sẵn sàng nhé.")
+                return dict(state, status="failed", search_blocked=blocked, answer=trouble.say())
             # The target is lost: search again (head scan, 180 deg turn) and face it; the next round walks only after a fresh look.
             moved = True
             faced = self._face(dict(task, prefer_heading_deg=self._last_heading(state)), cancel, progress)
             if faced.get("status") != "found":
+                # "Not found again" only when it looked and did not see it. A question or a fault keeps its own sentence.
+                unseen = str(faced.get("status")).startswith("not_found") or faced.get("status") == "target_lost_after_recenter"
                 return dict(faced, object_moved=True, approach_rounds=rounds,
-                            answer="Mình không tìm lại được nó, bạn chỉ giúp mình nhé.")
+                            answer="Mình không tìm lại được nó, bạn chỉ giúp mình nhé." if unseen else faced.get("answer") or trouble.say())
             if cancel.is_set():
                 return {"status": "cancelled", "answer": "Mình dừng rồi."}
             task = dict(task, target=faced["action"]["look"])
@@ -328,11 +649,12 @@ class RobotBackends:
     pointing = False  # True while the arm may be owned by the pointing after an arrival
     # Closing the camera and the depth worker takes up to about 4.5 s after the last look. The robot stands still, the object may not.
     POINT_MAX_AGE_S = 6.
-    POINT_MAX_TURN_DEG = 4.  # body heading since the look; more moves the object sideways by more than its own width
+    POINT_MAX_TURN_DEG = 30.  # body heading since the look is taken out of the position; after more than this the robot stands elsewhere
+    WAIST_MAX_DEG = 95.      # what the arm agent accepts
+    HEAD_ROOM_DEG = 5.       # as in the search: the waist turns only so far that the head keeps this much of its range
     RELEASE_RETRY_S = 5.     # the arm agent restarts in about 3 s
     VOICE_MARKER = "/run/hb/voice_speaking"
-    POINT_ANSWERS = {
-        "pointed": "nó đây nè.",
+    POINT_ANSWERS = {   # when it is "pointed", the answer is the arrival sentence
         "no_position": "mà mình chưa nhìn rõ vị trí nên không chỉ tay được.",
         "out_of_reach": "mà chỗ này mình với tay chỉ không tới.",
         "arm_refused": "mà tay mình chưa sẵn sàng nên mình không chỉ được.",
@@ -362,24 +684,79 @@ class RobotBackends:
         return Narration(self._agent, lambda: progress({"phase": "pointing", "say": sentence}), self.VOICE_MARKER)
 
     def _find_and_point(self, task, cancel, progress):
-        """The search runs in its own process and points at the end; the sentence is said while the arm is on the object."""
+        """The search runs in its own process and points at the end. The sentence starts together with the arm, or already with
+        the body when it has to turn to the object first: that takes 5 to 10 s, and the object was accepted before it."""
         try:
             self._agent("pointing")  # an agent that does not know this must not be asked during the motion: it releases on any error
         except Exception:
             return self._search(task, cancel, face_only=False)
-        over, narration = threading.Event(), self._narration(progress, {"status": "found", "answer": _search_answer(task, "found")})
+        said, over = {}, threading.Event()
+
+        def say():
+            said["said"] = _search_answer(task, "found", self._found_distance())  # only now is it known which view was accepted
+            progress({"phase": "pointing", "say": {"status": "found", "answer": said["said"]}})
+        narration = Narration(self._agent, say, self.VOICE_MARKER)
 
         def watch():
             while not over.wait(self.config["poll_s"]):
                 if not cancel.is_set():
+                    if narration.since is None and self._search_wrote("TARGET_TURN"):
+                        narration.turning(lambda: progress({"phase": "turning", "say": {"status": "found", "answer": TURNING}}))
+                    elif narration.since is None and self._search_wrote("WAIST_TO_TARGET"):
+                        # The waist takes 1.5 to 2.5 s and the first sound 2 s: the voice then comes with the arm, not after it.
+                        narration.turning(narration.say)
                     narration.step()
         watcher = threading.Thread(target=watch, daemon=True)
         watcher.start()
         try:
-            return self._search(task, cancel, face_only=False)
+            result = self._search(task, cancel, face_only=False)
         finally:
             over.set()
             watcher.join()
+        return result if cancel.is_set() else {**result, **said, **narration.correction((result.get("action") or {}).get("max_joint_error_deg"), result)}
+
+    def _found_distance(self):
+        """Whether the object that the running search points at is near or far, see _distance."""
+        running = getattr(self.search, "ACTIVE", None)
+        try:
+            output = Path(running["output"])
+            events = [json.loads(line) for line in (output / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+            chosen = [event["observation_id"] for event in events if event.get("state") == "LOOK_AND_POINT"][-1]
+            for file in output.rglob("geometry.json"):
+                if json.loads((file.parent / "bbox/result.json").read_text(encoding="utf-8")).get("observation_id") == chosen:
+                    sample = file.with_name("range_sample.json")
+                    return _distance(json.loads(file.read_text(encoding="utf-8")).get("details"),
+                                     json.loads(sample.read_text(encoding="utf-8")) if sample.is_file() else None)
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            pass  # a file is half written, or another kind of search: then the sentence says nothing about near or far
+        return None
+
+    def _search_wrote(self, state):
+        """TARGET_TURN: the running search accepted an object and turns the body to it. WAIST_TO_TARGET: it turns only the waist.
+        Its events are the only word from its process."""
+        running = getattr(self.search, "ACTIVE", None)
+        try:
+            return bool(running) and '"%s"' % state in (Path(running["output"]) / "events.jsonl").read_text(encoding="utf-8")
+        except (OSError, ValueError):  # not there yet, or a letter is half written
+            return False
+
+    def _waist_for(self, body_point):
+        """Waist angle in degrees to point at a pelvis_link point: 0 while the head reaches it from the centre, as in the search."""
+        vision = json.loads((Path(self.config["app_root"]) / "experiments/r1_target_control/vision_config.json").read_text())
+        low, high = (math.degrees(v) for v in vision["head_command_yaw_rad"])
+        bearing = math.degrees(math.atan2(body_point[1], body_point[0]))
+        if low + self.HEAD_ROOM_DEG <= bearing <= high - self.HEAD_ROOM_DEG:
+            return 0.
+        waist = bearing - (high - self.HEAD_ROOM_DEG if bearing > 0 else low + self.HEAD_ROOM_DEG)
+        if abs(waist) > self.WAIST_MAX_DEG:
+            raise ValueError("bearing %.0f deg is behind the robot" % bearing)
+        return waist
+
+    def _body_point(self, look, arm):
+        """The position of the last look for the body as it stands now: the heading may have changed when the feet came to rest."""
+        turned = math.radians(-arm["moved_since"]["turned_deg"])
+        x, y, z = look["point"]
+        return [x * math.cos(turned) - y * math.sin(turned), x * math.sin(turned) + y * math.cos(turned), z]
 
     def _point_plan(self, body_point, arm):
         """Joint target for a pelvis_link point. The object was just seen, so the head may stop at its limit; the arm may not."""
@@ -400,8 +777,9 @@ class RobotBackends:
                 "range_is_measured": True, "collision_checked": False, "balance_validated": False}
 
     def _point(self, state, cancel, progress, sentence):
-        """Point at the object where the final standing look of the walk measured it: no new image, no new search.
-        `sentence` is what to say while the arm is on it.
+        """Point at the object where the final standing look of the walk measured it: no new image, no new search, no step.
+        An object too far to the side for the head gets the waist first.
+        `sentence` is what to say from the start of the arm on.
 
         Returns {"status": a POINT_ANSWERS key or "cancelled", "reason": ...}. Raises only while the arm may still be owned.
         """
@@ -422,7 +800,9 @@ class RobotBackends:
         if moved["turned_deg"] is None or abs(moved["turned_deg"]) > self.POINT_MAX_TURN_DEG:
             return {"status": "no_position", "reason": "the body turned %s deg after the last look" % moved["turned_deg"]}
         try:
-            target = self._point_plan(look["point"], arm)
+            point = self._body_point(look, arm)
+            waist = self._waist_for(point)
+            target = self._point_plan(point, dict(arm, waist_yaw_rad=math.radians(waist)) if waist else arm)
         except Exception as exc:
             return {"status": "out_of_reach" if isinstance(exc, ValueError) else "failed", "reason": str(exc)}
         age = time.monotonic() - look["stamp"]
@@ -431,8 +811,28 @@ class RobotBackends:
         progress({"phase": "pointing", "target": target})
         reply, narration = {}, self._narration(progress, sentence)
 
-        def execute():
+        def turn_waist():
+            """The target for the waist where it came to rest, or for the centred one when the controller cannot turn it."""
             try:
+                self._agent("move_waist", 12, waist_deg=waist, head_yaw_deg=math.degrees(target["joints_rad"]["head_yaw_joint"]))
+            except RuntimeError as exc:
+                if "waist did not move" not in str(exc) or cancel.is_set():
+                    raise
+                return self._point_plan(point, arm)
+            now = self._agent("state", since_s=look["stamp"])
+            if now["moved_since"]["stick"]:
+                raise RuntimeError("the operator moved the stick")
+            if now["moved_since"]["turned_deg"] is None:
+                raise RuntimeError("the body heading is unknown")
+            return dict(self._point_plan(self._body_point(look, now), now), waist_yaw_deg=math.degrees(now["waist_yaw_rad"]))
+
+        def execute():
+            nonlocal target
+            try:
+                if waist:
+                    target = turn_waist()
+                if cancel.is_set():
+                    raise RuntimeError("cancelled")
                 reply.update(self._agent("execute_target", 55, target=target, since_s=look["stamp"]))
             except Exception as exc:
                 reply["error"] = str(exc)
@@ -440,6 +840,8 @@ class RobotBackends:
         if cancel.is_set():
             self.pointing = False
             return {"status": "cancelled", "reason": "cancelled before the arm moved"}
+        if waist:  # it takes 1.5 to 2.5 s and the first sound 2 s: the voice then comes with the arm, not after it
+            narration.turning(narration.say)
         worker = threading.Thread(target=execute, daemon=True)
         worker.start()
         while worker.is_alive():
@@ -456,10 +858,11 @@ class RobotBackends:
         if cancel.is_set():
             return {"status": "cancelled", "reason": reply.get("error", "cancelled")}
         if narration.refused is not None or reply.get("status") == "command_completed" and (error is None or not error <= narration.MAX_JOINT_ERROR_DEG):
-            return {"status": "failed", "reason": "the arm did not follow the command", "max_joint_error_deg": error}
+            return {"status": "failed", "reason": "the arm did not follow the command", "max_joint_error_deg": error,
+                    **narration.correction(error)}
         if reply.get("status") != "command_completed":
-            return {"status": "failed", "reason": reply.get("error", "arm agent: %s" % reply.get("status"))}
-        return {"status": "pointed", "side": target["selected_arm"], "position_age_s": round(age, 2), "held_s": reply.get("held_s"),
+            return {"status": "failed", "reason": reply.get("error", "arm agent: %s" % reply.get("status")), **narration.correction()}
+        return {"status": "pointed", "side": target["selected_arm"], "waist_deg": round(target.get("waist_yaw_deg", 0.), 1), "position_age_s": round(age, 2), "held_s": reply.get("held_s"),
                 "speech_heard": narration.heard,
                 "compensation": reply.get("compensation"), "max_joint_error_deg": error}
 
@@ -480,11 +883,13 @@ class RobotBackends:
             extra["front_gate_config"] = Path(settings["front_gate_config"])
         if current_view_only or task.get("current_view_only"):
             extra["current_view_only"] = True
+        if task.get("known_target"):
+            extra["known_target"] = task["known_target"]
         if task.get("prefer_heading_deg") is not None:
             extra["prefer_heading_deg"] = task["prefer_heading_deg"]
         with open(self.config["camera_lock"], "a") as lease:
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return self.search.run_search(
+            result = self.search.run_search(
                 task["query"], adapter_argv=Path(settings["adapter_argv"]),
                 runtime_root=Path(self.config["hb_root"]),
                 bbox_config=Path(settings["bbox_config"]),
@@ -497,6 +902,9 @@ class RobotBackends:
                 worker_ready_timeout_s=settings.get("worker_ready_timeout_s", 10),
                 worker_view_timeout_s=settings.get("worker_view_timeout_s", 120),
                 **extra)
+        if result.pop("trouble", False):
+            result["answer"] = "Mình dừng rồi." if cancel.is_set() else trouble.say()
+        return result
 
     def cancel(self, task):
         if self.config["mode"] == "shadow":
@@ -516,6 +924,8 @@ class RobotBackends:
                 from experiments.r1_object_grounding.p6_onboard.local_bridge import call_agent
                 return call_agent({"method": "release"}, timeout_s=2)
             return {"status": "cancel_requested"}
+        if task["action"] == "turn":
+            return self._agent("release")
         if task["action"] == "find_and_point":
             active = self.search.ACTIVE if self.search else None
             if active:
@@ -524,6 +934,13 @@ class RobotBackends:
             from experiments.r1_object_grounding.p6_onboard.local_bridge import call_agent
             return call_agent({"method": "release"}, timeout_s=2)
         return {"status": "cancel_requested"}
+
+    def free(self, task):
+        """After a cancelled search or walk has ended: nobody commands the arm and the owner would take a walk again."""
+        if self.config["mode"] == "execute":
+            self._release_arm()
+            importlib.import_module("runtime").owner_permits()
+        return True
 
     def recover(self, task):
         """A failed worker must not free motion ownership on an uncertain reply."""
@@ -542,4 +959,16 @@ class RobotBackends:
             stop = state.get("stop") or {}
             return (not state["active"] and ((not stop and not state.get("motion_requests_sent", 0))
                     or (stop.get("stop_acknowledged") is True and stop.get("release_acknowledged") is not False)))
+        if task["action"] == "turn":
+            try:
+                self._release_arm()
+            except Exception:
+                return False
+            return True
+        if task["action"] == "walk":  # its session is gone: one STOP and RELEASE of a new one, at zero speed
+            try:
+                stop = importlib.import_module("runtime").APV(release_after_stop=True).close()
+            except Exception as exc:
+                stop = getattr(exc, "apv_cleanup", None) or {}
+            return stop.get("stop_acknowledged") is True and stop.get("release_acknowledged") is not False
         return False  # Search worker must actually exit before admission resumes.

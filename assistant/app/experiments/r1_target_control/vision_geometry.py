@@ -72,7 +72,8 @@ def solve_head_point(urdf,point,q0,control,vision):
         delta=np.linalg.solve(J.T@J+vision['head_damping']*np.eye(2),-J.T@error(q))
         n=np.linalg.norm(delta)
         if n>vision['head_solver_step_rad']:delta*=vision['head_solver_step_rad']/n
-        q=np.clip(q+delta,lo,hi)
+        before,q=q,np.clip(q+delta,lo,hi)
+        if np.abs(q-before).max()<1e-7:break
     residual=error(q)
     angle=math.degrees(2*math.asin(min(1.,float(np.linalg.norm(residual))/2)))
     pitch=float(np.clip(q[0],*vision['head_command_pitch_rad']))
@@ -89,7 +90,7 @@ def resolve_point_range(ray,capture,vision,range_sample):
     if not isinstance(range_sample,dict):return assumed('missing_sample')
     s=range_sample
     if s.get('error'):return assumed(s['error'])
-    if s.get('source')!='local_depth':return assumed('unknown_source')
+    if s.get('source') not in ('local_depth','ground_plane','ground_plane_limit'):return assumed('unknown_source')
     if s.get('kind') not in ('ray_norm','optical_z'):return assumed('unknown_depth_convention')
     if not s.get('frame_sha256') or s['frame_sha256']!=capture.get('image_sha256'):return assumed('frame_mismatch')
     stamp,taken=s.get('capture_monotonic_s'),capture['rpc_midpoint_proxy_monotonic_s']
@@ -101,7 +102,7 @@ def resolve_point_range(ray,capture,vision,range_sample):
     unit=np.asarray(ray,dtype=float);unit=unit/np.linalg.norm(unit)
     distance=float(s['value_m'] if s['kind']=='ray_norm' else s['value_m']/unit[2])
     if not vision['point_range_min_m']<=distance<=vision['point_range_max_m']:return assumed('out_of_range')
-    return distance,'local_depth',None
+    return distance,s['source'],'foot_not_seen_or_far' if s['source']=='ground_plane_limit' else None
 
 
 def compensate_point(joints_rad,measured_rad,side,bounds,vision):
@@ -123,19 +124,26 @@ def compensate_point(joints_rad,measured_rad,side,bounds,vision):
             'capped_joints':int(np.count_nonzero(delta!=wanted)),'limited_joints':int(np.count_nonzero(command!=target+delta))}
 
 
+def waist_transform(q,urdf):
+    """waist_yaw_link in pelvis_link for the measured waist joints q."""
+    waist=[q['waist_roll_joint'],q['waist_yaw_joint']]
+    if not np.all(np.isfinite(waist)):raise ValueError('finite waist joints required')
+    return chain_fk(load_chain(urdf,['waist_roll_joint','waist_yaw_joint']),waist)
+
+
 def body_to_waist(point,q,urdf):
     """A pelvis_link point in waist_yaw_link, the frame of the arm and head planners, for the measured waist joints q."""
-    point=np.asarray(point,dtype=float);waist=[q['waist_roll_joint'],q['waist_yaw_joint']]
-    if point.shape!=(3,) or not np.all(np.isfinite(point)) or not np.all(np.isfinite(waist)):raise ValueError('finite body point and waist joints required')
-    T=chain_fk(load_chain(urdf,['waist_roll_joint','waist_yaw_joint']),waist)
+    point=np.asarray(point,dtype=float)
+    if point.shape!=(3,) or not np.all(np.isfinite(point)):raise ValueError('finite body point required')
+    T=waist_transform(q,urdf)
     return T[:3,:3].T@(point-T[:3,3])
 
 
 def waist_to_body(point,q,urdf):
     """The inverse of body_to_waist: a waist_yaw_link point (camera geometry) in pelvis_link, whose yaw is the body heading."""
-    point=np.asarray(point,dtype=float);waist=[q['waist_roll_joint'],q['waist_yaw_joint']]
-    if point.shape!=(3,) or not np.all(np.isfinite(point)) or not np.all(np.isfinite(waist)):raise ValueError('finite waist point and waist joints required')
-    T=chain_fk(load_chain(urdf,['waist_roll_joint','waist_yaw_joint']),waist)
+    point=np.asarray(point,dtype=float)
+    if point.shape!=(3,) or not np.all(np.isfinite(point)):raise ValueError('finite waist point required')
+    T=waist_transform(q,urdf)
     return T[:3,:3]@point+T[:3,3]
 
 
@@ -145,7 +153,7 @@ def combined_target(ray,capture,urdf,control,vision,*,range_sample=None):
     if ray.shape!=(3,) or not np.all(np.isfinite(ray)) or ray[2]<=0:raise ValueError('invalid forward optical ray')
     ray/=np.linalg.norm(ray)
     distance,range_source,fallback=resolve_point_range(ray,capture,vision,range_sample)
-    measured=range_source=='local_depth'
+    measured=range_source in ('local_depth','ground_plane')
     state=capture['state_near_rpc_midpoint_proxy'];q=state['q_rad']
     gap=abs(state['received_monotonic_s']-capture['rpc_midpoint_proxy_monotonic_s'])
     if not math.isfinite(gap) or gap>vision['max_state_rpc_gap_s']:raise ValueError('state too far from RPC midpoint proxy')
@@ -157,7 +165,7 @@ def combined_target(ray,capture,urdf,control,vision,*,range_sample=None):
         'range_used_m':distance,'range_is_measured':measured,'range_fallback_reason':fallback,
         'camera_pose_at_capture':T.tolist(),'camera_mount_verified':vision['camera_mount_verified'],
         'exposure_timestamp_verified':False,'state_rpc_proxy_gap_s':gap,
-        'limitations':['Nominal camera extrinsics and '+('monocular depth' if measured else 'assumed range')+': approximate direction only',
+        'limitations':['Nominal camera extrinsics and '+({'local_depth':'monocular depth','ground_plane':'floor range','ground_plane_limit':'floor range limit'}.get(range_source,'assumed range'))+': approximate direction only',
                       'No collision/balance validation; waist/body/scene assumed stationary after capture']}
     return {**planned,'details':{**details,**planned['details']}}
 

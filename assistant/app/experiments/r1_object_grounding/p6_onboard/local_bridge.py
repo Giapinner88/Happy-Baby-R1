@@ -26,7 +26,7 @@ def call_agent(payload, port=5572, timeout_s=55):
 def bridge(payload, port=5572):
     method = payload.get('method')
     if method not in {'clock', 'state', 'rest_arms', 'move_head', 'move_body',
-                      'capture', 'execute_target', 'stop', 'stop_body', 'release'}:
+                      'capture', 'execute_target', 'stop', 'stop_body', 'release', 'move_waist'}:
         raise ValueError('unknown agent method')
     result = call_agent(payload, port)
     if method == 'capture':

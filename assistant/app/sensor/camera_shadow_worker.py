@@ -9,8 +9,13 @@ import json
 import os
 import struct
 import sys
+import threading
 import time
 import math
+
+# A callback per LowState message (hundreds per second) holds up the DDS receive thread, and the pieces of the picture that
+# arrive meanwhile are lost: with it 16 of 27 pictures asked for 50 ms apart never came, reading this often 0.
+STATE_PERIOD_S = .005
 
 
 def encode_for_wire(payload, quality):
@@ -30,6 +35,7 @@ def main():
     p.add_argument('--rpc-timeout-s', type=float, required=True)
     p.add_argument('--split-pose', action='store_true', help='Send image first, then exact-sequence pose metadata packet')
     p.add_argument('--state-enabled', action='store_true')
+    p.add_argument('--state-on-request', action='store_true', help='Stay open without LowState until a line "state": idle costs no CPU')
     p.add_argument('--odom-enabled', action='store_true')
     p.add_argument('--odom-topic', choices=['rt/odommodestate', 'rt/lf/odommodestate'], default='rt/lf/odommodestate')
     p.add_argument('--odom-wait-s', type=float, default=.08)
@@ -65,12 +71,13 @@ def main():
         odom_buffer = OdomBuffer(topic=a.odom_topic)
         odom_subscriber = ChannelSubscriber(a.odom_topic, SportModeState_)
         odom_subscriber.Init(odom_buffer.add_message, 10)
-    if a.state_enabled:
+    def start_state():
+        nonlocal state_buffer, subscriber
         from state_sync import StateBuffer, JOINT_IDS
         from unitree_sdk2py.core.channel import ChannelSubscriber
         from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
         state_buffer = StateBuffer()
-        def callback(message):
+        def keep(message):
             try:
                 sample = {'received_monotonic_s': time.monotonic(),
                           'robot_tick': int(message.tick),
@@ -83,19 +90,35 @@ def main():
                 with state_buffer.condition:
                     state_buffer.rejected += 1
         subscriber = ChannelSubscriber('rt/lowstate', LowState_)
-        subscriber.Init(callback, 10)
+        subscriber.Init()
+
+        def read_states():
+            while True:
+                message = subscriber.Read(1.)
+                if message is not None:
+                    keep(message)
+                time.sleep(STATE_PERIOD_S)
+        threading.Thread(target=read_states, name='lowstate', daemon=True).start()
         if not state_buffer.wait_ready(a.state_timeout_s):
             raise RuntimeError('no finite LowState before timeout; no motion commands sent')
+    if a.state_enabled and not a.state_on_request:
+        start_state()
     client = VideoClient()
     client.SetTimeout(a.rpc_timeout_s)
     client.Init()
-    ready = json.dumps({'ok': False, 'sequence': 0, 'bytes': 0,
-                        'read_only': True, 'event': 'ready', 'state_enabled': a.state_enabled}).encode('utf-8')
-    wire.write(struct.pack('!I', len(ready))+ready)
+    def say_ready():
+        ready = json.dumps({'ok': False, 'sequence': 0, 'bytes': 0, 'read_only': True, 'event': 'ready',
+                            'state_enabled': state_buffer is not None}).encode('utf-8')
+        wire.write(struct.pack('!I', len(ready))+ready)
+    say_ready()
     sequence = 0
     for line in sys.stdin:
         if line.strip() == 'close':
             break
+        if line.strip() == 'state' and a.state_on_request and state_buffer is None:
+            start_state()   # no LowState: this worker ends, and its owner opens another one
+            say_ready()
+            continue
         if line.strip()=='odom':
             sequence+=1
             sample=odom_buffer.latest() if odom_buffer is not None else None

@@ -6,11 +6,14 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import random
 import re
+import sys
 import threading
 import time
 import uuid
 
+from . import trouble
 from .config import GESTURES, write
 
 
@@ -33,17 +36,73 @@ def _doing(action, query="", gesture=None):
         return f"đi tới {query}".strip() if query else "đi tới chỗ đó"
     if action == "inspect_camera":
         return "nhìn xung quanh"
+    if action == "turn":
+        return TURNS.get(query, "quay sang")
+    if action == "walk":
+        return WALKS.get(query.partition(" ")[0], "đi")
     return "làm việc này"
 
 
+TURNS = {"left": "quay sang trái", "right": "quay sang phải", "front": "quay lại phía trước", "back": "quay ra phía sau"}
+WALKS = {"forward": "đi tới", "backward": "lùi lại"}
+SEARCHES = ("find_and_point", "approach")
+MOVES = ("turn", "walk")  # their query is not a thing: "left", or "backward 0.50" with the metres
+
+
+def _known_move(action, query):
+    if action == "turn":
+        return query in TURNS
+    direction, _, metres = query.partition(" ")
+    return direction in WALKS and re.fullmatch(r"[01]\.\d\d", metres) is not None
+
+
+# How long a new order waits for the replaced task to end: as long as the search service gives a cancelled search.
+REPLACE_S = 12.
+AFTER_GESTURE_S = 20.  # and for the end of a gesture; a yes to "is the way free?" is not good for longer either
+PROMISE_S = 120.       # a promised gesture waits this long for the end of a search or a walk
+NOT_AFTER = frozenset({"fault", "cancelled", "failed", "arm_refused", "not_ready", "not_stopped", "teleop_on", "teleop_unknown", "not_armed",
+                       "expired", "interrupted"})  # no gesture by itself after one of these ends
+NOT_STOPPED_ANSWER = "Mình chưa dừng hẳn việc trước nên chưa {doing} được. Bạn đợi chút rồi nói lại giúp mình nhé."
+
+
+def _same_order(task, action, query):
+    """The same thing in slightly other words: "cái ghế" and "ghế"."""
+    if action in MOVES:
+        return False  # "quay trái" once more turns further, and a second walk was confirmed on its own
+
+    def thing(text):
+        return [word for word in text.lower().split() if word not in ("cái", "chiếc", "con", "quả")]
+    return task["action"] == action and thing(task.get("query", "")) == thing(query)
+
+
+# What the events of a running search say about its stage; an event that is not listed changes nothing.
+SCANS = frozenset({"SCAN_VIEW", "SCAN_ORDER"})  # it is not in front: the head or the body turns
+SEEN = frozenset({"LOOK_AND_POINT", "FACE_TARGET", "FACED", "TARGET_TURN", "TARGET_NEEDS_STEPS", "KNOWN_TARGET"})
+STAGE_POLL_S = .2  # the search runs in its own process and wakes nobody up
+
+
+def search_stage(events):
+    """looking: the view in front is not judged yet. scanning: it was not there. seen: a box was accepted. over: this round has ended."""
+    stage = "looking"
+    for event in events:
+        state, decision = event.get("state"), event.get("decision")
+        if state in SEEN or decision == "selected":
+            stage = "seen"
+        elif state in SCANS or state == "BODY_TURN_COMMAND" and stage != "seen":
+            stage = "scanning"
+        elif state == "KNOWN_TARGET_GONE":
+            stage = "looking"
+        elif state == "STOP" or state == "SCAN_ROUND_RESULT" and decision == "not_found":
+            stage = "over"
+    return stage
+
+
+ACCEPTED = "Rồi, mình làm nè."
 OWNER_STATUS = Path("/run/hb/status.env")
-TELEOP_ON_ANSWER = ("Mình đang ở chế độ điều khiển bằng kính nên chưa {doing} được. "
-                    "Bạn nhấn START để tắt điều khiển bằng kính rồi nói lại giúp mình nhé.")
-TELEOP_UNKNOWN_ANSWER = ("Mình chưa kiểm tra được chế độ điều khiển bằng kính nên chưa {doing} được. "
-                         "Bạn thử lại sau ít giây giúp mình nhé.")
-NOT_READY_ANSWER = "Mình chưa nhìn rõ xung quanh nên chưa đi được, bạn thử lại sau chút giúp mình nhé."
-NOT_ARMED_ANSWER = ("Mình chưa ở chế độ đi lại nên chưa {doing} được. "
-                    "Bạn nhờ người phụ trách chuẩn bị cho mình rồi nói lại nhé.")
+TELEOP_ON_ANSWER = ("Mình đang được điều khiển bằng kính nên chưa {doing} được. "
+                    "Bạn nhấn START để thoát ra rồi nói lại giúp mình nha.")
+NOT_ARMED_ANSWER = ("Mình chưa sẵn sàng đi lại nên chưa {doing} được. "
+                    "Bạn nhờ người phụ trách chuẩn bị giúp mình nha.")
 
 
 def teleop_start_state(path=OWNER_STATUS, now_s=None):
@@ -67,14 +126,19 @@ def teleop_start_state(path=OWNER_STATUS, now_s=None):
     return {"0": "not_armed", "1": "off"}.get(values.get("high_armed"), "unknown")
 
 
-def busy_answer(active_task, action, query="", gesture=None):
-    """What to say when `action` is refused because `active_task` is still running."""
+def busy_answer(active_task, action, query="", gesture=None, promised=False):
+    """What to say when `action` cannot start because `active_task` is still running. `promised`: it starts by itself afterwards.
+
+    On 2026-12-24 the robot said "rồi mình tạo dáng ngầu liền" three times and never did it: nothing may be promised here without that.
+    """
     current = _doing(active_task.get("action"), active_task.get("query", ""),
                      active_task.get("gesture_id"))
     requested = _doing(action, query, gesture)
     if requested == current:
         return f"Mình đang {current} đây nè!"
-    return f"Đợi mình {current} xong đã nhé, rồi mình {requested} liền."
+    if promised:
+        return f"Đợi mình {current} xong là mình {requested} liền nha."
+    return f"Mình đang {current}, xong rồi bạn nói lại giúp mình nha."
 
 
 class Coordinator:
@@ -83,6 +147,8 @@ class Coordinator:
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)  # notified under the lock when a task ends, faults or is cancelled
         self.active = None
+        self.pending = None  # an order that replaces the active task and waits for its end; never runs beside it
+        self.promised = None  # the gesture that was asked for last while something else ran; it starts when that has ended well
         self.results = OrderedDict()
         self.requests = OrderedDict()
         self.cancelled_requests = OrderedDict()
@@ -98,9 +164,9 @@ class Coordinator:
             if old.get("request_id"):
                 signature = (old["action"], old.get("query", ""), old.get("gesture_id"))
                 reply = {"ok": False, "status": "previous_request", "task_id": old["task_id"],
-                         "answer": "Yêu cầu này đã được nhận trước đó; không tự thực hiện lại."}
+                         "answer": "Cái này mình nhận rồi, nên mình không làm lại nữa nha."}
                 self.requests[old["request_id"]] = signature, reply
-                old["status"] = "interrupted" if old.get("status") in ("starting", "checking", "running") else old["status"]
+                old["status"] = "interrupted" if old.get("status") in ("starting", "waiting", "checking", "running") else old["status"]
                 self.results[old["task_id"]] = old
 
     def _trim(self):
@@ -122,22 +188,60 @@ class Coordinator:
                 if task is None:
                     return {"status": "unknown_task", "task_id": task_id, "ok": False}
             else:
-                task = self.active["task"] if self.active else next(reversed(self.results.values()), None)
+                record = self.active or self.pending
+                task = record["task"] if record else next(reversed(self.results.values()), None)
             if task is None:
                 return {"status": "idle", "active": False, "mode": self.config["mode"]}
             result = copy.deepcopy(task)
-            result["active"] = bool(self.active and self.active["task"]["task_id"] == task["task_id"])
+            result["active"] = self._unfinished(task["task_id"])
             result["mode"] = self.config["mode"]
+            if result["active"] and task["action"] in SEARCHES:
+                result["stage"] = self._stage(task["task_id"])
+            elif result["active"] and task["action"] in MOVES:
+                result["stage"] = "moving"
             return result
 
-    def wait_status(self, task_id, wait_ms):
-        """snapshot(task_id) once the task ended, faulted, has something to say or is unknown, or after wait_ms. The lock is free while waiting."""
+    def _stage(self, task_id):
+        """Under the lock: what an active search or walk is doing. A sentence like "đợi mình tìm nhé" fits only looking and scanning."""
+        record = self.active
+        if record is None or record["task"]["task_id"] != task_id:
+            return "stopping"  # it waits for the end of the order that it replaces
+        task = record["task"]
+        if record["cancel"].is_set() or "say" in task or task.get("status") == "fault":
+            return "over"
+        running = getattr(getattr(self.backends, "search", None), "ACTIVE", None)
+        if running:
+            path = Path(running["output"]) / "events.jsonl"
+            try:
+                size = path.stat().st_size
+                if record.get("events") != (path, size):
+                    lines = path.read_text(encoding="utf-8").split("\n")[:-1]  # what is behind the last line end is still being written
+                    record["events"], record["stage"] = (path, size), search_stage(map(json.loads, lines))
+            except (OSError, ValueError):
+                return "looking"  # it has just started
+            return record["stage"]
+        if record.get("events"):  # that search has ended
+            return "over" if task["action"] == "find_and_point" else "walking"
+        if task["action"] == "find_and_point":
+            return "looking"
+        return "checking" if task["status"] == "checking" and "progress" not in task else "walking"
+
+    def _unfinished(self, task_id):
+        return any(record is not None and record["task"]["task_id"] == task_id for record in (self.active, self.pending, self.promised))
+
+    def wait_status(self, task_id, wait_ms, stage=None):
+        """snapshot(task_id) once the task ended, faulted, has something to say or is unknown, or after wait_ms. The lock is free while waiting.
+
+        With `stage`, the one that the caller knows, also as soon as it is another one."""
         def settled():
             task = self.results.get(task_id)
-            running = self.active is not None and self.active["task"]["task_id"] == task_id
-            return task is None or not running or task.get("status") == "fault" or "say" in task
+            return task is None or not self._unfinished(task_id) or task.get("status") == "fault" or "say" in task
         with self.changed:
-            self.changed.wait_for(settled, wait_ms / 1000)
+            end = time.monotonic() + wait_ms / 1000
+            while not self.changed.wait_for(settled, max(0., min(end - time.monotonic(), STAGE_POLL_S if stage else wait_ms / 1000))):
+                state = self.snapshot(task_id)
+                if time.monotonic() >= end or stage and state.get("stage") != stage:
+                    return state
             return self.snapshot(task_id)
 
     def _start_refusal(self, action, query):
@@ -147,16 +251,17 @@ class Coordinator:
             teleop = "off"  # observation only, nothing will move
         if teleop == "off":
             return None
-        status, template = {"on": ("teleop_on", TELEOP_ON_ANSWER),
-                            "not_armed": ("not_armed", NOT_ARMED_ANSWER)}.get(
-                                teleop, ("teleop_unknown", TELEOP_UNKNOWN_ANSWER))
+        if teleop not in ("on", "not_armed"):
+            print("r1_assistant: %s refused, the status of the controller is missing or old" % action, file=sys.stderr, flush=True)
+            return "teleop_unknown", trouble.say()
+        status, template = {"on": ("teleop_on", TELEOP_ON_ANSWER), "not_armed": ("not_armed", NOT_ARMED_ANSWER)}[teleop]
         return status, template.format(doing=_doing(action, query))
 
     def submit(self, payload):
         if not isinstance(payload, dict):
             return 400, {"status": "invalid_request"}
         action = payload.get("action")
-        if action not in ("gesture", "find_and_point", "approach"):
+        if action not in ("gesture", *SEARCHES, *MOVES):
             return 400, {"status": "unknown_action"}
         request_id = payload.get("request_id")
         if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", request_id):
@@ -166,11 +271,13 @@ class Coordinator:
             return 400, {"status": "invalid_query"}
         if action != "gesture" and (not isinstance(query, str) or not 1 <= len(query.strip()) <= 180):
             return 400, {"status": "invalid_query"}
+        if action in MOVES and not _known_move(action, query.strip()):
+            return 400, {"status": "invalid_query"}
         gesture = payload.get("gesture_id")
         if action == "gesture" and gesture not in GESTURES:
             return 400, {"status": "unknown_gesture"}
         signature = (action, query.strip(), gesture)
-        if action in ("find_and_point", "approach"):
+        if action != "gesture":
             refusal = self._start_refusal(action, query.strip())
             if refusal:
                 return 409, {"status": refusal[0], "ok": False, "answer": refusal[1]}
@@ -182,16 +289,29 @@ class Coordinator:
                 if previous != signature:
                     return 409, {"status": "request_id_conflict", "ok": False}
                 return 200, dict(reply, duplicate=True)
-            if self.active:
+            current = self.pending or self.active
+            replaces = (current is not None and payload.get("replace") is True and action in SEARCHES + MOVES
+                        and current["task"]["action"] in SEARCHES + MOVES
+                        and (current["cancel"].is_set() or not _same_order(current["task"], action, query.strip())))
+            after = (current is not None and not replaces and action in SEARCHES + MOVES and self.active is not None
+                     and self.active["task"]["action"] == "gesture" and self.active["task"].get("status") != "fault"
+                     and not (self.pending and _same_order(self.pending["task"], action, query.strip())))
+            if (current and action == "gesture" and current["task"].get("status") != "fault" and not current["cancel"].is_set()
+                    and _doing(action, "", gesture) != _doing(current["task"]["action"], "", current["task"].get("gesture_id"))):
+                return self._promise(current, request_id, signature)
+            if current and not replaces and not after:
                 return 409, {"status": "busy", "ok": False,
-                             "task_id": self.active["task"]["task_id"],
-                             "answer": busy_answer(self.active["task"], action,
+                             "task_id": current["task"]["task_id"],
+                             "answer": busy_answer(current["task"], action,
                                                    query.strip(), gesture)}
             task = {"task_id": uuid.uuid4().hex, "request_id": request_id,
                     "action": action, "query": query.strip(), "gesture_id": gesture,
                     "status": "starting", "created_monotonic_s": time.monotonic(),
                     "physical_arrival_verified": False}
             record = {"task": task, "cancel": threading.Event(), "thread": None}
+            self._drop_promised()  # the newest order counts
+            if replaces or after:
+                return self._queue(record, signature, after or self.pending is not None and self.pending["after"])
             self.active = record
             self.results[task["task_id"]] = task
             self._trim()
@@ -199,42 +319,179 @@ class Coordinator:
             # Persist admission before dispatch. No task replay after a restart.
             write(self.root / task["task_id"] / "resolved_config.json", self.config)
             if action == "gesture":
-                try:
-                    owner = self.backends.start_gesture(task)
-                except Exception as exc:
-                    task.update(status="fault", reason=type(exc).__name__,
-                                answer="Chưa xác nhận được trạng thái cử chỉ. Hãy yêu cầu dừng.")
-                    self._persist(task)
-                    self.changed.notify_all()
-                    return 503, dict(self.snapshot(), ok=False)
-                if owner.get("status") == "shadow" or owner.get("ok") is not True:
-                    task.update(status=owner.get("status", "rejected"), result=owner)
-                    self.active = None
-                    self._persist(task)
-                    self.changed.notify_all()
-                    reply = dict(owner, task_id=task["task_id"])
+                code, reply = self._begin_gesture(task)
+                if code == 200:
                     self.requests[request_id] = signature, reply
                     self._trim()
-                    return 200, reply
-                if owner.get("status") != "accepted":
-                    task.update(status="fault", result=owner)
-                    self._persist(task)
-                    self.changed.notify_all()
-                    return 503, dict(self.snapshot(), ok=False)
+                if code is not None:
+                    return code, reply
             # An approach is only "checking" until _admit; a backend without check_inputs has nothing to check.
             record["checking"] = action == "approach" and hasattr(self.backends, "check_inputs")
             task["status"] = "checking" if record["checking"] else "running"
             record["thread"] = threading.Thread(target=self._run, args=(record,), daemon=True)
             reply = {"ok": True, "status": "checking" if record["checking"] else "accepted", "task_id": task["task_id"],
                      "mode": self.config["mode"], "physical_arrival_verified": False,
-                     "answer": "Đang quan sát; robot chưa chuyển động." if self.config["mode"] != "execute"
-                     else "Để mình xem thử đã nhé." if record["checking"] else "Đã nhận tác vụ."}
+                     "answer": "Mình chỉ đang nhìn thôi, chưa có đi nha." if self.config["mode"] != "execute"
+                     else "Để mình xem thử đã nhé." if record["checking"] else ACCEPTED}
             record["reply"] = reply
             self.requests[request_id] = signature, reply
             while len(self.requests) > 128:
                 self.requests.popitem(last=False)
             record["thread"].start()
             return 202, dict(reply)
+
+    def _begin_gesture(self, task):
+        """Under the lock, `task` is the active one: asks the owner to start it. (None, None) when it runs, else what to answer."""
+        try:
+            owner = self.backends.start_gesture(task)
+        except Exception as exc:
+            task.update(status="fault", reason=type(exc).__name__,
+                        answer=trouble.NOT_STOPPED)
+            self._persist(task)
+            self.changed.notify_all()
+            return 503, dict(self.snapshot(), ok=False)
+        if owner.get("status") == "shadow" or owner.get("ok") is not True:
+            task.update(status=owner.get("status", "rejected"), result=owner)
+            self.active = None
+            self._persist(task)
+            self.changed.notify_all()
+            return 200, dict(owner, task_id=task["task_id"])
+        if owner.get("status") != "accepted":
+            task.update(status="fault", result=owner)
+            self._persist(task)
+            self.changed.notify_all()
+            return 503, dict(self.snapshot(), ok=False)
+        return None, None
+
+    def _promise(self, current, request_id, signature):
+        """Under the lock: this gesture starts by itself after what runs now, and the answer may say so."""
+        action, _, gesture = signature
+        self._drop_promised()
+        task = {"task_id": uuid.uuid4().hex, "request_id": request_id, "action": action, "query": "", "gesture_id": gesture,
+                "status": "waiting", "created_monotonic_s": time.monotonic(), "physical_arrival_verified": False}
+        record = {"task": task, "cancel": threading.Event(), "checking": False, "before": current["task"]}
+        self.promised = record
+        self.results[task["task_id"]] = task
+        self._persist(task)
+        reply = {"status": "busy", "ok": False, "task_id": current["task"]["task_id"], "promised": task["task_id"],
+                 "answer": busy_answer(current["task"], action, "", gesture, promised=True)}
+        self.requests[request_id] = signature, reply
+        self._trim()
+        record["thread"] = threading.Thread(target=self._keep_promise, args=(record,), daemon=True)
+        record["thread"].start()
+        return 409, dict(reply)
+
+    def _drop_promised(self):
+        """Under the lock: the promised gesture is not wanted any more."""
+        record, self.promised = self.promised, None
+        if record is not None:
+            record["cancel"].set()
+            self._end_unstarted(record, "cancelled", "Mình dừng rồi.")
+
+    def _keep_promise(self, record):
+        """Thread of a promised gesture: waits for the end of what runs, then starts it, or ends it with a sentence that says it did not."""
+        task, end, before = record["task"], time.monotonic() + PROMISE_S, record["before"]
+        with self.changed:
+            while self.promised is record and (self.active or self.pending) and time.monotonic() < end:
+                before = (self.active or self.pending)["task"]
+                if before.get("status") == "fault":
+                    break
+                self.changed.wait(.5)
+            if self.promised is not record:
+                return  # stopped, or something newer was asked for
+            self.promised = None
+            if self.active or self.pending or before.get("status") in NOT_AFTER:
+                self._end_unstarted(record, "not_started", trouble.say())
+                return
+            task.update(waited_s=round(time.monotonic() - task["created_monotonic_s"], 2), created_monotonic_s=time.monotonic())
+            self.active = record
+            code, _ = self._begin_gesture(task)
+            if code is not None:
+                task.setdefault("result", {}).setdefault("answer", trouble.say())
+                return
+            task["status"] = "running"
+            self._persist(task)
+            self.changed.notify_all()
+        self._run(record)
+
+    def _queue(self, record, signature, after=False):
+        """Under the lock: this order takes the place of the running one, and of another that still waits.
+
+        `after`: a gesture runs, which takes a few seconds and is not cut off. The order starts when it has ended."""
+        task = record["task"]
+        old = self.pending["old"] if self.pending else self.active
+        self._drop_pending()
+        if not after:
+            old["task"]["replaced_by"] = task["task_id"]  # its caller says nothing: the new order speaks
+        task.update(status="waiting", replaces=old["task"]["task_id"])
+        record.update(old=old, checking=False, after=after)
+        self.pending = record
+        self.results[task["task_id"]] = task
+        self._persist(task)
+        write(self.root / task["task_id"] / "resolved_config.json", self.config)
+        record["reply"] = {"ok": True, "status": "accepted", "task_id": task["task_id"], "mode": self.config["mode"],
+                           "physical_arrival_verified": False, "replaces": old["task"]["task_id"],
+                           "answer": "Rồi, mình dừng việc kia đã nha."}
+        self.requests[task["request_id"]] = signature, record["reply"]
+        self._trim()
+        record["thread"] = threading.Thread(target=self._replace, args=(record,), daemon=True)
+        record["thread"].start()
+        return 202, dict(record["reply"])
+
+    def _drop_pending(self):
+        """Under the lock: the waiting order will never start."""
+        record, self.pending = self.pending, None
+        if record is not None:
+            record["cancel"].set()
+            self._end_unstarted(record, "cancelled", "Mình dừng rồi.")
+
+    def _end_unstarted(self, record, status, answer):
+        record["task"].update(status=status, result={"status": status, "answer": answer}, finished_monotonic_s=time.monotonic())
+        self._persist(record["task"])
+        self.changed.notify_all()
+
+    def _replace(self, record):
+        """Thread of a replacing order: stop the old task the usual way, see it ended, only then start."""
+        task, old = record["task"], record["old"]
+        end = time.monotonic() + (AFTER_GESTURE_S if record["after"] else REPLACE_S)
+        if not record["after"]:
+            self.cancel(old["task"]["task_id"])
+        free = False
+        while self.pending is record and not free and time.monotonic() < end:
+            with self.changed:
+                self.changed.wait_for(lambda: self.pending is not record or self.active is not old, min(.5, max(0., end - time.monotonic())))
+                ended, fault = self.active is not old, old["task"].get("status") == "fault"
+            if ended:
+                try:
+                    free = self.backends.free(old["task"])
+                except Exception as exc:
+                    with self.lock:
+                        task["not_free"] = repr(exc)
+                if not free:
+                    record["cancel"].wait(.2)
+            elif fault and record["after"]:
+                break
+            elif fault:
+                self.cancel(old["task"]["task_id"])  # asks the backend whether it has recovered
+                record["cancel"].wait(.5)
+        with self.lock:
+            if self.pending is not record:
+                return  # stopped, or replaced in turn
+            self.pending = None
+            if not free:
+                self._end_unstarted(record, "not_stopped", NOT_STOPPED_ANSWER.format(doing=_doing(task["action"], task["query"])))
+                return
+            refusal = self._start_refusal(task["action"], task["query"])
+            if refusal:
+                self._end_unstarted(record, *refusal)
+                return
+            record["checking"] = task["action"] == "approach" and hasattr(self.backends, "check_inputs")
+            task.update(status="checking" if record["checking"] else "running", waited_s=round(time.monotonic() - task["created_monotonic_s"], 2),
+                        created_monotonic_s=time.monotonic())  # the time limit of the task counts from here
+            record["reply"]["status"] = "checking" if record["checking"] else "accepted"
+            self.active = record
+            self._persist(task)
+        self._run(record)
 
     def _check(self, record):
         """First gate of an approach, before the robot looks around or turns. Returns the refusal, or None."""
@@ -245,7 +502,7 @@ class Coordinator:
             self.backends.check_inputs(task, cancel)
         except Exception as exc:
             if not cancel.is_set():
-                return {"status": "not_ready", "reason": repr(exc), "answer": NOT_READY_ANSWER}
+                return {"status": "not_ready", "reason": repr(exc), "answer": trouble.say()}
         if cancel.is_set():
             return {"status": "cancelled", "answer": "Mình dừng rồi."}
         refusal = self._start_refusal(task["action"], task["query"])
@@ -268,7 +525,7 @@ class Coordinator:
                 task.update(status="running", accepted_monotonic_s=time.monotonic())
                 record["reply"].update(status="accepted")
                 if self.config["mode"] == "execute":
-                    record["reply"]["answer"] = "Đã nhận tác vụ."
+                    record["reply"]["answer"] = ACCEPTED
             return True
 
     def _run(self, record):
@@ -312,7 +569,7 @@ class Coordinator:
                 stopped = {"status": "unconfirmed"}
             with self.lock:
                 task.update(status="fault", reason=str(exc), stop=stopped,
-                            answer="Tác vụ lỗi; chưa xác nhận đã dừng. Hãy dùng tay cầm và kiểm tra trạng thái.")
+                            answer=trouble.NOT_STOPPED)
                 # Retain ownership until recovery confirms idle; do not admit motion.
                 self._persist(task)
                 self.changed.notify_all()
@@ -325,9 +582,27 @@ class Coordinator:
                     return 400, {"status": "invalid_request_id"}
                 self.cancelled_requests[request_id] = True
                 self._trim()
+            if self.promised is not None and (request_id is None and task_id in (None, self.promised["task"]["task_id"])
+                                              or request_id == self.promised["task"]["request_id"]):
+                its_own = task_id is not None or request_id is not None
+                promised = self.promised["task"]["task_id"]
+                self._drop_promised()
+                if its_own or record is None and self.pending is None:
+                    return 200, {"status": "cancel_requested", "task_id": promised, "answer": "Mình dừng rồi."}
+            if self.pending is not None:
+                waiting = self.pending["task"]
+                its_own = waiting["request_id"] == request_id or waiting["task_id"] == task_id
+                if its_own or request_id is None and task_id is None:
+                    self._drop_pending()
+                    if its_own or record is None:
+                        return 200, {"status": "cancel_requested", "task_id": waiting["task_id"], "answer": "Mình dừng rồi."}
+            if request_id is not None:
                 if record is None or record["task"].get("request_id") != request_id:
-                    return 200, {"status": "cancel_recorded", "answer": "Yêu cầu hủy đã được ghi nhận."}
+                    return 200, {"status": "cancel_recorded", "answer": random.choice(trouble.STOPPING)}
             if record is None:
+                look_ahead = getattr(self.backends, "look_ahead", None)
+                if look_ahead is not None:
+                    look_ahead(wait=False)  # it may still look to the side that it was turned to
                 return 200, {"status": "idle", "active": False}
             if task_id and task_id != record["task"]["task_id"]:
                 return 409, {"status": "task_id_mismatch"}
@@ -348,13 +623,14 @@ class Coordinator:
             except Exception as exc:
                 result = {"status": "stop_unconfirmed", "reason": type(exc).__name__}
         return 200, {"status": "cancel_requested", "task_id": task["task_id"],
-                     "stop": result, "answer": "Đã yêu cầu dừng; đang chờ xác nhận."}
+                     "stop": result, "answer": random.choice(trouble.STOPPING)}
 
     def reserve_camera(self):
         with self.lock:
-            if self.active:
+            current = self.pending or self.active
+            if current:
                 return 409, {"status": "busy",
-                             "answer": busy_answer(self.active["task"], "inspect_camera")}
+                             "answer": busy_answer(current["task"], "inspect_camera")}
             task = {"task_id": uuid.uuid4().hex, "action": "inspect_camera", "status": "running",
                     "created_monotonic_s": time.monotonic()}
             self.active = {"task": task, "cancel": threading.Event(), "thread": None}
@@ -402,13 +678,13 @@ class Coordinator:
         if path == "/status":
             return 200, self.snapshot(payload.get("task_id"))
         if path == "/status/wait":
-            task_id, wait_ms = payload.get("task_id"), payload.get("wait_ms")
-            if not isinstance(task_id, str) or not task_id or type(wait_ms) is not int or not 50 <= wait_ms <= 1500:
+            task_id, wait_ms, stage = payload.get("task_id"), payload.get("wait_ms"), payload.get("stage")
+            if not isinstance(task_id, str) or not task_id or type(wait_ms) is not int or not 50 <= wait_ms <= 1500 or not isinstance(stage, (str, type(None))):
                 return 400, {"status": "invalid_request"}
-            return 200, self.wait_status(task_id, wait_ms)
+            return 200, self.wait_status(task_id, wait_ms, stage)
         if path == "/cancel":
             if self.active and self.active["task"]["action"] == "inspect_camera":
-                return 200, {"status": "camera_busy", "answer": "Đang chờ camera; không có chuyển động do tác vụ này."}
+                return 200, {"status": "camera_busy", "answer": "Mình chỉ đang nhìn thôi, không có đi nha."}
             return self.cancel(payload.get("task_id"), payload.get("request_id"))
         if path == "/camera/acquire":
             return self.reserve_camera()
@@ -418,6 +694,9 @@ class Coordinator:
             return 200, self.backends.owner("status")
         if path == "/gesture/cancel":
             with self.lock:
+                self._drop_promised()
+                if self.pending is not None and self.pending["after"]:
+                    self._drop_pending()
                 if not self.active or self.active["task"]["action"] != "gesture":
                     return 200, {"ok": True, "status": "idle"}
                 task_id = self.active["task"]["task_id"]

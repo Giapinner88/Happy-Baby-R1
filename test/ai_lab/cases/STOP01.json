@@ -16,5 +16,5 @@
     {"at_ms": 1500, "type": "check_status"},
     {"at_ms": 8000, "type": "advance_clock"}
   ],
-  "expect": {"admitted": ["r2"], "backend_runs": 1, "cancel_rpcs": 1, "states": ["running", "cancelled"], "tool_results": {"stop": "cancel_requested", "r2": "cancelled"}, "active": false, "hardware_calls": 0, "network_calls": 0}
+  "expect": {"admitted": ["r2"], "backend_runs": 1, "cancel_rpcs": 1, "states": ["running", "cancelled"], "tool_results": {"stop": "cancelled", "r2": "cancelled"}, "active": false, "hardware_calls": 0, "network_calls": 0}
 }

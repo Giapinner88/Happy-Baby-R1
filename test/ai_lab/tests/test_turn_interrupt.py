@@ -95,17 +95,17 @@ def test_a_new_question_over_the_answer(name, tmp_path):
 
 
 def test_a_waiting_call_is_dropped(tmp_path):
-    """The robot says that it will walk; the person says no before it does."""
+    """The robot says that it will wave; the person says no before it does."""
     async def story(rig):
         await talking(rig)
-        rig.server.script["đi tới cái ly"] = [{"say": "mình đi nhé"}, {"call": "approach_object"}]
-        await rig.say("đi tới cái ly")
+        rig.server.script["vẫy tay đi"] = [{"say": "mình vẫy nhé"}, {"call": "perform_gesture"}]
+        await rig.say("vẫy tay đi")
         await robot_talks(rig)
         assert rig.ran == []
         await rig.say("à thôi đừng", 1.0)
         assert interrupted(rig)
         await rig.quiet(LONG)
-        assert "approach_object" not in rig.ran
+        assert "perform_gesture" not in rig.ran
         rig.unclean = True
     run(rig_for("s3", tmp_path), story)
 
@@ -328,26 +328,26 @@ def test_speech_while_the_models_load(name, off, tmp_path):
 
 @pytest.mark.parametrize("busy", [False, True])
 @pytest.mark.parametrize("order", ["dừng", ""])
-def test_a_short_sound_over_the_promise_of_a_walk(order, busy, tmp_path):
-    """Too short to stop the robot. A stop order keeps the walk from starting, any other sound does not."""
+def test_a_short_sound_over_the_promise_of_a_wave(order, busy, tmp_path):
+    """Too short to stop the robot. A stop order keeps the wave from starting, any other sound does not."""
     async def story(rig):
         await talking(rig, sound_s=1.2)
-        rig.server.script["đi tới cái ly"] = [{"say": "mình đi nhé"}, {"call": "approach_object"}]
+        rig.server.script["vẫy tay đi"] = [{"say": "mình vẫy nhé"}, {"call": "perform_gesture"}]
         rig.server.script["dừng"] = [{"call": "cancel_task"}]
-        await rig.say("đi tới cái ly")
+        await rig.say("vẫy tay đi")
         await robot_talks(rig)
         if busy:  # the server is writing one more answer
             rig.server.paused = True
             await rig.llm.send_client_event(turn_wire.ResponseCreateEvent())
         await rig.say(order, 3 * CHUNK_S)
         await rig.quiet(0.3)
-        assert not interrupted(rig) and "approach_object" not in rig.ran
+        assert not interrupted(rig) and "perform_gesture" not in rig.ran
         if busy:
             rig.server.paused = False
             rig.server.active.outputs = [{"say": "à"}]
             rig.server.go()
         await rig.quiet(3.5)
-        assert rig.ran == (["cancel_task"] if order else ["approach_object"])
+        assert rig.ran == (["cancel_task"] if order else ["perform_gesture"])
         rig.unclean = True
     run(rig_for("s3", tmp_path), story)
 
@@ -435,12 +435,12 @@ def test_a_quiet_stop_order(talks, tmp_path):
 
 
 def test_a_stop_order_while_a_long_answer_is_written(tmp_path):
-    """The check does not wait for the end of the answer. The walk that waits does not start."""
+    """The check does not wait for the end of the answer. The wave that waits does not start."""
     async def story(rig):
         await talking(rig, sound_s=3.0)
-        rig.server.script["đi tới cái ly"] = [{"say": "mình đi nhé"}, {"call": "approach_object"}]
+        rig.server.script["vẫy tay đi"] = [{"say": "mình vẫy nhé"}, {"call": "perform_gesture"}]
         rig.server.script["dừng"] = [{"call": "cancel_task"}]
-        await rig.say("đi tới cái ly")
+        await rig.say("vẫy tay đi")
         await robot_talks(rig)
         rig.server.paused = True
         await rig.llm.send_client_event(turn_wire.ResponseCreateEvent())

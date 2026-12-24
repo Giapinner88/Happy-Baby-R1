@@ -35,6 +35,12 @@ from .resilience import (
 TurnCommitBarrier = Callable[[], Awaitable[bool]]
 TurnDiscardHook = Callable[[], Awaitable[None]]
 MicSourceCallback = Callable[[str], Awaitable[None]]
+MicDeafCallback = Callable[[str], Awaitable[bool]]  # "missing" or "silent" -> whether it was said
+FAILED_STARTS = 3  # without a standby microphone: this many failed starts in a row are a missing microphone
+# On 2026-12-24 all 6 reports of 20 s of silence came from a microphone that worked, with speech up to 6 s later. None was followed
+# by another one without a sound between them, so only this many in a row are said aloud.
+SILENT_REPORTS = 3
+DEAF_AGAIN_S = 600.0  # the same trouble is not said again before this
 
 ALSA_SOURCE = "alsa_usb"
 ROBOT_MIC_SOURCE = "r1_multicast"
@@ -441,6 +447,11 @@ class UnitreeMicBridge(FrameProcessor):
                 f"{audio_ms:.0f}ms, minimum is {self._minimum_ptt_audio_ms}ms"
             )
 
+    @property
+    def turn_open(self) -> bool:
+        """What is said, or was said, with the button is not with the server yet."""
+        return self._turn_active or self._turn_audio.capturing
+
     def _track_audio(self, *, source: str, audio_bytes: int):
         # Watchdog cần bộ đếm này cả khi production đã tắt log audio debug.
         if source == "robot":
@@ -691,6 +702,8 @@ class UnitreeMicBridge(FrameProcessor):
                 await self._after_robot(speech)
         elif state == "gone" and self._turns:
             await self._turns.murmur(speech)
+        elif self._turns and talk.nobody:
+            await self._turns.quiet_beside(len(audio) / 2 / self._target_sample_rate)
         return True
 
     async def _after_robot(self, speech: bytes) -> None:
@@ -926,6 +939,10 @@ class AlsaMicBridge(UnitreeMicBridge):
         self._recovery_probe = False
         self._probe_started_at = 0.0
         self._source_change_callback: MicSourceCallback | None = None
+        self._deaf_callback: MicDeafCallback | None = None
+        self._deaf_told: dict[str, float] = {}
+        self._deaf_task: asyncio.Task | None = None
+        self._silent_reports = 0
         super().__init__(
             bridge_path=self._alsa_bridge_path,
             network_interface="alsa",
@@ -945,6 +962,24 @@ class AlsaMicBridge(UnitreeMicBridge):
     def set_source_change_callback(self, callback: MicSourceCallback) -> None:
         """Let the app react to a swap (session settings, runtime status)."""
         self._source_change_callback = callback
+
+    def set_deaf_callback(self, callback: MicDeafCallback) -> None:
+        """Let the app say aloud that the external microphone is missing or silent; False makes the next report try again."""
+        self._deaf_callback = callback
+
+    def _tell_deaf(self, kind: str) -> None:
+        if (self._deaf_callback is None or self._deaf_task is not None and not self._deaf_task.done()
+                or time.monotonic() - self._deaf_told.get(kind, float("-inf")) < DEAF_AGAIN_S):
+            return
+
+        async def tell() -> None:
+            try:
+                if await self._deaf_callback(kind):
+                    self._deaf_told[kind] = time.monotonic()
+            except Exception as error:
+                logger.warning("The microphone notice was not said: {!r}", error)
+
+        self._deaf_task = asyncio.create_task(tell(), name="hb-mic-notice")
 
     async def _start_process(self) -> asyncio.subprocess.Process:
         if self._active_source != ALSA_SOURCE:
@@ -1056,6 +1091,9 @@ class AlsaMicBridge(UnitreeMicBridge):
 
         now = time.monotonic()
         audible = pcm16_peak(audio) > SILENT_PEAK_CEILING
+        if audible:
+            self._silent_reports = 0
+            self._deaf_told.pop("missing", None)  # it is back: the next time it goes missing is news
         if self._auto_switch and audible and self._recovery_probe and self._probe_has_survived(now):
             # A single chunk a hair above digital silence is not proof of life:
             # a flickering RF link pops above the ceiling now and then while
@@ -1098,6 +1136,9 @@ class AlsaMicBridge(UnitreeMicBridge):
                 f"The robot cannot hear anything right now - {remedy}"
             )
             self._last_sound_at = now
+            self._silent_reports += 1
+            if self._silent_reports >= SILENT_REPORTS:
+                self._tell_deaf("silent")
             return
 
         logger.warning(
@@ -1115,12 +1156,14 @@ class AlsaMicBridge(UnitreeMicBridge):
         if produced_audio and not self._silent_stall:
             self._consecutive_failures = 0
             return
-        if not self._auto_switch:
+        if not self._auto_switch or not self._fallback:
             # The operator owns the source.  Keep retrying whatever is selected
             # and say so periodically, but never move on our own.
             self._silent_stall = False
             self._consecutive_failures += 1
-            every = max(1, self._fallback.after_failures) if self._fallback else 3
+            every = max(1, self._fallback.after_failures) if self._fallback else FAILED_STARTS
+            if self._active_source == ALSA_SOURCE and self._consecutive_failures % every == 0:
+                self._tell_deaf("missing")
             if self._fallback and self._consecutive_failures % every == 0:
                 logger.error(
                     f"{self._source_name} mic failed to start "
@@ -1129,7 +1172,7 @@ class AlsaMicBridge(UnitreeMicBridge):
                     "to move to the other microphone"
                 )
             return
-        if not self._fallback or self._active_source != ALSA_SOURCE:
+        if self._active_source != ALSA_SOURCE:
             self._silent_stall = False
             return
 
@@ -1239,6 +1282,7 @@ class AlsaMicBridge(UnitreeMicBridge):
         self._source_name = source
         self._consecutive_failures = 0
         self._silent_stall = False
+        self._silent_reports = 0
         self._last_sound_at = 0.0
         # 48 kHz external versus 16 kHz multicast: the old resampler state must
         # not carry across the swap.

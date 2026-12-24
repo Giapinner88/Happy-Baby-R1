@@ -3,7 +3,7 @@
 Flow:
   query -> preserve raw text, parse COCO class / attributes / spatial cues
         -> quality check (blur / brightness / validity)
-        -> YOLO26n candidate filter (cached ONNX session per worker)
+        -> YOLO candidate filter (YOLOE with VOCABULARY, or YOLO26n with COCO; cached session per worker)
            - clear + supported + 0 candidates -> skip Qwen/OpenAI
            - candidates -> padded labeled crops (+ overview when spatial cues present)
                            -> verifier returns exact candidate_id / ask / reject
@@ -15,7 +15,7 @@ No motor publisher or DDS import in this module.
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import math
 from pathlib import Path
@@ -99,7 +99,7 @@ _PHRASE_TO_COCO = {
     "chậu cây": "potted plant", "cây cảnh": "potted plant",
     "giường": "bed", "bàn ăn": "dining table", "bàn": "dining table", "bồn cầu": "toilet",
     "tivi": "tv", "ti vi": "tv", "tv": "tv", "màn hình": "tv",
-    "máy tính xách tay": "laptop", "laptop": "laptop", "máy tính": "laptop",
+    "máy tính xách tay": "laptop", "laptop": "laptop", "máy tính": "computer", "bàn phím máy tính": "keyboard",
     "chuột máy tính": "mouse", "con chuột": "mouse",
     "điều khiển": "remote", "remote": "remote", "bàn phím": "keyboard",
     "điện thoại": "cell phone", "lò vi sóng": "microwave", "lò nướng": "oven", "máy nướng bánh": "toaster",
@@ -116,6 +116,57 @@ _PHRASE_TO_COCO = {
     "ball": "sports ball", "mug": "cup", "glass": "wine glass", "plane": "airplane",
     "bike": "bicycle", "motorbike": "motorcycle", "teddy": "teddy bear",
 }
+
+# One word for several YOLO classes; the verifier decides which box is meant.
+# The names that are not COCO classes exist only in the open-vocabulary model.
+CLASS_GROUPS = {"computer": ("laptop", "tv", "computer monitor"), "tv": ("tv", "computer monitor"),
+                "bottle": ("bottle", "water jug"), "dining table": ("dining table", "desk")}
+CLASS_ALIASES = {"computer monitor": "tv", "water jug": "bottle", "desk": "dining table"}  # one object, one box
+# YOLO26n misses screens seen from behind or from the side at every threshold, so Qwen looks at the picture when nothing holds.
+# YOLOE sees them, and the 5 s of that second look on the robot are longer than the turn to the next view.
+SECOND_LOOK = frozenset({"computer", "tv"})
+
+# YOLOE scores every word on its own, so a wrong word can be high alone. The back of a monitor was a "chair" with 0.82 to 0.90
+# in about 20 of 85 different "sure" chairs of the stored robot pictures, and the robot pointed at it (2026-12-24). Two signs give it away, and
+# then the verifier decides: a word for a flat screen on the same place, even a weak one, or a chair that is wider than tall.
+SCREENS = ("tv", "laptop", "computer monitor", "desktop computer", "tablet computer", "projector screen", "whiteboard", "speaker")
+# The same with a red extinguisher: a "bottle" with 0.50 to 0.73 and "fire extinguisher" the weaker word in 20 stored boxes. On a real
+# bottle that word is over 0.2 only where the extinguisher stands in front of it.
+TELLING = ((SCREENS, 0.1), (("fire extinguisher",), 0.2))     # words, and the score from which they count
+WIDEST = {"chair": 1.3}     # width / height of the box
+# What YOLOE is sure of and what is still another thing: a sofa (0.52 to 0.83) and a round table with a trash can behind it (0.51 to 0.89)
+# as a chair, the screen half of a laptop (0.50 to 0.82) as a TV (simulation, 2026-12-24). Its own word is the weaker one on the same place, or
+# stands on a larger box around it. Request -> (words and the score from which they count, words that settle it alone from a score on, the
+# question for the verifier about that box alone). In the usual question it takes a sofa for a chair; this one told 15 of 16 sofas and tables
+# from 123 chairs, and the last sofa has "couch" 0.74 (chairs at most 0.32). It knows only 24 of 36 laptops, but there YOLOE
+# mostly has "laptop" over 0.5, and on the TVs and monitors of the robot pictures at most 0.37.
+LOOKALIKES = {"chair": ({"couch": .2, "stool": .1}, {"couch": .5}, "Is the main object in the picture a sofa or a table?"),
+              "tv": ({"laptop": .1}, {"laptop": .5}, "Is the main object in the picture a laptop or a cabinet?")}
+# A box up to this much larger that holds the candidate may be the whole thing: a laptop is 1.8 to 2.8 times its screen. Larger ones are
+# something else: a desk under a bottle, or the "laptop" of 3.8 around a real monitor on the robot.
+AROUND = 3.
+# "màn hình" is a TV or a monitor. The screen of a laptop will do when the whole search shows nothing better.
+LAPTOP_WILL_DO = ("màn hình", "monitor")
+# Of several sure ones in a picture the nearest, which stands lowest in it, and not the one with a hundredth more. Only for what stands on the floor.
+NEAREST_FIRST = frozenset({"chair"})
+
+# The verifier refused the extinguisher half hidden by a green strap (YOLO 0.23, 0.33, 0.28; 2026-12-24 00:56 and 00:57), and two of
+# seven tries on the same crop were a yes. A narrow box fills only a third of its tile; with more of the room around it, it was seven
+# of seven. More room for every crop is worse: then the back of a monitor passes as a chair. So only a refused box that YOLO
+# has some reason for is shown again: a narrow one.
+WIDER_PADDING, WIDER_SCORE, NARROW = 0.5, 0.2, 2.5
+
+# YOLO has one word for every table. The low coffee table was a sure "dining table" (0.50) for "bàn ăn", and the robot walked to it and
+# said that it had arrived (simulation, 2026-12-24). So a request that names the kind always goes to the verifier, one box at a time and
+# with a plain question: all 17 boxes of the two tables were told apart, and in the usual question with several tiles 6 of 9 coffee
+# tables passed. Plain "bàn" is any table, and desks were not tried. Request -> (what the box must show, what it must not show).
+KINDS = {"bàn ăn": ("dining table", None),
+         **dict.fromkeys(("bàn trà", "bàn cà phê", "bàn nước", "bàn uống nước"), ("low coffee table", "dining table"))}
+SIMILAR_SCORE = .3   # from here a refused box is a table for sure, only not the kind that was asked for (the coffee table had .31 to .50)
+
+# The same word again near the direction of the object that was chosen a moment ago is that object. A few degrees come from the turn of the body
+# itself: 1.2 to 4.7 deg on the robot (2026-12-24). As wide as same_object_deg of the search, which tells it from its twins.
+SAME_PLACE_DEG = 8.0
 
 # Things YOLO has no class for. Qwen alone turns "thùng các tông" into "tonneau" and "đàn ghi ta" into "piano".
 _PHRASE_TO_ENGLISH = {
@@ -146,7 +197,27 @@ _PHRASE_TO_ENGLISH = {
     "lon nước": "drink can", "hộp sữa": "milk carton", "cốc giấy": "paper cup", "ly giấy": "paper cup",
     "khối rubik": "rubik cube", "rubik": "rubik cube", "búp bê": "doll", "trống": "drum", "đàn ghi ta": "guitar",
     "đàn guitar": "guitar", "bóng bay": "balloon", "cây nến": "candle", "lá cờ": "flag",
+    "chân máy ảnh": "tripod", "giá ba chân": "tripod", "màn chiếu": "projector screen", "bục phát biểu": "podium",
+    "cầu thang": "stairs", "hộp quà": "gift box", "cúp": "trophy",
 }
+
+# The words of the open-vocabulary YOLOE model: export_yoloe.py builds it from this list and writes the list next to it.
+# A new word needs a new export. Until then Qwen searches the whole picture for it.
+VOCABULARY = tuple(dict.fromkeys((*COCO_LABELS, *_PHRASE_TO_ENGLISH.values(),
+    "computer monitor", "water jug", "desk", "office chair", "stool", "cabinet", "shelf", "table lamp", "power strip",
+    "electric cable", "light switch", "wall socket", "picture frame", "certificate", "water dispenser", "name tag",
+    "lanyard", "banner", "standee", "microphone stand", "bouquet of flowers", "flower pot", "shopping bag",
+    "paper bag", "plastic bag", "first aid kit", "safety cone", "robot", "router", "ceiling fan", "sign",
+    "door handle", "tissue box", "extension cord", "remote control", "water bottle", "stapler", "folder")))
+
+# More names for words the model already has. After VOCABULARY, so that its order stays the one of the exported model.
+_PHRASE_TO_ENGLISH.update({
+    "cánh cửa": "door", "cửa chính": "door", "cửa phòng": "door", "cửa kính": "door", "cửa gỗ": "door", "cửa": "door",
+    "tay nắm cửa": "door handle", "bình chữa cháy": "fire extinguisher", "bình chữa lửa": "fire extinguisher",
+    "tủ": "cabinet", "kệ": "shelf", "khung ảnh": "picture frame", "khung tranh": "picture frame", "giấy khen": "certificate",
+    "công tắc": "light switch", "công tắc đèn": "light switch", "dây điện": "electric cable", "bảng": "whiteboard",
+    "cây nước": "water dispenser", "máy lọc nước": "water dispenser", "hộp khăn giấy": "tissue box", "quạt trần": "ceiling fan",
+})
 
 _ATTRIBUTE_TOKENS = (
     "đỏ", "xanh dương", "xanh lam", "xanh biển", "xanh lá", "xanh lục", "xanh",
@@ -158,7 +229,7 @@ _ATTRIBUTE_TOKENS = (
 )
 
 _SPATIAL_PHRASES = (
-    "bên trái", "bên phải", "phía trái", "phía phải", "bên cạnh", "phía sau",
+    "bên trái", "bên phải", "phía trái", "phía phải", "bên cạnh", "phía sau", "đằng sau",
     "phía trước", "ở giữa", "chính giữa", "gần nhất", "xa nhất", "bên trên", "bên dưới",
     "nằm trên", "nằm dưới", "kế bên", "sát bên", "cạnh", "sau", "dưới", "giữa", "gần", "xa",
     "left of", "right of", "on the left", "on the right", "next to", "beside",
@@ -195,6 +266,9 @@ DEFAULT_CONFIG = {
     "blur_laplacian_min": 40.0,
     "min_brightness": 12.0,
     "max_brightness": 248.0,
+    "open_score_threshold": 0.05,  # YOLOE scores are far lower than YOLO26n scores; score_threshold is for COCO
+    "sure_score": None,            # YOLOE: from this score on YOLO decides without the verifier; None: the verifier always decides
+    "word_thresholds": {},         # YOLOE, per VOCABULARY word or class group
     "verifier_backend": "qwen",
     "qwen_url": "http://127.0.0.1:23482/v1/chat/completions",
     "verifier_timeout_s": 20.0,
@@ -204,6 +278,7 @@ DEFAULT_CONFIG = {
     "fallback_on_blur": False,
     "include_context_always": False,
     "jpeg_quality": 85,
+    "watch": {"enabled": False, "rate_hz": 2.0, "remember_s": 120.0, "min_free_mb": 700, "stop_score": 0.3},   # watcher.py
 }
 
 _ALLOWED_BACKENDS = ("qwen", "openai", "none")
@@ -231,12 +306,21 @@ def validate_front_gate_config(cfg: dict | None) -> dict:
         raise ValueError("front_gate.jpeg_quality must be in 50..100")
     if not 0 < out["score_threshold"] < 1:
         raise ValueError("front_gate.score_threshold must be in (0, 1)")
+    if not isinstance(out["word_thresholds"], dict) or not all(
+            0 < value < 1 for value in (out["open_score_threshold"], *out["word_thresholds"].values())):
+        raise ValueError("front_gate.open_score_threshold and word_thresholds must be in (0, 1)")
+    if out["sure_score"] is not None and not 0 < out["sure_score"] < 1:
+        raise ValueError("front_gate.sure_score must be in (0, 1) or null")
     if not 0 <= out["crop_padding_fraction"] <= 0.5:
         raise ValueError("front_gate.crop_padding_fraction must be in [0, 0.5]")
     if out["verifier_timeout_s"] <= 0 or not math.isfinite(out["verifier_timeout_s"]):
         raise ValueError("front_gate.verifier_timeout_s must be positive finite")
     if out["blur_laplacian_min"] < 0 or not math.isfinite(out["blur_laplacian_min"]):
         raise ValueError("front_gate.blur_laplacian_min must be non-negative finite")
+    watch = out["watch"] = {**DEFAULT_CONFIG["watch"], **out["watch"]}
+    if set(watch) != set(DEFAULT_CONFIG["watch"]) or type(watch["enabled"]) is not bool or not (
+            0 < watch["rate_hz"] <= 5 and 0 < watch["remember_s"] <= 600 and watch["min_free_mb"] >= 0 and 0 < watch["stop_score"] < 1):
+        raise ValueError("invalid front_gate.watch")
     return out
 
 
@@ -280,6 +364,12 @@ class ParsedQuery:
     scope: str
     scene_description: bool
     unsupported_reason: str | None = None
+
+    @property
+    def kind(self) -> tuple[str, str | None] | None:
+        """The entry of KINDS that the request names, or None."""
+        text = _norm(self.raw_query)
+        return next((KINDS[phrase] for phrase in KINDS if self.target_class == "dining table" and _contains_phrase(text, phrase)), None)
 
 
 def parse_query(raw_query: str, *, action: str | None = None) -> ParsedQuery:
@@ -337,6 +427,47 @@ def parse_query(raw_query: str, *, action: str | None = None) -> ParsedQuery:
     return ParsedQuery(raw_query, matched, True, attrs, needs_context, scope, scene_desc)
 
 
+def vocabulary_word(query: str) -> str | None:
+    """The VOCABULARY entry for a thing parse_query has no COCO class for.
+
+    Only when the other words cannot change what the thing is: "giá treo quần áo" must not look for trousers.
+    """
+    text = _norm(query)
+    for spatial in sorted(_SPATIAL_PHRASES, key=len, reverse=True):
+        m = re.search(r"(?<!\w)" + re.escape(spatial) + r"(?!\w)", text)
+        if m and m.start() > 0:
+            text = text[:m.start()]
+            break
+    words = {**{word: word for word in VOCABULARY}, **_PHRASE_TO_ENGLISH}
+    known = next((p for p in sorted(words, key=len, reverse=True) if _contains_phrase(text, p)), None)
+    if known is None:
+        return None
+    rest = text.replace(known, " ", 1)
+    for attribute in sorted(_ATTRIBUTE_TOKENS, key=len, reverse=True):
+        rest = re.sub(r"(?<!\w)" + re.escape(attribute) + r"(?!\w)", " ", rest)
+    return words[known] if set(re.findall(r"\w+", rest)) <= _FILLER_WORDS else None
+
+
+def watched_words(query: str, config: dict, names) -> tuple[dict[str, float], str | None]:
+    """(detector word -> lowest score, English name for the verifier) that a search for this query looks for; no words: YOLO cannot help."""
+    parsed = parse_query(query)
+    target, english = (parsed.target_class if parsed.class_supported else None), None
+    if target is None and not parsed.scene_description:
+        target = vocabulary_word(query)
+        english = target and " ".join([*(_ATTR_TO_EN.get(a, a) for a in parsed.attributes), target])
+    floor = config["word_thresholds"].get(target, config["open_score_threshold"])
+    return {word: floor for word in CLASS_GROUPS.get(target, (target,)) if word in names}, english
+
+
+def watch_floors(config: dict, names) -> list[float]:
+    """Per detector column the lowest score that any search accepts for it."""
+    if tuple(names) == COCO_LABELS:
+        return [config["score_threshold"]] * len(names)
+    limits, usual = config["word_thresholds"], config["open_score_threshold"]
+    return [min([limits.get(name, usual), *(limits[group] for group, members in CLASS_GROUPS.items() if name in members and group in limits)])
+            for name in names]
+
+
 def assess_image_quality(image_bgr, cfg: dict | None = None) -> dict:
     """Reject corrupt, flat/blurry, or severely under/over-exposed frames."""
     settings = validate_front_gate_config(cfg) if cfg is not None else DEFAULT_CONFIG
@@ -352,12 +483,13 @@ def assess_image_quality(image_bgr, cfg: dict | None = None) -> dict:
     if not (math.isfinite(lap_var) and math.isfinite(mean_lum)):
         return {"ok": False, "reason": "bad_image", "shape": [int(h), int(w)]}
     meta = {"shape": [int(h), int(w)], "laplacian_var": round(lap_var, 2), "mean_brightness": round(mean_lum, 2)}
-    if lap_var < settings["blur_laplacian_min"]:
-        return {"ok": False, "reason": "blurry_image", **meta}
     if mean_lum < settings["min_brightness"]:
         return {"ok": False, "reason": "too_dark", **meta}
     if mean_lum > settings["max_brightness"]:
         return {"ok": False, "reason": "too_bright", **meta}
+    # Last: a black or burnt-out frame is flat too, and only a "blurry" frame is still searched.
+    if lap_var < settings["blur_laplacian_min"]:
+        return {"ok": False, "reason": "blurry_image", **meta}
     return {"ok": True, "reason": None, **meta}
 
 
@@ -381,11 +513,18 @@ def _place_back(x: float, y: float, size: tuple[int, int], place: tuple[int, int
 TILES, TILE_WIDTH, TILE_EDGE_PX = 3, .4375, 4  # three 560 px tiles of a 1280 px frame, 200 px shared by neighbours
 
 
-def _same_box(a, b) -> bool:
-    """Two detections of one object: strong overlap, or one box nearly inside the other."""
+def _spans(w: int) -> list[tuple[int, int]]:
+    """The whole width, then the tiles of a wide frame."""
+    width = min(w, int(w * TILE_WIDTH))
+    return [(0, w)] + [(round(i * (w - width) / (TILES - 1)), round(i * (w - width) / (TILES - 1)) + width)
+                       for i in range(TILES) if w > SIZE]
+
+
+def _same_box(a, b, nested: bool = True) -> bool:
+    """Two detections of one object: strong overlap, or (nested: boxes of one class) one box nearly inside the other."""
     inter = max(0., min(a[2], b[2]) - max(a[0], b[0])) * max(0., min(a[3], b[3]) - max(a[1], b[1]))
     area_a, area_b = (a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1])
-    return inter > .5 * (area_a + area_b - inter) or inter > .8 * min(area_a, area_b)
+    return inter > .5 * (area_a + area_b - inter) or nested and inter > .8 * min(area_a, area_b)
 
 
 def _candidate(box, name: str, score, size: tuple[int, int], image_id: str, turn_id: str, index: int) -> dict | None:
@@ -415,11 +554,18 @@ _CACHE_LOCK = threading.Lock()
 
 
 class Yolo26Detector:
-    """Cached YOLO26n ONNX detector matching test/ai_lab/hybrid/perception.py preprocessing."""
+    """Cached YOLO ONNX detector matching test/ai_lab/hybrid/perception.py preprocessing.
+
+    A <model>.classes.json next to the model marks an open-vocabulary (YOLOE) export and names its columns.
+    Without it the model is YOLO26n with the COCO classes.
+    """
 
     def __init__(self, model_path: str | Path, threads: int = 2):
         self.model_path = str(Path(model_path).expanduser().resolve())
         self.threads = int(threads)
+        names = Path(self.model_path).with_suffix(".classes.json")
+        self.open_vocabulary = names.is_file()
+        self.names = tuple(json.loads(names.read_text(encoding="utf-8"))) if self.open_vocabulary else COCO_LABELS
 
     def _get_session(self):
         gpu = _SESSION_CACHE.get((self.model_path, "gpu"))
@@ -470,31 +616,59 @@ class Yolo26Detector:
                score_threshold: float = 0.25, max_candidates: int = 5) -> list[dict]:
         """The whole frame plus overlapping full-height tiles: at 640 px a wide frame loses a laptop 3.5 m away."""
         h, w = image_bgr.shape[:2]
-        spans = [(0, w)]
-        if w > SIZE:
-            width = min(w, int(w * TILE_WIDTH))
-            spans += [(round(i * (w - width) / (TILES - 1)), round(i * (w - width) / (TILES - 1)) + width) for i in range(TILES)]
+        spans = _spans(w)
         boxes = []
         for x0, x1 in spans:
-            for score, box in self._boxes(image_bgr[:, x0:x1], target_class, score_threshold):
+            for score, box, name, rival, doubt, other in self._boxes(image_bgr[:, x0:x1], target_class, score_threshold):
                 # A tile edge inside the frame cuts objects; the neighbour tile or the whole frame has them complete.
                 if (x0 > 0 and box[0] < TILE_EDGE_PX) or (x1 < w and box[2] > x1 - x0 - TILE_EDGE_PX):
                     continue
-                boxes.append((score, (box[0] + x0, box[1], box[2] + x0, box[3])))
+                boxes.append([score, (box[0] + x0, box[1], box[2] + x0, box[3]), name, rival, doubt, other])
         kept = []
-        for score, box in sorted(boxes, key=lambda item: -item[0]):
-            if all(not _same_box(box, other) for _, other in kept):
-                kept.append((score, box))
+        for item in sorted(boxes, key=lambda item: -item[0]):
+            # A laptop in front of a monitor lies inside its box and is still a second object.
+            same = next((k for k in kept if _same_box(item[1], k[1], nested=item[2] == k[2])), None)
+            if same is None:
+                kept.append(item)
+            elif _same_box(item[1], same[1], nested=False):     # a tile may show the doubt better than the whole frame
+                same[4], same[5] = same[4] or item[4], max(same[5], item[5])
         found = []
-        for score, (x0, y0, x1, y1) in kept[:max_candidates]:
+        settled = LOOKALIKES.get(target_class, ({}, {}))[1]
+        for score, (x0, y0, x1, y1), name, rival, doubt, (other_score, other) in kept[:max_candidates]:
+            if doubt is None and x1 - x0 > WIDEST.get(name, math.inf) * (y1 - y0):
+                doubt = "shape"
             n_idx = len(found) + 1
-            candidate = _candidate((x0, y0, x1, y1), target_class, round(score, 4), (w, h), image_id, turn_id, n_idx)
+            candidate = _candidate((x0, y0, x1, y1), name, round(score, 4), (w, h), image_id, turn_id, n_idx)
             if candidate is not None:
-                found.append(candidate)
+                found.append({**candidate, **({"rival": rival} if rival else {}), **({"doubt": doubt} if doubt else {}),
+                              **({"lookalike": other} if other else {}), **({"is_lookalike": True} if other_score >= settled.get(other, math.inf) else {})})
         return found
 
-    def _boxes(self, image_bgr, target_class: str, score_threshold: float) -> list[tuple]:
-        """(score, pixel box) of one class in one picture, best first."""
+    def everything(self, image_bgr, floors, tiles=(), stop=lambda: False, most: int = 60) -> list[tuple]:
+        """(score, pixel box, word) of every word above its floor, best first: the whole frame and the given tiles. stop: asked before each."""
+        import numpy as np
+        w = image_bgr.shape[1]
+        spans, limit = _spans(w), np.log(np.asarray(floors, np.float32) / (1 - np.asarray(floors, np.float32)))
+        found = []
+        for x0, x1 in [spans[0], *(spans[1 + i] for i in tiles if 1 + i < len(spans))]:
+            if stop():
+                break
+            table, boxes, size, place = self._forward(image_bgr[:, x0:x1])
+            rows, columns = np.nonzero(table > limit)
+            values = table[rows, columns]
+            for i in np.argsort(-values)[:most]:
+                box = self._pixels(boxes[rows[i]], size, place)
+                if box is None or x0 > 0 and box[0] < TILE_EDGE_PX or x1 < w and box[2] > x1 - x0 - TILE_EDGE_PX:
+                    continue
+                found.append((float(1 / (1 + np.exp(-values[i]))), (box[0] + x0, box[1], box[2] + x0, box[3]), self.names[columns[i]]))
+        kept = []
+        for score, box, word in sorted(found, key=lambda item: -item[0]):
+            if all(word != other or not _same_box(box, place) for _, place, other in kept):
+                kept.append((score, box, word))
+        return kept[:most]
+
+    def _forward(self, image_bgr):
+        """(class scores per box, boxes, picture size, place in the network input)."""
         import cv2
         import numpy as np
         h, w = image_bgr.shape[:2]
@@ -509,27 +683,72 @@ class Yolo26Detector:
             print(f"YOLO goes back to the CPU: {error}", file=sys.stderr, flush=True)
             _SESSION_CACHE.pop((self.model_path, "gpu"), None)
             raw, boxes = self._get_session().run(None, {"pixel_values": tensor})
-        vals = raw[0].max(axis=1)
-        cls_ids = raw[0].argmax(axis=1)
+        return raw[0], boxes[0], (w, h), (nw, nh, left, top)
+
+    @staticmethod
+    def _pixels(box, size, place):
+        """A network box in pixels of the picture, or None when nothing of it is inside."""
+        (w, h), (cx, cy, bw, bh) = size, (float(v) for v in box)
+        x0, y0 = _place_back(cx - bw / 2, cy - bh / 2, size, place)
+        x1, y1 = _place_back(cx + bw / 2, cy + bh / 2, size, place)
+        x0, y0 = max(0.0, min(float(w), x0)), max(0.0, min(float(h), y0))
+        x1, y1 = max(0.0, min(float(w), x1)), max(0.0, min(float(h), y1))
+        return None if x1 <= x0 + 1 or y1 <= y0 + 1 else (x0, y0, x1, y1)
+
+    def _boxes(self, image_bgr, target_class: str, score_threshold: float) -> list[tuple]:
+        """(score, pixel box, class, rival, doubt, lookalike) of one class or class group in one picture, best first.
+
+        rival: the other word of YOLOE that scores higher on the same place ("fire extinguisher" on a "bottle"), or None.
+        "office chair" is no rival of "chair": the same noun. doubt: a weaker word of TELLING on the same place, or None.
+        lookalike: (score, word) of LOOKALIKES there, or (0, "")."""
+        import numpy as np
+        raw, boxes, size, place = self._forward(image_bgr)
+        group = CLASS_GROUPS.get(target_class, (target_class,))
+        # YOLOE scores every word on its own, so only the wanted columns count: a similar word cannot take the box away.
+        columns = [i for i, name in enumerate(self.names) if name in group] if self.open_vocabulary else None
+        if columns == []:
+            return []
+        table = raw if columns is None else raw[:, columns]
+        vals = table.max(axis=1)
+        cls_ids = table.argmax(axis=1)
         scores = 1.0 / (1.0 + np.exp(-np.clip(vals, -50.0, 50.0)))
-        place = (nw, nh, left, top)
         found = []
         for idx in np.argsort(-scores):
             score = float(scores[idx])
             if score < score_threshold:
                 break
-            cls_name = COCO_LABELS[int(cls_ids[idx])]
-            if cls_name != target_class:
+            cls_name = self.names[int(cls_ids[idx]) if columns is None else columns[int(cls_ids[idx])]]
+            if cls_name not in group:
                 continue
-            cx, cy, bw, bh = (float(v) for v in boxes[0, idx])
-            x0, y0 = _place_back(cx - bw / 2, cy - bh / 2, (w, h), place)
-            x1, y1 = _place_back(cx + bw / 2, cy + bh / 2, (w, h), place)
-            x0, y0 = max(0.0, min(float(w), x0)), max(0.0, min(float(h), y0))
-            x1, y1 = max(0.0, min(float(w), x1)), max(0.0, min(float(h), y1))
-            if x1 <= x0 + 1 or y1 <= y0 + 1:
+            box = self._pixels(boxes[idx], size, place)
+            if box is None:
                 continue
-            found.append((score, (x0, y0, x1, y1)))
+            rival, doubt, other = self._rival(raw, boxes, idx, vals[idx], columns, target_class) if columns else (None, None, (0., ""))
+            found.append((score, box, CLASS_ALIASES.get(cls_name, cls_name) if columns else cls_name, rival, doubt, other))
         return found
+
+    def _rival(self, raw, boxes, idx, value, columns, target_class):
+        import numpy as np
+        half = boxes[:, 2:] / 2
+        low, high = boxes[:, :2] - half, boxes[:, :2] + half
+        both = np.clip(np.minimum(high, high[idx]) - np.maximum(low, low[idx]), 0, None).prod(axis=1)
+        area = boxes[:, 2] * boxes[:, 3]
+        near = both > .6 * (area + area[idx] - both)
+        around = near | (both > .8 * area[idx]) & (area < AROUND * area[idx])
+        others = raw[near].max(axis=0)
+        nouns = {self.names[c].split()[-1] for c in columns}
+        others[[i for i, name in enumerate(self.names) if name.split()[-1] in nouns]] = -np.inf
+        best = int(others.argmax())
+        doubt = None
+        for words, limit in TELLING:
+            telling = [i for i, name in enumerate(self.names) if name in words]
+            word = max(telling, key=lambda i: others[i], default=None)
+            if doubt is None and word is not None and not set(columns) & set(telling) and others[word] >= math.log(limit / (1 - limit)):
+                doubt = self.names[word]
+        limits = LOOKALIKES.get(target_class, ({},))[0]
+        words = {name: 1 / (1 + math.exp(-min(50., max(-50., float(raw[around, i].max()))))) for i, name in enumerate(self.names) if name in limits}
+        other = max(((score, name) for name, score in words.items() if score >= limits[name]), default=(0., ""))
+        return self.names[best] if others[best] > value else None, doubt, other
 
 
 def build_crop_canvas(image_bgr, candidates: list[dict], *, padding_fraction: float = 0.12,
@@ -674,7 +893,7 @@ def _english_target_hint(query: str) -> str:
     if not parsed.class_supported or not parsed.target_class:
         return query
     en_attrs = [_ATTR_TO_EN.get(a, a) for a in parsed.attributes]
-    return (" ".join(en_attrs) + " " + parsed.target_class).strip() if en_attrs else parsed.target_class
+    return " ".join([*en_attrs, parsed.kind[0] if parsed.kind else parsed.target_class])
 
 
 def _post_json(url: str, body: dict, timeout_s: float) -> dict:
@@ -725,10 +944,54 @@ class QwenHttpVerifier:
         return {"verdict": "invalid", "selected_id": cleaned,
                 "candidate_ids": [], "image_id": image_id, "turn_id": turn_id}
 
+    def _tile_question(self, crop_jpeg: bytes, count: int, timeout: float):
+        """ask(index, question): whether the answer about that tile alone is YES."""
+        import cv2
+        import numpy as np
+        canvas = cv2.imdecode(np.frombuffer(crop_jpeg, np.uint8), cv2.IMREAD_COLOR)
+        columns = 1 if count == 1 else 2    # as in build_crop_canvas
+        size = canvas.shape[1] // columns
+
+        def ask(index, question):
+            y, x = index // columns * size, index % columns * size
+            tile = base64.b64encode(cv2.imencode(".jpg", canvas[y:y + size, x:x + size], [int(cv2.IMWRITE_JPEG_QUALITY), 95])[1].tobytes()).decode("ascii")
+            data = _post_json(self.url, {
+                "temperature": 0, "seed": 42, "max_tokens": 4, "cache_prompt": False, "grammar": 'root ::= "YES" | "NO"',
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + tile}},
+                    {"type": "text", "text": f"{question} Reply YES or NO."}]}]}, timeout)
+            return data["choices"][0]["message"]["content"].strip() == "YES"
+        return ask
+
+    def _of_kind(self, crop_jpeg: bytes, candidates: list[dict], kind: tuple[str, str | None], timeout: float) -> list[dict]:
+        """The candidates whose own tile shows the named kind."""
+        ask = self._tile_question(crop_jpeg, len(candidates), timeout)
+
+        def shows(index, noun):
+            return ask(index, f"Does the picture clearly show a {noun}?")
+        wanted, unwanted = kind
+        return [c for i, c in enumerate(candidates) if shows(i, wanted) and not (unwanted and shows(i, unwanted))]
+
     def __call__(self, *, query: str, crop_jpeg: bytes, candidates: list[dict],
                  context_jpeg: bytes | None, image_id: str, turn_id: str,
                  timeout_s: float | None = None, cancel_event=None) -> dict:
         timeout = self.timeout_s if timeout_s is None else float(timeout_s)
+        parsed_q = parse_query(query)
+        kind = parsed_q.kind
+        if kind:
+            candidates = _run_cancellable(lambda: self._of_kind(crop_jpeg, candidates, kind, timeout), timeout, cancel_event=cancel_event)
+            if not candidates or not (parsed_q.attributes or parsed_q.needs_context_image):   # a colour or a place still needs the question below
+                best = max(candidates, key=lambda c: c.get("score") or 0, default=None)
+                return {"verdict": "selected" if best else "reject", "selected_id": best and best["candidate_id"],
+                        "candidate_ids": [], "image_id": image_id, "turn_id": turn_id}
+        if any(c.get("lookalike") for c in candidates):
+            ask = self._tile_question(crop_jpeg, len(candidates), timeout)
+            candidates = _run_cancellable(lambda: [c for i, c in enumerate(candidates) if not c.get("lookalike") or not ask(
+                i, LOOKALIKES[c["class_name"]][2])], timeout, cancel_event=cancel_event)
+            sure = next((c for c in candidates if c.get("sure_otherwise")), None)     # that was the only open question
+            if sure or not candidates:
+                return {"verdict": "selected" if sure else "reject", "selected_id": sure and sure["candidate_id"],
+                        "candidate_ids": [], "image_id": image_id, "turn_id": turn_id}
         tag_to_id = {c["tag"]: c["candidate_id"] for c in candidates}
         tags = list(tag_to_id.keys())
         en_hint = candidates[0].get("name_en") or _english_target_hint(query)
@@ -737,14 +1000,17 @@ class QwenHttpVerifier:
             if en_hint == query.strip()
             else f"Does a tile clearly show a {en_hint}? (Original request: {query})"
         )
-        parsed_q = parse_query(query)
         color_note = (
             f"Pay strict attention to the requested attribute(s): {', '.join(_ATTR_TO_EN.get(a, a) for a in parsed_q.attributes)}. "
             "Reject if the color/attribute does not clearly match (e.g. do NOT treat red as pink, or blue as red).\n"
             if parsed_q.attributes else ""
         )
+        # Asked only for a bottle, Qwen took a lone red extinguisher for one in 17 of 20 crops; with this line in none. Screens are not named:
+        # the back of a monitor is refused without it, and with it doors and chairs next to a screen got other answers.
+        others = sorted({c["doubt"] for c in candidates if c.get("doubt") not in (None, "shape", *SCREENS)})
+        other_note = "".join(f"A {word} is NOT a {en_hint}: do not choose a tile whose main object is a {word}.\n" for word in others)
         prompt = (
-            f"{target_line}\n"
+            f"{target_line}\n{other_note}"
             f"Tiles are labeled with yellow tags: {', '.join(tags)}.\n"
             "If a second overview image is provided, use it to check relative position.\n"
             f"{color_note}"
@@ -775,6 +1041,7 @@ class QwenHttpVerifier:
 
 
 _REQUEST_WORDS = frozenset("tìm chỉ vào đi tới đến lại gần giúp cho tôi mình cái chiếc con cây đôi quả cuộn tấm bộ một".split())
+_FILLER_WORDS = _REQUEST_WORDS | frozenset("màu và xem thử giùm hộ nhé bạn ơi với nào hãy đó kia đâu ở đằng phía find point at go to the a an approach please".split())
 
 
 class QwenHttpGrounder:
@@ -995,6 +1262,116 @@ class FrontGatePipeline:
                       action: str | None = None, scope: str | None = None,
                       cancel_event=None, fallback_budget: int | None = None, candidate_filter=None) -> dict:
         """Run the shared coarse-to-fine gate on a single frame. candidate_filter: which detections the verifier may see."""
+        others = []
+
+        def look(whole: bool) -> dict:
+            return self._evaluate(image_bgr, raw_query, image_id=image_id, turn_id=turn_id, action=action, scope=scope,
+                                  cancel_event=cancel_event, fallback_budget=fallback_budget, candidate_filter=candidate_filter,
+                                  whole=whole, others=others)
+        out = look(False)
+        if others:
+            out["lookalikes"] = others
+            parsed = parse_query(raw_query, action=action)
+            if (out["decision"] == "not_found" and out["verifier_status"] in ("skipped", "rejected") and not parsed.attributes
+                    and not parsed.needs_context_image and any(_contains_phrase(_norm(raw_query), word) for word in LAPTOP_WILL_DO)):
+                return {**self._selected(max(others, key=lambda c: c["score"]), parsed, others, out["quality"], image_id=image_id, turn_id=turn_id,
+                                         detector_ms=out["detector_ms"], verifier_status=out["verifier_status"], verifier_called=out["verifier_called"],
+                                         used_context_image=False, verifier_ms=out["verifier_ms"]), "second_best": True}
+        if (self.grounder is None or getattr(self.detector, "open_vocabulary", False) or out["target_class"] not in SECOND_LOOK or out["decision"] != "not_found" or out.get("cancelled")
+                or out["verifier_status"] not in ("skipped", "rejected") or out.get("fallback_reason") not in (None, "blurry_image")):
+            return out
+        again = look(True)
+        return {**again, "second_look": True, "detector_ms": round(out["detector_ms"] + again["detector_ms"], 3),
+                "verifier_ms": round(out["verifier_ms"] + again["verifier_ms"], 3)}
+
+    def _sure(self, candidates: list[dict], parsed: ParsedQuery) -> dict | None:
+        """The box that needs no verifier: YOLOE is sure, no other word fits it better and no word of TELLING or LOOKALIKES speaks against it. A colour or a place next to
+        another thing still goes to the verifier, and so does a place that it refused earlier in this search; "bên phải" at the end only means the box furthest to that side."""
+        limit = self.config["sure_score"]
+        if limit is not None and getattr(self.detector, "open_vocabulary", False):
+            # Chosen seconds ago, and the same word again in the same direction. Qwen refused the small dark extinguisher
+            # here, and the robot searched a second time (2026-12-24).
+            same = next((c for c in candidates if c.get("same_place_deg", math.inf) <= SAME_PLACE_DEG and not c.get("doubt") and not c.get("lookalike") and not c.get("refused_before")), None)
+            if same is not None:
+                return same
+        if limit is None or parsed.attributes or parsed.kind or not getattr(self.detector, "open_vocabulary", False):
+            return None
+        sure = [c for c in candidates if (c.get("score") or 0) >= limit and not c.get("rival") and not c.get("doubt") and not c.get("lookalike") and not c.get("refused_before")]
+        if parsed.target_class in NEAREST_FIRST and not parsed.needs_context_image:
+            whole = [c for c in sure if c["bbox_norm_1000"]["x_min"] > 2 and max(c["bbox_norm_1000"][k] for k in ("x_max", "y_max")) < 998]
+            if whole:       # a corner at the edge of the picture may be anything
+                return max(whole, key=lambda c: c["bbox_px"][3])
+        if not sure or not parsed.needs_context_image:
+            return max(sure, key=lambda c: c["score"], default=None)
+        from search import named_side, seen_from_robot
+        if not seen_from_robot(parsed.raw_query):
+            return None
+        side = named_side(parsed.raw_query)
+        return min(sure, key=lambda c: (side * (c["bbox_px"][0] + c["bbox_px"][2]), -c["score"]))
+
+    def _selected(self, chosen: dict, parsed: ParsedQuery, candidates: list[dict], quality: dict, *, image_id: str, turn_id: str,
+                  detector_ms: float, reason: str | None = None, **verifier) -> dict:
+        out = {
+            "decision": "selected",
+            "gate_status": "candidates",
+            **verifier,
+            "selected_id": chosen["candidate_id"],
+            "selected_candidate": chosen,
+            "bbox": _box_list_from_norm(chosen["bbox_norm_1000"]),
+            "bbox_norm_1000": chosen["bbox_norm_1000"],
+            "identity_key": f"{parsed.target_class}:{chosen['candidate_id']}",
+            "label": parsed.raw_query,
+            "image_id": image_id,
+            "turn_id": turn_id,
+            "target_class": parsed.target_class,
+            "class_supported": True,
+            "needs_context_image": parsed.needs_context_image,
+            "scope": parsed.scope,
+            "quality": quality,
+            "detector_ms": round(detector_ms, 3),
+            "candidate_count": len(candidates),
+            "candidates": candidates,
+            "reason": reason,
+        }
+        self._record_view({k: out[k] for k in ("image_id", "turn_id", "gate_status", "verifier_status",
+                                               "verifier_called", "used_context_image", "selected_id",
+                                               "decision", "detector_ms", "verifier_ms")})
+        return out
+
+    def _look_wider(self, image_bgr, parsed: ParsedQuery, candidates: list[dict], *, image_id: str, turn_id: str, cancel_event) -> str | None:
+        """The verifier said no: ask once more about the boxes that YOLO has a reason for, with more of the room around them. The chosen
+        id or None. Not for a colour or a place next to another thing: there the "no" is about something that YOLO knows nothing of."""
+        def narrow(c):
+            x0, y0, x1, y1 = c["bbox_px"]
+            return y1 - y0 >= NARROW * (x1 - x0) and (c.get("score") or 0) >= WIDER_SCORE
+        again = [c for c in candidates if not c.get("doubt") and not c.get("lookalike") and not c.get("remembered") and narrow(c)]
+        if not again or parsed.attributes or parsed.needs_context_image or self.config["sure_score"] is None or not getattr(self.detector, "open_vocabulary", False):
+            return None
+        began = time.perf_counter()
+        try:
+            with self._lock:
+                self.stats["verifier_calls"] += 1
+            crops = build_crop_canvas(image_bgr, again, padding_fraction=WIDER_PADDING, tile_size=self.config["tile_size"],
+                                      jpeg_quality=self.config["jpeg_quality"])
+            reply = _run_cancellable(
+                lambda: self.verifier(query=parsed.raw_query, crop_jpeg=crops, candidates=again, context_jpeg=None, image_id=image_id,
+                                      turn_id=turn_id, timeout_s=self.config["verifier_timeout_s"], cancel_event=cancel_event),
+                self.config["verifier_timeout_s"], cancel_event=cancel_event)
+        except InterruptedError:
+            raise
+        except Exception:       # the first answer stands
+            with self._lock:
+                self.stats["verifier_errors"] += 1
+            return None
+        finally:
+            with self._lock:
+                self.stats["verifier_ms"].append(round((time.perf_counter() - began) * 1000.0, 3))
+        ok, checked = validate_verifier_reply(reply, image_id=image_id, turn_id=turn_id, valid_ids={c["candidate_id"] for c in again})
+        return checked["selected_id"] if ok and checked["verdict"] == "selected" else None
+
+    def _evaluate(self, image_bgr, raw_query: str, *, image_id: str, turn_id: str, action: str | None, scope: str | None,
+                  cancel_event, fallback_budget: int | None, candidate_filter, whole: bool, others: list[dict]) -> dict:
+        """whole: Qwen proposes the boxes from the whole picture instead of YOLO. others: filled with the boxes that are a word of LOOKALIKES for sure."""
         parsed = parse_query(raw_query, action=action)
         if scope is not None:
             parsed = ParsedQuery(parsed.raw_query, parsed.target_class, parsed.class_supported,
@@ -1002,6 +1379,15 @@ class FrontGatePipeline:
                                  parsed.scene_description, parsed.unsupported_reason)
         if self._is_cancelled(cancel_event):
             return self._cancelled_result(image_id=image_id, turn_id=turn_id, parsed=parsed)
+
+        # A thing without a COCO class that the open-vocabulary model knows goes the YOLO way too.
+        word = None
+        if not parsed.class_supported and not parsed.scene_description and getattr(self.detector, "open_vocabulary", False):
+            word = vocabulary_word(raw_query)
+            if word in self.detector.names:
+                parsed = replace(parsed, target_class=word, class_supported=True, unsupported_reason=None)
+            else:
+                word = None
 
         quality = assess_image_quality(image_bgr, self.config)
         unassessable_reason = None
@@ -1012,19 +1398,29 @@ class FrontGatePipeline:
         elif parsed.class_supported and self.detector is None:
             unassessable_reason = "detector_unavailable"
 
+        by_yolo = parsed.class_supported and not whole
         detector_ms = 0.0
         candidates: list[dict] = []
-        if unassessable_reason is None:
+        # A dark room with plain walls measures like a blurred picture. So look anyway: what is found counts once it is
+        # verified, and only "nothing found" stays without a conclusion.
+        blurry = unassessable_reason == "blurry_image" and not parsed.scene_description and (
+            self.detector if by_yolo else self.grounder) is not None
+        if unassessable_reason is None or blurry:
             t0 = time.perf_counter()
             try:
                 with self._lock:
                     self.stats["detector_calls"] += 1
-                if parsed.class_supported:
+                if by_yolo:
                     candidates = self.detector.detect(
                         image_bgr, parsed.target_class, image_id=image_id, turn_id=turn_id,
-                        score_threshold=self.config["score_threshold"],
+                        score_threshold=self.config["score_threshold"]
+                        if not getattr(self.detector, "open_vocabulary", False) else self.config["word_thresholds"].get(
+                            parsed.target_class, self.config["open_score_threshold"]),
                         max_candidates=self.config["max_candidates"],
                     )
+                    if word:  # the verifier needs the English name, not the Vietnamese request
+                        name = " ".join([*(_ATTR_TO_EN.get(a, a) for a in parsed.attributes), word])
+                        candidates = [{**candidate, "name_en": name} for candidate in candidates]
                 else:
                     timeout_s = self.config["verifier_timeout_s"]
                     candidates = _run_cancellable(
@@ -1032,10 +1428,12 @@ class FrontGatePipeline:
                         timeout_s, cancel_event=cancel_event)
                 if candidate_filter is not None:
                     candidates = candidate_filter(candidates)
+                others.extend(c for c in candidates if c.get("is_lookalike"))
+                candidates = [c for c in candidates if not c.get("is_lookalike")]
             except InterruptedError:
                 return self._cancelled_result(image_id=image_id, turn_id=turn_id, parsed=parsed)
             except Exception as exc:
-                unassessable_reason = (f"detector_error:{type(exc).__name__}" if parsed.class_supported
+                unassessable_reason = (f"detector_error:{type(exc).__name__}" if by_yolo
                                        else "verifier_timeout" if isinstance(exc, TimeoutError) else f"verifier_error:{type(exc).__name__}")
                 with self._lock:
                     self.stats["detector_errors"] += 1
@@ -1047,6 +1445,8 @@ class FrontGatePipeline:
         if self._is_cancelled(cancel_event):
             return self._cancelled_result(image_id=image_id, turn_id=turn_id, parsed=parsed,
                                           detector_ms=detector_ms)
+        if blurry and candidates and unassessable_reason == "blurry_image":
+            unassessable_reason = None
 
         # Case A: Clean image, supported class, zero detections -> SKIP verifier!
         if unassessable_reason is None and not candidates:
@@ -1180,6 +1580,18 @@ class FrontGatePipeline:
                                                    "verifier_status", "verifier_called", "selected_id",
                                                    "decision", "detector_ms", "verifier_ms")})
             return out
+
+        sure = self._sure(candidates, parsed) if by_yolo else None
+        if sure is not None:
+            with self._lock:
+                self.stats["verifier_skipped"] += 1
+            return self._selected(sure, parsed, candidates, quality, image_id=image_id, turn_id=turn_id, detector_ms=detector_ms,
+                                  verifier_status="skipped", verifier_called=False, verifier_skipped_reason="detector_sure",
+                                  used_context_image=False, verifier_ms=0.0)
+
+        if by_yolo:
+            almost = self._sure([{**c, "lookalike": None} for c in candidates if c.get("lookalike")], parsed)
+            candidates = [{**c, "sure_otherwise": True} if almost and c["candidate_id"] == almost["candidate_id"] else c for c in candidates]
 
         # Case C: Candidates found -> crop + optional context overview -> verify & validate ownership.
         if self.verifier is None:
@@ -1342,34 +1754,23 @@ class FrontGatePipeline:
             return out
 
         verdict = checked["verdict"]
+        wider = None
+        if verdict == "reject" and by_yolo:
+            try:
+                wider = self._look_wider(image_bgr, parsed, candidates, image_id=image_id, turn_id=turn_id, cancel_event=cancel_event)
+            except InterruptedError:
+                return self._cancelled_result(image_id=image_id, turn_id=turn_id, parsed=parsed, gate_status="candidates",
+                                              detector_ms=detector_ms, verifier_ms=(time.perf_counter() - v0) * 1000.0, verifier_called=True)
+            verifier_ms = (time.perf_counter() - v0) * 1000.0
+        if wider is not None:
+            return self._selected(by_id[wider], parsed, candidates, quality, image_id=image_id, turn_id=turn_id, detector_ms=detector_ms,
+                                  verifier_status="selected", verifier_called=True, used_context_image=use_context,
+                                  verifier_ms=round(verifier_ms, 3), wider_look=True)
         if verdict == "selected":
-            chosen = by_id[checked["selected_id"]]
-            out = {
-                "decision": "selected",
-                "gate_status": "candidates",
-                "verifier_status": "selected",
-                "verifier_called": True,
-                "used_context_image": use_context,
-                "selected_id": chosen["candidate_id"],
-                "selected_candidate": chosen,
-                "bbox": _box_list_from_norm(chosen["bbox_norm_1000"]),
-                "bbox_norm_1000": chosen["bbox_norm_1000"],
-                "identity_key": f"{parsed.target_class}:{chosen['candidate_id']}",
-                "label": parsed.raw_query,
-                "image_id": image_id,
-                "turn_id": turn_id,
-                "target_class": parsed.target_class,
-                "class_supported": True,
-                "needs_context_image": parsed.needs_context_image,
-                "scope": parsed.scope,
-                "quality": quality,
-                "detector_ms": round(detector_ms, 3),
-                "verifier_ms": round(verifier_ms, 3),
-                "candidate_count": len(candidates),
-                "candidates": candidates,
-                "reason": checked.get("reason") or None,
-            }
-        elif verdict == "ask":
+            return self._selected(by_id[checked["selected_id"]], parsed, candidates, quality, image_id=image_id, turn_id=turn_id,
+                                  detector_ms=detector_ms, verifier_status="selected", verifier_called=True,
+                                  used_context_image=use_context, verifier_ms=round(verifier_ms, 3), reason=checked.get("reason") or None)
+        if verdict == "ask":
             chosen_cands = [
                 {
                     "label": f"{by_id[cid]['class_name']} ({by_id[cid]['tag']})",
@@ -1420,9 +1821,13 @@ class FrontGatePipeline:
                 "verifier_ms": round(verifier_ms, 3),
                 "candidate_count": len(candidates),
                 "candidates": candidates,
+                "similar": parsed.kind is not None and max(c.get("score") or 0 for c in candidates) >= SIMILAR_SCORE,
                 "reason": ("Mình thấy có vật gần giống nhưng chưa đúng mô tả trong khung hình trước mặt."
                            if parsed.scope == "current_view" else checked.get("reason") or None),
             }
+            if blurry:  # only a verified find counts in an unclear picture: "no" here says nothing about the room
+                out.update(gate_status="unassessable", fallback_reason="blurry_image",
+                           reason="Ảnh trước mặt chưa đủ rõ nên mình chưa kết luận được.")
         self._record_view({k: out[k] for k in ("image_id", "turn_id", "gate_status", "verifier_status",
                                                "verifier_called", "used_context_image", "selected_id",
                                                "decision", "detector_ms", "verifier_ms")})

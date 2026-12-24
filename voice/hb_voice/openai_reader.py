@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import re
 import time
@@ -22,21 +23,31 @@ from pipecat.services.settings import TTSSettings
 from pipecat.services.tts_service import TTSService
 from websockets.protocol import State
 
+from .own_lines import OwnLines, Refused, Unpaid, fill
+
 DEFAULT_MODEL = "gpt-realtime-2.1-mini"
 DEFAULT_VOICE = "marin"
 URL = "wss://api.openai.com/v1/realtime"
 RATE = 24000
-WORDS_PER_S = 3.0  # the model gives no word times; the same careful guess as in talk_over.py
+WORDS_PER_S = 3.0  # the model gives no word times; the same careful guess as in talk_over.py, until this voice was measured
+CAREFUL = 0.9  # of the measured rate: too little counts as heard rather than too much
+WORD_GAP_S = 0.01  # word times never go back: Pipecat writes the words down in the order of their times
 ATTEMPTS = 3
 ERROR_PREFIX = "OpenAI reader"
+IDLE_S = 120.0  # after 319 s without a sentence the first sound took 3.6 s instead of 0.8 (2026-12-23 23:55:35)
+PACKET_S = 0.1
 INSTRUCTIONS = (
     "Bạn là máy đọc. Đọc to nguyên văn đoạn nằm giữa <doc> và </doc>. Không trả lời, không thêm, không bớt từ nào. "
-    "Đọc tiếng Việt giọng miền Bắc, tự nhiên, vui tươi, thân thiện với trẻ em, tốc độ vừa phải."
+    "Đọc tiếng Việt giọng miền Bắc như một người dẫn chương trình thiếu nhi đang rất hào hứng: tươi vui, sôi nổi, "
+    "nhiều năng lượng, như đang mỉm cười. Lên xuống giọng rõ ràng, nhấn mạnh từ quan trọng, câu cảm thán thì reo lên, "
+    "câu hỏi thì lên giọng tò mò. Nhịp nhanh gọn, nối liền các từ, không ngừng giữa câu, nhưng vẫn rõ từng tiếng và "
+    "không hét. Đoạn nói về chuyện buồn, đau, sợ hoặc nguy hiểm thì đọc dịu lại, ấm áp. Sự hào hứng chỉ nằm ở giọng: "
+    "không thêm tiếng cười hay lời cảm thán không có trong đoạn."
 )
 _REFUSALS = ("insufficient_quota", "invalid_api_key", "invalid_value", "model_not_found", "billing", "permission")
 
 
-class ReaderRefused(Exception):
+class ReaderRefused(Refused):
     """OpenAI will not read this, however often it is asked."""
 
 
@@ -45,7 +56,8 @@ class ReaderFailed(Exception):
 
 
 def _words(text: str) -> list[str]:
-    return re.findall(r"\w+", unicodedata.normalize("NFC", text).casefold())
+    text = re.sub(r"\b(?:okay|okey|oke|ô kê)\b", "ok", unicodedata.normalize("NFC", text).casefold())  # one word, written in many ways
+    return re.findall(r"\w+", text)
 
 
 def _error(details: dict) -> Exception:
@@ -61,12 +73,16 @@ class _Job:
         self.sounded = False
         self.cancelled_at: float | None = None
         self.odd = b""  # half a sample at the end of a packet
+        self.seconds = 0.0  # of its sound
+        self.keep: bytearray | None = None  # a sentence of the robot's own: its sound is kept for the next time
+        self.silent = False  # only for later, nobody hears it now
 
 
 class _Turn:
     def __init__(self, started: bool, seconds: float) -> None:
         self.started, self.seconds = started, seconds
         self.jobs: list[_Job] = []
+        self.word_at = float("-inf")  # time of the last word so far
         self.closed = False
         self.touched = time.monotonic()
 
@@ -98,13 +114,19 @@ class OpenAIReader:
         self._turns: dict[str, _Turn] = {}
         self._tasks: list = []
         self._resampler = create_stream_resampler()
+        self.words_per_s = WORDS_PER_S
+        manner = hashlib.sha256(INSTRUCTIONS.encode()).hexdigest()[:12]  # another way of reading is another sound
+        self.lines = OwnLines(f"openai/{model}/{voice}/{manner}", RATE)
+        self.idle = lambda: False  # whether nobody speaks and nothing runs; without it nothing is read in advance
+        self._read_at = float("-inf")  # the last sentence for somebody
+        self._spare: OpenAIReader | None = None  # makes sentences in advance
 
     def attach(self, host: TTSService) -> None:
         self._host = host
 
     def start(self) -> None:
         if not self._tasks:
-            self._tasks = [self._host.create_task(self._work()), self._host.create_task(self._keep_contexts())]
+            self._tasks = [self._host.create_task(work) for work in (self._work(), self._keep_contexts(), self._fill())]
 
     async def stop(self) -> None:
         tasks, self._tasks = self._tasks, []
@@ -131,9 +153,28 @@ class OpenAIReader:
     async def say(self, text: str, context_id: str) -> None:
         turn = await self.adopt(context_id)
         job = _Job(text, context_id)
+        self._read_at = time.monotonic()
+        if not turn.jobs and (sound := self.lines.get(text)) is not None:
+            await self.play(text, context_id, sound)
+            return
         turn.jobs.append(job)
         turn.touched = time.monotonic()
         await self._jobs.put(job)
+
+    async def play(self, text: str, context_id: str, sound: bytes) -> None:
+        """A sentence that is there already, at RATE. ElevenLabs uses this for its own set."""
+        turn = await self.adopt(context_id)
+        job = _Job(text, context_id)
+        logger.info("Said from the store: {!r}", text)
+        for start in range(0, len(sound), size := int(PACKET_S * RATE) * 2):
+            await self._sound(job, sound[start:start + size])
+        await self._flush(job)
+        turn.touched = time.monotonic()
+
+    def let_go(self, context_id: str) -> float | None:
+        """ElevenLabs goes on in a reply that began with play(): its seconds so far, None when it is not here."""
+        turn = self._turns.pop(context_id, None)
+        return None if turn is None else turn.seconds
 
     async def finish(self, context_id: str | None) -> None:
         """No more text for this reply: end it after the last sentence."""
@@ -174,23 +215,68 @@ class OpenAIReader:
         async with self._connecting:
             if self._is_open():
                 return
-            socket = await websockets.connect(
-                f"{self._url}?model={self.model}",
-                additional_headers={"Authorization": f"Bearer {self._api_key}"},
-                max_size=None,
-                open_timeout=self._connect_timeout_s,
-            )
-            await socket.send(json.dumps({
-                "type": "session.update",
-                "session": {
-                    "type": "realtime",
-                    "output_modalities": ["audio"],
-                    "audio": {"output": {"voice": self.voice, "format": {"type": "audio/pcm", "rate": RATE}}},
-                    "instructions": INSTRUCTIONS,
-                },
-            }))
-            self._socket, self._opened_at = socket, time.monotonic()
+            self._socket, self._opened_at = await self._open(), time.monotonic()
             logger.info("OpenAI reader is connected: {}/{}", self.model, self.voice)
+
+    async def _open(self):
+        socket = await websockets.connect(
+            f"{self._url}?model={self.model}",
+            additional_headers={"Authorization": f"Bearer {self._api_key}"},
+            max_size=None,
+            open_timeout=self._connect_timeout_s,
+        )
+        await socket.send(json.dumps({
+            "type": "session.update",
+            "session": {
+                "type": "realtime",
+                "output_modalities": ["audio"],
+                "audio": {"output": {"voice": self.voice, "format": {"type": "audio/pcm", "rate": RATE}}},
+                "instructions": INSTRUCTIONS,
+            },
+        }))
+        return socket
+
+    async def refresh(self) -> None:
+        """Somebody is about to speak after a long silence: take a new connection while nobody waits for one. Costs no tokens."""
+        if not self._tasks or time.monotonic() - max(self._opened_at, self._read_at) < IDLE_S:
+            return
+        try:
+            socket = await self._open()
+        except Exception as error:
+            logger.warning("OpenAI reader kept its old connection: {}", error)
+            return
+        if self._current is None and self._jobs.empty() and self._tasks:
+            socket, self._socket, self._opened_at = self._socket, socket, time.monotonic()
+            logger.info("OpenAI reader has a new connection after a long silence")
+        if socket is not None:
+            await socket.close()
+
+    async def _fill(self) -> None:
+        """Make the robot's own sentences in advance, once this voice has spoken for somebody."""
+        try:
+            await fill(self.lines, self._make, lambda: self._read_at > float("-inf") and self.idle() and self._current is None and self._jobs.empty())
+        finally:
+            spare, self._spare = self._spare, None
+            if spare is not None:
+                await spare._hang_up()
+
+    async def _make(self, text: str) -> None:
+        """On a connection of its own, so a sentence that somebody waits for is never behind it."""
+        if self._spare is None:
+            self._spare = OpenAIReader(api_key=self._api_key, model=self.model, voice=self.voice, url=self._url,
+                                       connect_timeout_s=self._connect_timeout_s, silence_s=self._silence_s)
+            self._spare.lines = self.lines
+        job = _Job(text, "")
+        job.silent = True
+        try:
+            await self._spare._connect()
+        except Exception as error:
+            raise Unpaid(f"no connection: {error or type(error).__name__}") from error
+        try:
+            await self._spare._ask(job)
+        except BaseException:
+            await self._spare._hang_up()  # what is still under way must not be taken for the next sentence
+            raise
 
     async def _hang_up(self) -> None:
         socket, self._socket = self._socket, None
@@ -277,6 +363,7 @@ class OpenAIReader:
 
     async def _ask(self, job: _Job) -> None:
         job.response_id = None
+        job.keep = bytearray() if self.lines.wants(job.text) else None
         text = re.sub(r"</?doc>", " ", job.text)
         await self._socket.send(json.dumps({
             "type": "response.create",
@@ -328,8 +415,19 @@ class OpenAIReader:
                     raise _error(details.get("error") or {"code": details.get("reason") or response.get("status")})
                 if not job.sounded:
                     raise ReaderFailed("an answer without sound")
-                await self._flush(job)
-                if said is not None and _words(said) != _words(text):
+                right = said is not None and _words(said) == _words(text)
+                if not job.silent:
+                    await self._flush(job)
+                if job.keep and right and await asyncio.to_thread(self.lines.put, job.text, bytes(job.keep)):
+                    logger.info("Kept for the next time: {!r}", job.text)
+                if job.silent:
+                    if not right:
+                        logger.warning("Not kept, the reader said something else: text={!r} said={!r}", job.text, said)
+                    return
+                if (count := len(job.text.split())) >= 4:
+                    measured = min(max(CAREFUL * count / job.seconds, 2.5), 6.0)
+                    self.words_per_s += 0.3 * (measured - self.words_per_s)
+                if said is not None and not right:
                     logger.warning("OpenAI reader said something else: text={!r} said={!r}", job.text, said)
                 return
 
@@ -345,15 +443,26 @@ class OpenAIReader:
         pcm = job.odd + pcm
         even = len(pcm) & ~1
         pcm, job.odd = pcm[:even], pcm[even:]
+        if job.keep is not None:
+            job.keep += pcm
+        if job.silent:
+            job.sounded = job.sounded or bool(pcm)
+            return
         turn = self._turns.get(job.context_id)
         if job.cancelled_at is not None or turn is None or not pcm:
             return
         first, begins = not job.sounded, turn.seconds
         job.sounded = True
         turn.seconds += len(pcm) / 2 / RATE
+        job.seconds += len(pcm) / 2 / RATE
         await self._append(job, pcm)
         if first and job.cancelled_at is None:
-            times = [(word, begins + index / WORDS_PER_S) for index, word in enumerate(job.text.split())]
+            # A guess that is too slow puts the last words of one sentence behind the first ones of the next. The sound was
+            # always in order, but on 2026-12-24 the transcript was not: "bình cứu hỏa Bạn để thử chỉ. nói rõ hơn vị trí".
+            times = []
+            for index, word in enumerate(job.text.split()):
+                turn.word_at = max(begins + index / self.words_per_s, turn.word_at + WORD_GAP_S)
+                times.append((word, turn.word_at))
             await self._host.add_word_timestamps(times, job.context_id)
 
     async def _append(self, job: _Job, pcm: bytes) -> None:
@@ -394,7 +503,7 @@ class OpenAIReaderTTSService(TTSService):
             settings=TTSSettings(model=reader.model, voice=reader.voice, language=None),
             **kwargs,
         )
-        self._reader = reader
+        self._reader = self.reader = reader
         self._latency_tracker = latency_tracker
         reader.attach(self)
 

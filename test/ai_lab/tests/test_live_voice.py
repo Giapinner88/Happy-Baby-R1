@@ -160,7 +160,7 @@ class FakeEleven:
 
 @pytest.fixture
 def fakes(monkeypatch):
-    shared = types.SimpleNamespace(openai=[], eleven=[], urls=[], headers=[], response_creates=0, b=Behavior())
+    shared = types.SimpleNamespace(openai=[], eleven=[], urls=[], headers=[], response_creates=0, readers=[], b=Behavior())
 
     async def open_openai(uri=None, additional_headers=None, **kw):
         shared.openai.append(FakeOpenAI(shared.b, shared))
@@ -173,6 +173,12 @@ def fakes(monkeypatch):
         shared.urls.append(url)
         return sock
 
+    async def refuse_reader(url, **kw):  # the OpenAI reader stands by behind ElevenLabs; without this it calls the real server
+        shared.readers.append(url)
+        raise openai_reader.ReaderRefused("invalid_api_key")
+
+    from hb_voice import openai_reader
+    monkeypatch.setattr(openai_reader, "websockets", types.SimpleNamespace(connect=refuse_reader))
     monkeypatch.setattr("pipecat.services.openai.realtime.llm.websocket_connect", open_openai)
     monkeypatch.setattr("pipecat.services.elevenlabs.tts.websocket_connect", open_eleven)
     return shared
@@ -319,8 +325,9 @@ def test_fleurs_style_manifest_is_accepted(lab, capsys):
 
 
 def test_outputs_inside_git_are_refused(lab, fakes, capsys):
-    root = Path(lv.ROOT)
-    code, _, err, _ = run(lab, capsys, "ptt", "--save-pcm", root / "pcm_here")
+    root = lab.tmp / "a_repository"     # of its own: the tree of this test may be a copy without .git
+    (root / ".git").mkdir(parents=True)
+    code, _, err, _ = run(lab, capsys, "ptt", "--save-pcm", root / "deeper/pcm_here")
     assert code == 2 and "OUTPUT_INSIDE_GIT" in err and not fakes.openai
 
 
@@ -377,8 +384,10 @@ def test_missing_markers_are_null_not_zero_and_failures_count(lab, fakes, capsys
         "n": 0, "p50": None, "p95": None, "min": None, "max": None}
     assert all(t["markers_ms"]["first_pcm"] is None and t["metrics"]["first_pcm_ms"] is None for t in results["turns"])
     fakes.b.tts_final = True                                    # finished but without any PCM
+    fakes.readers.clear()
     shutil_clear(lab)
     _, _, _, results = run(lab, capsys, "ptt", "--max-turns", "1")
+    assert fakes.readers                                        # the OpenAI reader was tried too, and refused
     assert results["turns"][0]["status"] == "no_audio" and results["by_variant"]["sentence"]["success_rate"] == 0.0
 
 

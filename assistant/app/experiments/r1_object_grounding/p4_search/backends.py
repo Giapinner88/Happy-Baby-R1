@@ -1,5 +1,6 @@
 """Deterministic replay and process adapter; no robot connection by default."""
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -7,6 +8,25 @@ import traceback
 from pathlib import Path
 import math
 import threading
+
+
+MISSED,MISSED_KEPT='missed.jpg',200   # pictures of views without the object, over all searches together
+# A refused place is judged again when the camera turned more than this, or when the box is so much better.
+SAME_VIEW_DEG,BETTER_SCORE,BETTER_AREA=5.,.3,2.
+# Width / height of the chosen box may change by this factor over the turn: up to 1.25 for one thing in the stored searches, and 1.9 when
+# YOLO first took a round table and a can together for a chair and then the can alone.
+SAME_SHAPE=1.5
+
+
+def prune_missed(root,keep=MISSED_KEPT):
+    """Delete the oldest missed.jpg of the search folders below `root` beyond `keep`; nothing else is touched."""
+    found=[]
+    for path in Path(root).glob('*/view_*/'+MISSED):
+        try:found.append((path.stat().st_mtime,str(path)))
+        except OSError:pass
+    for _,path in sorted(found,reverse=True)[keep:]:
+        try:Path(path).unlink()
+        except OSError:pass
 
 
 def rotate_point_into_heading(point,delta_heading_deg):
@@ -20,22 +40,26 @@ def rotate_point_into_heading(point,delta_heading_deg):
 
 class Replay:
     def __init__(self,scenario):
-        self.scenario=scenario;self.t=0.;self.head=0.;self.body=0.;self.index=0;self.stops=0
+        self.scenario=scenario;self.t=0.;self.head=0.;self.body=0.;self.waist=0.;self.index=0;self.stops=0
     def now(self):return self.t
     def sleep(self,seconds):self.t+=seconds
     def cancelled(self):return self.t>=self.scenario.get('cancel_at_s',float('inf'))
     def state(self):
         return {'time_s':self.t,'head_yaw_deg':self.head,'body_heading_deg':self.body,
                 'head_speed_deg_s':0.,'body_speed_deg_s':0.,
-                'waist_yaw_deg':8. if self.t<self.scenario.get('waist_unstable_until_s',-1) else 0.,
+                'waist_yaw_deg':8. if self.t<self.scenario.get('waist_unstable_until_s',-1) else self.waist,
                 'waist_speed_deg_s':4. if self.t<self.scenario.get('waist_unstable_until_s',-1) else 0.}
     def move_head(self,yaw):
         if not self.scenario.get('stuck_head'):self.head=yaw
     def move_body(self,heading):
         if not self.scenario.get('stuck_body'):self.body=heading
-    def stop(self):self.stops+=1
+    def move_waist(self,waist,head):
+        if not waist or not self.scenario.get('stuck_waist'):self.waist=waist
+        else:raise RuntimeError('waist did not move')
+        self.move_head(head)
+    def stop(self):self.stops+=1;self.waist=0.
     def stop_body(self):pass
-    def rest_arms(self):pass
+    def rest_arms(self):self.waist=0.
     def observe(self,query):
         records=self.scenario.get('observations',[])
         if self.index>=len(records):raise ValueError('replay exhausted; missing observation')
@@ -82,7 +106,9 @@ class ProcessBackend:
     def state(self):return self.rpc('state')
     def move_head(self,yaw):return self.rpc('move_head',yaw_deg=yaw)
     def move_body(self,heading):return self.rpc('move_body',heading_deg=heading)
+    def move_waist(self,waist,head):return self.rpc('move_waist',waist_deg=waist,head_yaw_deg=head)
     def rest_arms(self):return self.rpc('rest_arms')
+    def release(self):return self.rpc('release')
     def observe(self,query):return self.rpc('observe',query=query)
     def act(self,o):return self.rpc('act',observation=o)
     def stop(self):return self.rpc('stop')
@@ -241,6 +267,50 @@ class PipelineBackend:
             raise RuntimeError('target execution failed')
         return with_range(result,target)
 
+    on_waist_turn=staticmethod(lambda:None)   # set by the search: the object can be reached, the waist turns to it before the arm rises
+
+    def act_with_waist(self,observation,limit_deg):
+        """Point without a step: turn waist and head towards the object, then plan arm and head for the measured waist."""
+        out=self.plans[observation['observation_id']]
+        geometry=json.loads((out/'geometry.json').read_text())
+        folder,vision,_,urdf=self._view_setup()
+        from control import JOINTS
+        from vision_geometry import body_to_waist,waist_to_body,plan_point
+        q=json.loads((out/'capture/capture.json').read_text())['state_near_rpc_midpoint_proxy']['q_rad']
+        point=waist_to_body(geometry['details']['approximate_target_waist_xyz_m'],q,urdf)
+        bearing=math.degrees(math.atan2(point[1],point[0]))
+        low,high=[math.degrees(v) for v in vision['head_command_yaw_rad']]
+        # Straight when the head reaches the object from there; else the smallest turn that leaves the head 5 deg of room.
+        waist=0. if low+5<=bearing<=high-5 else max(-limit_deg,min(limit_deg,bearing-(high-5 if bearing>0 else low+5)))
+        if (waist==0. and abs(math.degrees(q['waist_yaw_joint']))<=5
+                and json.loads((out/'pipeline.json').read_text())['status']=='planned'):
+            return self.act(observation)
+        control=json.loads((folder/'config.json').read_text())
+        def plan(state,yaw_rad):
+            joints=dict(zip(JOINTS,state['q']),waist_roll_joint=state['waist_roll_rad'],waist_yaw_joint=yaw_rad)
+            found=plan_point(body_to_waist(point,joints,urdf),joints,urdf,control,vision)
+            if found['status']!='planned':
+                raise ValueError('unreachable_without_steps: bearing %.0f deg, %s' % (bearing,found['status']))
+            return found
+        first=plan(self.transport.rpc('state'),math.radians(waist))   # before any motion: can it be reached at all
+        self.on_waist_turn()
+        self.transport.rpc('move_waist',waist_deg=waist,head_yaw_deg=math.degrees(first['joints_rad']['head_yaw_joint']))
+        state=self.transport.rpc('state');planned=plan(state,state['waist_yaw_rad'])
+        original=json.loads((out/'bbox/result.json').read_text())
+        target={'schema':'r1_target_control.v1','kind':'vision_head_and_arm_approx','joints_rad':planned['joints_rad'],
+                'policy_sha256':control['policy_sha256'],'observation_id':observation['observation_id'],
+                'source_image_sha256':observation['image_sha256'],'target_id':original['target']['target_id'],
+                'selected_arm':planned['details']['selected_arm'],'preferred_arm':planned['details']['preferred_arm'],
+                'waist_yaw_deg':math.degrees(state['waist_yaw_rad']),
+                'approximate_target_waist_xyz_m':planned['details']['approximate_target_waist_xyz_m'],
+                'range_is_measured':geometry['details'].get('range_is_measured',False),
+                'collision_checked':False,'balance_validated':False}
+        (out/'target_after_waist.json').write_text(json.dumps(target,ensure_ascii=False,indent=2)+'\n')
+        result=self.transport.rpc('execute_target',target=target)
+        if not isinstance(result,dict) or result.get('status') in ('failed','cancelled'):
+            raise RuntimeError('target execution failed')
+        return with_range(result,geometry['details'])
+
     def act_after_turn(self,observation,actual_heading_deg):
         """Replan from the old image ray after a measured body turn, without another API call."""
         import sys
@@ -396,7 +466,7 @@ class FrontGateReplay(FeedbackReplay):
              'image_sha256':captured['image_sha256'],
              'pose':captured['pose'],
              'captured_at_s':captured['captured_at_s'],
-             'target_heading_deg':captured['pose']['body_heading_deg']+captured['pose']['head_yaw_deg'],
+             'target_heading_deg':captured['pose']['body_heading_deg']+captured['pose'].get('waist_yaw_deg',0)+captured['pose']['head_yaw_deg'],
              **evaluated}
         self.observations_log.append(obs)
         return obs
@@ -406,6 +476,8 @@ class FrontGateReplay(FeedbackReplay):
 
 class FrontGatePipelineBackend(PipelineBackend):
     """External adapter backend that runs FrontGatePipeline before the full target pipeline."""
+    chosen_box=None   # (box, picture size) of the object that this search chose last
+    face_only=False   # True: the search only turns to the object for a walk, so a view gives its direction and no arm plan
     def __init__(self,transport,output_dir,pipeline,pipeline_args=None,pool=None,
                  turn_id=None,scope=None,cancel_event=None):
         super().__init__(transport,output_dir,pipeline_args=pipeline_args,pool=pool)
@@ -413,6 +485,40 @@ class FrontGatePipelineBackend(PipelineBackend):
         self.turn_id=turn_id or self.out.name
         self.scope=scope
         self.cancel_event=cancel_event
+        self.refused=[]   # the views with what the verifier said no to in this search
+        self.seen=[];self.seen_words={};self.seen_name=None;self.looked=[]   # watcher.recall, its English name, and the pictures for watcher.learn
+    def warm(self):
+        """Load what the first found view needs while the arms rest: it took 0.5 s after the find on the robot."""
+        def load():
+            try:
+                self._view_setup()
+                import view_core
+                from PIL import Image,ImageDraw
+                view_core.bbox_module()
+            except Exception as exc:print('not warmed: %r' % exc,file=sys.stderr,flush=True)   # the view itself reports it
+        thread=threading.Thread(target=load,daemon=True);thread.start()
+        return thread
+    def keep_missed(self,directory,out):
+        """The picture and the pose of a view that did not give the object, next to the reason in front_gate.json."""
+        try:
+            shutil.copyfile(directory/'frame.jpg',out/MISSED)
+            shutil.copyfile(directory/'capture.json',out/'missed_capture.json')
+        except OSError as exc:print('missed view not kept: %r' % exc,file=sys.stderr,flush=True)
+    def hints(self):
+        """Headings where the watcher saw the object, newest first."""
+        return [e['heading_deg'] for e in self.seen]
+    def remembered(self,captured,shape):
+        """Boxes that the watcher saw from exactly this pose a moment ago, when YOLO finds none in this one picture. Qwen still decides."""
+        from front_gate import _candidate
+        from watcher import PRESENT_S,SAME_POSE_DEG,apart
+        pose=captured['pose'];found=[]
+        for e in self.seen:
+            if (0<=captured['captured_at_s']-e['captured_at_s']<=PRESENT_S and apart(e['body_deg'],pose['body_heading_deg'])<=SAME_POSE_DEG
+                    and abs(e['head_deg']-pose['head_yaw_deg'])<=SAME_POSE_DEG and abs(e['waist_deg']-pose.get('waist_yaw_deg',e['waist_deg']))<=SAME_POSE_DEG):
+                box=[v*shape[1-i%2] for i,v in enumerate(e['box'])]
+                c=_candidate(box,e['word'],e['score'],(shape[1],shape[0]),captured['image_sha256'],self.turn_id,len(found)+1)
+                if c:found.append({**c,'remembered':True,**({'name_en':self.seen_name} if self.seen_name else {})})
+        return found[:self.pipeline.config['max_candidates']]
     def directions(self,directory,captured,shape,boxes_px):
         """(heading, elevation from the camera) in degrees of each box centre. A turn on the spot changes neither."""
         _,vision,calibration,urdf=self._view_setup()
@@ -426,15 +532,52 @@ class FrontGatePipelineBackend(PipelineBackend):
             point=[T[i,3]+vision['assumed_range_m']*way[i] for i in range(3)]
             found.append((captured['pose']['body_heading_deg']+self.body_bearing_deg(point,q),math.degrees(math.asin(max(-1.,min(1.,way[2]))))))
         return found
-    def near_expected(self,directory,captured,shape,candidates):
+    def not_refused(self,directory,captured,shape,candidates):
+        """The verifier said no to a trash can, and 0.6 s later YOLO alone took it for a chair (0.41, then 0.51; 2026-12-24). So a "no" holds:
+        the same view shows nothing new and the box is dropped, unless it is clearly better now; from another view the verifier decides again.
+        A "no" to a thing that the picture edge cut says nothing about the whole thing in the next view."""
+        if not self.refused or not candidates:return candidates
+        from front_gate import SAME_PLACE_DEG
+        from search import direction_off_deg
+        for r in self.refused:
+            if 'ways' not in r:r['ways']=self.directions(*r['view'],[c['bbox_px'] for c in r['candidates']])
+        def area(c):x0,y0,x1,y1=c['bbox_px'];return (x1-x0)*(y1-y0)
+        def cut(r,c):x0,y0,x1,y1=c['bbox_px'];h,w=r['view'][2][:2];return min(x0,y0,w-x1,h-y1)<=2
+        def same_view(r):
+            a,b=r['view'][1]['pose'],captured['pose']
+            return all(abs((a.get(k,0)-b.get(k,0)+180)%360-180)<=SAME_VIEW_DEG for k in ('body_heading_deg','waist_yaw_deg','head_yaw_deg'))
+        found=[]
+        for c,way in zip(candidates,self.directions(directory,captured,shape,[c['bbox_px'] for c in candidates])):
+            no=[(same_view(r),old) for r in self.refused for old,place in zip(r['candidates'],r['ways']) if direction_off_deg(way,place)<=SAME_PLACE_DEG and (same_view(r) or not cut(r,old))]
+            if any(same and c['score']<old['score']+BETTER_SCORE and area(c)<BETTER_AREA*area(old) for same,old in no):continue
+            found.append({**c,'refused_before':True} if no else c)
+        return found
+    def same_shape(self,box,shape):
+        """The box chosen before the turn and this one may be the same thing. One that the picture edge cuts tells nothing."""
+        if self.chosen_box is None:return True
+        ratio=[]
+        for (x0,y0,x1,y1),(h,w) in (self.chosen_box,(box,shape[:2])):
+            if min(x0,y0,w-x1,h-y1)<=2:return True
+            ratio.append((x1-x0)/(y1-y0))
+        return max(ratio)<=SAME_SHAPE*min(ratio)
+    place=None      # heading -> bool while the search looks only where the person said
+    def near_expected(self,directory,captured,shape,candidates,seen=False):
         """Keep the candidates in the expected direction. `expected` = {'heading_deg','elevation_deg' or None,'tolerance_deg','required'}:
-        when required, only the nearest one may pass (the object already chosen); otherwise all pass if none is there (it may have moved)."""
+        when required, only the nearest one may pass (the object already chosen); otherwise all pass if none is there (it may have moved).
+        For a `chosen` object the nearest one alone passes while one is there, and one that YOLO has `seen` in this picture says how near."""
         expected=self.expected
-        if not expected or not candidates:return candidates
+        if not (expected or self.place) or not candidates:return candidates
         from search import direction_off_deg
         ways=self.directions(directory,captured,shape,[c['bbox_px'] for c in candidates])
+        if self.place:      # "cái ghế bên trái bạn": the one in front may be in the picture, too, and is not meant however sure YOLO is
+            there=[n for n,way in enumerate(ways) if self.place(way[0])]
+            candidates,ways=[candidates[n] for n in there],[ways[n] for n in there]
+            if not expected:return candidates
         near=[(off,n) for n,way in enumerate(ways) for off in [direction_off_deg(way,(expected['heading_deg'],expected['elevation_deg']))] if off<=expected['tolerance_deg']]
-        if expected['required']:return [candidates[min(near)[1]]] if near else []
+        if expected['required'] or near and expected.get('chosen'):
+            if not near:return []
+            off,n=min(near);seen=seen and self.same_shape(candidates[n]['bbox_px'],shape)
+            return [{**candidates[n],**({'same_place_deg':round(off,2)} if seen else {})}]
         return [candidates[n] for _,n in near] or candidates
     def _cancelled_fn(self):
         if hasattr(self.transport,'cancelled') and self.transport.cancelled():return True
@@ -445,28 +588,49 @@ class FrontGatePipelineBackend(PipelineBackend):
         directory=Path(captured['capture_dir']).resolve()
         index=captured.get('view_id') or self._next_view()
         frame=directory/'frame.jpg'
-        im=cv2.imread(str(frame))
+        im=cv2.imread(str(frame));self.looked.append(str(directory))
+        memory=[self.remembered(captured,im.shape)]   # once: a second look must not ask about the same boxes again
         evaluated=self.pipeline.evaluate_view(
             im,query,image_id=captured['image_sha256'],turn_id=self.turn_id,
             scope=self.scope,cancel_event=self._cancelled_fn,
-            candidate_filter=lambda found:self.near_expected(directory,captured,im.shape,found),
+            candidate_filter=lambda found:self.near_expected(directory,captured,im.shape,
+                self.not_refused(directory,captured,im.shape,found or (memory.pop() if memory else [])),bool(found)),
         )
         out=self.out/('view_%03d'%index)
         out.mkdir(parents=True,exist_ok=True)
         (out/'front_gate.json').write_text(json.dumps(evaluated,ensure_ascii=False,indent=2)+'\n')
         if evaluated.get('cancelled'):
             raise InterruptedError('cancelled')
+        if evaluated.get('verifier_status')=='rejected' and evaluated.get('candidates'):
+            self.refused.append({'view':(directory,captured,im.shape),'candidates':evaluated['candidates']})
+        if evaluated['decision']=='selected' and evaluated.get('selected_candidate'):
+            self.chosen_box=(evaluated['selected_candidate']['bbox_px'],im.shape[:2])
         if evaluated['decision']!='selected':
+            self.keep_missed(directory,out)
             return {'observation_id':'fg_%03d'%index,'image_sha256':captured['image_sha256'],
                     'pose':captured['pose'],'captured_at_s':captured['captured_at_s'],
-                    'target_heading_deg':captured['pose']['body_heading_deg']+captured['pose']['head_yaw_deg'],
+                    'target_heading_deg':captured['pose']['body_heading_deg']+captured['pose'].get('waist_yaw_deg',0)+captured['pose']['head_yaw_deg'],
                     **evaluated}
         # For local verifier backends (qwen/none), bypass OpenAI bbox API by feeding the verified
         # candidate's bbox_norm_1000 directly into run_bbox(proposal_json=...) + view_core.plan_view.
         if self.pipeline.config.get('verifier_backend') in ('qwen','none'):
+            if self.face_only:return self._direction_only(index,captured,directory,out,evaluated,im.shape)
             return self._plan_local_selected(query,captured,directory,out,evaluated)
         # Only a verified candidate with valid image/turn/candidate_id reaches target geometry planning.
         return super().process_view(query,captured)
+
+    def _direction_only(self,index,captured,directory,out,evaluated,shape):
+        """Where the box is, all that a turn to it needs. The pictures and the arm plan of _plan_local_selected cost about 0.9 s of every such look on the robot."""
+        self._view_setup()
+        import view_core
+        view_core.copy_capture(out,directory)   # checks the picture against its record, too
+        if json.loads((out/'capture/capture.json').read_text())['image_sha256']!=captured['image_sha256']:
+            raise ValueError('staged capture changed before local planning')
+        box=[evaluated['bbox_norm_1000'][k]*shape[k[0]=='x']/1000 for k in ('x_min','y_min','x_max','y_max')]
+        heading,elevation=self.directions(directory,captured,shape,[box])[0]
+        return {'observation_id':'fg_%03d'%index,'image_sha256':captured['image_sha256'],
+                'pose':captured['pose'],'captured_at_s':captured['captured_at_s'],
+                'target_heading_deg':heading,'target_elevation_deg':elevation,**evaluated}
 
     def _plan_local_selected(self,query,captured,directory,out,evaluated):
         capture=json.loads((directory/'capture.json').read_text())

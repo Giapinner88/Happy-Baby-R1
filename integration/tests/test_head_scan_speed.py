@@ -48,7 +48,7 @@ def test_only_move_head_uses_the_scan_limits():
         def set_joints(self, joints, head_scan=False): calls.append((joints, head_scan))
     Stub().request("move_head", {"yaw_deg": 25})
     assert calls == [({"head_yaw_joint": math.radians(25)}, True)]
-    assert (ROOT / AGENT).read_text().count("head_scan=True") == 1
+    assert (ROOT / AGENT).read_text().count("head_scan=True") == 2   # move_head, and the head of move_waist
 
 
 def goal_after(monkeypatch, enabled_at, head_scan):

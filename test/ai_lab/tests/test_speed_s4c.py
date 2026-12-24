@@ -1,4 +1,4 @@
-"""S4c: two warm perception workers inside one P4 search. Capture order, one provider call per view, reaping and replacement.
+"""S4c: two warm perception workers inside one P4 search. One view after the other, one provider call per view, reaping and replacement.
 
 Offline. The pool tests use stand-in workers and need no image libraries. The search tests run the real P5 and P4 with a
 fake robot agent and a fake OpenAI on loopback, under an interpreter that has cv2 (speed.bench_bbox.cv2_python).
@@ -232,7 +232,7 @@ def test_worker_settings_are_checked(tmp_path):
 def test_runtime_passes_the_worker_settings(tmp_path, monkeypatch):
     from r1_assistant import backends
     seen = []
-    fake = SimpleNamespace(run_search=lambda query, **options: seen.append(options))
+    fake = SimpleNamespace(run_search=lambda query, **options: seen.append(options) or {})
     monkeypatch.setattr(backends.importlib, "import_module", lambda name: fake)
     search = json.loads((ROOT / "assistant/config/robot.json").read_text())["search"]
     config = {"camera_lock": str(tmp_path / "camera.lock"), "hb_root": "/x", "runs_dir": "/x", "search_python": "p"}
@@ -312,24 +312,36 @@ def test_a_search_leaves_the_evidence_of_every_view(lab):
 
 
 @needs_cv2
-def test_capture_order_beats_completion_order(lab):
-    """Both views select; the first answers 1.5 s late, so the second finishes first. The first is still the one used."""
+def test_the_first_view_with_the_object_ends_the_scan(lab):
+    """Its answer takes 1.5 s. Meanwhile the robot stands still and takes no other picture; then it points from this view."""
     run = lab.search("order", [(1500, ground("centre")), (20, ground("left"))])
-    assert run["status"] == "found" and run["provider_calls"] == 2
-    finished = [v["view_id"] for v in sorted(run["stats"]["views"], key=lambda v: v["done_ms"])]
-    assert finished == [2, 1]
-    assert selected(run) == [view_ids(run)["view_001"]]
-    head = [c for c in run["commands"] if c[0] == "move_head"]
-    assert [c[1] for c in head][:2] == [25, -25]
-    # no action before both answers are in
-    assert [t for m, _, t in run["command_times"] if m == "execute_target"][0] >= max(end for _, end in run["spans"])
+    assert run["status"] == "found" and run["provider_calls"] == 1
+    assert selected(run) == [view_ids(run)["view_001"]] and len(view_ids(run)) == 1
+    assert [c[0] for c in run["commands"]] == ["rest_arms", "capture", "execute_target", "stop"]
+    # no action before the answer is in
+    assert [t for m, _, t in run["command_times"] if m == "execute_target"][0] >= run["spans"][0][1]
     clean(run)
 
 
 @needs_cv2
-def test_ask_precedes_selection(lab):
-    run = lab.search("ask", [(800, ground("centre")), (20, ground("ask"))])
-    assert run["status"] == "needs_clarification" and run["provider_calls"] == 2
+def test_a_view_without_the_object_is_answered_before_the_waist_turns(lab):
+    """The front first, then the waist; the answers decide in the order of the pictures, each before the next motion."""
+    run = lab.search("in_turn", [(600, ground("not_found")), (20, ground("left")), (20, ground("centre"))])
+    assert run["status"] == "found" and run["provider_calls"] == 2
+    assert selected(run) == [view_ids(run)["view_002"]]
+    turns = [(value, t) for m, value, t in run["command_times"] if m == "move_waist"]
+    assert turns[0][0] == 60 and turns[0][1] >= run["spans"][0][1]
+    # the object is 82 deg to the side: the waist goes on to it and leaves the head 5 deg of room, without a step
+    assert 60 < turns[1][0] < 65 and len(turns) == 2 and "move_body" not in [c[0] for c in run["commands"]]
+    clean(run)
+
+
+@needs_cv2
+@pytest.mark.parametrize("before", [0, 1])
+def test_a_question_ends_the_scan_without_a_gesture(lab, before):
+    """The view that needs a question is the last one: a later view may not select one of the two by itself."""
+    run = lab.search("ask%d" % before, [(20, ground("not_found"))] * before + [(20, ground("ask")), (20, ground("centre"))])
+    assert run["status"] == "needs_clarification" and run["provider_calls"] == before + 1
     assert not [c for c in run["commands"] if c[0] == "execute_target"]
     clean(run)
 
@@ -343,7 +355,7 @@ def test_cancel_reaps_workers_in_a_search(lab):
         process = real(*args, **options)
 
         def watch():
-            while len(lab.provider.spans) < 2 and process.poll() is None:
+            while not lab.provider.spans and process.poll() is None:
                 time.sleep(.02)
             out.append(time.monotonic())
             lab.server.ACTIVE["cancel"].touch()
@@ -354,7 +366,7 @@ def test_cancel_reaps_workers_in_a_search(lab):
         run = lab.search("cancel", [(8000, ground("centre")), (8000, ground("centre"))], cancel=cancel)
     finally:
         lab.server.subprocess.Popen = real
-    assert run["status"] == "cancelled" and run["provider_calls"] == 2
+    assert run["status"] == "cancelled" and run["provider_calls"] == 1  # and no second view is asked for
     assert run["started_s"] + run["wall_ms"] / 1000 - out[0] < 4  # not the 8 s of the answers
     assert [c[0] for c in run["commands"]][-1] == "stop" and "execute_target" not in [c[0] for c in run["commands"]]
     assert run["events"][-1]["state"] == "STOP"
@@ -380,7 +392,7 @@ def test_staged_pose_and_hash_still_checked(lab, fault, reason):
 def test_provider_error_in_a_worker_is_not_retried(lab):
     run = lab.search("error", [(20, 500), (20, 500)])
     assert run["status"] == "failed" and "vision pipeline failed" in logs(run)["reason"]
-    assert run["provider_calls"] == 2 and run["processes"] == 0  # one per captured view, no retry
+    assert run["provider_calls"] == 1 and run["processes"] == 0  # no retry, and no other view: the search says that it failed
     assert "fake provider" not in (run["run"] / "view_001.log").read_text() and "Traceback" in (run["run"] / "view_001.log").read_text()
     clean(run)
 

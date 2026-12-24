@@ -275,18 +275,18 @@ def test_a_yes_that_goes_on_still_answers_the_offer(name, tmp_path):
 @pytest.mark.parametrize("name", ALL)
 @pytest.mark.parametrize("taken_back", [True, False])
 def test_text_and_tool_in_one_answer(name, taken_back, tmp_path):
-    """The robot says "I am going" at once. The task starts after the rest of the silence, or not at all."""
+    """The robot says "I will wave" at once. The gesture starts after the rest of the silence, or not at all."""
     async def story(rig):
-        rig.server.script["đi tới cái ly"] = [{"say": "mình đi đây"}, {"call": "approach_object"}]
-        await rig.say("đi tới cái ly")
+        rig.server.script["vẫy tay đi"] = [{"say": "mình vẫy đây"}, {"call": "perform_gesture"}]
+        await rig.say("vẫy tay đi")
         await rig.quiet(0.8)
         await rig.robot_done()
-        assert rig.said == ["mình đi đây"] and rig.ran == []
+        assert rig.said == ["mình vẫy đây"] and rig.ran == []
         if taken_back:
             await rig.say("à thôi đừng")
         await rig.quiet(2.0)
-        assert rig.ran == ([] if taken_back else ["approach_object"])
-        assert (("call", "approach_object") in rig.server.conversation) is not taken_back
+        assert rig.ran == ([] if taken_back else ["perform_gesture"])
+        assert (("call", "perform_gesture") in rig.server.conversation) is not taken_back
     run(rig_for(name, tmp_path), story)
 
 
@@ -509,7 +509,7 @@ def test_a_noisy_room_still_gets_an_answer(name, sound, gap, tmp_path):
     """Steady noise and noise that comes again and again after a real question."""
     async def story(rig):
         rig.server.heard = lambda pcm: "ồn"
-        rig.server.script["ồn"] = [{"say": "chưa rõ"}, {"call": "approach_object"}]
+        rig.server.script["ồn"] = [{"say": "chưa rõ"}, {"call": "perform_gesture"}]
         while not rig.said and rig.now < 12:
             if rig.now >= 5:  # the wait before the first sound is on a clock
                 rig.chunk_wait_s = CHUNK_S

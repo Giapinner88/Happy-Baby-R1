@@ -66,7 +66,7 @@ def run_bbox(*,image,query,config,output_dir,query_fn=None,argv=None,model=None,
     out=args.output_dir.resolve();out.mkdir(parents=True,exist_ok=False)
     def save(name,value):
         (out/name).write_text(json.dumps(value,ensure_ascii=False,indent=2)+'\n')
-    png_path_image.save(out/'frame.png')
+    png_path_image.save(out/'frame.png',compress_level=1)  # the robot waits for these records
     # Keep the original pixels for calibration/overlays. A normalized bbox maps
     # back to this frame even when the API image is proportionally downscaled.
     api_image=png_path_image.copy()
@@ -139,7 +139,7 @@ def run_bbox(*,image,query,config,output_dir,query_fn=None,argv=None,model=None,
                 box=grounding.pixel_box(candidate['bbox'],width,height)
                 draw.rectangle(box['xyxy'],outline='orange',width=3)
                 draw.text((box['xyxy'][0],max(0,box['xyxy'][1]-15)),str(index+1),fill='orange')
-        overlay.save(out/'annotated.png')
+        overlay.save(out/'annotated.png',compress_level=1)
         save('result.json',{'status':'proposal_only','decision':proposal['decision'],'proposal':proposal,
              'observation_id':observation,'target':target,'api':api,'motor_execution_enabled':False,
              'verification_required':'Inspect annotated.png; schema and calibration do not prove correct localization.'})

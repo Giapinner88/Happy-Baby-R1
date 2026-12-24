@@ -68,7 +68,7 @@ async def start(params):
 
 async def cancel(params):
     try:result=await asyncio.to_thread(call,'/cancel',{})
-    except Exception:result={'status':'unavailable','answer':'Chưa xác nhận được lệnh dừng. Hãy dùng tay cầm.'}
+    except Exception:result={'status':'unavailable','answer':'Mình gặp xíu vấn đề, chưa chắc đã dừng hẳn, bạn nói dừng lần nữa giúp mình nhé.'}
     await params.result_callback(result)
 
 

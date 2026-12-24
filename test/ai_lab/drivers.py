@@ -11,6 +11,7 @@ import importlib.util
 import json
 import math
 import os
+import random
 from pathlib import Path
 import sys
 import threading
@@ -782,21 +783,13 @@ def _robot_backends(world):
 
 
 class _SyntheticProbe:
-    """Stands in for runtime.InputProbe (camera + GPU): the frame current at task time and its fixture depth reading."""
+    """Stands in for runtime.InputProbe (the camera): the frame current at task time."""
 
     def __init__(self, world):
-        self.world, self.spec = world, world.case["frames"][world.feed.views[0]]["depth"]
         world.check = {"stage": "check", "frame": world.feed.views[0], "calibration": None}
 
     def image_wh(self):
         return IMAGE_WH
-
-    def depth(self):
-        self.world.check["calibration"] = "ok"
-        depth = self.world.depth
-        _drive(depth.on_depth_sample({"label": "check", "age_s": self.spec["age_s"], "value": self.spec["value"],
-                                      "new_window": True}))
-        return {"valid_pixels": int(depth.verdicts[-1] == "check:single_frame_estimate"), "age_s": self.spec["age_s"]}
 
     def close(self):
         pass
@@ -852,6 +845,7 @@ class VisionTaskWorld(VoiceWorld):
         self.ordinals, self.task_info, self.answers = {}, {}, []
         self.acts, self.permitted, self.release_calls, self.base_admitted = 0, 0, 0, []
         self.current_request, self.task_request = None, None
+        self.changed_over = threading.Event()  # a replaced task has ended and the new one takes over
         self.accepted, self.refused, self.refused_worker, self.check = [], 0, None, {}
         self.states, self.terminals, self.orphans = [], {}, 0
         environment = patch.dict(os.environ, {"OPENAI_API_KEY": os.environ.get("OPENAI_API_KEY") or "sk-offline"})
@@ -885,11 +879,17 @@ class VisionTaskWorld(VoiceWorld):
         self.patch(self.runtime, "mp", SimpleNamespace(
             get_context=lambda _name: SimpleNamespace(Event=threading.Event)))
         world = self
-        self.patch(self.runtime, "InputProbe", lambda config, cancel, with_depth: _SyntheticProbe(world))
+        self.patch(self.runtime, "InputProbe", lambda config, cancel: _SyntheticProbe(world))
         self.patch(self.runtime, "owner_permits", lambda: None)  # reads /run/hb; the assistant asks its own status file
         self.patch(importlib.import_module("ai_modules.vision.openai_grounding"), "optical_ray",
                    lambda *args: world.grounding.optical_ray(*args))
-        self.patch(self.runtime.Manager, "run", lambda manager, task_id, query, payload: world.manager_run(manager, task_id, query))
+        self.patch(self.runtime.Manager, "run", lambda manager, task_id, query, payload, loaded=None: world.manager_run(manager, task_id, query, payload))
+        self.patch(self.runtime, "preload", lambda config: None)  # no perception process: Manager.run above is synthetic
+        if self.assistant:  # the waiting sentence is picked at random: the same one in every run of a case
+            said = importlib.import_module("r1_assistant.voice")
+            self.patch(said, "random", random.Random(self.case["seed"]))
+            self.patch(sys.modules["r1_assistant.trouble"], "random", random.Random(self.case["seed"]))
+            self.patch(said, "_said_last", [])
         if not self.assistant and self.case.get("marker", True):  # base mode with the marker approach tools
             self.patch(approach_tools, "enabled", lambda: True)
             self.patch(approach_tools, "call", self.base_call)
@@ -899,10 +899,21 @@ class VisionTaskWorld(VoiceWorld):
         if self.assistant:
             self.backend_config = self.robot_config()
             self.backend = _robot_backends(self)
+            self.backend.free = self.freed(self.backend.free)
             self.coordinator.backends = self.backend
             self.patch(self.coordinator, "_check", self.checked(self.coordinator._check))
         else:
             self.manager = self.runtime.Manager(self.approach_config)
+
+    def freed(self, free):
+        """A replacing order starts here: the old task has ended and the robot is free. What follows belongs to the new one."""
+        def wrapped(task):
+            ok, waiting = free(task), self.coordinator.pending
+            if ok and waiting is not None:
+                self.begin_task(waiting["task"]["request_id"])
+                self.changed_over.set()
+            return ok
+        return wrapped
 
     def checked(self, check):
         def run(record):
@@ -984,11 +995,13 @@ class VisionTaskWorld(VoiceWorld):
                            "decisions": decisions, "status": result["status"], "acts": backend.acts})
         return result
 
-    def manager_run(self, manager, task_id, query):
+    def manager_run(self, manager, task_id, query, payload):
         """runtime.Manager.run without cloud grounding, GPU workers or the owner: the same checks on synthetic data."""
         entry = {"stage": "ground", "frame": None, "calibration": None, "depth": [], "gate": None}
         reason, answer, state = "task_timeout", None, "STOPPED"
         try:
+            if "target" in payload:  # runtime.py finds the object of the search again by its picture; here the whole order names it
+                query = self.coordinator.active["task"]["query"]
             frame = self.feed.next()
             entry["frame"] = frame
             proposal = self.book.proposal(frame, query)
@@ -1087,7 +1100,8 @@ class VisionTaskWorld(VoiceWorld):
         reply = super().route(path, payload)
         if path == "/tasks":
             if reply.get("status") in ("accepted", "checking") and not reply.get("duplicate"):
-                self.await_parked()
+                if not reply.get("replaces"):  # that one starts when the event backend_finished ends the old task
+                    self.await_parked()
                 task = "task-%d" % (len(self.ordinals) + 1)
                 self.ordinals[reply["task_id"]] = task
                 self.task_info[task] = {"request": payload["request_id"], "turn": self.turn_no, "frame": self.frames[-1],
@@ -1190,10 +1204,15 @@ class VisionTaskWorld(VoiceWorld):
             record = self.coordinator.active
             if record is None or record["thread"] is None:
                 return self.orphan_finish()
-            task = self.ordinals[record["task"]["task_id"]]
+            task, waiting = self.ordinals[record["task"]["task_id"]], self.coordinator.pending
+            self.changed_over.clear()
             self.released.set()
             record["thread"].join(10)
             alive = record["thread"].is_alive()
+            if waiting is not None and not alive:
+                if not self.changed_over.wait(10):
+                    raise RuntimeError("the new task did not follow the replaced one")
+                self.await_parked()
         else:
             if not self.manager.active:
                 return self.orphan_finish()

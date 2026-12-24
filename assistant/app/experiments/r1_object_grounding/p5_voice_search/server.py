@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import unicodedata
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -17,6 +18,8 @@ P4 = ROOT / 'experiments/r1_object_grounding/p4_search/run.py'
 LOCK = threading.Lock()
 ACTIVE = None
 PENDING = None
+# Something went wrong; the cause is in 'reason' and in the log. `trouble` lets the assistant take another sentence of this kind.
+TROUBLE = {'status': 'failed', 'answer': 'Mình đang gặp một xíu vấn đề, bạn nói lại giúp mình nhé.', 'trouble': True}
 
 
 def _plain(value):
@@ -74,7 +77,8 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
                head_only=False, body_turns=1, body_step_deg=None,
                batch_head_capture=False, python_executable=None, cancel_event=None, face_only=False,
                perception_workers=2, worker_ready_timeout_s=10, worker_view_timeout_s=120,
-               front_gate=False, front_gate_config=None, current_view_only=False, prefer_heading_deg=None):
+               front_gate=False, front_gate_config=None, current_view_only=False, prefer_heading_deg=None,
+               known_target=None):
     """Execute bounded P4; result.json is authoritative even if CLI exits nonzero."""
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= 180:
         return {'status': 'rejected', 'answer': 'Yêu cầu tìm vật chưa rõ.'}
@@ -135,6 +139,7 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
     if front_gate_config:command.extend(['--front-gate-config',str(front_gate_config)])
     if current_view_only:command.append('--current-view-only')
     if prefer_heading_deg is not None:command.append('--prefer-heading-deg=%.3f'%prefer_heading_deg)
+    if known_target is not None:command.append('--known-target=%.3f,%.3f'%(known_target['heading_deg'],known_target['elevation_deg']))
     command.extend(['--perception-workers',str(perception_workers),
                     '--perception-ready-timeout-s',str(worker_ready_timeout_s),
                     '--perception-view-timeout-s',str(worker_view_timeout_s)])
@@ -158,7 +163,7 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
         (output_root / (name + '.log')).write_text(transcript[-100000:])
         result_path = output / 'result.json'
         if not result_path.is_file():
-            return {'status': 'failed', 'answer': 'Tìm kiếm lỗi trước khi có kết quả; xem log.', 'run': str(output)}
+            return dict(TROUBLE, reason='the search ended without a result', run=str(output))
         result = json.loads(result_path.read_text())
         status = result.get('status')
         if choice is not None:PENDING=None
@@ -175,33 +180,34 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
         if status == 'found' and result['action'].get('status') not in ok_actions:
             status = 'failed'
         reason=str(result.get('reason') or '')
-        failed_answer=('Mình đã xoay về phía mục tiêu nhưng cơ thể chưa ổn định để chụp và chỉ tay.'
-                       if any(word in reason for word in ('waist yaw','motion did not settle','stale state'))
-                       else 'Chưa hoàn tất tìm và chỉ vật; cần xem kết quả thử nghiệm.')
-        if 'head target not tracking' in reason:
-            failed_answer=('Đầu robot chưa quay theo lệnh nên chưa chụp được ảnh để chỉ. '
-                           'Hãy kiểm tra quyền điều khiển tay và đầu bằng nút START trong chế độ R2+A; '
-                           'bật nếu đang tắt, rồi yêu cầu lại.')
-        if 'verifier ' in reason:failed_answer='Mình chưa kiểm tra kỹ được vật trong ảnh, bạn thử lại giúp mình nhé.'
+        failed_answer=TROUBLE['answer']
+        if reason.startswith('stop failed'):failed_answer='Mình gặp xíu vấn đề, chưa chắc đã dừng hẳn, bạn nói dừng lần nữa giúp mình nhé.'
+        elif 'LowState' in reason:failed_answer='Mình chưa đọc được trạng thái cơ thể nên chưa dám cử động, bạn kiểm tra giúp mình nhé.'
         answers = {
             'found': 'Mình thấy nó ngay trước mặt rồi.' if current_view_only else ('Thấy rồi.' if face_only else 'Nó ở đằng kia nè.'),
             'needs_clarification': result.get('reason') or 'Bạn muốn chọn vật nào?',
             'needs_body_turn': result.get('reason'),
             'target_unreachable': result.get('reason'),
             'target_lost_after_recenter': result.get('reason'),
-            'not_found_in_observed_views': 'Mình chưa thấy nó quanh đây.',
+            'not_found_in_observed_views': SIMILAR if result.get('similar') else 'Mình chưa thấy nó quanh đây.',
             'cancelled': 'Mình dừng rồi.',
             'failed': failed_answer,
         }
-        return {'status': status, 'answer': answers.get(status, 'Tìm kiếm không có kết quả hợp lệ.'),
-                'run': str(output), 'observations': result.get('observations', 0),
+        answer = answers.get(status, TROUBLE['answer'])
+        return {'status': status, 'answer': answer,
+                **({'reason': reason, 'trouble': answer == TROUBLE['answer']} if status not in answers or status == 'failed' else {}),
+                'similar': result.get('similar') is True, 'run': str(output), 'observations': result.get('observations', 0),
                 'cached_candidates':len(PENDING['candidates']) if status=='needs_clarification' and PENDING else 0,
                 'planned_body_travel_deg': result.get('body_travel_deg', 0),
                 'front_gate': result.get('front_gate'),
-                'action': result.get('action') if status == 'found' else None}
+                'action': result.get('action') if status == 'found' else None,
+                'target': result.get('target') if status in ('found', 'cancelled', 'target_unreachable') else None}
     finally:
         ACTIVE = None
         cancel.unlink(missing_ok=True)
+
+
+SIMILAR = 'Mình chỉ thấy một cái bàn khác thôi, chưa thấy cái bạn cần. Bạn chỉ giúp mình hướng nào nhé?'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -243,7 +249,8 @@ class Handler(BaseHTTPRequestHandler):
                                 current_view_only=bool(payload.get('current_view_only', False)))
             return self.reply(200, result)
         except Exception:
-            return self.reply(500, {'status': 'failed', 'answer': 'Lỗi kết nối tìm vật.'})
+            traceback.print_exc()
+            return self.reply(500, dict(TROUBLE))
         finally:
             LOCK.release()
 

@@ -158,6 +158,7 @@
     "max_state_gap_s": 0.05,
     "max_bracket_span_s": 0.1,
     "max_joint_speed_rad_s": 0.2,
+    "max_waist_speed_rad_s": 1.0,
     "note": "Pelvis-link coordinates, not ground-footprint origin or odom. Camera mount and exposure timing remain unverified."
   },
   "odom": {

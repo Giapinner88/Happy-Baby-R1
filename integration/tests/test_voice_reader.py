@@ -246,6 +246,8 @@ class ReaderServiceTest(ReaderCase):
         self.assertAlmostEqual(7, ear.packets, places=2)
         times = [frame.pts for frame in ear.of(TTSTextFrame)]
         self.assertTrue(all(times))
+        # The transcript is written in the order of these times. A sentence that is read faster than the guess must not mix with the next.
+        self.assertEqual(sorted(set(times)), times)
         path, session = self.openai.sessions[0]
         self.assertIn("model=gpt-realtime-2.1-mini", path)
         self.assertEqual("marin", session["audio"]["output"]["voice"])
@@ -336,7 +338,7 @@ class ChangeOfVoiceTest(ReaderCase):
         await self.reply("Xin chào.")
         await ear.until(lambda: ear.of(TTSStoppedFrame))
         self.assertFalse(tts.reading)
-        self.assertEqual(([], []), (self.openai.keys, self.errors))
+        self.assertEqual(([], []), (self.openai.asked, self.errors))
 
     async def test_refusals_change_the_voice_once_and_lose_nothing(self):
         for mode in ("http401", "close", "json", "mute"):
@@ -359,6 +361,16 @@ class ChangeOfVoiceTest(ReaderCase):
                 self.assertEqual(1, self.logged("ElevenLabs is out"))
                 self.assertTrue(tts.reading)
                 self.assertEqual([], self.errors)
+
+    async def test_the_reader_is_connected_before_it_is_needed(self):
+        ear = await self.run_pipeline(await self.eleven("mute"))
+        await self.worker.queue_frames([LLMTextFrame("")])
+        await ear.until(lambda: self.logged("OpenAI reader is connected"))
+        self.assertEqual([], self.openai.asked)
+        await self.reply("Xin chào bạn.")
+        await ear.until(lambda: ear.of(TTSStoppedFrame))
+        self.assertEqual(["Xin chào bạn."], self.openai.asked)
+        self.assertEqual(1, self.logged("OpenAI reader is connected"))
 
     async def test_a_reply_without_words_is_no_refusal(self):
         tts = await self.eleven("mute")
@@ -480,6 +492,15 @@ class SwitchTest(unittest.TestCase):
             path.write_text(json.dumps(raw), encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_tts_voice(path)
+
+    def test_one_name_chooses_the_voice(self):
+        for name, provider, reader in (("", "elevenlabs", "marin"), ("happybaby", "elevenlabs", "marin"),
+                                       ("marin", "openai_reader", "marin"), ("cedar", "openai_reader", "cedar")):
+            with self.subTest(name=name):
+                config = self.load('\n  voice: ""', f'\n  voice: "{name}"', **self.LABS)
+                self.assertEqual((provider, reader), (config.tts_provider, config.reader_voice))
+        with self.assertRaises(VoiceConfigError):
+            self.load('\n  voice: ""', '\n  voice: "nobody"', **self.LABS)
 
     def test_kb002_is_on_for_every_voice_that_reads_a_text(self):
         source = (HB_ROOT / "voice/hb_voice/app.py").read_text(encoding="utf-8")

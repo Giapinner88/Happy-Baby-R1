@@ -286,6 +286,7 @@ class SpeakerTest(unittest.IsolatedAsyncioTestCase):
         await self.say(bytes(RATE))
         await asyncio.sleep(0.2)
         await self.say(bytes(RATE))
+        await self.until(lambda: self.speaker._bot_speaking)  # it waits for 0.8 s of sound, at most 0.35 s
         await self.until(lambda: not self.speaker._bot_speaking)
         self.assertAlmostEqual(self.speaker.heard_s(), 1.0, delta=0.001)
         await self.say(bytes(RATE // 2))

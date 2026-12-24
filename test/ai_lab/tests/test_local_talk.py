@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_turn_taking import ACT, LONG, MERGING, Judge, rig_for, run, users  # noqa: E402
 from test_v3 import _fake_hier_llm  # noqa: E402
-from hb_voice import local_talk, turn_wire  # noqa: E402
+from hb_voice import local_talk, talk_models, turn_wire  # noqa: E402
 
 SUM, NAME, ASK_NAME = "12 cộng 30 bằng mấy", "mình tên là Nam", "bạn nhớ tên mình không"
 
@@ -30,7 +30,7 @@ def rig_with(tmp_path, llm=dead, name="s3", local=None, **kwargs):
 
 class Slow:
     """Stands for KB002 while Qwen works: `answers` after `wait_s`."""
-    wiped = False
+    wiped, call = False, None
 
     def __init__(self, answers, wait_s=0.0):
         self.answers, self.wait_s, self.asked, self.log = answers, wait_s, [], []
@@ -68,15 +68,31 @@ def test_a_settled_answer_never_asks_the_server(name, tmp_path):
     run(rig_with(tmp_path, name=name), story)
 
 
-def test_the_server_reads_what_kb002_said_and_the_other_way_round(tmp_path):
+def test_the_server_reads_what_kb002_said_and_the_other_way_round(tmp_path, monkeypatch):
+    """Only the order goes to the server. Afterwards each side knows the whole talk."""
+    monkeypatch.setattr(turn_wire, "ACTING_S", 0.0)
+
     async def story(rig):
-        for words in (SUM, "kể chuyện đi", NAME, ASK_NAME):
+        order = "đi tới cái ly"
+        rig.server.script[order] = [{"call": "approach_object"}]
+        for words in (SUM, order, NAME, ASK_NAME):
             await rig.say(words)
-            await rig.quiet(LONG)
+            await rig.quiet(ACT if words == order else LONG)
             await rig.robot_done()
-        assert rig.server.asked == ["kể chuyện đi"] and rig.said[1] == "trả lời: kể chuyện đi"
+        assert set(rig.server.asked) == {order} and rig.ran == ["approach_object"] and rig.said[1] == "xong việc"
         assert "Nam" in rig.said[3]
-        assert {"role": "assistant", "content": "trả lời: kể chuyện đi"} in rig.local._core.history
+        assert users(rig) == [SUM, order, NAME, ASK_NAME]
+        assert {"role": "assistant", "content": "xong việc"} in rig.local._core.history
+    run(rig_with(tmp_path), story)
+
+
+def test_a_tale_is_told_without_the_server_and_without_a_model(tmp_path):
+    async def story(rig):
+        await rig.say("kể chuyện đi")
+        await rig.quiet(LONG)
+        await rig.robot_done()
+        tales = [tale for kind in rig.local._core.tales._all.values() for tale in kind]
+        assert len(rig.said) == 1 and any(rig.said[0].endswith(tale) for tale in tales) and rig.server.asked == []
     run(rig_with(tmp_path), story)
 
 
@@ -101,20 +117,26 @@ def test_small_talk_from_qwen_is_spoken(tmp_path):
     run(rig_with(tmp_path, chatty), story)
 
 
-def test_without_qwen_the_server_answers_and_qwen_is_left_alone_for_a_while(tmp_path):
+def harmless(said):
+    """A stock sentence: something is said, and it claims no act and no blindness."""
+    words = local_talk.router.normal(said or "")
+    return bool(words) and not local_talk._CLAIMS.search(words) and not local_talk._BLIND.search(words)
+
+
+def test_without_a_model_kb002_says_a_stock_sentence_and_the_model_is_left_alone_for_a_while():
     calls = []
 
     def broken(*_, **__):
         calls.append(1)
         raise OSError
-    talk = local_talk.LocalTalk(broken)
+    talk = local_talk.LocalTalk(talk_models.Models(("qwen", broken)))
 
     async def go():
         over = asyncio.Event()
         over.set()
-        for _ in range(5):
-            assert (await talk.answer("hôm nay mình vui lắm", over))[0] is None
-        assert len(calls) == local_talk.SLOW_TURNS
+        said = [(await talk.answer("hôm nay mình vui lắm", over))[0] for _ in range(5)]
+        assert all(map(harmless, said)) and len(set(said)) > 1     # not the same words each time
+        assert len(calls) == 1
         assert "42" in (await talk.answer(SUM, over))[0]
     asyncio.run(go())
 
@@ -126,7 +148,7 @@ def test_a_slow_qwen_costs_no_more_than_the_budget():
         over = asyncio.Event()
         over.set()
         began = time.monotonic()
-        assert (await talk.answer("hôm nay mình vui lắm", over))[0] is None
+        assert harmless((await talk.answer("hôm nay mình vui lắm", over))[0])
         assert time.monotonic() - began < 0.6
     asyncio.run(go())
 
@@ -166,7 +188,8 @@ def test_a_pause_does_not_let_kb002_speak_or_remember(tmp_path):
         await rig.quiet(1.6)
         await rig.robot_done()
         whole = f"{NAME} kể chuyện đi"
-        assert users(rig) == [whole] and rig.said == [f"trả lời: {whole}"]
+        assert users(rig) == [whole] and len(rig.said) == 1 and rig.server.asked == []     # one answer, to the whole sentence
+        assert rig.local._core.history[-2:] == [{"role": "user", "content": whole}, {"role": "assistant", "content": rig.said[0]}]
     run(rig_with(tmp_path, judge=Judge(0.1)), story)
 
 
@@ -281,9 +304,9 @@ def test_push_to_talk_asks_kb002_first(tmp_path):
             await press(rig, words)
             await rig.until(lambda: len(rig.said) == number)
             await rig.settle(0.1)
-        assert "42" in rig.said[0] and rig.said[1:] == ["trả lời: kể chuyện đi", "xong việc"]
-        assert rig.ran == ["approach_object"] and rig.server.asked.count("đi tới cái ly") == 2  # the order and its result
-        assert {"role": "assistant", "content": "trả lời: kể chuyện đi"} in rig.local._core.history
+        assert "42" in rig.said[0] and len(rig.said[1]) > 60 and rig.said[2:] == ["xong việc"]     # the second is a tale
+        assert rig.ran == ["approach_object"] and rig.server.asked == ["đi tới cái ly"] * 2  # only the order and its result
+        assert {"role": "assistant", "content": rig.said[1]} in rig.local._core.history
         assert rig.turns.wire._running == {} and rig.turns.wire.acting
     run(rig_with(tmp_path), story, hands_free=False)
 
@@ -303,14 +326,24 @@ def test_a_new_press_drops_the_question_kb002_still_has(tmp_path):
 # ---------------------------------------------------------------- what may be answered here
 @pytest.mark.parametrize("words", [
     "dừng lại", "đứng lại ngay", "đi tới cái ghế", "tìm giúp mình cái laptop", "vẫy tay chào đi", "nhìn xem có gì", "có mấy người ở đây",
-    "cái ghế cách bao xa", "kể chuyện cổ tích đi", "thủ đô nước Pháp là gì", "vì sao trời xanh", "chỉ cho mình cái cửa",
-    "không tìm nữa đâu", "thôi không cần nữa", "đi theo mình nhé", "vậy gật đầu hai lần thật đi", "có bé bị ngã không đứng dậy được", "tiếng Nhật nói cảm ơn thế nào", "chụp ảnh cho mình đi", "đọc chữ trên bảng", "lại đây với mình"])
+    "cái ghế cách bao xa", "chỉ cho mình cái cửa",
+    "không tìm nữa đâu", "thôi không cần nữa", "đi theo mình nhé", "vậy gật đầu hai lần thật đi", "có bé bị ngã không đứng dậy được", "chụp ảnh cho mình đi", "đọc chữ trên bảng", "lại đây với mình"])
 def test_kb002_leaves_these_alone(words):
     async def go():
         over = asyncio.Event()
         over.set()
         said, why = await local_talk.LocalTalk(chatty).answer(words, over)
         assert said is None, (said, why)
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("words", ["kể chuyện cổ tích đi", "thủ đô nước Pháp là gì", "vì sao trời xanh", "tiếng Nhật nói cảm ơn thế nào"])
+def test_kb002_answers_all_talk_itself(words):
+    async def go():
+        over = asyncio.Event()
+        over.set()
+        said, why = await local_talk.LocalTalk(chatty).answer(words, over)
+        assert said and why in ("story", "chat"), (said, why)
     asyncio.run(go())
 
 
@@ -322,23 +355,27 @@ def test_qwen_may_not_claim_an_act_or_blindness(claim):
     async def go():
         over = asyncio.Event()
         over.set()
-        assert await local_talk.LocalTalk(llm).answer("hôm nay mình vui lắm", over) == (None, "claims an act")
+        said, why = await local_talk.LocalTalk(llm).answer("hôm nay mình vui lắm", over)
+        assert said != claim and claim not in said and harmless(said), (said, why)   # a stock sentence instead
     asyncio.run(go())
 
 
-def test_small_talk_goes_on_with_the_server_for_a_while(monkeypatch):
+def test_only_a_short_reply_to_a_question_of_the_server_goes_back_to_it(monkeypatch):
     talk = local_talk.LocalTalk(chatty)
+    question = "Bạn muốn mình nhìn thử không?"
 
     async def go():
         over = asyncio.Event()
         over.set()
-        talk.note("kể chuyện đi", "Ngày xưa có một con mèo.")
-        assert (await talk.answer("hôm nay mình vui lắm", over))[0] is None
-        assert "42" in (await talk.answer(SUM, over))[0]
-        assert (await talk.answer("hôm nay mình vui lắm", over))[0]
-        talk.note("kể chuyện đi", "Ngày xưa có một con mèo.")
-        monkeypatch.setattr(local_talk, "CLOUD_TALK_S", 0.0)
-        assert (await talk.answer("mình vui quá đi", over))[0]
+        talk.note("nhìn xem có gì", "Mình thấy một cái ghế.")
+        assert (await talk.answer("hôm nay mình vui lắm", over))[0]     # it asked nothing: KB002 goes on
+        talk.note("đố bạn", question)
+        assert (await talk.answer("vì sao trời lại xanh như thế nhỉ", over))[0]  # no reply to it, but a new question
+        talk.note("đố bạn", question)
+        assert await talk.answer("ừ được đó", over) == (None, "answer to a question")
+        talk.note("đố bạn", question)
+        monkeypatch.setattr(local_talk, "CLOUD_TALK_S", 0.0)    # too long ago
+        assert (await talk.answer("ừ được đó", over))[0]
     asyncio.run(go())
 
 

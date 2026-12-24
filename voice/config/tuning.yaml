@@ -23,6 +23,12 @@ tts:
   # sau các lần thử lại thì giọng ở mục reader nói thay cho tới hết phiên, log ghi "ElevenLabs is out".
   provider: "elevenlabs"
 
+  # CHỌN GIỌNG Ở ĐÂY bằng một tên, rồi khởi động lại hb_voice. Tên ở đây được ưu tiên hơn provider ở trên.
+  #   ""                       theo provider ở trên
+  #   happybaby                giọng clone ElevenLabs; hỏng thì giọng ở mục reader, đã nối sẵn, nói thay
+  #   marin, cedar, sage, ...  một giọng OpenAI đọc nguyên văn, không cần ElevenLabs
+  voice: ""
+
   # Model streaming độ trễ thấp, hỗ trợ language_code=vi.
   model: "eleven_flash_v2_5"
   language: "vi"

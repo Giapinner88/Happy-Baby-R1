@@ -204,7 +204,7 @@ def test_shadow_observes_even_when_the_check_would_fail(hub):
     hub = hub(backend, mode="shadow")
     backend.asked.set()
     reply = hub.submit(REQUEST)[1]
-    assert "chưa chuyển động" in reply["answer"]
+    assert "chưa có đi" in reply["answer"]
     finish(hub, reply["task_id"])
     assert (backend.checks, backend.runs) == (0, 1)
 
@@ -335,8 +335,6 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "Sensor", FakeSensor)
     monkeypatch.setattr(runtime, "APV", FakeAPV)
     monkeypatch.setattr(runtime, "owner_permits", lambda: events.append("owner"))
-    monkeypatch.setattr(runtime, "probe_depth", lambda config, frames, result, stop: result.publish(
-        json.dumps({"valid_pixels": 100, "age_s": .1}).encode()))
     monkeypatch.setattr(FakeSensor, "stuck", False)
     return World(runtime=runtime, config=config, events=events, patch=monkeypatch, size=size)
 
@@ -387,15 +385,6 @@ def test_input_check_refuses_what_is_missing(world, tmp_path):
     with pytest.raises(ValueError, match="does not match calibration"):
         check(world)
     world.size["wh"] = (1280, 720)
-    for reading, message in (({"valid_pixels": 0, "age_s": .1}, "depth unusable"), ({"valid_pixels": 9, "age_s": 3.}, "depth unusable"),
-                             ({"error": "invalid depth prediction"}, "invalid depth prediction")):
-        world.patch.setattr(world.runtime, "probe_depth", lambda config, frames, result, stop, reading=reading:
-                            result.publish(json.dumps(reading).encode()))
-        with pytest.raises(ValueError, match=message):
-            check(world)
-    world.patch.setattr(world.runtime, "probe_depth", lambda *_: None)
-    with pytest.raises(ValueError, match="worker stopped"):
-        check(world)
     world.config["grounding"]["calibration"] = str(tmp_path / "none.npz")
     with pytest.raises(FileNotFoundError):
         check(world)
@@ -404,90 +393,11 @@ def test_input_check_refuses_what_is_missing(world, tmp_path):
         check(world)
 
 
-@pytest.fixture
-def probes(world):
-    """Counts the depth workers that were started."""
-    started = []
-
-    def probe(config, frames, result, stop):
-        started.append(1)
-        result.publish(json.dumps({"valid_pixels": 100, "age_s": .1}).encode())
-    world.patch.setattr(world.runtime, "probe_depth", probe)
-    world.runtime.DEPTH_OK.clear()
-    yield started
-    world.runtime.DEPTH_OK.clear()
-
-
-def test_a_good_depth_probe_is_remembered_until_it_expires_or_the_engine_changes(world, probes, tmp_path):
+def test_input_check_starts_no_process_and_so_loads_no_depth_model(world):
+    # 24 Dec 2026: loading it here took 4 s of the 17 s between the order and the first step, and the walk loaded it once more
+    world.patch.setattr(ThreadContext, "Process", lambda *_, **__: pytest.fail("a process for the input check"))
     check(world)
-    check(world)
-    assert len(probes) == 1 and FakeSensor.last.closed  # the second request only looked through the camera
-    world.runtime.DEPTH_OK.update({key: then - 599 for key, then in world.runtime.DEPTH_OK.items()})
-    check(world)
-    assert len(probes) == 1
-    world.runtime.DEPTH_OK.update({key: then - 2 for key, then in world.runtime.DEPTH_OK.items()})
-    check(world)
-    assert len(probes) == 2
-    (tmp_path / "model/dac.engine").write_bytes(b"new engine")
-    check(world)
-    assert len(probes) == 3
-
-
-def test_camera_calibration_and_files_are_still_checked_while_depth_is_remembered(world, probes, tmp_path):
-    check(world)
-    world.size["wh"] = (640, 480)
-    with pytest.raises(ValueError, match="does not match calibration"):
-        check(world)
-    assert len(probes) == 1 and not world.runtime.DEPTH_OK  # refused without a depth worker, and forgotten
-    world.size["wh"] = (1280, 720)
-    check(world)
-    world.patch.setattr(FakeSensor, "stuck", True)
-    with pytest.raises(TimeoutError):
-        check(world)
-    assert len(probes) == 2 and not world.runtime.DEPTH_OK
-    (tmp_path / "model/geometry.npz").unlink()
-    with pytest.raises(FileNotFoundError):
-        check(world)
-
-
-def test_a_failed_probe_is_not_remembered(world, probes):
-    check(world)
-    world.runtime.DEPTH_OK.update({key: then - 601 for key, then in world.runtime.DEPTH_OK.items()})
-    world.patch.setattr(world.runtime, "probe_depth", lambda config, frames, result, stop: result.publish(b'{"error": "CUDA error 2"}'))
-    with pytest.raises(ValueError, match="CUDA"):
-        check(world)
-    assert not world.runtime.DEPTH_OK
-
-
-@pytest.mark.parametrize("state,cancelled,kept", [
-    ({"state": "STOPPED", "reason": "estimated_visual_goal", "accepted": True}, False, True),
-    ({"state": "NOT_FOUND", "reason": "ValueError('grounding not_found')"}, False, True),
-    ({"state": "STOPPED", "reason": "cancelled", "accepted": True}, True, True),
-    ({"state": "STOPPED", "reason": "cancelled", "accepted": False}, True, False),
-    ({"state": "STOPPED", "reason": "TimeoutError('GPU ready deadline')"}, False, False),
-    ({"state": "STOPPED", "reason": "initial visual measurement timeout"}, False, False),
-    ({"state": "STOPPED", "reason": "target_lost_latched", "accepted": True}, False, False)])  # the target was lost
-def test_a_round_that_may_hide_a_depth_fault_forgets_the_probe(world, probes, state, cancelled, kept):
-    check(world)
-    cancel = threading.Event()
-
-    class Manager:
-        def __init__(self, config, admit):
-            self.cancel = threading.Event()
-
-        def submit(self, payload):
-            if cancelled:
-                cancel.set()
-            return 202, {"status": "checking"}
-
-        def snapshot(self):
-            return dict(state, active=False)
-    world.patch.setattr(world.runtime, "Manager", Manager)
-    robot = backends.RobotBackends.__new__(backends.RobotBackends)
-    robot.config = {"poll_s": .01}
-    robot._approach_round({"query": "bóng"}, cancel, lambda value: None, world.config)
-    check(world)
-    assert len(probes) == (1 if kept else 2)
+    assert FakeSensor.last.closed and world.events == []
 
 
 def test_the_exported_copy_of_the_voice_tools_is_the_same():

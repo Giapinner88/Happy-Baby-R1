@@ -30,7 +30,8 @@ import numpy as np
 from loguru import logger
 from pipecat.audio.utils import create_stream_resampler
 
-from .talk_over import Heard, loudness, nothing_said
+from .camera_consent import agrees
+from .talk_over import Heard, is_listening, loudness, nothing_said, words
 from .turn_wire import Turn, TurnWire
 
 RATE = 16000
@@ -44,6 +45,7 @@ FAINT_SHARE = 0.08   # of the loudness of this turn: less is the room or a motor
 QUIET_PREPARE_S = 0.3  # a quiet microphone prepares its answer later, so that a click or a far voice does not
 # The last word of a finished question or order. The turn model gave 0.24 to 0.37 to such sentences on 2026-12-23.
 _FINISHED = re.compile(r"\b(?:không|chưa|gì|nào|đâu|ai|mấy|sao|vậy|thế|đi|nhé|nha|nhá|ạ|nhỉ|hả|với|nó|đó|đấy)\W*$", re.IGNORECASE)
+_HUM = re.compile(r"\W*(?:(?:ừ|ừm|ờ|ok|okay|oke|dạ|vâng|có|được|rồi)\b\W*)", re.IGNORECASE)  # may also be how a longer sentence begins
 PREROLL_S = 0.5
 JUDGED_S = 8
 MODEL_TIMEOUT_S = 0.3
@@ -168,6 +170,7 @@ class TurnTaker:
         self._judge = judge
         self._detector = detector or SpeechDetector(min_speech_peak)
         self._on_merge, self._on_end, self._on_cut = on_merge, on_end, on_cut
+        self.judged = lambda person: None  # TalkOver.judged
         self._pool = ThreadPoolExecutor(1, thread_name_prefix="hb-turn-judge")
         self._judging: asyncio.Future | None = None
         self._loading: asyncio.Task | None = None
@@ -426,7 +429,9 @@ class TurnTaker:
     def _finished(self) -> bool:
         """The words of the whole utterance are known and end like a finished sentence."""
         turn = self._turn
-        return bool(self._asked and turn is not None and turn.prepared < 3 and turn.text and _FINISHED.search(turn.text))
+        if not (self._asked and turn is not None and turn.prepared < 3 and turn.text):
+            return False
+        return bool(_FINISHED.search(turn.text) or agrees(turn.text) and not _HUM.fullmatch(turn.text))
 
     def _ended_at_s(self) -> float:
         by_sound = self._ended_by_sound_s()
@@ -492,8 +497,7 @@ class TurnTaker:
 
     async def _open(self) -> None:
         sound = self.wire.unasked_sound()
-        self._turn, self._asked, self._words = Turn(audio=bytearray(sound + self._recent)), False, self._run
-        self._turn.refused = bool(sound)  # the robot talked in between
+        self._turn, self._asked, self._words = Turn(audio=bytearray(sound + self._recent), gap=bool(sound)), False, self._run
         self._heard = self._heard[-int(PREROLL_S * RATE) * 2:]
         self._silence_s, self._verdict, self._judged = 0.0, None, False
         self.wire.hearing = True
@@ -577,6 +581,20 @@ class TurnTaker:
         if self._turn is not None and not self._asked:
             self._turn.refused = True  # what is said under the robot's voice may not reach this turn
 
+    @property
+    def doubtful(self) -> bool:
+        """Perhaps the person still spoke after the question was sent."""
+        return self._doubt
+
+    async def quiet_beside(self, seconds: float) -> None:
+        """The robot says "Ok, có liền nha!" while the call still waits for the person's silence. The detector hears nobody beside
+        that sentence, so the silence goes on, or the sentence would delay the very thing that it announces."""
+        turn = self._turn
+        if turn is not None and self._asked and turn.taken and turn.confirmed and not (turn.final or turn.refused or self._doubt):
+            self._silence_s += seconds
+            if self._silence_s >= self._action_silence_s() and not self.wire.speech_pending:
+                await self.wire.allow_actions(turn)
+
     async def interrupted(self, audio: bytes, heard: Heard) -> None:
         """A person speaks over the robot, which is silent now. audio: 24 kHz, from before their first word."""
         answer, turn = self.wire.saying(heard.start), self.wire.current
@@ -591,7 +609,8 @@ class TurnTaker:
                 and turn.confirmed and not (turn.acted or turn.refused or turn.stopped_early or answer.from_word)
                 and not self.wire.has_run(turn))
         text = "" if same or answer is None else " ".join(answer.text.split()[:answer.from_word + heard.count])
-        logger.info("Interrupted after {:.1f}s, same sentence={}, heard {!r}", heard.seconds, same, text)
+        logger.info("Interrupted after {:.1f}s, same sentence={}, begun before={}, whole={}, heard {!r}",
+                    heard.seconds, same, bool(begun), heard.intact, text)
         if self._on_cut:
             self._on_cut(text, answer.text if answer is not None else "")
         self._forget_audio()
@@ -606,7 +625,8 @@ class TurnTaker:
                 await self.wire.cut(answer, heard.count)
             self._recent = bytearray(begun + audio)
             await self._open()
-            self._turn.refused |= bool(begun) or not heard.intact  # a word may be missing in between, "đừng" above all
+            # "đừng" may be missing. That refused four clear orders to point on 2026-12-23, so only a walk is asked back for it.
+            self._turn.gap |= bool(begun) or not heard.intact
             if answer is not None:
                 self._cut = answer, text
         self._heard = bytearray(await create_stream_resampler(quality="QQ").resample(audio, SERVER_RATE, RATE))
@@ -634,14 +654,28 @@ class TurnTaker:
         if turn.text is None and self._silence_s < self._ended_at_s() + TRANSCRIPT_WAIT_S:
             return False
         (answer, heard), self._cut = self._cut, None
-        if turn.text is None or not nothing_said(turn.text, answer.text, heard):
+        if turn.text is None:
             return True
-        logger.info("Nothing was said ({!r}), the robot goes on", turn.text)
+        if not nothing_said(turn.text, answer.text, heard):
+            self.judged(True)
+            return True
+        if not is_listening(turn.text):
+            self.judged(False)
         self._note_loudness(turn)
+        # On 2026-12-24 three such sounds in a row each made it go on. Whoever cuts it twice wants to speak.
+        wordless = not words(turn.text or "")
+        silent = answer.went_on and wordless and not self.wire.waits_for_call(answer)
+        logger.info("Nothing was said ({!r}), the robot {}: {:.2f}s of sound in {:.2f}s, loudness {:.0f}, floor {:.0f}", turn.text,
+                    "stays silent and listens" if silent else "goes on", self._words * WINDOW_S,
+                    len(turn.audio) / 2 / SERVER_RATE, turn.loud, self.floor())
         self._turn, self._asked = None, False
         turn.confirmed = turn.refused = True
         await self.wire.withdraw(turn, question=True)
         self.wire.current = answer.turn
+        if silent:  # what was heard of the answer is already written down
+            await self._person(False)
+            return False
+        answer.went_on = answer.went_on or wordless
         rest = await self.wire.restore(answer)
         await self._person(False)
         if not rest:
@@ -650,6 +684,7 @@ class TurnTaker:
                 self._on_cut(None)
             self._turn, self._asked, self._silence_s = answer.turn, True, 0.0
             answer.turn.spoken = answer.turn.final = False
+            answer.turn.went_on = answer.went_on
             await self.wire.ask(answer.turn, commit=False)
             return False
         spoken, first = answer.text.split(), len(heard.split())

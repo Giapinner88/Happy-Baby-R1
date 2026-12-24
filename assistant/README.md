@@ -171,7 +171,7 @@ Không chỉ được thì lượt đi vẫn tính là tới nơi, lý do nằm 
   Kết quả ghi `range_source`, `range_used_m`, `range_fallback_reason`, log dịch vụ cũng ghi lý do. Đi tới rồi chỉ thì dùng vị trí đo được.
 
 Robot đi bằng `RollingApproach` (`navigation/rolling_approach.py`), khối `rolling` trong `config/approach.json`
-(`max_v_mps` 0,40, `max_accel_mps2` 0,30, `max_total_commanded_m` 3, `max_duration_s` 95). Đây là cách đi duy nhất
+(`max_v_mps` 0,40, `max_accel_mps2` 0,30, `max_total_commanded_m` 8, `max_duration_s` 95; quá 3 m chỉ khi phần canh vật cản đang nhìn, và không quá khoảng cách đo ở lần nhìn đầu). Đây là cách đi duy nhất
 có dùng ảnh, không có công tắc tắt. Config cũ còn khối `visual_segments` bị từ chối.
 
 - **Nhìn (LOOK).** Đứng yên 1,5 s sau lệnh 0 được ACK, lấy trung vị 5 khung mới. Lệch trên 0,30 rad thì quay tại chỗ

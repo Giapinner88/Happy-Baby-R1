@@ -1,0 +1,403 @@
+"""Orders to turn and to walk straight on: which words count, and that no walk starts without a yes to its own question."""
+import asyncio
+import json
+import re
+import sys
+import tempfile
+import time
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "voice"), str(ROOT / "voice/tests"), str(ROOT / "test/ai_lab/tests")]
+
+from hb_voice import movement, own_lines  # noqa: E402
+from hb_voice.camera_consent import CameraConsent, clear_order  # noqa: E402
+from hb_voice.turn_wire import Turn, TurnWire, order_event  # noqa: E402
+from test_hb_speech_night import Server  # noqa: E402
+
+TURNS = {
+    "left": ("quay trái", "Quay sang trái đi.", "xoay sang bên trái giúp mình", "bạn ngoảnh sang trái nhé", "nhìn sang trái đi", "ngó qua bên trái xem nào",
+             "quay người sang trái một chút", "robot ơi quay trái được không?", "bạn có thể quay sang trái không", "quai chái đi", "quay sang phía tay trái của bạn",
+             "mình muốn bạn quay trái"),
+    "right": ("quay phải", "xoay sang phải đi", "nhìn sang phải", "rẽ phải đi bạn", "quay đầu sang bên phải", "quây phãi đi", "ừ quay phải đi"),
+    "front": ("quay lại đi", "nhìn thẳng", "quay lại phía trước đi", "nhìn thẳng về phía trước", "quay về giữa đi", "quay đầu lại nhé", "xoay lại nào")}
+WALKS = {
+    "đi lùi": ("backward", None), "lùi lại": ("backward", None), "lùi một chút": ("backward", None), "Lùi lại một bước đi.": ("backward", .3),
+    "bạn lùi ra sau nửa mét nhé": ("backward", .5), "lùi 30 phân": ("backward", .3), "lùi hai mét đi": ("backward", 2), "lui lại đi": ("backward", None),
+    "lùi 0,4 mét": ("backward", .4), "đi thẳng": ("forward", None), "đi tới đi": ("forward", None), "tiến lên": ("forward", None), "tiến lên nào": ("forward", None),
+    "đi tiến": ("forward", None), "đi về phía trước một mét": ("forward", 1), "tiến lên năm mươi phân": ("forward", .5), "đi một bước": ("forward", .3),
+    "robot ơi đi thẳng được không": ("forward", None), "đi tới hai bước": ("forward", .6), "tiến một mét rưỡi": ("forward", 1.5)}
+NOTHING = (
+    "mình đi lùi thì ngã", "quay phim", "quay phim bên trái", "quay lại chuyện lúc nãy", "nó ở bên phải cái bàn", "lùi lịch lại", "lùi lịch họp một tuần",
+    "đừng quay trái", "không lùi nữa", "hôm qua mình quay trái", "nếu quay trái thì sao", "bên trái có gì", "nhìn sang trái có gì không", "nhìn lại đi",
+    "quả trái cây này ngon", "bé trai nhìn mình", "mẹ quay sang phải", "xe đi lùi", "đi lùi là gì", "sao phải lùi", "đi tới cái ghế", "đi đi", "đi lên lầu",
+    "tiến bộ lên", "đi thẳng vào vấn đề", "kể chuyện đi lùi", "quay sang phải cái bàn", "nhìn bên phải mình", "chào bạn", "dừng lại", "bên phải bạn đấy", "")
+
+
+class WordsTest(unittest.TestCase):
+    def test_turns(self):
+        for side, texts in TURNS.items():
+            for text in texts:
+                with self.subTest(text):
+                    self.assertEqual(movement.order(text), ("turn_view", {"side": side}))
+                    self.assertEqual(clear_order(text), "turn_view")
+
+    def test_walks(self):
+        for text, walk in WALKS.items():
+            with self.subTest(text):
+                direction, metres = movement.walk_order(text)
+                self.assertEqual((direction, metres and round(metres, 2)), walk)
+                self.assertEqual(clear_order(text), "walk_straight")
+
+    def test_what_is_no_movement(self):
+        for text in NOTHING:
+            with self.subTest(text):
+                self.assertIsNone(movement.order(text))
+                self.assertNotIn(clear_order(text), movement.MOVE_TOOLS)
+        self.assertEqual(clear_order("đi tới cái ghế"), "approach_object")
+        self.assertEqual(clear_order("tìm cái ghế bên phải"), "find_and_point")
+
+    def test_limits(self):
+        for direction, metres, kept in (("backward", 2, .5), ("backward", None, .5), ("forward", 3, 1.), ("forward", .05, .2), ("forward", "x", .5),
+                                        ("forward", float("nan"), .5), ("backward", -1, .5), ("backward", .3, .3)):
+            self.assertEqual(movement.clamped(direction, metres), kept)
+
+    def test_answers_to_is_it_free(self):
+        for direction in ("forward", "backward"):
+            walk = movement.Walk(direction, .5, 1, 0.)
+            for text in ("không có gì đâu đi đi", "không vướng gì", "không có ai cả", "Không còn ai đâu, đi thôi.", "an toàn rồi", "sẵn sàng", "đi thôi"):
+                self.assertTrue(walk.agreed(text), text)
+            for text in ("không", "không có chỗ", "có người", "có gì đó", "không, có ai đó", "không có ai đó", "không. Có người", "không có gì ở đó nhưng có ghế", "thôi", "không có gì hết nhưng khoan", "có cái ghế",
+                         "không được đâu", "không thấy gì", "đừng đi", "ừ thôi"):
+                self.assertFalse(walk.agreed(text), text)
+
+    def test_words_that_end_a_movement(self):
+        for text in ("dừng lại", "đứng yên", "không tiến lên nữa", "đừng đi nữa", "đừng lùi nữa", "thôi"):
+            self.assertTrue(movement.stops(text), text)
+        for text in ("đi tiếp đi", "lùi lại", "đừng dừng", "quay trái"):
+            self.assertFalse(movement.stops(text), text)
+
+    def test_words_for_going_to_the_thing_that_was_just_found(self):
+        for text in ("đi tới đi", "tới đó đi", "Lại đó đi.", "ra đó đi", "bạn đi tới đó nha", "tới đi", "đến đó đi", "đi lại đó", "qua đó đi bạn"):
+            self.assertTrue(movement.to_it(text), text)
+        for text in ("đi tới nửa mét", "đi tới một chút", "đi tới hai bước", "đi thẳng", "tiến lên", "đi tới nữa đi", "lại đây đi", "tới đây", "lại mình đi",
+                     "đi tới mình đi", "tới rồi", "tới đó rồi", "đừng tới đó", "đi tới đâu rồi", "đi tới cái ghế", "lùi lại", "đi đi", "lại đi", "đi ra", ""):
+            self.assertFalse(movement.to_it(text), text)
+
+    def test_a_question_about_the_way_is_no_order(self):
+        for text in ("đi tới đâu rồi", "bạn đi đến đâu rồi"):
+            self.assertIsNone(clear_order(text), text)
+        self.assertEqual(clear_order("đi tới cái ghế"), "approach_object")
+
+    def test_every_question_names_direction_and_distance_and_a_yes_means_go(self):
+        for direction, questions in movement._ASK.items():
+            for metres in (.2, .3, .5):
+                for question in questions:
+                    walk = movement.Walk(direction, metres, 1, 0., question.format(far=movement.far(metres)))
+                    self.assertTrue(walk.is_asked_in(walk.question), walk.question)
+                    self.assertNotIn("không có", walk.question)
+                    other = movement.Walk("forward" if direction == "backward" else "backward", metres, 1, 0.)
+                    self.assertFalse(walk.is_asked_in(other.question))
+                    self.assertFalse(walk.is_asked_in(walk.question.replace(movement.far(metres), "40 phân")))
+
+
+class GateTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.ran, self.consent = [], CameraConsent(wait_s=.05, local_turns=True)
+        self.item = 0
+
+    async def call(self, tool, **arguments):
+        results = []
+
+        async def handler(params):
+            self.ran.append((tool, params.arguments))
+            await params.result_callback({"status": "completed"})
+
+        async def back(value, **_):
+            results.append(value)
+        gate = self.consent._gated_move if tool in movement.MOVE_TOOLS else self.consent._gated
+        await gate(handler, tool=tool)(types.SimpleNamespace(arguments=arguments, result_callback=back))
+        return results[-1]
+
+    def person(self, text):
+        self.item += 1
+        self.consent.open_turn()
+        self.consent.observe(text, f"i{self.item}")
+
+    async def ask(self, text="lùi lại đi", heard=True, **arguments):
+        self.person(text)
+        answer = await self.call("walk_straight", **(arguments or {"direction": "backward"}))
+        self.assertEqual(answer["status"], "needs_confirmation")
+        question = answer["answer"]  # nothing but what is said
+        if heard:
+            self.consent.note_assistant(question)
+        return question
+
+    async def test_a_turn_starts_at_once_and_the_words_decide_the_side(self):
+        self.person("quay sang phải đi")
+        await self.call("turn_view", side="left")
+        self.assertEqual(self.ran, [("turn_view", {"side": "right"})])
+
+    async def test_no_turn_without_an_order(self):
+        for text in ("đừng quay trái", "quay phim", "quay lại chuyện lúc nãy", "nó ở bên phải cái bàn", "hôm nay vui quá"):
+            self.person(text)
+            self.assertFalse((await self.call("turn_view", side="left"))["ok"], text)
+        self.assertEqual(self.ran, [])
+
+    async def test_the_side_of_a_lost_thing_goes_on_with_the_search(self):
+        for text in ("bên phải bạn đấy", "quay phải đi"):
+            await self.asyncSetUp()
+            self.consent.note_lost("find_and_point", "cái ghế", ordered=True)
+            self.person(text)
+            self.assertEqual(self.consent.expected(text), ("find_and_point", {"query": "cái ghế bên phải"}))
+            self.assertIn("find_and_point", (await self.call("turn_view", side="right"))["guidance"])
+            await self.call("find_and_point", query="cái ghế")
+            self.assertEqual([(tool, a["query"]) for tool, a in self.ran], [("find_and_point", "cái ghế bên phải")])
+
+    async def test_a_walk_needs_a_yes_and_keeps_what_was_asked(self):
+        for yes in ("ừ", "được", "Đi đi.", "lùi đi", "trống rồi", "ok", "ừ lùi đi bạn", "phía sau trống rồi", "vâng ạ"):
+            await self.asyncSetUp()
+            question = await self.ask("lùi lại một bước", direction="forward", distance_m=3)
+            self.assertIn("30 phân", question)
+            self.assertIn("lùi", question.lower())
+            self.assertEqual(self.ran, [])
+            self.person(yes)
+            self.assertEqual(self.consent.expected(yes), ("walk_straight", {"direction": "backward", "distance_m": .3}), yes)
+            await self.call("walk_straight", direction="forward", distance_m=9)
+            self.assertEqual(self.ran, [("walk_straight", {"direction": "backward", "distance_m": .3})], yes)
+
+    async def test_no_yes_no_walk(self):
+        for no in ("chưa", "không", "thôi", "khoan đã", "ừ mà khoan", "để mình xem", "hả", "lùi một mét đi", "đi tới đi", "tiến lên", "hôm nay vui quá", "à",
+                   "được chưa", "phía trước trống rồi"):
+            await self.asyncSetUp()
+            await self.ask()
+            self.person(no)
+            self.assertIsNone(self.consent.expected(no), no)
+            self.assertFalse((await self.call("walk_straight", direction="backward"))["ok"], no)
+            self.assertEqual(self.ran, [], no)
+
+    async def test_another_walk_is_asked_about_again(self):
+        await self.ask()
+        question = await self.ask("tiến lên một mét", direction="backward")
+        self.assertIn("một mét", question)
+        self.person("ừ")
+        await self.call("walk_straight")
+        self.assertEqual(self.ran, [("walk_straight", {"direction": "forward", "distance_m": 1.})])
+
+    async def test_a_yes_too_late(self):
+        await self.ask()
+        with patch.object(movement.time if hasattr(movement, "time") else time, "monotonic", lambda now=time.monotonic(): now + 30):
+            self.assertIsNone(self.consent.expected("ừ"))
+            self.person("ừ")
+            await self.call("walk_straight", direction="backward")
+        self.assertEqual(self.ran, [])
+
+    async def test_a_question_that_nobody_heard(self):
+        question = await self.ask(heard=False)
+        self.person("ừ")
+        await self.call("walk_straight", direction="backward")
+        self.assertEqual(self.ran, [])
+        for heard, walks in (("Mình", 0), (question.split(",")[0], 1)):
+            await self.asyncSetUp()
+            question = await self.ask(heard=False)
+            self.consent.cut_off(heard if not walks else question.split(",")[0] + ", " + " ".join(question.split(", ")[1].split()[:-1]), question)
+            self.consent.note_assistant(question)
+            self.person("ừ")
+            await self.call("walk_straight", direction="backward")
+            self.assertEqual(len(self.ran), walks, heard)
+
+    async def test_one_yes_is_one_walk(self):
+        await self.ask()
+        for _ in range(2):
+            self.person("ừ")
+            await self.call("walk_straight", direction="backward")
+            await self.call("walk_straight", direction="backward")
+        self.assertEqual(len(self.ran), 1)
+
+    async def test_only_the_next_thing_that_is_said(self):
+        await self.ask()
+        self.person("hôm nay trời đẹp")
+        self.person("ừ")
+        await self.call("walk_straight", direction="backward")
+        self.assertEqual(self.ran, [])
+
+    async def test_a_yes_to_another_question_and_a_word_that_may_be_missing(self):
+        await self.ask()
+        self.consent.note_assistant("Bạn muốn mình nhìn thử không?")
+        self.person("ừ")
+        await self.call("walk_straight", direction="backward")
+        self.assertEqual(self.ran, [])
+        await self.asyncSetUp()
+        await self.ask()
+        self.person("ừ")
+        self.consent.in_doubt = True
+        await self.call("walk_straight", direction="backward")
+        self.assertEqual(self.ran, [])
+
+    async def test_a_yes_to_the_walk_starts_no_search(self):
+        self.person("cái ghế")
+        await self.call("find_and_point", query="cái bình")  # "Bạn muốn mình tìm và chỉ vào cái bình đúng không?"
+        await self.ask()
+        self.person("ừ")
+        self.assertEqual(self.consent.expected("ừ")[0], "walk_straight")
+
+
+class FoundTest(unittest.IsolatedAsyncioTestCase):
+    """2026-12-24: found and pointed at the monitor, "đi tới đi", and the robot offered half a metre."""
+
+    async def asyncSetUp(self):
+        self.ran, self.consent = [], CameraConsent(wait_s=.05, local_turns=True)
+        self.item = 0
+
+    async def say(self, text, tool, status="found", **arguments):
+        out = []
+
+        async def handler(params):
+            self.ran.append((tool, params.arguments.get("query") or params.arguments))
+            await params.result_callback({"status": status, "answer": "."})
+
+        async def result(value, **_):
+            out.append(value)
+        self.consent.open_turn()
+        self.expected = self.consent.expected(text)
+        self.item += 1
+        self.consent.observe(text, f"found{self.item}")
+        gate = self.consent._gated_move if tool in movement.MOVE_TOOLS else self.consent._gated
+        await gate(handler, tool=tool)(types.SimpleNamespace(arguments=arguments, result_callback=result))
+        return out[0]
+
+    async def test_it_walks_to_the_thing(self):
+        await self.say("tìm màn hình đi", "find_and_point", query="màn hình bên phải")
+        reply = await self.say("đi tới đi", "walk_straight", direction="forward")
+        self.assertEqual(self.expected, ("approach_object", {"query": "màn hình"}))
+        self.assertIn("approach_object", reply["guidance"])
+        self.assertNotIn("nửa mét", reply["guidance"])
+        await self.say("tới đó đi", "approach_object", "estimated_goal", query="chỗ đó")
+        self.assertEqual(self.ran[-1], ("approach_object", "màn hình"))
+        await self.say("đi tới đi", "walk_straight", direction="forward")  # it is there already
+        self.assertIsNone(self.expected)
+
+    async def test_everything_else_stays_the_straight_walk_with_its_question(self):
+        for before, text in (("found", "đi tới nửa mét"), ("found", "đi thẳng"), ("found", "tiến lên"), ("not_found_in_observed_views", "đi tới đi"),
+                             (None, "đi tới đi"), ("old", "đi tới đi")):
+            with self.subTest(before=before, text=text):
+                await self.asyncSetUp()
+                if before:
+                    await self.say("tìm màn hình đi", "find_and_point", "found" if before == "old" else before, query="màn hình")
+                if before == "old":
+                    self.consent._found = "màn hình", self.consent._found[1] - 61
+                reply = await self.say(text, "walk_straight", direction="forward")
+                self.assertIsNone(self.expected)
+                self.assertIn("trống", reply["answer"])
+
+
+class WireTest(unittest.IsolatedAsyncioTestCase):
+    def test_the_tool_and_its_arguments_are_forced(self):
+        event = order_event("walk_straight", "ừ", None, {"direction": "backward", "distance_m": .3})
+        self.assertEqual(event.response.tool_choice["name"], "walk_straight")
+        self.assertIn('"distance_m": 0.3', event.response.instructions)
+        self.assertIn('"side": "left"', order_event("turn_view", "quay trái đi").response.instructions)
+
+    async def test_after_an_answer_it_says_that_it_stops(self):
+        said = []
+        with patch.object(TurnWire, "_local_say", lambda wire, turn, text, own=False: asyncio.sleep(0, said.append(text))):
+            await self.heard("dừng lại", answered="Mình đang lùi đây.", _moving=1)
+        self.assertEqual(len(said), 1)
+        self.assertIn(said[0], own_lines.STOPPING)
+
+    async def heard(self, text, answered="", **consent):
+        server = Server()
+        wire = TurnWire(server)
+        wire.on, wire.local = True, None
+        wire.consent = CameraConsent(local_turns=True)
+        for name, value in consent.items():
+            setattr(wire.consent, name, value)
+        turn = wire.current = Turn(confirmed=True, final=True)
+        from hb_voice.turn_wire import _Ask, _Commit
+        if answered:
+            wire._asks = [_Ask(turn, "a", done=True, whole=True, text=answered, voiced=True)]
+        wire._commits = [_Commit(turn, "c", item_id="i")]
+        await wire._receive(json.dumps({"type": "conversation.item.input_audio_transcription.completed", "item_id": "i", "transcript": text}))
+        await asyncio.sleep(.02)
+        return server.stops
+
+    async def test_a_stop_while_it_moves_does_not_wait_for_the_model(self):
+        for text in ("dừng", "Dừng lại!", "đứng lại đi", "thôi thôi", "khoan"):
+            self.assertEqual(await self.heard(text, _moving=1), 1, text)
+        self.assertEqual(await self.heard("quay trái đi", _moving=1), 0)
+        self.assertEqual(await self.heard("dừng", _moved_at=time.monotonic()), 1)
+        self.assertEqual(await self.heard("thôi kể chuyện khác cho mình đi", _moved_at=time.monotonic()), 0)
+        self.assertEqual(await self.heard("dừng"), 0)  # as before: the model calls the stop tool
+
+
+class ChainTest(unittest.TestCase):
+    """The whole hands-free chain with a fake server whose calls carry no arguments."""
+
+    def test_question_yes_and_a_second_yes(self):
+        from pipecat.adapters.schemas.function_schema import FunctionSchema
+        from test_turn_taking import ACT, rig_for, run
+        walked = []
+
+        async def walk(params):
+            walked.append(params.arguments)
+            await params.result_callback({"status": "completed"})
+
+        class Local:
+            wiped, named, call = False, None, None
+            order = staticmethod(clear_order)
+            gesture = staticmethod(lambda _: None)
+            ready = undo = note = heard = lambda *_: None
+
+            async def answer(self, text, over):
+                return (None, "action") if clear_order(text) else ("Vậy hả bạn.", "chat")
+        tool = FunctionSchema(name="walk_straight", description="walk", properties={}, required=[], handler=walk)
+
+        async def story(rig):
+            server, respond = rig.server, rig.server.respond
+
+            def speak(failure=None, tools=True, metadata=None):
+                role, text = server.conversation[-1]
+                question = re.search(r"answer\W+((?:Mình|Để) [^\"\\]+)", text) if role == "function_call_output" else None
+                if question:
+                    said = next(t for r, t in reversed(server.conversation) if r == "user")
+                    old, server.items = server.items, {**server.items}
+                    last = list(server.items)[-1]
+                    server.items[last] = ("noted", text)
+                    server.script[said], kept = [{"say": question[1]}], server.script.get(said)
+                    respond(failure, tools, metadata)
+                    server.script[said] = kept
+                    server.items[last] = old[last]
+                else:
+                    respond(failure, tools, metadata)
+            server.respond = speak
+            rig.turns.wire.local = Local()
+            rig.turns.wire.consent = rig.consent
+            rig.consent._local_turns = True
+            for said in ("lùi lại một bước", "ừ"):
+                server.script[said] = [{"call": "walk_straight"}]
+            await rig.say("lùi lại một bước")
+            await rig.quiet(ACT)
+            await rig.robot_done()
+            assert walked == [] and "30 phân" in rig.said[-1], rig.said
+            await rig.say("ừ", .5)
+            await rig.quiet(ACT)
+            await rig.until(lambda: walked)
+            assert walked == [{"direction": "backward", "distance_m": .3}]
+            forced = [e["response"]["tool_choice"]["name"] for e in server.sent if e["type"] == "response.create" and isinstance(
+                (e.get("response") or {}).get("tool_choice"), dict)]
+            assert forced == ["walk_straight"] * 2, forced
+            await rig.robot_done()
+            await rig.say("ừ", .5)
+            await rig.quiet(ACT)
+            await rig.settle(.1)
+            assert len(walked) == 1
+            rig.unclean = True
+        with tempfile.TemporaryDirectory() as folder:
+            run(rig_for("s3", Path(folder), tools=[tool]), story)
+
+
+if __name__ == "__main__":
+    unittest.main()

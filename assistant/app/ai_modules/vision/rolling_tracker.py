@@ -8,7 +8,7 @@ existing recovery.
 import math
 
 SCALES = (.9, 1., 1.1, 1.2, 1.3)
-ROI_EXPAND = .5        # of the box size, on each side
+ROI_EXPAND = .5        # of the longer box side, on each side: a slim object leaves half its own width in one step
 RESEED_SCORE = .75
 MIN_SEED, MIN_STD, MIN_MARGIN = .30, 2., .10
 RESEED_FRAMES = 2      # tracked frames by the new tracker before it replaces the latched one
@@ -41,8 +41,9 @@ def match_template(gray, template, box, seed):
     import numpy as np
     height, width = gray.shape[:2]
     x0, y0, x1, y1 = box
-    rx0, ry0 = max(0, int(x0 - ROI_EXPAND * (x1 - x0))), max(0, int(y0 - ROI_EXPAND * (y1 - y0)))
-    rx1, ry1 = min(width, int(math.ceil(x1 + ROI_EXPAND * (x1 - x0)))), min(height, int(math.ceil(y1 + ROI_EXPAND * (y1 - y0))))
+    pad = ROI_EXPAND * max(x1 - x0, y1 - y0)
+    rx0, ry0 = max(0, int(x0 - pad)), max(0, int(y0 - pad))
+    rx1, ry1 = min(width, int(math.ceil(x1 + pad))), min(height, int(math.ceil(y1 + pad)))
     roi = gray[ry0:ry1, rx0:rx1]
     found = []
     for scale in SCALES:
@@ -56,7 +57,7 @@ def match_template(gray, template, box, seed):
         for _ in range(2):  # the peak, then the best peak away from it
             _, score, _, (lx, ly) = cv2.minMaxLoc(result)
             found.append((float(score), (rx0 + lx, ry0 + ly, rx0 + lx + tw, ry0 + ly + th)))
-            result[max(0, ly - th // 2):ly + th // 2 + 1, max(0, lx - tw // 2):lx + tw // 2 + 1] = -1.
+            result[max(0, ly - th // 2 + 1):ly + th // 2, max(0, lx - tw // 2 + 1):lx + tw // 2] = -1.   # half a size away is another place
     if not found:
         return None
     found.sort(key=lambda item: -item[0])

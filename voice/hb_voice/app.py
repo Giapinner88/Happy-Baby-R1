@@ -7,6 +7,7 @@ import asyncio
 import base64
 import json
 import time
+import types
 
 from loguru import logger
 
@@ -24,6 +25,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     UserTurnStoppedMessage,
 )
 from pipecat.frames.frames import (
+    InterruptionFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMTextFrame,
@@ -44,6 +46,7 @@ from pipecat.services.openai.realtime.events import (
     ResponseCreateEvent,
     SemanticTurnDetection,
     SessionProperties,
+    SessionUpdateEvent,
     TokenDetails,
     Usage,
 )
@@ -59,12 +62,15 @@ from .config import VoiceConfig
 from .gate import AudioGate, GateSnapshot
 from .gesture_tools import GESTURE_TOOL_INSTRUCTIONS, GestureToolController
 from .gesture_response import GestureResponseGuard
+from .inner_text import InnerTextFilter
 from .input import AlsaMicBridge, RobotMicFallback, UnitreeMicBridge
+from .hearing import Transcriber
 from .local_talk import from_env as local_talk_from_env
 from .latency import (
     GestureTurnGuardProcessor,
     TurnLatencyTracker,
 )
+from . import own_lines
 from .openai_reader import OpenAIReader, OpenAIReaderTTSService
 from .output import UnitreeSpeakerBridge
 from .resilience import (
@@ -144,26 +150,39 @@ class _ServerEventTap:
     only way to see the real commit is on the wire.
     """
 
-    def __init__(self, websocket, observe, wire=None):
+    def __init__(self, websocket, observe, wire=None, transcriber=None, again=None):
         self._websocket = websocket
         self._observe = observe
         self._wire = wire  # local turns: it also holds and drops messages
+        self._transcriber, self._again = transcriber, again
 
     def __aiter__(self):
         return self._messages()
 
     async def _messages(self):
         if self._wire is not None:
-            async for message in self._wire.messages(self._websocket, self._observe):
+            async for message in self._wire.messages(self._read(), self._observe):
                 yield message
             return
-        async for message in self._websocket:
+        async for message in self._read():
             self._observe(message)
             yield message
+
+    async def _read(self):
+        async for message in self._websocket:
+            if self._transcriber is not None:
+                message, refused = self._transcriber.read(message)
+                if refused:
+                    await self._again()
+            if message is not None:
+                yield message
 
     def __getattr__(self, name):
         return getattr(self._websocket, name)
 
+
+IDLE_S = 120.0  # without a turn for this long, the first answer took 5 to 9 s (2026-12-23): the connections are woken up
+FINISH_S = 1.5  # a waiting sentence with less than this left is not cut by the result
 
 _TURN_EVENTS = {
     "input_audio_buffer.speech_stopped": "note_speech_stopped",
@@ -190,7 +209,9 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         self._tool_responses = None  # call_id -> (function calls in its response, status); None: not tracked
         self._tool_response_waiters = {}
         self._results_only = self._results_sent = False
+        self._waking: asyncio.Task | None = None
         self._turns: TurnTaker | None = None  # None: OpenAI's Semantic VAD decides hands-free turns
+        self._transcriber = Transcriber()
 
     def set_turn_taker(self, turns: TurnTaker, context) -> None:
         """context: the one the aggregators write to; Pipecat itself gets it with the first context frame."""
@@ -204,6 +225,7 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
 
     async def user_started(self) -> None:
         """The same frames as the server's speech_started. Nothing is truncated: unheard answers are deleted."""
+        self.wake_up()
         self._current_assistant_response = None
         self._current_audio_response = None
         await self.broadcast_frame(UserStartedSpeakingFrame)
@@ -220,6 +242,83 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
             return await self._turns.wire.aside(text)
         await self.say(text)
         return True
+
+    async def remark(self, text: str, call_id: str) -> bool | None:
+        """Say something about a task whose result was given already, see TurnWire.remark."""
+        return None if self._turns is None else await self._turns.wire.remark(text, call_id)
+
+    def order_confirmed(self, call_id: str) -> bool:
+        """Whether the person has heard already that the order behind this call is taken."""
+        return self._turns is not None and self._turns.wire.order_confirmed(call_id)
+
+    reader = None  # the OpenAIReader of the TTS
+
+    def wake_up(self) -> None:
+        """Somebody is about to speak. After a long silence everything that the answer needs is made ready: one tiny response of the
+        server that nobody sees, and new connections, which cost nothing."""
+        wire = self._turns.wire if self._turns is not None else None
+        if wire is None or time.monotonic() - wire.used_at < IDLE_S or self._waking is not None and not self._waking.done():
+            return
+        logger.info("No turn for {:.0f}s: waking the connections up", time.monotonic() - wire.used_at)
+        wire.used_at = time.monotonic()
+
+        async def wake():
+            if wire.local is not None:
+                wire.local.ready()
+            work = [wire.warm()] + ([self.reader.refresh()] if self.reader is not None else [])
+            for result in await asyncio.gather(*work, return_exceptions=True):
+                if isinstance(result, Exception):
+                    logger.warning("Waking up failed: {!r}", result)
+        self._waking = asyncio.create_task(wake(), name="hb-wake-up")
+
+    async def send_raw(self, event: dict) -> None:
+        await self._ws_send(event)
+
+    async def aside_over(self) -> None:
+        """A task has its result. A sentence about looking for it that is nearly over is said to its end: on 2026-12-24 half of the
+        searches cut one in the middle, heard as a stutter. A longer rest, or one that nobody heard yet, is dropped."""
+        if self._turns is not None and 0 < self.left_to_say() <= FINISH_S:
+            return
+        if self._turns is not None and self._turns.wire.end_aside():
+            logger.info("The result is there: the waiting sentence is cut")
+            await self.silence()
+            await self.push_frame(InterruptionFrame())  # downstream only: the task and the person's turn are not touched
+
+    async def aside_unheard(self) -> None:
+        """The thing was found while a sentence about looking for it was still being made: it is not said any more."""
+        if self._turns is not None and not self._turns.wire.speaking() and self._turns.wire.end_aside():
+            logger.info("Found: the waiting sentence is dropped before its first sound")
+            await self.silence()
+            await self.push_frame(InterruptionFrame())
+
+    async def silence(self) -> None:
+        """Set to the stop of the speaker."""
+
+    def left_to_say(self) -> float:
+        """Set to the seconds of speech that the speaker still has."""
+        return 0.0
+
+    async def drop_answer(self) -> None:
+        """The answer that is being spoken was wrong: nothing more of it is heard."""
+        self._current_assistant_response = self._current_audio_response = None
+        await self.silence()
+        await self.push_frame(InterruptionFrame())
+
+    _STOP_TOOLS = ("cancel_task", "cancel_gesture")  # with the assistant the first one stops gestures too
+
+    def can_stop(self) -> bool:
+        return any(name in self._functions for name in self._STOP_TOOLS)
+
+    async def run_stop_tool(self) -> dict:
+        """The same tool the model would call, without the model."""
+        name = next(name for name in self._STOP_TOOLS if name in self._functions)
+        results = []
+
+        async def result(value, **_):
+            results.append(value)
+        await self._functions[name].handler(types.SimpleNamespace(
+            function_name=name, tool_call_id=f"hb-lower-{time.monotonic_ns()}", arguments={}, llm=self, context=None, result_callback=result))
+        return results[-1] if results and isinstance(results[-1], dict) else {}
 
     async def interrupted(self) -> None:
         """The person spoke over the robot and the server decides about turns: no more of this answer."""
@@ -259,6 +358,8 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
             payload = event.model_dump(exclude_none=True)
             payload.setdefault("response", {})["metadata"] = {REQUEST_METADATA: event.event_id}
             await self._ws_send(payload)
+        elif isinstance(event, SessionUpdateEvent) and self._transcriber.on:
+            await self._ws_send(self._transcriber.fill(event.model_dump(exclude_none=True)))
         else:
             await super().send_client_event(event)
 
@@ -291,7 +392,8 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
     async def _receive_task_handler(self):
         if self._websocket is not None and not isinstance(self._websocket, _ServerEventTap):
             self._websocket = _ServerEventTap(
-                self._websocket, self._observe_server_message, self._turns and self._turns.wire)
+                self._websocket, self._observe_server_message, self._turns and self._turns.wire,
+                self._transcriber, self._send_session_update)
         await super()._receive_task_handler()
 
     async def _disconnect(self):
@@ -433,7 +535,7 @@ def _create_external_tts(
         connect_timeout_s=config.connect_timeout_s,
     )
     if config.tts_provider == "openai_reader":
-        return OpenAIReaderTTSService(reader, latency_tracker=latency_tracker)
+        return OpenAIReaderTTSService(reader, latency_tracker=latency_tracker, text_filters=[InnerTextFilter()])
 
     assert config.elevenlabs_api_key
     assert config.elevenlabs_voice_id
@@ -444,6 +546,7 @@ def _create_external_tts(
         latency_tracker=latency_tracker,
         first_chunk=config.elevenlabs_first_chunk,
         reader=reader if config.reader_fallback else None,
+        text_filters=[InnerTextFilter()],
         settings=ResilientElevenLabsTTSService.Settings(
             voice=config.elevenlabs_voice_id,
             model=config.elevenlabs_model,
@@ -454,6 +557,15 @@ def _create_external_tts(
             use_speaker_boost=config.elevenlabs_use_speaker_boost,
         ),
     )
+
+
+async def say_deaf(kind: str, llm, gate: AudioGate, turns: TurnTaker | None) -> bool:
+    """The person at the robot does not read the log: the microphone is missing or silent. False: somebody speaks or something runs."""
+    now = gate.snapshot
+    if not now.speaker_allowed or now.voice_speaking or now.ptt or turns is not None and not turns.wire.idle():
+        return False
+    await llm.say(own_lines.DEAF[kind])
+    return True
 
 
 async def run_bot(
@@ -557,6 +669,7 @@ async def run_bot(
             on_cut=consent.cut_off,
         )
         llm.set_turn_taker(turns, context)
+        turns.wire.consent = consent
         if config.tts_provider != "openai":  # the Realtime voice cannot speak a text of somebody else
             turns.wire.local = local_talk_from_env()
         logger.info("Hands-free turns are decided on the robot: {} model={}", turn_rules, turn_model or "bundled")
@@ -691,6 +804,8 @@ async def run_bot(
                     )
                 vad_ready = requested
                 await mic_processor.set_conversation_mode(vad_ready)
+                if vad_ready:
+                    llm.wake_up()
                 logger.info(
                     "Conversation VAD is now {}",
                     "enabled" if vad_ready else "disabled",
@@ -838,6 +953,8 @@ async def run_bot(
 
     if isinstance(mic_processor, AlsaMicBridge):
         mic_processor.set_source_change_callback(on_mic_source_changed)
+        if external_tts:  # without it nothing reads a sentence of the robot's own
+            mic_processor.set_deaf_callback(lambda kind: say_deaf(kind, llm, gate, turns))
     if turns is not None:
         mic_processor.set_turn_taker(turns)
     spoken_words = SpokenWords(gate, turns.quiet if turns is not None else None)
@@ -847,6 +964,17 @@ async def run_bot(
         mic_processor.set_talk_over(talk_over, llm.interrupted)
         if turns is not None:
             talk_over.floor = turns.floor
+            turns.judged = talk_over.judged
+            turns.wire.speaking = lambda: gate.snapshot.voice_speaking
+            turns.wire.pressing = lambda: gate.snapshot.ptt or mic_processor.turn_open
+            turns.wire.may_confirm = lambda: talk_over.available and not turns.doubtful
+            turns.wire.order_line = own_lines.order_line
+            if external_tts:
+                llm.reader = external_tts.reader
+                if llm.reader is not None:
+                    llm.reader.idle = lambda: turns.wire.idle() and not gate.snapshot.ptt and gate.snapshot.speaker_allowed
+            llm.silence = speaker_processor.stop_now
+            llm.left_to_say = speaker_processor.left_s
 
     def select_turn_gesture_guard(gesture_hint: bool) -> None:
         guard_this_turn = (
@@ -970,6 +1098,13 @@ async def run_bot(
         logger.warning(
             "High-level reserved the speaker; preserving the voice response for resume"
         )
+        if turns is not None and turns.wire.end_aside():  # "đợi mình tí nhé" is of no use some seconds later
+            await llm.drop_answer()
+
+    @gate.add_callback
+    async def on_button(old: GateSnapshot, new: GateSnapshot):
+        if new.ptt and not old.ptt:
+            llm.wake_up()
 
     @gate.add_callback
     async def on_double_tap_interrupt(old: GateSnapshot, new: GateSnapshot):

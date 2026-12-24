@@ -1,5 +1,6 @@
 """Robot-only TensorRT DAC inference, NumPy geometry, no Torch or network."""
 import ctypes
+import importlib.util
 import json
 from pathlib import Path
 import time
@@ -53,9 +54,18 @@ class Geometry:
         return depth,valid
 
 
+def tensorrt():
+    """The JetPack package. The search runs in an environment that does not see it; its YOLO engine knows where it is."""
+    try:import tensorrt as trt
+    except ImportError:
+        spec=importlib.util.spec_from_file_location('r1_yolo_engine',Path(__file__).resolve().parents[1]/'p4_search/yolo_engine.py')
+        engine=importlib.util.module_from_spec(spec);spec.loader.exec_module(engine);trt=engine.tensorrt()
+    return trt
+
+
 class TensorRT:
     def __init__(self,engine_path):
-        import tensorrt as trt
+        trt=tensorrt()
         self.cuda=ctypes.CDLL('/usr/local/cuda/lib64/libcudart.so')
         self.cuda.cudaMalloc.argtypes=[ctypes.POINTER(ctypes.c_void_p),ctypes.c_size_t]
         self.cuda.cudaFree.argtypes=[ctypes.c_void_p]

@@ -36,4 +36,7 @@ struct ControlContext {
     bool  arm_desired_valid = false;
     float arm_authority     = 1.0f;
 
+    // The search owns waist yaw (WaistYawReceiver): the policy sees it at its default and still.
+    bool  waist_yaw_hidden  = false;
+
 };

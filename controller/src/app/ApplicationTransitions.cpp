@@ -310,6 +310,7 @@ bool Application::HandleGetUpDownRequest(const RobotState& rs) {
 void Application::AdvancePendingAction(const RobotState& rs) {
     // Normal handover waits for arm retract and four unmasked H4 frames.
     // Emergency/fall paths above remain immediate and never wait here.
+    if (waist_.Owned()) return;   // ramps back first (UpdateWaist sees the pending action)
     if (h4_teleop_approved_ &&
         (StreamWeight() > 0.0f || h4_history_release_s_ > 0.0f ||
          h4_head_release_s_ > 0.0f))
@@ -400,7 +401,7 @@ void Application::AdvanceDanceAnnounce(const RobotState& rs) {
                   << tuning_.mimic_entry_dq_max << ").\n";
         mimic_entry_wait_logged_ = true;
     }
-    proceed = proceed && entry_settled &&
+    proceed = proceed && entry_settled && !waist_.Owned() &&
         (!h4_teleop_approved_ ||
          (StreamWeight() <= 0.0f && h4_history_release_s_ <= 0.0f &&
           h4_head_release_s_ <= 0.0f));

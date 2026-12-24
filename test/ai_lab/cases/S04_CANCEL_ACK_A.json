@@ -125,7 +125,7 @@
   "backend_runs": 1,
   "terminal_stable": true,
   "by_call": {
-   "c1": "cancel_requested",
+   "c1": "cancelled",
    "r1": "cancelled"
   },
   "history": {

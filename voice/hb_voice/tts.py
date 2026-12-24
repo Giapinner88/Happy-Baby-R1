@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
 from collections import deque
 
+import aiohttp
 from loguru import logger
 from pipecat.frames.frames import (
     ErrorFrame,
@@ -15,13 +17,15 @@ from pipecat.frames.frames import (
     TTSStartedFrame,
     TTSStoppedFrame,
 )
-from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
+from pipecat.services.elevenlabs.tts import ELEVENLABS_MULTILINGUAL_MODELS, ElevenLabsTTSService
 from pipecat.utils.text.base_text_aggregator import Aggregation, AggregationType
 from pipecat.utils.text.simple_text_aggregator import SimpleTextAggregator
 from websockets.protocol import State
 
 from .openai_reader import ERROR_PREFIX as READER_ERROR
-from .openai_reader import OpenAIReader
+from .openai_reader import RATE, OpenAIReader
+from . import own_lines
+from .own_lines import OwnLines, Refused, Unpaid, fill
 
 REFUSALS = (
     "payment_issue",
@@ -89,16 +93,16 @@ class _RefusalTap:
 class _Reply:
     """What ElevenLabs was asked to say in one audio context, and how much of it came back."""
 
-    def __init__(self) -> None:
+    def __init__(self, seconds: float = 0.0) -> None:
         self.texts: list[str] = []
         self.letters = 0
-        self.seconds = 0.0
-        self.started = False
+        self.seconds = self.before = seconds  # `before`: of a sentence from the store
+        self.started = bool(seconds)
         self.closed = False
 
     @property
     def mute(self) -> bool:
-        return not self.seconds and any(c.isalnum() for text in self.texts for c in text)
+        return self.seconds == self.before and any(c.isalnum() for text in self.texts for c in text)
 
     def unspoken(self, partial_word: str = "") -> list[str]:
         left, rest = self.letters + len(partial_word), []
@@ -117,7 +121,8 @@ class FirstClauseAggregator(SimpleTextAggregator):
     """Release the first clause of a reply early, then whole sentences as usual.
 
     A comma counts only when a space follows, so "3,5" stays whole, and only after
-    a few words, so "Không, ..." is not synthesized as a lone word.
+    a few words, so "Không, ..." is not synthesized as a lone word. One of the
+    robot's own sentences stays whole: its sound is there already.
     """
 
     MIN_WORDS = 3
@@ -132,7 +137,7 @@ class FirstClauseAggregator(SimpleTextAggregator):
     async def _check_sentence_with_lookahead(self, char: str) -> Aggregation | None:
         if self._first and char == " " and self._text[-2:-1] in (",", ":"):
             clause = self._text.strip()
-            if len(clause.split()) >= self.MIN_WORDS:
+            if len(clause.split()) >= self.MIN_WORDS and not any(line.startswith(clause) for line in own_lines.LINES):
                 self._first = False
                 self._text = ""
                 self._needs_lookahead = False
@@ -158,6 +163,9 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
     as soon as ElevenLabs refuses for payment, quota or authorisation, or stays
     out of reach after its retries. Until that is decided the reply is held, so
     the sentence that failed is spoken and not lost.
+
+    The robot's own fixed sentences have a set in this voice, see own_lines.py. It is made and played only after ElevenLabs
+    has spoken in this session: with an account that is refused the reader says everything, also the first confirmation.
     """
 
     speaker_name = "elevenlabs"
@@ -183,14 +191,19 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
         self._hb_latency_tracker = latency_tracker
         self._hb_reconnect_lock = asyncio.Lock()
         self._hb_retired_contexts: deque[str] = deque(maxlen=64)
-        self._hb_reader = reader
+        self._hb_reader = self.reader = reader
         self._hb_reading = False  # the reader has taken over; never undone in this session
         self._hb_recovering = False
         self._hb_replies: dict[str, _Reply] = {}
         self._hb_held: dict[str, float] = {}  # context -> since when it waits for a connection
         self._hb_tasks: dict[str, asyncio.Task] = {}
+        self._hb_stored: deque[str] = deque(maxlen=64)  # replies from the store: ElevenLabs does not know them
+        self._hb_spoke = False  # ElevenLabs has given sound in this session
+        self.lines: OwnLines | None = None
         if reader is not None:
             reader.attach(self)
+            sound = [self._settings.voice, self._settings.model, self._voice_settings, str(self._settings.language)]
+            self.lines = OwnLines("elevenlabs/" + hashlib.sha256(json.dumps(sound).encode()).hexdigest(), RATE)
 
     @property
     def reading(self) -> bool:
@@ -229,6 +242,7 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
         reply = self._hb_replies.get(context_id)
         if reply is not None and isinstance(frame, TTSAudioRawFrame):
             reply.seconds += len(frame.audio) / 2 / frame.sample_rate
+            self._hb_spoke = True
         await super().append_to_audio_context(context_id, frame)
 
     async def _send_text(self, text: str, context_id: str):
@@ -239,8 +253,8 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
     async def on_audio_context_interrupted(self, context_id: str):
         self._retire_context(context_id)
         self._hb_forget(context_id)
-        if self._hb_reading:
-            await self._hb_reader.cancel(context_id)
+        if self._hb_reader is not None:
+            await self._hb_reader.cancel(context_id)  # also a sentence from the store
         await super().on_audio_context_interrupted(context_id)
 
     async def on_audio_context_completed(self, context_id: str):
@@ -295,6 +309,28 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
                 self._refresh_audio_context(context_id)
             await asyncio.sleep(1.0)
 
+    async def _hb_make(self, text: str) -> None:
+        """One of the robot's own sentences for the store: a request of its own, nothing of it reaches a reply."""
+        body = {"text": text, "model_id": self._settings.model}
+        if self._voice_settings:
+            body["voice_settings"] = self._voice_settings
+        if self._settings.model in ELEVENLABS_MULTILINGUAL_MODELS and self._settings.language:
+            body["language_code"] = str(self._settings.language)
+        url = f"{self._url.replace('ws', 'http', 1)}/v1/text-to-speech/{self._settings.voice}"
+        try:
+            async with aiohttp.ClientSession() as session, session.post(
+                    url, json=body, params={"output_format": f"pcm_{RATE}"}, headers={"xi-api-key": self._api_key}) as response:
+                sound = await response.read()  # raises when it is cut
+                if response.status != 200:
+                    why = sound[:300].decode("utf-8", "replace")
+                    raise (Refused if refusal(None, why) or response.status in (401, 402, 403) else Unpaid)(f"HTTP {response.status} {why}")
+        except aiohttp.ClientConnectorError as error:
+            raise Unpaid(str(error)) from error
+        if await asyncio.to_thread(self.lines.put, text, sound):
+            logger.info("Kept for the next time: {!r}", text)
+        else:
+            logger.warning("Not kept, no whole sentence: {!r}", text)
+
     async def _hb_say_held(self) -> None:
         """ElevenLabs is back: ask again for what it did not say. The new connection knows no context."""
         held, self._hb_held = list(self._hb_held), {}
@@ -303,18 +339,22 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
             if reply is None:
                 continue
             texts = reply.unspoken(self._partial_word)
-            self._reset_alignment_state(context_id)
-            self._cumulative_time = reply.seconds
             reply.texts, reply.letters = texts, 0
-            opening = {"text": " ", "context_id": context_id}
-            if self._voice_settings:
-                opening["voice_settings"] = self._voice_settings
-            self._context_init_sent.add(context_id)
-            await self._websocket.send(json.dumps(opening))
+            await self._hb_open(context_id, reply.seconds)
             for text in texts:
                 await self._send_text(text, context_id)
             if reply.closed:
                 await self._close_context(context_id)
+
+    async def _hb_open(self, context_id: str, seconds: float) -> None:
+        """ElevenLabs does not know this reply, of which `seconds` were heard already."""
+        self._reset_alignment_state(context_id)
+        self._cumulative_time = seconds
+        opening = {"text": " ", "context_id": context_id}
+        if self._voice_settings:
+            opening["voice_settings"] = self._voice_settings
+        self._context_init_sent.add(context_id)
+        await self._websocket.send(json.dumps(opening))
 
     async def run_tts(self, text: str, context_id: str):
         if self._hb_reader is None:
@@ -329,8 +369,23 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
             await self._hb_reader.say(text, context_id)
             yield None
             return
-        reply = self._hb_replies.setdefault(context_id, _Reply())
+        if self._hb_spoke and context_id not in self._hb_replies and (sound := self.lines.get(text)) is not None:
+            if context_id not in self._hb_stored:
+                self._hb_stored.append(context_id)
+            await self._hb_reader.play(text, context_id, sound)
+            yield None
+            return
+        before = None
+        if context_id in self._hb_stored:  # it began with a sentence from the store
+            before = self._hb_reader.let_go(context_id)
+            self._hb_stored.remove(context_id)
+        reply = self._hb_replies.setdefault(context_id, _Reply(before or 0.0))
         reply.texts.append(text)
+        if before is not None and self._websocket is not None:
+            try:
+                await self._hb_open(context_id, before)
+            except Exception as error:  # super().run_tts() below notices it as well
+                logger.debug("ElevenLabs did not open a reply: {}", error)
         if self._websocket is None:
             if not self.audio_context_available(context_id):
                 await self.create_audio_context(context_id)
@@ -361,12 +416,20 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
         if context_id in self._hb_replies:
             self._hb_replies[context_id].closed = True
         await super().on_turn_context_completed()
-        if self._hb_reading:
-            await self._hb_reader.finish(context_id)
+        if self._hb_reader is not None:
+            await self._hb_reader.finish(context_id)  # does nothing with a reply of ElevenLabs
+
+    async def flush_audio(self, context_id=None):
+        if (context_id or self.get_active_audio_context_id()) not in self._hb_stored:
+            await super().flush_audio(context_id)
+
+    async def _close_context(self, context_id: str):
+        if context_id not in self._hb_stored:
+            await super()._close_context(context_id)
 
     async def remove_active_audio_context(self):
-        """Pipecat ends the reply whenever it closes the connection; keep one that has more to say."""
-        if self._hb_reading:
+        """Pipecat ends the reply whenever it closes the connection; keep one that has more to say or comes from the store."""
+        if self._hb_reading or self._playing_context_id in self._hb_stored:
             return
         if self._hb_reader is not None and (self._hb_recovering or not self._disconnecting):
             for context_id, reply in self._hb_replies.items():
@@ -394,6 +457,12 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
                 await self.cancel_task(task)
         if self._hb_reader is not None:
             await self._hb_reader.stop()
+
+    async def start(self, frame):
+        await super().start(frame)
+        if self._hb_reader is not None:
+            self._hb_reader.start()  # connected in advance: the change of voice then costs no time
+            self._hb_task("fill", lambda: fill(self.lines, self._hb_make, lambda: self._hb_spoke and not self._hb_reading and self._hb_reader.idle()))
 
     async def stop(self, frame):
         await super().stop(frame)
@@ -464,7 +533,7 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
                 # longer receive a final packet. Retire them before the
                 # base disconnect removes its bookkeeping.
                 for context_id in tuple(self.get_audio_contexts()):
-                    if context_id not in self._hb_replies:
+                    if context_id not in self._hb_replies and context_id not in self._hb_stored:
                         self._retire_context(context_id)
                 await self._disconnect()
                 await self._connect()

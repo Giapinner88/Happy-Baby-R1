@@ -171,7 +171,7 @@ def open_fds():
 def alive(pid):
     try:
         with open("/proc/%d/stat" % pid) as handle:
-            return handle.read().rsplit(")", 1)[1].split()[0] != "Z"
+            return handle.read().rsplit(")", 1)[1].split()[0] not in "ZX"  # X: its parent is just collecting it
     except OSError:
         return False
 

@@ -1,0 +1,22 @@
+[Unit]
+Description=HB R1 power log of the robot computer (reads only)
+# Installed and started only by hb_switch.py, for the new version. Nothing depends on it.
+
+[Service]
+Type=simple
+User=@RUN_USER@
+# The voltage and current files are readable by root only. This is the right to read, nothing else.
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ExecStart=/usr/bin/python3 @HB_ROOT@/integration/scripts/power_log.py --interface @INTERFACE@
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=3
+Nice=15
+CPUQuota=5%
+MemoryMax=128M
+OOMScoreAdjust=800
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@HB_ROOT@/integration/logs/power

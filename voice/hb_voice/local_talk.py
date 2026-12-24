@@ -21,12 +21,15 @@ from pathlib import Path
 from loguru import logger
 
 from . import talk_models
+from .camera_consent import clear_order, may_be_order
 from .kb002 import arithmetic, knowledge as kb, router, stage2, v3
 from .kb002.dispatch import Dispatcher
 from .kb002.evidence import Ledger
 from .tales import Tales
 
 BUDGET_S = 6.0      # all model steps of one turn, then a stock sentence
+GESTURE_TOOL = "perform_gesture"
+GESTURE_S = 1.5     # for the model to say which gesture is meant
 CLOUD_TALK_S = 30.0  # a short reply this long after a question of the Realtime model is for that model
 EVENTS = Path(__file__).resolve().parents[1] / "config/events"  # approved and running events are used, see docs/voice.md
 PROMPT = EVENTS.parent / "prompt.txt"
@@ -40,6 +43,9 @@ _ORDER = re.compile(  # to the robot; one that is no order after all loses nothi
     r"^(?:(?:robot|r1|bạn|em|cậu|này|ê|ơi|nào|hãy|giúp|cho|mình|con|cháu|nhờ|muốn|ra|thử|vậy|thế|thì|rồi|à|ừ|còn) )*"
     r"(?:đi|chạy|bước|lùi|tiến|quay|xoay|rẽ|theo(?! (?:bạn|cậu|robot|r1)\b(?! (?:kia|ấy|đó|này)\b))|ngồi|đứng|nằm|nhảy|múa|giơ|cúi|gật|lắc|ôm|bắt tay|cầm|nắm|lấy|mang|đưa|bê|mở|đóng|"
     r"bật|tắt|dẫn|dắt|tìm|kiếm|chỉ|tới|đến|lại|qua|sang|vẫy|chụp|quét|tránh|dọn|nhặt|đẩy|kéo)\b")
+_ARMS = re.compile(r"\b(?:tay|tim|dáng|kiểu|quà|quyết tâm|cố lên|vẫy|nắm đấm|chào)\b")   # may be a gesture: worth asking the model
+_REMARK = re.compile(r"\b(?:ai|vừa|đã|đang|hồi nãy|bảo|dặn|kể|đừng|khỏi|thích|đẹp|giỏi|sao|gì)\b|\b(?:à|hả|thế|vậy|rồi)$")   # about a gesture, not a wish for one
+_GREET = re.compile(r"\bchào (?!(?:bạn|robot|r1|em|cậu)\b).*\b(?:đi|nào|cái|giúp|giùm)\b")    # "chào khách đi": to somebody else
 _TEACH = re.compile(r"\bchỉ((?: cho| giúp)?(?: (?:mình|em|tôi|con|cháu|tớ))? cách)\b", re.I)    # to explain, not to point
 _NO_MORE = re.compile(r"^(?:robot ơi |bạn ơi |à |ừ )?(?:thôi|khỏi|khoan|ngưng|ngừng|dừng|đừng|stop)\b|\b(?:không|đừng|khỏi|thôi)\b.*\bnữa\b")
 _STORY = re.compile(r"\b(?:kể|chuyện|truyện|bài thơ|đọc thơ|hát|bài hát|giải thích|hướng dẫn|dịch|tiếng (?:anh|nhật|trung|hàn|pháp|đức|nga|thái))\b")
@@ -57,7 +63,7 @@ _TOLD = re.compile(r"\b(?:mình|em|con|cháu|tôi|tớ|anh|chị) (?:có|đượ
                    r"|\b(?:mình|em|con|cháu|tôi|tớ|anh|chị) (?:vừa |đã |mới )?(?:kể|nói|bảo)\b.*\bnhớ\b|\bnhớ\b.*\b(?:mình|em|con|cháu|tôi|tớ|anh|chị) (?:vừa |đã |mới )?(?:kể|nói|bảo)\b")
 _SEEN = re.compile(r"\b(?:thấy|nhìn|đếm|giơ|cầm|trước|trên|dưới|trong|bên|cạnh|sau lưng|quanh|gần|phía|chỗ|đây|kia|tay|đang)\b")
 _RIDDLE = re.compile(r"\b(?:ra|cho|đọc|đố|nghĩ|kể|thêm)\b.*\bcâu đố\b|\bcâu đố\b.*\b(?:đi|nữa|nhé|nha)$")
-_BLIND = re.compile(r"\b(?:không|chưa)(?: thể| có thể)? (?:nhìn|thấy|xem)\b")  # the robot has a camera, so this is no answer
+_BLIND = re.compile(r"\b(?:không|chưa)(?: thể| có thể)? (?:nhìn|thấy|xem)\b|\bkhông có (?:hình ảnh|ảnh(?! hưởng)|camera)\b")  # the robot has a camera, so this is no answer
 _ACT = (r"(?:chỉ|gật|lắc|vẫy|giơ|cúi|nhảy|múa|ôm|bắt tay|chụp|lưu|dẫn|đưa|đi|tới|đến|lại gần|quay|mang|lấy|cầm|tìm|xử lý|gọi|bật|tắt|mở|đóng|"
         r"đếm|ghi|thêm|bỏ|sửa|gửi|làm|giữ chỗ)")
 # The model may not say that the robot did or will do something: small talk moves nothing.
@@ -83,6 +89,8 @@ def is_sum(text: str) -> bool:
 
 class HandOver(BaseException):
     """Not an answer for KB002. A BaseException, because the dispatcher turns every Exception into some sentence."""
+
+    call = None     # (tool, arguments), when KB002 has understood which gesture is wanted
 
 
 class _Core(Dispatcher):
@@ -176,8 +184,11 @@ class _Core(Dispatcher):
             return await self._as_talk(reply)
         raise HandOver("past look")
 
-    def _tool(self, reply, source, name, *_, **__):
-        raise HandOver(name)
+    def _tool(self, reply, source, name, arguments=None, *_, **__):
+        over = HandOver(name)
+        if name == GESTURE_TOOL and arguments:
+            over.call = name, dict(arguments)
+        raise over
 
 
 def no_model(*_, **__):
@@ -193,6 +204,9 @@ def setting() -> str:
 
 
 class LocalTalk:
+    named: tuple[str, ...] = ()  # things that the tools were asked for lately
+    call = None  # (tool, arguments) of the last turn that was handed over, when it is known beyond doubt
+
     def __init__(self, llm=no_model, *, events: Path = EVENTS, budget_s: float = BUDGET_S, wall_clock=time.time) -> None:
         self._library = kb.Library(events=(events,))
         self._wall_clock = wall_clock
@@ -226,6 +240,20 @@ class LocalTalk:
         now = self._wall_clock()
         return tuple(e.id for e in self._library.events.values() if e.status == "approved" and e.starts <= now < e.ends)
 
+    def order(self, text: str) -> str | None:
+        """The tool that these words order beyond doubt, if they are left to the tools at all."""
+        return clear_order(text) if self._at_once(text) == "action" else None
+
+    @staticmethod
+    def gesture(text: str) -> tuple[str, dict] | None:
+        """The gesture that these words ask for beyond doubt. The Realtime model guessed it anew from the sound and sometimes only talked."""
+        gesture_id = None if clear_order(text) else v3.fast_gesture_id(text)
+        return (GESTURE_TOOL, {"gesture_id": gesture_id}) if gesture_id else None
+
+    def needs_look(self, text: str) -> bool:
+        """Only a picture answers it."""
+        return self._at_once(text) == "look"
+
     def _at_once(self, text: str) -> str | None:
         """Why this goes to the Realtime model without asking KB002, or None."""
         text = _TEACH.sub(r"dạy\1", text)
@@ -234,6 +262,9 @@ class LocalTalk:
             return None
         if router.stops(text):
             return "stop"
+        said = re.sub(r"\b(?:cứu (?:hỏa|hoả)|chữa cháy)\b", "đỏ", said)   # an extinguisher is a thing, no call for help
+        if clear_order(text) and not _HARM.search(said):
+            return "action"
         group = router.route(text, router.State(), "hybrid").group
         if not _NO_MORE.search(said) and (about_event(said) or about_person(said) or _OWNER.search(said) or _RIDDLE.search(said) and not re.search(r"\b(?:rồi|và|xong)\b", said)
                                           or group == "distance" and is_sum(text)):
@@ -252,11 +283,13 @@ class LocalTalk:
         if (self._cloud_asked and time.monotonic() - self._cloud_at < CLOUD_TALK_S and len(said.split()) <= 6
                 and not _ASKS.search(said) and not _STORY.search(said)):
             return "answer to a question"
+        if not _STORY.search(said) and may_be_order(text, self.named):
+            return "sounds like an order"  # the Realtime model heard the voice, KB002 only sees the words
         return None
 
     async def answer(self, text: str, over) -> tuple[str | None, str]:
         """(what to say or None, why). `over` is set once the person has really finished; nothing is remembered before."""
-        core, self._said = self._core, []
+        core, self._said, self.call = self._core, [], None
         core.wiped = False
         self._question = text
         self._before = self._snapshot()
@@ -265,7 +298,11 @@ class LocalTalk:
         # "Gửi xe ở đâu?" sounds like a search, but the event may have the answer.
         core.facts_only = why if running and why in ("look", "action", "distance") and not _ORDER.search(said) else None
         if why is not None and core.facts_only is None:
+            self._known(await self._which_gesture(text) if why in ("action", "look", "sounds like an order") and _ARMS.search(said) else None)
             return None, why
+        if why is None and _GREET.search(said) and (call := await self._which_gesture(text)):
+            self._known(call)
+            return None, "gesture"
         if running != self._knowledge.active_event_ids():
             self._knowledge.deactivate()
             self._knowledge.activate(running)
@@ -275,11 +312,29 @@ class LocalTalk:
             reply = await core.answer(text, over)
         except HandOver as reason:
             core._cut()
+            self._known(reason.call)
             return None, str(reason)
         if reply.end != "answered" or not self._said:
             return None, reply.end
         self._cloud_asked = self._cloud_last = False
         return " ".join(self._said), reply.why
+
+    async def _which_gesture(self, text: str) -> tuple[str, dict] | None:
+        """In whatever words: the rules first, then the model of KB002. None: no gesture, or not certain; the Realtime model decides then."""
+        call = self.gesture(text)
+        if call or clear_order(text) or self._core.v3_llm is no_model or _REMARK.search(router.normal(text)):
+            return call
+        try:
+            picked = await asyncio.wait_for(asyncio.to_thread(v3.resolve_gesture_v3, text, self._core.v3_llm), GESTURE_S)
+        except Exception as error:      # also too slow
+            logger.info("KB002 does not know which gesture: {!r}", error)
+            return None
+        return (GESTURE_TOOL, {"gesture_id": picked}) if picked else None
+
+    def _known(self, call: tuple[str, dict] | None) -> None:
+        self.call = call
+        if call:    # for "làm lại đi"
+            self._core.v3_state.last_action = {"kind": "gesture", "id": call[1]["gesture_id"]}
 
     @property
     def wiped(self) -> bool:

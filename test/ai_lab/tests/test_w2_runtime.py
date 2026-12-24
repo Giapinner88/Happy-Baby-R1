@@ -164,6 +164,7 @@ def install(world, scene):
 def go(world, scene, execute=True, admit=None, dwell=DWELL, look=LOOK, settings=None, legs_used=None, until_phase=None):
     """Runs one real task against the scene."""
     world.patch.setattr(ra, "DWELL_S", dwell)
+    world.patch.setattr(ra, "START_DWELL_S", dwell)
     world.patch.setattr(ra, "LOOK_TIMEOUT_S", look)
     world.config["rolling"].update(settings or {})
     if legs_used is not None:
@@ -244,7 +245,8 @@ def test_the_manager_and_the_worker_agree_on_the_rolling_arguments(world):
     assert signature.parameters["heartbeat"].default is None and signature.parameters["reseed"].default is None
     source = inspect.getsource(world.runtime.perception)
     assert "RollingTracker(config['tracker'],seed_image,box,reseed.is_set" in source and "heartbeat is None" in source
-    assert "Process(target=perception" in inspect.getsource(world.runtime.Manager.run) and "(heartbeat,reseed,capture_now) if rolling else ()" in inspect.getsource(world.runtime.Manager.run)
+    start = inspect.getsource(world.runtime.Perception.__init__)
+    assert "Process(target=perception" in start and "(self.heartbeat,self.reseed,self.capture_now) if rolling else ()" in start
 
 
 # ---------------------------------------------------------------- 2. admission
@@ -266,6 +268,16 @@ def test_a_complete_stationary_look_comes_before_the_owner_socket_and_the_walk(w
     assert min(forward_gaps(scene)) >= ra.SEND_MIN_S - .003, "walking commands closer than 50 ms"
 
 
+def test_no_garbage_collection_interrupts_the_walk_and_it_is_back_afterwards(world):
+    """2026-12-24: one full collection in the control process held a command back until the 0.1 s lease was gone."""
+    import gc
+    scene, collecting = Scene(distance=1.55), []
+    scene.send_hook = lambda kind, vx: collecting.append(gc.isenabled())
+    assert gc.isenabled()
+    ends_with(go(world, scene), "estimated_visual_goal")
+    assert len(collecting) > 20 and not any(collecting) and gc.isenabled()
+
+
 def test_a_target_already_at_the_stop_distance_is_confirmed_without_moving(world):
     run = go(world, Scene(distance=1.05))
     assert run.state["reason"] == "estimated_visual_goal" and run.state["accepted"] is True
@@ -274,7 +286,7 @@ def test_a_target_already_at_the_stop_distance_is_confirmed_without_moving(world
 
 
 def test_a_target_too_close_ends_the_round_without_moving(world):
-    run = go(world, Scene(distance=.7))
+    run = go(world, Scene(distance=.6))
     ends_with(run, "too_close")
     assert run.state["accepted"] is False and run.scene.sent == [] and world.events == []
 
@@ -301,7 +313,8 @@ def test_a_target_a_little_off_is_steered_to_while_walking(world):
     ("no frames", lambda s: setattr(s, "silent", True), "initial visual measurement timeout"),
     ("no camera image", lambda s: setattr(s, "blind", True), "initial visual measurement timeout"),
     ("lost target", lambda s: s.track.update(status="lost", reason="forward_flow_failed"), "target_lost: forward_flow_failed"),
-    ("worker stuck", lambda s: setattr(s, "frozen", True), "rolling_fault: worker_stalled")])
+    # The worker alone reports its progress, so one that never starts gives no look at all; one that stops later is worker_stalled.
+    ("worker stuck", lambda s: setattr(s, "frozen", True), "initial visual measurement timeout")])
 def test_a_target_that_cannot_be_measured_never_opens_the_owner_socket(world, name, change, reason):
     scene = Scene()
     change(scene)
@@ -604,10 +617,12 @@ def test_cancel_stops_at_once_and_releases(world, when):
         assert scene.sent == [] and world.events == [] and run.state["motion_requests_sent"] == 0
 
 
-def test_the_leg_controller_taking_over_is_reported_as_revoked_and_never_retried(world, loop):
-    reason = "ValueError('owner ACK rejected: status=4 requested=(0.100000,0.000000) echoed=(0.000000,0.000000)')"
+@pytest.mark.parametrize("refusal", ["status=11%s lease=taken", "status=12%s lease=taken", "status=12%s lease=ran_out", "status=12%s", "status=16%s"])
+def test_a_refused_command_is_never_retried_and_only_the_status_tells_why(world, loop, refusal):
+    reason = "ValueError('owner ACK rejected: %s')" % (refusal % " requested=(0.100000,0.000000) echoed=(0.000000,0.000000)")
     result, searches = loop([dict(LOST, reason=reason, segment_index=1), ARRIVED])
     assert result["status"] == "failed" and result["owner_revoked"] is True and len(Scripted.made) == 1
+    assert result["answer"] in backends.trouble.LINES and result["reason"] == reason
 
 
 # ---------------------------------------------------------------- 8. shared budgets and terminal results
@@ -735,3 +750,38 @@ def test_verdict_age_spans_timeout_and_stale_input(world):
     age = observations[4]["local_finished_monotonic_s"] - observations[1]["local_requested_monotonic_s"]
     assert age > ra.MEASUREMENT_MAX_AGE_S
     assert observations[4][ages] == pytest.approx(age)
+
+
+# ---------------------------------------------------------------- the pointing may start while the camera closes
+def closing(world, change=lambda scene: None):
+    """What the assistant can read at the moment the camera starts to close, and the run."""
+    scene, seen = Scene(distance=1.55), {}
+    until, close = scene.until, FakeSensor.close
+
+    def poll(manager):
+        seen["manager"] = manager
+        return until(manager)
+
+    def closes(self):
+        if "state" not in seen:
+            seen["state"], seen["sent"] = seen["manager"].snapshot(), [kind for _, kind, _, _ in scene.sent]
+        return close(self)
+    scene.until = poll
+    world.patch.setattr(FakeSensor, "close", closes)
+    change(scene)
+    return go(world, scene), seen
+
+
+def test_the_arrival_is_known_with_the_legs_released_before_the_camera_closes(world):
+    run, seen = closing(world)
+    ends_with(run, "estimated_visual_goal")
+    state = seen["state"]
+    assert state["arrived"] is True and state["active"] is True and seen["sent"][-2:] == [3, 5]
+    assert state["reason"] == "estimated_visual_goal" and state["stop"]["stop_acknowledged"] is state["stop"]["release_acknowledged"] is True
+    assert state["arrival_look"] == run.state["arrival_look"] and state["motion_requests_sent"] == run.state["motion_requests_sent"] > 0
+    assert run.state["active"] is False and "arrived" not in run.state
+
+
+def test_a_cancelled_walk_never_looks_like_an_arrival(world):
+    run, seen = closing(world, lambda scene: scene.when(walking, lambda s: True, "cancel"))
+    assert run.state["reason"] == "cancelled" and "arrived" not in seen["state"]

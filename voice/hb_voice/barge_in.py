@@ -6,6 +6,7 @@ estimate is taken out of the microphone signal, and loudness plus Silero VAD jud
 
 The speaker is held as soon as speech is suspected. A click can release the hold. Sustained speech and short
 speech both stop playback. An explicitly supplied listener classifier can be evaluated offline.
+After a stop for which nobody had spoken (judged()) it expects more echo and wants a longer sound, without a hold.
 
 This works while the person is louder than the echo, as on a microphone worn near the mouth. On the robot body the echo
 is louder than the person, so `available` is False there and the microphone stays muted as before.
@@ -26,11 +27,16 @@ FRAME, HOP = 512, 256
 BANDS = 20
 ECHO_HOPS = 38  # 0.6 s: delay of the speaker (up to 0.4 s) and the room after it
 DECAY_DB = 1.0  # per hop; a room loses 60 dB in about 60 hops, so this is slower than most
-DELAY_SLACK = 2  # hops the echo may come earlier than measured
+DELAY_SLACK = 2  # hops the echo may come earlier than measured, or later before it counts as fading
+COLD_HOPS = 625  # 10 s of playback of a new process: the measured delay is often too long until then
 SURE_DELAY = 0.35  # correlation of playback and microphone levels
 STABLE_HOPS = 120  # 2 s with the same delay, before it is used
-START_COUPLING_DB = -8.0  # microphone level relative to the PCM, before anything was measured: careful on purpose
-MIN_COUPLING_DB, MAX_COUPLING_DB = -60.0, -4.0
+START_COUPLING_DB = -3.0  # microphone level relative to the PCM, before anything was measured: careful on purpose
+MIN_COUPLING_DB, MAX_COUPLING_DB = -60.0, 8.0  # at the old limit of -4 a loud speaker or an echoing room was never learned
+WRONG_DB, WRONG_MOST_DB = 6.0, 12.0  # more echo is expected after a stop for which nobody had spoken
+WRONG_FADE = 0.1 * HOP / RATE  # dB per hop of playback
+WARY_HOPS = 15 * RATE // HOP  # of playback after such a stop: only a longer sound stops the robot, a short one is checked for "dừng"
+LONG_WARY = 28  # windows (0.9 s) instead of LONG
 OVER = 2.0  # echo estimates taken out of the cleaned signal
 MIN_PEAK = 400  # of 32767, after the echo was removed
 SPEECH = 0.1  # low, because the loudness is checked as well
@@ -98,9 +104,13 @@ class BargeIn:
         self._cross = np.zeros(ECHO_HOPS)
         self._power = np.zeros(2)
         lags = np.arange(ECHO_HOPS)
-        self._decay = np.array([np.where(lags >= d - DELAY_SLACK, -DECAY_DB * np.maximum(lags - d - DELAY_SLACK, 0), -300.0)
-                                for d in range(ECHO_HOPS)])
-        self._decay = 10 ** (self._decay / 10)
+        decay = np.array([-DECAY_DB * np.maximum(lags - d - DELAY_SLACK, 0) for d in range(ECHO_HOPS)])
+        early = lags < np.arange(ECHO_HOPS)[:, None] - DELAY_SLACK
+        self._decay = 10 ** (np.where(early, -300.0, decay) / 10)
+        # With a delay that is measured too long, the real echo is too early and was taken for a person: three times in the first
+        # 15 s of speech of a new process on 2026-12-24. Later it is left out again, which keeps more of a person's voice.
+        self._cold_decay, self._cold = 10 ** (decay / 10), COLD_HOPS
+        self._extra_db, self.wary = 0.0, 0
         self._played = np.zeros(4 * RATE, np.float32)  # ring, indexed by sample number on the monotonic clock
         self._played_to = 0
         if self.available and vad is None:
@@ -140,6 +150,13 @@ class BargeIn:
         self._state = "none"
         if self._vad is not None:
             self._vad.reset_states()
+
+    def judged(self, person: bool) -> None:
+        """What the last "person" was, known from the transcript."""
+        if person:
+            self.wary = 0
+        else:
+            self._extra_db, self.wary = min(self._extra_db + WRONG_DB, WRONG_MOST_DB), WARY_HOPS
 
     def _keep(self, side: bytes, pcm: bytes, at: float) -> None:
         if self._record is not None:
@@ -213,8 +230,9 @@ class BargeIn:
             above = level - 3 * self._noise > echoes
             step = np.where(above, 1.0, -0.05) * (loudest > 0.03 * self._loud)
             self._learned += step != 0
-            # Quick for a second, but only after the first echo had time to arrive.
-            step *= np.where(self._learned > ECHO_HOPS, np.maximum(5 * 0.98 ** (self._learned - ECHO_HOPS), 1), 1)
+            # Quick for a second, but only after the first echo had time to arrive, and only upwards: an estimate that is too
+            # low lets the robot's own voice through.
+            step *= np.where((step > 0) & (self._learned > ECHO_HOPS), np.maximum(5 * 0.98 ** (self._learned - ECHO_HOPS), 1), 1)
             self._coupling = np.clip(self._coupling + step, MIN_COUPLING_DB, MAX_COUPLING_DB)
 
     def _loudest(self, level: np.ndarray) -> np.ndarray:
@@ -223,6 +241,8 @@ class BargeIn:
         self._noise = np.minimum(self._noise * 1.003, self._smooth)
         self._loud = np.maximum(self._loud * 0.9995, self._echo[0])
         if self._echo.max() > 1e-3:
+            self._cold, self.wary = max(self._cold - 1, 0), max(self.wary - 1, 0)
+            self._extra_db = max(self._extra_db - WRONG_FADE, 0.0)
             played, heard = 10 * np.log10(self._echo), 10 * np.log10(level)
             self._levels += 0.01 * (np.array([played[0], heard]) - self._levels)
             a, b = played - self._levels[0], heard - self._levels[1]
@@ -234,7 +254,9 @@ class BargeIn:
                 self._stable += 1
             else:
                 self._delay, self._stable = best, 0
-        return np.array([self._echo.max(axis=0), (self._echo * self._decay[self._delay][:, None]).max(axis=0)])
+        decay = self._cold_decay if self._cold else self._decay
+        loudest = np.array([self._echo.max(axis=0), (self._echo * decay[self._delay][:, None]).max(axis=0)])
+        return loudest * 10 ** (self._extra_db / 10)
 
     def _judge(self) -> None:
         window = np.concatenate([self._clean[-2], self._clean[-1]])
@@ -253,9 +275,9 @@ class BargeIn:
         self._voiced += yes
         self._silent = 0 if yes else self._silent + 1
         if self._silent >= QUIET:
-            self._state = "none" if self._voiced < SHORTEST or self._is_listener() else "person"
+            self._state = "none" if self.wary or self._voiced < SHORTEST or self._is_listener() else "person"
             self._seen.clear()
-        elif (self._hops - self._began) // 2 >= LONG:
+        elif (self._hops - self._began) // 2 >= (LONG_WARY if self.wary else LONG):
             self._state = "person"
 
     def _is_listener(self) -> bool:

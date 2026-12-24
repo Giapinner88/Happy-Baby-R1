@@ -33,8 +33,9 @@ class CameraFrames:
             raise ValueError('mount must be a finite rigid transform')
         if type(config['mount_verified']) is not bool:
             raise ValueError('mount_verified must be boolean')
-        for key in ('max_state_gap_s', 'max_bracket_span_s', 'max_joint_speed_rad_s'):
-            if not math.isfinite(config[key]) or config[key] <= 0:
+        limits = {'max_waist_speed_rad_s': config['max_joint_speed_rad_s'], **config}   # the waist limit is optional
+        for key in ('max_state_gap_s', 'max_bracket_span_s', 'max_joint_speed_rad_s', 'max_waist_speed_rad_s'):
+            if not math.isfinite(limits[key]) or limits[key] <= 0:
                 raise ValueError('invalid '+key)
         self.mount = np.eye(4)
         self.mount[:3, :3], self.mount[:3, 3] = R, t
@@ -87,8 +88,11 @@ class CameraFrames:
             bracket_span = after['received_monotonic_s']-before['received_monotonic_s']
             if bracket_span > self.config['max_bracket_span_s']:
                 raise ValueError('state bracket span too large')
-            speeds = [state['dq_rad_s'][j.name] for j in self.joints]
-            if not all(math.isfinite(v) and abs(v) <= self.config['max_joint_speed_rad_s'] for v in speeds):
+            # The waist swings at every step (0.4 rad/s measured), so walking needs its own, higher limit there.
+            limit = self.config['max_joint_speed_rad_s']
+            waist = self.config.get('max_waist_speed_rad_s', limit)
+            speeds = [(state['dq_rad_s'][j.name], waist if j.name.startswith('waist') else limit) for j in self.joints]
+            if not all(math.isfinite(v) and abs(v) <= top for v, top in speeds):
                 raise ValueError('joint speed exceeds capture assumption')
             quaternion = np.asarray(state['imu_quaternion_wxyz'], float)
             if quaternion.shape != (4,) or not np.isfinite(quaternion).all() or not .98 <= np.linalg.norm(quaternion) <= 1.02:

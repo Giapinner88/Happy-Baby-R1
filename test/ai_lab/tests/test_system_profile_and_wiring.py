@@ -72,10 +72,11 @@ def _make_dispatcher(tmpdir: Path, *, models=None, front_gate=None, model_mode="
 
 
 class SystemProfileTests(unittest.TestCase):
-    def test_checked_in_configs_default_to_qwen_q4_and_shadow_mode(self):
+    def test_checked_in_configs_default_to_openai_with_qwen_behind_it_and_shadow_mode(self):
         routing = profile.load_model_routing()
-        self.assertEqual(routing["mode"], "qwen_only")
-        self.assertEqual(routing["resolved_order"], ("local",))
+        self.assertEqual(routing["mode"], "qwen_fallback")     # OpenAI answers, Qwen when OpenAI fails
+        self.assertEqual(routing["resolved_order"], ("cloud", "local"))
+        self.assertEqual(routing["openai"]["dialogue_model"], "gpt-6-luna")
         self.assertEqual(routing["resolved_front_gate_backend"], "qwen")
         self.assertEqual(routing["qwen"]["model"], "Qwen3VL-4B-Instruct-Q4_K_M.gguf")
         self.assertEqual(routing["turn_taking"]["structure"], "s3")
@@ -103,17 +104,20 @@ class SystemProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "routing.json"
             for mode, (order, fg) in expected.items():
-                p.write_text(json.dumps({**base, "mode": mode}), encoding="utf-8")
+                p.write_text(json.dumps({**base, "mode": mode, "front_gate_backend": "auto"}), encoding="utf-8")
                 loaded = profile.load_model_routing(p)
                 self.assertEqual(loaded["resolved_order"], order)
                 self.assertEqual(loaded["resolved_front_gate_backend"], fg)
+                for named in ("qwen", "openai"):    # a named model looks at the pictures, whatever answers the talk
+                    p.write_text(json.dumps({**base, "mode": mode, "front_gate_backend": named}), encoding="utf-8")
+                    self.assertEqual(profile.load_model_routing(p)["resolved_front_gate_backend"], named)
             p.write_text(json.dumps({**base, "mode": "invalid"}), encoding="utf-8")
             with self.assertRaises(ValueError):
                 profile.load_model_routing(p)
 
     def test_build_runtime_env_exports_both_configs(self):
         env = profile.build_runtime_env()
-        self.assertEqual(env["HB_MODEL_MODE"], "qwen_only")
+        self.assertEqual(env["HB_MODEL_MODE"], "qwen_fallback")
         self.assertEqual(env["HB_QWEN_MODEL"], "Qwen3VL-4B-Instruct-Q4_K_M.gguf")
         self.assertEqual(env["HB_TTS_NORMALIZE_VI"], "0")
         self.assertEqual(env["HB_TURN_STRUCTURE"], "s3")

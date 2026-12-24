@@ -189,9 +189,10 @@ BASELINE = json.loads("""[{"ray": [0, 0, 1], "status": "planned", "joints_rad": 
 def test_without_a_measurement_the_plan_matches_the_baseline(geometry):
     control, vg, _ = geometry
     assert not {"point_use_local_range", "point_compensation_enabled"} & set(SHIPPED)   # no way to switch either off
+    level = dict(SHIPPED, optical_to_head_rotation=[[0, 0, 1], [-1, 0, 0], [0, -1, 0]])   # the baseline was recorded without a camera tilt
     seen = capture(**dict(zip(control.ARM_JOINTS, CONTROL["default_arm_rad"])))
     for row in BASELINE:
-        plan = vg.combined_target(row["ray"], seen, URDF, CONTROL, SHIPPED, range_sample=None)
+        plan = vg.combined_target(row["ray"], seen, URDF, CONTROL, level, range_sample=None)
         assert plan["status"] == row["status"]
         assert (plan["joints_rad"] is None) == (row["joints_rad"] is None)
         for name, value in (row["joints_rad"] or {}).items():

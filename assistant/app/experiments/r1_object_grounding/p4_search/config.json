@@ -4,6 +4,10 @@
     -25
   ],
   "head_limit_deg": 36,
+  "head_yaw_range_deg": [
+    -37.2,
+    25.2
+  ],
   "body_offsets_deg": [
     55,
     110,
@@ -21,7 +25,27 @@
       -35
     ]
   ],
-  "same_object_deg": 6,
+  "scan_mode": "waist",
+  "waist_views_deg": [
+    [
+      60,
+      0
+    ],
+    [
+      95,
+      25
+    ],
+    [
+      -60,
+      0
+    ],
+    [
+      -85,
+      -35
+    ]
+  ],
+  "waist_limit_deg": 95,
+  "same_object_deg": 8,
   "enable_body": true,
   "recenter_attempts": 2,
   "recenter_step_deg": 60,

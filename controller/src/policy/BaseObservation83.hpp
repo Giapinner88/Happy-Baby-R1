@@ -78,4 +78,9 @@ inline void MaskArmState(std::vector<float>& frame, float arm_mask_keep) {
     }
 }
 
+inline void HideWaistYaw(std::vector<float>& frame) {
+    frame[kJointPosOffset + spec::kWaistYawPolicyIdx] = 0.0f;
+    frame[kJointVelOffset + spec::kWaistYawPolicyIdx] = 0.0f;
+}
+
 }  // namespace r1::obs83

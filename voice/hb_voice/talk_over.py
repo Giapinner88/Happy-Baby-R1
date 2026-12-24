@@ -38,6 +38,12 @@ def words(text: str) -> list[str]:
     return re.findall(r"\w+", text.lower())
 
 
+def is_listening(text: str) -> bool:
+    """A person was there, with "ừ" or "vâng", and does not want to stop the robot."""
+    said = words(text)
+    return bool(said) and (" ".join(said) in _LISTENING_PHRASES or all(word in _LISTENING for word in said))
+
+
 def nothing_said(text: str, robot: str, heard: str) -> bool:
     """The robot was interrupted by a sound, a sign of listening or its own echo."""
     said = words(text)
@@ -46,7 +52,7 @@ def nothing_said(text: str, robot: str, heard: str) -> bool:
     if set(said) & _STOP_WORDS:
         return False
     a_question = heard.rstrip().endswith("?")
-    if " ".join(said) in _LISTENING_PHRASES or all(word in _LISTENING for word in said):
+    if is_listening(text):
         return not a_question
     played = f" {' '.join(words(heard))} "
     if not a_question and 2 <= len(said) <= 3 and said[-1] in _LISTENING:
@@ -195,6 +201,13 @@ class TalkOver:
         if self.available:
             self._submit(self._ear.played, pcm, at)
 
+    def judged(self, person: bool) -> None:
+        """Whether somebody had really spoken when the robot was stopped last."""
+        if self.available and hasattr(self._ear, "judged"):
+            if not person:
+                logger.info("Nobody had spoken: more echo is expected, and only a longer sound stops the robot for a while")
+            self._submit(self._ear.judged, person)
+
     def _broken(self, ear, source, error) -> None:
         if self._ears.get(source) is ear:
             self._ears[source] = None
@@ -212,6 +225,11 @@ class TalkOver:
         self._down = create_stream_resampler(quality="QQ")
         if self.available:
             self._submit(self._ear.reset)
+
+    @property
+    def nobody(self) -> bool:
+        """Beside the robot's voice no other one is heard, not even a quiet one."""
+        return self.available and self._state == "none" and not self._low
 
     async def hear(self, audio: bytes) -> tuple[str, bytes, Heard | None]:
         """One 24 kHz block while the robot talks: (state, speech at 24 kHz, what was heard).
@@ -254,7 +272,7 @@ class TalkOver:
                     await self._speaker.stop_now()
                     self._forget()
                     return "person", await self._up(speech), heard
-                if before != "maybe":
+                if before != "maybe" and not getattr(ear, "wary", 0):
                     await self._speaker.hold()
             elif self._low or before == "maybe":
                 speech = await self._run(ear.take_audio)

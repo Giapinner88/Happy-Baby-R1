@@ -24,10 +24,44 @@ def start_yolo(config):
         if not model.with_suffix(".engine").is_file():
             return None
         script = Path(config["app_root"]) / "experiments/r1_object_grounding/p4_search/yolo_engine.py"
-        return subprocess.Popen([config["search_python"], str(script), "serve", str(model)], stdin=subprocess.PIPE)
+        return subprocess.Popen([config["search_python"], str(script), "serve", str(model), str(search["front_gate_config"])],
+                                stdin=subprocess.PIPE)
     except (OSError, KeyError, ValueError) as error:
         print("YOLO process did not start: %r" % error, file=sys.stderr, flush=True)
         return None
+
+
+class Yolo:
+    """The YOLO process, started again when it ends, and told which task runs: the watcher in it waits for the task."""
+    RESTART_S = 30.
+
+    def __init__(self, config, start=start_yolo):
+        self.config, self.start, self.told = config, start, None
+        self.process, self.began = start(config), time.monotonic()
+
+    def tick(self, action):
+        if self.process is None:
+            return
+        if self.process.poll() is not None:
+            if time.monotonic() - self.began < self.RESTART_S:
+                return
+            print("the YOLO process ended, starting it again", file=sys.stderr, flush=True)
+            self.close()
+            self.process, self.began, self.told = self.start(self.config), time.monotonic(), None
+        if action != self.told and self.process is not None:
+            try:
+                self.process.stdin.write(((action or "") + "\n").encode())
+                self.process.stdin.flush()
+                self.told = action
+            except OSError:
+                pass        # it has just ended
+
+    def close(self):
+        if self.process:
+            try:
+                self.process.stdin.close()      # it ends by itself
+            except OSError:
+                pass
 
 
 def serve(config):
@@ -41,12 +75,14 @@ def serve(config):
     fcntl.flock(instance, fcntl.LOCK_EX | fcntl.LOCK_NB)
     coordinator = Coordinator(config, RobotBackends(config))
     server = make_server(coordinator)
-    yolo = start_yolo(config)
+    yolo = Yolo(config)
     stopping = threading.Event()
 
     def watchdog():
         while not stopping.wait(.1):
             coordinator.tick()
+            record = coordinator.active
+            yolo.tick(record["task"]["action"] if record else None)
 
     def stop(*_):
         stopping.set()
@@ -67,8 +103,8 @@ def serve(config):
         if record and record["thread"]:
             record["thread"].join(timeout=5)
         server.server_close()
-        if yolo:
-            yolo.stdin.close()      # it ends by itself
+        monitor.join(timeout=2)
+        yolo.close()
         instance.close()
 
 

@@ -1,8 +1,11 @@
 {
   "enabled": true,
-  "yolo_model_path": "/home/unitree/HB/assistant/models/yolo26n/yolo.onnx",
+  "yolo_model_path": "/home/unitree/HB/assistant/models/yoloe26m/yoloe.onnx",
   "yolo_threads": 2,
   "score_threshold": 0.25,
+  "open_score_threshold": 0.05,
+  "sure_score": 0.5,
+  "word_thresholds": {"tv": 0.4, "laptop": 0.4, "box": 0.02, "cardboard box": 0.02, "tripod": 0.02},
   "max_candidates": 5,
   "crop_padding_fraction": 0.12,
   "tile_size": 256,
@@ -17,5 +20,6 @@
   "fallback_on_detector_error": true,
   "fallback_on_blur": false,
   "include_context_always": false,
-  "jpeg_quality": 85
+  "jpeg_quality": 85,
+  "watch": {"enabled": true, "rate_hz": 2.0, "remember_s": 120, "min_free_mb": 700, "stop_score": 0.3}
 }

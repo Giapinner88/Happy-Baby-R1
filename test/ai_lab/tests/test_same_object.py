@@ -45,8 +45,8 @@ class World(p4.FeedbackReplay):
 
     def process_view(self, query, captured):
         pose = captured["pose"]
-        self.views.append((round(pose["body_heading_deg"]), round(pose["head_yaw_deg"])))
-        camera = pose["body_heading_deg"] + pose["head_yaw_deg"]
+        self.views.append((round(pose["body_heading_deg"]), round(pose["waist_yaw_deg"]), round(pose["head_yaw_deg"])))
+        camera = pose["body_heading_deg"] + pose["waist_yaw_deg"] + pose["head_yaw_deg"]
         there = [] if self.vanish_after is not None and len(self.views) > self.vanish_after else self.objects
         seen = [o for o in there if abs(wrap(o - camera)) <= 62]
         if self.expected and seen:
@@ -59,26 +59,97 @@ class World(p4.FeedbackReplay):
 
 
 def config(**changes):
-    return dict(json.loads((P4 / "config.json").read_text()), front_gate=True, face_only=True, settle_samples=1, **changes)
+    return {**json.loads((P4 / "config.json").read_text()), "front_gate": True, "face_only": True, "settle_samples": 1, **changes}
 
 
+# The installed scan turns the waist and leaves the feet where they are; "body_steps" steps around as before.
+MOST_VIEWS = {"waist": 5, "body_steps": 3}
+
+
+def test_the_installed_scan_turns_the_waist():
+    assert config()["scan_mode"] == "waist"
+
+
+@pytest.mark.parametrize("mode", MOST_VIEWS)
 @pytest.mark.parametrize("heading", range(-180, 180, 15))
-def test_three_pictures_cover_every_direction(heading):
+def test_the_scan_covers_every_direction(heading, mode):
     world = World([heading])
-    result = search_mod.Search(world, config()).run("cái laptop")
+    result = search_mod.Search(world, config(scan_mode=mode)).run("cái laptop")
     assert result["status"] == "found", result["reason"]
     assert abs(wrap(world.body - heading)) <= 5.5
-    assert len(world.views) <= 4   # at most three to find it and one to confirm it
+    assert len(world.views) <= MOST_VIEWS[mode] + 1   # all views to find it and one to confirm it
     assert result["action"]["look"]["target_heading_deg"] == heading
 
 
-def test_an_empty_room_costs_three_pictures_front_left_right():
+def test_an_empty_room_costs_five_pictures_without_a_step():
     world = World([])
     result = search_mod.Search(world, config()).run("cái laptop")
+    assert result["status"] == "not_found_in_observed_views"
+    assert world.views == [(0, 0, 0), (0, 60, 0), (0, 95, 25), (0, -60, 0), (0, -85, -35)]   # body, waist, head
+    assert world.body == world.waist == 0   # the feet never turned and the waist is back in the middle
+    assert sum(high - low for low, high in result["angular_coverage"]["unobserved_intervals_deg"]) < 1   # and it knows that it saw everything
+
+
+def test_an_empty_room_costs_three_pictures_front_left_right_when_the_body_steps():
+    world = World([])
+    result = search_mod.Search(world, config(scan_mode="body_steps")).run("cái laptop")
     assert result["status"] == "not_found_in_observed_views" and len(world.views) == 3
-    (body0, head0), (body1, head1), (body2, head2) = world.views
+    assert [waist for _, waist, _ in world.views] == [0, 0, 0]
+    (body0, _, head0), (body1, _, head1), (body2, _, head2) = world.views
     assert (body0, head0) == (0, 0) and head1 == pytest.approx(25, abs=2) and head2 == pytest.approx(-35, abs=2)
     assert body1 == pytest.approx(93, abs=4) and body2 == pytest.approx(-86, abs=5)
+
+
+def test_the_assistant_sees_the_turn_to_an_object_behind_before_the_body_moves(tmp_path):
+    """The real search writes the event that the assistant announces the find with, and only for an object that needs the turn."""
+    from r1_assistant import backends
+
+    def run(heading):
+        world, seen = World([heading]), []
+        robot = object.__new__(backends.RobotBackends)
+        robot.search = SimpleNamespace(ACTIVE={"output": tmp_path})
+        looks, moves = world.process_view, world.move_body
+        world.process_view = lambda *a: (seen.append(("look", robot._search_wrote("TARGET_TURN"))), looks(*a))[1]
+        world.move_body = lambda to: (seen.append(("turn", robot._search_wrote("TARGET_TURN"))), moves(to))[1]
+
+        def act(observation, limit):
+            if abs(wrap(observation["target_heading_deg"] - world.body)) > 120:
+                raise ValueError("unreachable_without_steps")
+            return {"status": "command_completed"}
+        world.act_with_waist = act
+        with (tmp_path / "events.jsonl").open("w") as log:
+            emit = lambda event: (log.write(json.dumps(dict(event, round=1), ensure_ascii=False) + "\n"), log.flush())
+            assert search_mod.Search(world, config(face_only=False), emit).run("cái laptop")["status"] == "found"
+        return seen
+    behind, in_front = run(180), run(20)
+    assert behind[-2:] == [("turn", True), ("look", True)] and {told for _, told in behind[:-2]} == {False}
+    assert in_front == [("look", False)]
+
+
+@pytest.mark.parametrize("vanish_after,settles", [(None, 2), (0, 3)])
+def test_the_picture_after_a_turn_waits_only_once_for_the_robot_to_stand_still(vanish_after, settles):
+    world, calls = World([60], vanish_after=vanish_after), []
+    search = search_mod.Search(world, config(known_target={"heading_deg": 60., "elevation_deg": 0.}))
+    settle = search.settle
+    search.settle = lambda *a, **k: (calls.append(len(world.views)), settle(*a, **k))[1]
+    action = search.face_target({"observation_id": "known", "target_heading_deg": 60., "target_elevation_deg": 0.})
+    if vanish_after is None:
+        assert search.confirm_faced("laptop", action)["target_heading_deg"] == 60
+    else:
+        with pytest.raises(search_mod.Finished):
+            search.confirm_faced("laptop", action)
+    assert len(calls) == settles   # before the turn, after it, and once more only before a second try
+
+
+def test_a_turned_waist_or_an_older_stop_is_checked_again_before_the_picture():
+    for change in (lambda s: setattr(s, "still", (s.b.now(), 0, 45)), lambda s: setattr(s, "still", (s.b.now() - 1., 0, 0))):
+        world = World([0])
+        search, calls = search_mod.Search(world, config()), []
+        settle = search.settle
+        search.settle = lambda *a, **k: (calls.append(1), settle(*a, **k))[1]
+        change(search)
+        search.look_again("laptop", (0., None))
+        assert calls == [1]
 
 
 @pytest.mark.parametrize("status", ["timeout", "unavailable", "error"])
@@ -95,7 +166,7 @@ def test_a_view_the_verifier_could_not_judge_is_not_an_empty_room(status):
 def test_without_body_turns_only_the_head_looks_around():
     world = World([])
     search_mod.Search(world, config(enable_body=False)).run("cái laptop")
-    assert [v[0] for v in world.views] == [0, 0, 0] and [v[1] for v in world.views] == pytest.approx([0, 25, -25], abs=2)
+    assert [v[0] for v in world.views] == [0, 0, 0] and [v[2] for v in world.views] == pytest.approx([0, 25, -25], abs=2)
 
 
 def test_the_twin_is_never_confirmed():
@@ -115,14 +186,15 @@ def test_an_object_gone_after_the_turn_starts_no_walk():
     assert result["status"] == "target_lost_after_recenter" and len(world.views) == 3
 
 
-def test_a_provider_that_ignores_the_direction_is_refused():
+def test_a_provider_that_jumps_between_twins_is_refused():
+    """The robot follows an object that moved once, not for ever."""
     world = World([40, -12], prefer=lambda seen: seen[0])
     world.process_view_plain = world.process_view
 
     def process(query, captured):
         world.expected = None
         o = world.process_view_plain(query, captured)
-        return dict(o, target_heading_deg=-12) if len(world.views) > 1 else o
+        return dict(o, target_heading_deg=[40, -12][(len(world.views) - 1) % 2] if len(world.views) < 4 else 40 if o["pose"]["body_heading_deg"] < 0 else -12)
     world.process_view = process
     assert search_mod.Search(world, config()).run("cái laptop")["status"] == "target_lost_after_recenter"
 
@@ -137,8 +209,11 @@ def test_the_waist_counts_in_the_heading():
     assert math.degrees(math.atan2(straight[1], straight[0])) == pytest.approx(4.5, abs=.3)
 
 
-def gate_backend(tmp_path, q):
-    vision = json.loads((APP / "experiments/r1_target_control/vision_config.json").read_text())
+def gate_backend(tmp_path, q, tilt):
+    """`tilt`: how far the camera looks down (deg). The robot's own file says 22 and the repository's says 0."""
+    s, c = math.sin(math.radians(tilt)), math.cos(math.radians(tilt))
+    vision = dict(json.loads((APP / "experiments/r1_target_control/vision_config.json").read_text()),
+                  optical_to_head_rotation=[[0, -s, c], [-1, 0, 0], [0, -c, -s]])
     b = object.__new__(p4.FrontGatePipelineBackend)
     b.transport, b.args = SimpleNamespace(), []
     b.setup = (APP / "experiments/r1_target_control", vision, APP / "data/calibration/r1_camera.npz", URDF)
@@ -146,9 +221,10 @@ def gate_backend(tmp_path, q):
     return b
 
 
-def test_the_filter_keeps_the_object_in_the_expected_direction(tmp_path):
+@pytest.mark.parametrize("tilt", [0, 22])
+def test_the_filter_keeps_the_object_in_the_expected_direction(tmp_path, tilt):
     q = {"head_pitch_joint": 0., "head_yaw_joint": 0., "waist_roll_joint": 0., "waist_yaw_joint": 0.}
-    b, captured = gate_backend(tmp_path, q), {"pose": {"body_heading_deg": 350.}}
+    b, captured = gate_backend(tmp_path, q, tilt), {"pose": {"body_heading_deg": 350.}}
     left, right = {"bbox_px": [300, 340, 360, 400]}, {"bbox_px": [950, 340, 1010, 400]}
     see = lambda heading, required: (setattr(b, "expected", {"heading_deg": heading, "elevation_deg": None, "tolerance_deg": 10, "required": required}),
                                      b.near_expected(tmp_path, captured, (720, 1280, 3), [right, left]))[1]
@@ -158,15 +234,48 @@ def test_the_filter_keeps_the_object_in_the_expected_direction(tmp_path):
     assert b.near_expected(tmp_path, captured, (720, 1280, 3), [right, left]) == [right, left]
 
 
-def test_two_objects_one_above_the_other_are_told_apart(tmp_path):
+@pytest.mark.parametrize("tilt", [0, 22])
+def test_two_objects_one_above_the_other_are_told_apart(tmp_path, tilt):
     q = {"head_pitch_joint": 0., "head_yaw_joint": 0., "waist_roll_joint": 0., "waist_yaw_joint": 0.}
-    b, captured = gate_backend(tmp_path, q), {"pose": {"body_heading_deg": 0.}}
+    b, captured = gate_backend(tmp_path, q, tilt), {"pose": {"body_heading_deg": 0.}}
     upper, lower = {"bbox_px": [600, 380, 660, 420]}, {"bbox_px": [600, 455, 660, 495]}
     (heading, high), (_, low) = b.directions(tmp_path, captured, (720, 1280, 3), [upper["bbox_px"], lower["bbox_px"]])
     assert high > low + 6 and low < 0
     b.expected = {"heading_deg": heading, "elevation_deg": low, "tolerance_deg": 6, "required": True}
     assert b.near_expected(tmp_path, captured, (720, 1280, 3), [upper, lower]) == [lower]
     assert b.near_expected(tmp_path, captured, (720, 1280, 3), [upper]) == []
+
+
+@pytest.mark.parametrize("face_only", [True, False])
+def test_a_search_before_a_walk_takes_the_direction_and_plans_no_arm(tmp_path, monkeypatch, face_only):
+    """2026-12-24: after YOLO had the object, the arm plan and its pictures cost about 0.9 s of every look, for a robot that only had to turn."""
+    import hashlib
+    q = {"head_pitch_joint": 0., "head_yaw_joint": 0., "waist_roll_joint": 0., "waist_yaw_joint": 0.}
+    b, box = gate_backend(tmp_path, q, 22), {"x_min": 700, "y_min": 500, "x_max": 740, "y_max": 600}
+    picture = (np.random.default_rng(1).integers(0, 255, (720, 1280, 3))).astype("uint8")
+    import cv2
+    cv2.imwrite(str(tmp_path / "frame.jpg"), picture)
+    sha = hashlib.sha256((tmp_path / "frame.jpg").read_bytes()).hexdigest()
+    (tmp_path / "capture.json").write_text(json.dumps({"image_sha256": sha, "state_near_rpc_midpoint_proxy": {"q_rad": q}}))
+    b.out, b.index, b.looked, b.seen, b.expected, b.cancel_event, b.turn_id, b.scope = tmp_path / "out", 0, [], [], None, None, "t", "search"
+    b.perception_lock = threading.Lock()
+    b.pipeline = SimpleNamespace(config={"verifier_backend": "qwen", "max_candidates": 5}, evaluate_view=lambda *a, **k: {
+        "decision": "selected", "bbox_norm_1000": box, "bbox": [.7, .5, .74, .6], "label": "chair"})
+    monkeypatch.setattr(b, "_plan_local_selected", lambda *a: {"planned": True})
+    if face_only:
+        b.face_only = True
+    captured = {"capture_dir": str(tmp_path), "image_sha256": sha, "captured_at_s": 1., "pose": {"body_heading_deg": 100., "head_yaw_deg": 0.}}
+    seen = b.process_view("chair", captured)
+    if not face_only:
+        assert seen == {"planned": True}
+        return
+    heading, elevation = b.directions(tmp_path, captured, picture.shape, [[896, 360, 947.2, 432]])[0]
+    assert (seen["target_heading_deg"], seen["target_elevation_deg"]) == pytest.approx((heading, elevation)) and heading < 95
+    assert seen["decision"] == "selected" and seen["bbox"] == [.7, .5, .74, .6] and seen["image_sha256"] == sha
+    assert sorted(p.name for p in (tmp_path / "out/view_001").rglob("*") if p.is_file()) == ["capture.json", "frame.jpg", "front_gate.json"]
+    (tmp_path / "frame.jpg").write_bytes(b"another picture")
+    with pytest.raises(Exception):
+        b._direction_only(2, captured, tmp_path, tmp_path / "out/view_001", seen, picture.shape)
 
 
 def test_the_filter_runs_before_the_verifier():
@@ -195,7 +304,7 @@ def test_tiles_find_small_objects_once_and_drop_cut_ones(monkeypatch):
         if image.shape[1] == 1280:
             return []
         a, b = max(truth[0], x0) - x0, min(truth[2], x0 + image.shape[1]) - x0
-        return [(.95 if x0 == 0 else .6, (a, truth[1], b, truth[3]))] if b > a else []
+        return [(.95 if x0 == 0 else .6, (a, truth[1], b, truth[3]), cls, None, None, (0., ""))] if b > a else []
     monkeypatch.setattr(d, "_boxes", boxes)
     found = d.detect(np.zeros((720, 1280, 3), np.uint8), "laptop", image_id="i", turn_id="t")
     assert [c["bbox_px"] for c in found] == [[500, 300, 560, 350]] and found[0]["score"] == .6   # 0.95 came from the box at the cut

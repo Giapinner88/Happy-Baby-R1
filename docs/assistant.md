@@ -36,6 +36,16 @@ theo ước lượng quãng đi và chưa nhìn lại được. Cả hai đều 
 **Camera và riêng tư:** ảnh chỉ được chụp và gửi tới OpenAI sau một câu nói mới của người dùng (một câu mở đúng
 một lần, trong 60 s; một từ lửng như "cái" bị từ chối). Chốt không phân biệt người nói.
 
+### Quay và đi một đoạn ngắn
+
+- "Quay trái", "quay phải": robot xoay hông và ngoảnh đầu, chân đứng yên, không hỏi lại. Nói thêm lần nữa thì xoay xa hơn. Sau 20 giây, hoặc khi
+  nói "nhìn thẳng lại", hoặc khi có việc khác, robot quay về phía trước.
+- "Đi tới", "lùi lại": robot hỏi lại một câu và chỉ đi sau khi người dùng đồng ý. Mặc định 0,5 m; đi tới tối đa 1 m, lùi tối đa 0,5 m.
+- Robot không nhìn đường khi đi kiểu này. Người đồng ý phải tự kiểm tra lối đi trống, nhất là phía sau.
+- Quãng đường tính theo lệnh, không đo. Trong MuJoCo đi tới 1 m được khoảng 1,03 m, còn lùi 0,5 m chỉ được khoảng 0,27 m. Chưa đo trên robot.
+- Đi lùi cần `run_r1` có trần tốc độ lùi trong `ApproachReceiver.hpp` (0,25 m/s). Bản cũ từ chối lệnh lùi và robot đứng yên.
+- Khi người dùng trả lời "ở bên phải bạn đấy" cho câu hỏi vật ở đâu, robot quay sang bên đó trước rồi mới nhìn phía trước và bên còn lại.
+
 ## 3. Kiến trúc
 
 ```text
@@ -199,7 +209,7 @@ Dữ liệu mỗi lượt ở `~/hb_assistant/runs/`:
 | `lacks the approach receiver`             | `./hb deploy controller` (đổi controller/policy đang chạy: xem kỹ `./hb diff` trước) |
 | Robot nói "Mình chưa nghe rõ"           | Chốt camera không nhận được câu nói rõ; giữ SELECT và nói lại                      |
 | `head target not tracking` trong log tìm | R2+A? Quest đang bóp cò? `journalctl -u hb_high_level \| grep Assist`                       |
-| Dừng vì "tay cầm vừa lấy lại quyền"  | Kiểm tra cần điều khiển/chế độ, rồi ra lệnh lại                                      |
+| Robot nói "đang gặp một xíu vấn đề" hoặc câu tương tự | Ra lệnh lại. Nguyên nhân nằm ở `reason` trong `result.json` và trong log: `lease=taken` hoặc `status=11` là cần điều khiển hay chế độ, `lease=ran_out` là lệnh tới trễ quá 0,1 s, `head target not tracking` là đầu và tay chưa được cấp quyền (START, R2+A) |
 
 ## 9. Phát triển tiếp
 

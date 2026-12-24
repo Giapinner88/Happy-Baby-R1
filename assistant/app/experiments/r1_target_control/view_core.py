@@ -18,7 +18,7 @@ import traceback
 from ai_modules.vision import openai_grounding as grounding
 from control import runtime_info,limits,validate_target
 from vision_geometry import combined_target,validate_config,camera_pose
-from point_depth import measure_range
+from point_depth import floor_range,measure_range
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
@@ -163,7 +163,9 @@ def plan_view(out,bbox,capture,image,query,bbox_run,vision,control,info):
     pixel=grounding.pixel_box(proposal['bbox'],*wh)
     ray=grounding.optical_ray(pixel['center_uv'],wh,cal)
     save(out/'camera_ray.json',ray)
-    range_sample=measure_image_range(image,pixel['xyxy'],wh,capture,vision)
+    # The floor costs no model. The depth model stays the second way: it read 1.1 to 1.6 m for objects at 1.3 to 6.5 m.
+    range_sample=(floor_range(pixel['xyxy'],wh,capture,info['urdf'],vision,cal)
+                  or measure_image_range(image,pixel['xyxy'],wh,capture,vision))
     save(out/'range_sample.json',range_sample)
     combined=combined_target(ray['unit_xyz'],capture,info['urdf'],control,vision,range_sample=range_sample)
     save(out/'geometry.json',combined)

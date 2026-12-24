@@ -518,6 +518,7 @@ void Application::SyncUpperBodyOwnership() {
 
     // START arm/disarm H4 ở LOCOMOTION và ZERO TORQUE. Legacy vẫn chỉ thuộc
     // LOCOMOTION; mọi state khác tự nhả quyền để không giữ target cũ.
+    if (state_ != AppState::kLocomotion) waist_.Drop();
     if (teleop_runtime_on_ && state_ != AppState::kLocomotion &&
         !(h4_teleop_approved_ && state_ == AppState::kZeroTorque))
         SetTeleopArmed(false, "rời LOCOMOTION");
@@ -737,6 +738,7 @@ void Application::EnterIdle(const std::string& reason) {
     music_.Stop();
     music_.Say(tuning_.voice_safe_stop, tuning_.voice_volume, tuning_.voice_speaker_id);
     state_ = AppState::kIdle;
+    waist_.Drop();
     ClearVoiceCommandGesture();
     input_.ZeroVelocity();
     cmd_vx_ = cmd_vy_ = cmd_yaw_ = 0.0f;
@@ -760,6 +762,7 @@ void Application::EnterZeroTorque(const std::string& reason) {
     if (!tuning_.voice_zero_torque.empty())
         music_.Say(tuning_.voice_zero_torque, tuning_.voice_volume, tuning_.voice_speaker_id);
     state_ = AppState::kZeroTorque;
+    waist_.Drop();
     ClearVoiceCommandGesture();
     input_.ZeroVelocity();
     cmd_vx_ = cmd_vy_ = cmd_yaw_ = 0.0f;

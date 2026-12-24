@@ -429,6 +429,8 @@ class SilentElevenSocket:
 def make_tts(rc: RunContext, cfg, rec: Recorder):
     """The app's own factory; automatic reconnect is off so a failed turn stays a failure."""
     from hb_voice.app import _create_external_tts
+    if rc.silent_tts:   # no network: the OpenAI reader behind ElevenLabs would open a real connection
+        cfg = replace(cfg, reader_fallback=False)
     tts = _create_external_tts(cfg, rec)
     tts._reconnect_on_error = False
     tts._hb_reconnect_attempts = 0
@@ -437,6 +439,15 @@ def make_tts(rc: RunContext, cfg, rec: Recorder):
         async def connect_silent():
             tts._websocket = tts._websocket or SilentElevenSocket()
         tts._connect_websocket = connect_silent
+    else:
+        connect, opened = tts._connect_websocket, []
+
+        async def connect_once():   # the product connects again for the next piece of text, which on a slow machine still comes in a failed turn
+            if opened:
+                raise ConnectionError("one connection per turn")
+            opened.append(1)
+            await connect()
+        tts._connect_websocket = connect_once
 
     async def guarded(text, context_id):
         if rc.usage.tts_chars_sent + len(text) > rc.caps.tts_chars:

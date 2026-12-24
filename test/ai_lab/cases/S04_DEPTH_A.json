@@ -328,9 +328,9 @@
   "by_call": {
    "r1": "estimated_goal",
    "r2": "failed",
-   "r3": "not_ready",
-   "r4": "not_ready",
-   "r5": "not_ready"
+   "r3": "failed",
+   "r4": "failed",
+   "r5": "failed"
   },
   "tasks": [
    {
@@ -341,7 +341,6 @@
     "owner": "teleop:off|task:none",
     "terminal": "estimated_goal",
     "views": [
-     "f_ok",
      "f_ok",
      "f_ok",
      "f_ok"
@@ -371,7 +370,6 @@
     "views": [
      "f_missing",
      "f_missing",
-     "f_missing",
      "f_missing"
     ],
     "acts": 0,
@@ -395,17 +393,26 @@
     "turn": 3,
     "frame": "f_nan",
     "owner": "teleop:off|task:none",
-    "terminal": "not_ready",
+    "terminal": "failed",
     "views": [
+     "f_nan",
+     "f_nan",
      "f_nan"
     ],
     "acts": 0,
-    "search": [],
-    "ground": [],
+    "search": [
+     "found"
+    ],
+    "ground": [
+     "STOPPED"
+    ],
     "calibration": "ok",
-    "depth": [],
+    "depth": [
+     "range:invalid_depth",
+     "pin:unavailable"
+    ],
     "gate": null,
-    "why": "ValueError('depth unusable on the current frame')"
+    "why": "depth unusable: target observation unavailable"
    },
    {
     "task": "task-4",
@@ -413,17 +420,26 @@
     "turn": 4,
     "frame": "f_stale",
     "owner": "teleop:off|task:none",
-    "terminal": "not_ready",
+    "terminal": "failed",
     "views": [
+     "f_stale",
+     "f_stale",
      "f_stale"
     ],
     "acts": 0,
-    "search": [],
-    "ground": [],
+    "search": [
+     "found"
+    ],
+    "ground": [
+     "STOPPED"
+    ],
     "calibration": "ok",
-    "depth": [],
+    "depth": [
+     "range:stale_or_future",
+     "pin:unavailable"
+    ],
     "gate": null,
-    "why": "ValueError('depth unusable on the current frame')"
+    "why": "depth unusable: target observation unavailable"
    },
    {
     "task": "task-5",
@@ -431,21 +447,30 @@
     "turn": 5,
     "frame": "f_zero",
     "owner": "teleop:off|task:none",
-    "terminal": "not_ready",
+    "terminal": "failed",
     "views": [
+     "f_zero",
+     "f_zero",
      "f_zero"
     ],
     "acts": 0,
-    "search": [],
-    "ground": [],
+    "search": [
+     "found"
+    ],
+    "ground": [
+     "STOPPED"
+    ],
     "calibration": "ok",
-    "depth": [],
+    "depth": [
+     "range:invalid_depth",
+     "pin:unavailable"
+    ],
     "gate": null,
-    "why": "ValueError('depth unusable on the current frame')"
+    "why": "depth unusable: target observation unavailable"
    }
   ],
   "motion_permitted": 1,
-  "backend_runs": 2,
+  "backend_runs": 5,
   "distance_claims": 0,
   "ray_depth_exposed": 0,
   "hardware_calls": 0,

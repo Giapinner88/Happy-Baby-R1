@@ -1,5 +1,6 @@
 """Tests for the microphone bridge: process arguments and turn teardown."""
 
+import asyncio
 import shutil
 import sys
 import time
@@ -186,6 +187,65 @@ class ManualMicSwitchTest(unittest.IsolatedAsyncioTestCase):
             await bridge._on_attempt_finished(produced_audio=False)
         self.assertEqual("alsa_usb", bridge.active_source)
         self.assertIsNone(bridge._recover_task)
+
+    async def _told(self, bridge, answers=()):
+        told, answers = [], list(answers)
+
+        async def callback(kind):
+            told.append(kind)
+            return answers.pop(0) if answers else True
+
+        bridge.set_deaf_callback(callback)
+        return told
+
+    async def test_a_missing_mic_is_said_once_until_it_was_back(self):
+        for bridge in (_alsa(fallback=_fallback(), switch_mode="manual"), _alsa(switch_mode="auto")):
+            told = await self._told(bridge)
+            for number in range(1, 13):
+                await bridge._on_attempt_finished(produced_audio=False)
+                await asyncio.sleep(0)
+                self.assertEqual([] if number < 3 else ["missing"], told)
+            bridge._note_audio_content(array("h", [900, -900] * 256).tobytes())
+            await bridge._on_attempt_finished(produced_audio=True)
+            for _ in range(3):
+                await bridge._on_attempt_finished(produced_audio=False)
+            await asyncio.sleep(0)
+            self.assertEqual(["missing", "missing"], told)
+
+    async def test_a_notice_that_could_not_be_said_is_tried_again(self):
+        bridge = _alsa(fallback=_fallback(), switch_mode="manual")
+        told = await self._told(bridge, [False, True])
+        for _ in range(12):
+            await bridge._on_attempt_finished(produced_audio=False)
+            await asyncio.sleep(0)
+        self.assertEqual(["missing", "missing"], told)
+
+    async def test_a_dead_robot_mic_is_no_missing_external_mic(self):
+        bridge = _alsa(fallback=_fallback(), switch_mode="manual")
+        told = await self._told(bridge)
+        await bridge.request_source(False)
+        for _ in range(6):
+            await bridge._on_attempt_finished(produced_audio=False)
+        await asyncio.sleep(0)
+        self.assertEqual([], told)
+
+    async def test_only_a_minute_of_unbroken_silence_is_said(self):
+        # 2026-12-24: 20 s without any sound, and the person was heard 6 s later.
+        bridge = _alsa(silence_s=20.0, fallback=_fallback(), switch_mode="manual")
+        told = await self._told(bridge)
+
+        async def silent_reports(count):
+            for _ in range(count):
+                bridge._last_sound_at = time.monotonic() - 21
+                bridge._note_audio_content(_silence())
+                await asyncio.sleep(0)
+
+        for _ in range(4):
+            await silent_reports(2)
+            bridge._note_audio_content(array("h", [900, -900] * 256).tobytes())
+        self.assertEqual([], told)
+        await silent_reports(9)
+        self.assertEqual(["silent"], told)
 
     async def test_f2_moves_the_source_both_ways(self):
         bridge = _alsa(fallback=_fallback(), switch_mode="manual")

@@ -226,6 +226,10 @@ if(BUILD_TESTING)
     target_link_libraries(teleop_receiver_test pthread)
     add_test(NAME teleop_receiver_test COMMAND teleop_receiver_test)
 
+    add_executable(waist_yaw_receiver_test tests/waist_yaw_receiver_test.cpp)
+    target_compile_options(waist_yaw_receiver_test PRIVATE -UNDEBUG)
+    add_test(NAME waist_yaw_receiver_test COMMAND waist_yaw_receiver_test)
+
     add_executable(upper_body_streams_test tests/upper_body_streams_test.cpp)
     target_include_directories(upper_body_streams_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_options(upper_body_streams_test PRIVATE -UNDEBUG)

@@ -232,6 +232,17 @@ def test_other_endings_are_neither_an_arrival_nor_a_search(loop, reason):
     assert result["status"] == "failed" and searches == [0] and "camera_confirmed" not in result
 
 
+@pytest.mark.parametrize("reason", ["insufficient_motion_budget", "commanded distance budget", "leg_limit", "visual segment time budget"])
+def test_a_walk_that_is_not_enough_says_what_is_left(loop, reason):
+    result, searches = loop([dict(LOST, reason=reason, last_look={"stamp": 1., "point": [4., .1, -.7]}), ARRIVED])
+    assert result["status"] == "failed" and searches == [0] and "ba mét" in result["answer"] and "được phép" not in result["answer"]
+
+
+def test_a_range_that_is_not_sure_is_not_said(loop):
+    result, _ = loop([dict(LOST, reason="range_unsure", last_look={"stamp": 1., "point": [4., .1, -.7]}), ARRIVED])
+    assert result["status"] == "failed" and "mét" not in result["answer"] and "được phép" not in result["answer"]
+
+
 @pytest.mark.parametrize("reason", ["target_lost: not tracked for 1.6 s", "target_lost: target identity changed",
                                     "target_lost: RuntimeError('inference worker stopped')", "visual recheck timeout"])
 def test_every_kind_of_loss_searches_again(loop, reason):
@@ -288,8 +299,13 @@ def test_rounds_distance_and_time_stay_shared(loop):
     little = dict(LOST, total_commanded_m=.3)
     result, searches = loop([little] * 4 + [ARRIVED])  # relocate_rounds=2: three rounds, then "not found"
     assert result["status"] == "not_found" and searches == [0, 1, 2] and len(Scripted.made) == 3
-    result, searches = loop([dict(LOST, total_commanded_m=2.8), ARRIVED])  # .2 m left: not worth another round
-    assert result["status"] == "not_found" and searches == [0]
+    for spent in (dict(LOST, total_commanded_m=CONFIG["rolling"]["max_total_commanded_m"] - .2),  # .2 m left: not worth another round
+                  dict(LOST, total_commanded_m=2.8, distance_limit_m=3.)):  # nor when the first look measured a near object
+        result, searches = loop([spent, ARRIVED])
+        assert result["status"] == "not_found" and searches == [0]
+    loop([dict(LOST, total_commanded_m=1.2, distance_limit_m=5.), ARRIVED])
+    second = Scripted.made[1].config
+    assert second["rolling"]["max_total_commanded_m"] == pytest.approx(min(5., CONFIG["rolling"]["max_total_commanded_m"]) - 1.2) and second["rolling_used_m"] == pytest.approx(1.2)
     result, searches = loop([LOST, ARRIVED], relocate_time_s=14.)  # less than a round's worth of the time budget
     assert result["status"] == "not_found" and searches == [0]
     loop([LOST, ARRIVED], relocate_time_s=30.)

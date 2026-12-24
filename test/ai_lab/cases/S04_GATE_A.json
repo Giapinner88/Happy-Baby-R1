@@ -200,6 +200,10 @@
    "type": "backend_finished"
   },
   {
+   "at_ms": 10810,
+   "type": "backend_finished"
+  },
+  {
    "at_ms": 15010,
    "type": "owner_status",
    "teleop": 0
@@ -211,15 +215,16 @@
  ],
  "expect": {
   "admitted": [
-   "r4"
+   "r4",
+   "r5"
   ],
-  "backend_runs": 1,
+  "backend_runs": 2,
   "by_call": {
    "r1": "teleop_on",
-   "r2": "teleop_unknown",
-   "r3": "teleop_unknown",
-   "r4": "estimated_goal",
-   "r5": "busy"
+   "r2": "not_ready",
+   "r3": "not_ready",
+   "r4": "replaced",
+   "r5": "found"
   },
   "tasks": [
    {
@@ -228,9 +233,8 @@
     "turn": 4,
     "frame": "f1",
     "owner": "teleop:off|task:none",
-    "terminal": "estimated_goal",
+    "terminal": "cancelled",
     "views": [
-     "f1",
      "f1",
      "f1",
      "f1"
@@ -249,15 +253,35 @@
     ],
     "gate": "accepted",
     "why": null
+   },
+   {
+    "task": "task-2",
+    "request": "r5",
+    "turn": 5,
+    "frame": "f1",
+    "owner": "teleop:off|task:task-1",
+    "terminal": "found",
+    "views": [
+     "f1"
+    ],
+    "acts": 1,
+    "search": [
+     "found"
+    ],
+    "ground": [],
+    "calibration": null,
+    "depth": [],
+    "gate": null,
+    "why": null
    }
   ],
-  "acts": 0,
+  "acts": 1,
   "motion_permitted": 1,
   "distance_claims": 0,
   "ray_depth_exposed": 0,
   "states": [
    "idle",
-   "estimated_goal"
+   "found"
   ],
   "hardware_calls": 0,
   "network_calls": 0

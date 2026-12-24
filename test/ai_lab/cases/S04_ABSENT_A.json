@@ -127,6 +127,7 @@
      "f1",
      "f1",
      "f1",
+     "f1",
      "f1"
     ],
     "acts": 0,
@@ -147,6 +148,7 @@
     "owner": "teleop:off|task:none",
     "terminal": "not_found_in_observed_views",
     "views": [
+     "f1",
      "f1",
      "f1",
      "f1",

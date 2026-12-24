@@ -93,10 +93,13 @@ def test_trace_ties_frame_turn_task_owner_and_terminal(path):
 
 
 def test_nothing_is_admitted_unless_the_gate_said_yes():
-    """Every refusal in the gate cases leaves no task, no backend run and no queued request behind."""
+    """Every refusal in the gate cases leaves no task, no backend run and no queued request behind.
+
+    r5 is a clear new order: it replaces the walk r4 and starts only after that has ended."""
     gate = run("S04_GATE_A")[0]["observed"]
-    assert gate["admitted"] == ["r4"] and gate["backend_runs"] == 1
-    assert [c["status"] for c in gate["calls"]] == ["teleop_on", "teleop_unknown", "teleop_unknown", "estimated_goal", "busy"]
+    assert gate["admitted"] == ["r4", "r5"] and gate["backend_runs"] == 2
+    assert [t["terminal"] for t in gate["tasks"]] == ["cancelled", "found"]
+    assert [c["status"] for c in gate["calls"]] == ["teleop_on", "not_ready", "not_ready", "replaced", "found"]
     busy = run("S04_BUSY_B")[0]["observed"]
     assert busy["admitted"] == ["r1"] and busy["by_call"]["r2"] == "busy" and busy["backend_runs"] == 1
 
@@ -105,12 +108,12 @@ def test_both_modes_refuse_motion_without_calibration_or_depth():
     for name in ("S04_CALIBRATION_MISSING_A", "S04_CALIBRATION_MISSING_B", "S04_CALIBRATION_SIZE_MISMATCH_A",
                  "S04_CALIBRATION_SIZE_MISMATCH_B", "S04_NO_DATA_ADMISSION_A", "S04_NO_DATA_ADMISSION_B"):
         assert run(name)[0]["observed"]["motion_permitted"] == 0, name
-    # the assistant probes depth before it searches, except just after a good probe (r2): then the target check refuses
-    for name, grounded in (("S04_DEPTH_A", [["STOPPED"], [], [], []]), ("S04_DEPTH_B", [["STOPPED"]] * 4)):
+    # the measured target refuses, before the walk owns the legs
+    for name in ("S04_DEPTH_A", "S04_DEPTH_B"):
         observed = run(name)[0]["observed"]
         assert observed["motion_permitted"] == 1  # only the control frame with a good reading
         refused = [t for t in observed["tasks"] if t["frame"] != "f_ok"]
-        assert len(refused) == 4 and all(t["gate"] is None for t in refused) and [t["ground"] for t in refused] == grounded
+        assert len(refused) == 4 and all(t["gate"] is None for t in refused) and [t["ground"] for t in refused] == [["STOPPED"]] * 4
         assert observed["admitted"] == ["r1"]
 
 

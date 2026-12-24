@@ -51,8 +51,8 @@ def test_permission_not_spent_by_the_look_is_caught_in_both_modes(monkeypatch):
     controls("S04_CONSENT_USED_A", "S04_CONSENT_USED_B")
     original = CameraConsent.authorize
 
-    async def authorize(self, *, task=False):
-        verdict = await original(self, task=task)
+    async def authorize(self, **options):
+        verdict = await original(self, **options)
         self._used = False
         return verdict
     monkeypatch.setattr(CameraConsent, "authorize", authorize)

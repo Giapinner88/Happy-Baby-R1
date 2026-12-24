@@ -35,6 +35,7 @@ SCENE = """<mujoco model="hb approach">
   <worldbody>
     <light pos="0 0 1.5" dir="0 0 -1" directional="true"/>
     <geom name="floor" size="0 0 0.05" type="plane"/>
+    {way}
     <body name="hb_object" mocap="true" pos="6 0 0.3"><geom name="hb_object" type="cylinder" size="{r} 0.3" rgba="1 0 0 1"/></body>
   </worldbody>
   <keyframe><key name="stand" qpos="0 0 0.734 1 0 0 0 -0.1 0 0 0.3 -0.2 0 -0.1 0 0 0.3 -0.2 0 0 0
@@ -100,7 +101,10 @@ def parser():
     p.add_argument("--controller", type=Path, required=True, help="built run_r1")
     p.add_argument("--project", type=Path, required=True, help="controller project directory for the simulation")
     p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--task", default="approach", choices=["approach", "point"])
+    p.add_argument("--task", default="approach", choices=["approach", "point", "walk", "arrived", "halt"],
+                   help="arrived: the pointing that follows an arrival, with the object at --bearing-deg instead of ahead")
+    p.add_argument("--turn-deg", type=float, default=0., help="with --task arrived: the body turns by this much after the last look")
+    p.add_argument("--walk", default="backward 0.50", help="with --task walk: direction and metres, as the voice asks the service")
     p.add_argument("--point-range", default="assumed", choices=["assumed", "oracle", "noisy"], help="with --task point: range given to the planner")
     p.add_argument("--pointing-fault", default="none", choices=["none", "cancel", "takeover", "stick", "estop"],
                    help="with --loop: what happens %.1f s into the pointing that follows an arrival (takeover is the START button)" % POINTING_FAULT_S)
@@ -108,6 +112,7 @@ def parser():
     p.add_argument("--distance", type=float, default=2.)
     p.add_argument("--bearing-deg", type=float, default=0.)
     p.add_argument("--range-noise", type=float, default=.03)
+    p.add_argument("--bearing-noise-deg", type=float, default=1., help="a standing robot measured about 0.1, and 0.002 for --range-noise")
     p.add_argument("--range-bias", type=float, default=1.)
     p.add_argument("--delay-s", type=float, default=.25)
     p.add_argument("--friction", type=float, default=.9)
@@ -119,6 +124,9 @@ def parser():
     p.add_argument("--rounds", type=int, default=2, help="with --loop: how many times it may search again")
     p.add_argument("--search-s", type=float, default=3., help="with --loop: how long the stand-in head scan takes")
     p.add_argument("--drop-frames", type=int, default=0, choices=[0, 1, 2], help="in every twelve captures, this many in a row give no verdict")
+    p.add_argument("--total-m", type=float, help="distance setting (unset keeps the profile)")
+    p.add_argument("--floor-noise-deg", type=float, default=0., help="tilt error of single frames, which the floor range turns into metres")
+    p.add_argument("--floor-bias-deg", type=float, default=0., help="constant tilt error of the camera, positive reads far")
     p.add_argument("--speed-mps", type=float, help="cruise speed limit (unset keeps the profile)")
     p.add_argument("--accel-mps2", type=float, help="acceleration limit (unset keeps the profile)")
     p.add_argument("--loss-mode", default="none", choices=sim_sensor.LOSS_MODES, help="tracker loss: weak_recover and weak_latched are soft (geometry), appearance_mismatch, gone and identity_change are hard")
@@ -132,8 +140,126 @@ def parser():
     p.add_argument("--worker-hang-s", type=float, default=30.)
     p.add_argument("--depth-map", default="linear", choices=sim_sensor.DEPTH_MAPS, help="compressed: far range reads short (1.5 m as 1.3, 2.0 m as 1.4)")
     p.add_argument("--control-jitter-ms", type=float, default=0., help="host jitter: one control send in five is late by up to this long")
+    p.add_argument("--way", action="append", default=[], help="a thing in the way, KIND:AHEAD:LEFT[:AFTER], see sim_obstacles.py; may be given several times")
+    p.add_argument("--watch", action="store_true", help="the obstacle watch looks at drawn pictures with YOLO, also when nothing is in the way")
+    p.add_argument("--dark", action="store_true", help="with --way or --watch: black floor and wall, little light")
+    p.add_argument("--save-pictures", action="store_true", help="with --way or --watch: keep the pictures in --out")
     p.add_argument("--limit-s", type=float, help="stop waiting for the approach after this long (default 200 with --loop, 110 otherwise)")
     return p
+
+
+def straight(a, truth, status):
+    """A walk of the assistant's own "walk" action. The arm agent is a stand-in: it only has to let go."""
+    import runtime  # noqa: F401  the backend imports it by this name
+    sys.path.insert(0, str(REPO / "assistant/runtime"))
+    from r1_assistant.backends import RobotBackends
+
+    class Robot(RobotBackends):
+        def __init__(self):
+            self.config = {"mode": "execute", "poll_s": .05}
+
+        def _agent(self, method, timeout_s=2, **params):
+            return {"status": "released"}
+    cancel, out = threading.Event(), {}
+    before = truth.read()
+    thread = threading.Thread(target=lambda: out.update(Robot().run({"action": "walk", "query": a.walk}, cancel, lambda *_: None)))
+    began = time.monotonic()
+    thread.start()
+    fault_pose = stopped_s = None
+    tilt = 0.
+    while time.monotonic() - began < 20 and (thread.is_alive() or time.monotonic() - ended < 3):
+        if thread.is_alive():
+            ended = time.monotonic()
+        state = truth.read()
+        w, x, y, z = state["qpos"][3:7]
+        tilt = max(tilt, math.degrees(math.acos(max(-1., min(1., 1 - 2 * (x * x + y * y))))))
+        if fault_pose is None and a.fault != "none" and time.monotonic() - began > a.fault_after_s:
+            fault_pose = state["qpos"][:2]
+            if a.fault == "cancel":
+                cancel.set()
+            elif a.fault == "stick":
+                remote(ly=.3)
+            elif a.fault == "runtime_killed":
+                runtime.APV.send = lambda self, *_: (_ for _ in ()).throw(ValueError("simulated process death"))
+        time.sleep(.01)
+    after = truth.read()
+    if a.fault == "stick":
+        remote()
+
+    def yaw(q):
+        return math.atan2(2 * (q[3] * q[6] + q[4] * q[5]), 1 - 2 * (q[5] ** 2 + q[6] ** 2))
+    heading = yaw(before["qpos"])
+    dx, dy = (after["qpos"][i] - before["qpos"][i] for i in (0, 1))
+    result = dict(out, walked_m=round(dx * math.cos(heading) + dy * math.sin(heading), 3), sideways_m=round(-dx * math.sin(heading) + dy * math.cos(heading), 3),
+                  turned_deg=round(math.degrees(math.remainder(yaw(after["qpos"]) - heading, 2 * math.pi)), 2), max_tilt_deg=round(tilt, 2),
+                  final_state=status.values.get("state"))
+    if fault_pose:
+        result["after_fault_m"] = round(math.dist(fault_pose, after["qpos"][:2]), 3)
+    return result
+
+
+def halt(a, truth, trace):
+    """Walks at --speed-mps and then commands zero at once, as a stop of the planner does: how far the robot still goes."""
+    import runtime
+    apv, v, target = runtime.APV(release_after_stop=True), 0., a.speed_mps or .4
+    apv.send(2, 0., 0.)
+    began = time.monotonic()
+    while time.monotonic() - began < target / .3 + 2.:
+        time.sleep(.05)
+        v = min(target, v + .3 * .045)
+        apv.send(2, v, 0.)
+    stopped, state = time.monotonic(), truth.read()
+    while time.monotonic() - stopped < 3.:
+        apv.send(2, 0., 0.)
+        time.sleep(.05)
+    apv.close()
+    q, end = state["qpos"], truth.read()["qpos"]
+    heading, rows = yaw_of(q), [r for r in trace if stopped - 1. <= r[0]]
+    along = lambda p: (p[0] - q[0]) * math.cos(heading) + (p[1] - q[1]) * math.sin(heading)
+    tilt = lambda r: math.degrees(math.acos(max(-1., min(1., 1 - 2 * (r[6] ** 2 + r[7] ** 2)))))
+    walking, after = [r for r in rows if r[0] < stopped], [r for r in rows if r[0] >= stopped]
+    return {"speed_mps": target, "true_speed_mps": round((along(q) - along(walking[0][2:])) / (stopped - walking[0][0]), 3),
+            "stop_travel_m": round(max(along(r[2:]) for r in after), 3), "end_travel_m": round(along(end), 3),
+            "sideways_m": round(-(end[0] - q[0]) * math.sin(heading) + (end[1] - q[1]) * math.cos(heading), 3),
+            "still_after_s": round(next((r[0] for r in reversed(after) if along(end) - along(r[2:]) > .02), stopped) - stopped, 2),
+            "tilt_walking_deg": round(max(map(tilt, walking)), 2), "tilt_after_deg": round(max(map(tilt, after)), 2), "lowest_pelvis_m": round(min(r[4] for r in after), 3)}
+
+
+def arrived(a, truth, scene, trace, scenario):
+    """The assistant's own pointing after an arrival, given the true position of the object, wherever it is."""
+    import numpy as np
+    import runtime  # noqa: F401  the backend imports it by this name
+    arm = ArmAgent(truth, scene)
+    robot, cancel, _ = backend(runtime, json.loads((REPO / "assistant/config/approach.json").read_text()), a, arm.speak)
+    meter = PointingMeter(scene, trace, scenario["object"])
+    meter.state(truth.read()["qpos"])
+    pelvis = meter.body("pelvis")
+    look = {"point": (meter.data.xmat[pelvis].reshape(3, 3).T @ (meter.target - meter.data.xpos[pelvis])).tolist(), "stamp": time.monotonic()}
+    if a.turn_deg:
+        time.sleep(.3)
+        agent = arm.agent
+        goal = agent.reader.latest()["body_heading_deg"] + a.turn_deg
+        agent.request("move_body", {"heading_deg": goal})
+        end = time.monotonic() + 4
+        while abs(agent.reader.latest()["body_heading_deg"] - goal) > 2 and time.monotonic() < end:
+            agent.request("state", {})
+            time.sleep(.05)
+        agent.request("stop_body", {})
+        time.sleep(1.)
+    first, before = time.monotonic(), truth.read()["qpos"]
+    result = robot._point({"arrival_look": look}, cancel, arm.speak, {"status": "estimated_goal", "answer": "thử"})
+    took = time.monotonic() - first
+    time.sleep(2)
+    rows = np.array(trace)
+    rows = rows[rows[:, 0] >= first]
+    waist = meter.model.joint("waist_yaw_joint").qposadr[0]
+    turns = np.degrees(rows[:, 2 + waist])
+    out = {"pointing": result, "took_s": round(took, 1), "waist_peak_deg": round(float(turns[np.abs(turns).argmax()]), 1), "waist_end_deg": round(float(turns[-1]), 1),
+           "body_turned_before_deg": round(math.degrees(math.remainder(yaw_of(before) - yaw_of(trace[0][2:33]), 2 * math.pi)), 1)}
+    if arm.target is not None and arm.releases:
+        out.update(arm.measure(scene, trace, scenario["object"], scenario["object"], result["status"] == "pointed"))
+    out.update(max_tilt_deg=pose_extrema(rows)[0])
+    return out
 
 
 def main():
@@ -150,9 +276,11 @@ def main():
     robots = a.sim / "unitree_mujoco/unitree_robots/r1"
     # The pid repeats across the private pid namespaces of run.sh, so the full output path keeps parallel scenes apart.
     scene = robots / ("hb_%s_%s_%d.xml" % (a.out.name, hashlib.sha256(str(a.out).encode()).hexdigest()[:10], os.getpid()))
-    scene.write_text(SCENE.format(mu=a.friction, r=radius))
+    import sim_obstacles
+    way = [sim_obstacles.parse(text) for text in a.way]
+    scene.write_text(SCENE.format(mu=a.friction, r=radius, way=sim_obstacles.physics_xml(way)))
     os.environ.update(HB_SIM_REMOTE="/run/hb/remote", HB_SIM_TRUTH="/run/hb/truth", HB_PROJECT_DIR=str(a.project.resolve()),
-                      R1_APPROACH_PORT="5573", R1_APPROACH_ALLOW_NONZERO="1", HOME="/run/hb",
+                      R1_APPROACH_PORT="5573", P4_WAIST_PORT="5574", P4_YAW_PORT="5571", R1_APPROACH_ALLOW_NONZERO="1", HOME="/run/hb",
                       LP_NUM_THREADS="1", OMP_NUM_THREADS="1")
     Path("/run/hb/remote").write_bytes(bytes(72))
     Path("/run/hb/truth").write_bytes(bytes(4096))
@@ -208,12 +336,15 @@ def main():
         heading = math.atan2(2 * (w * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz)) + angle
         centre = x + (a.distance + radius) * math.cos(heading), y + (a.distance + radius) * math.sin(heading)
         place(*centre, a.height)
-        scenario = {"object": [*centre, .5 if a.task == "approach" and a.height == .3 else a.height], "radius": radius, "range_noise": a.range_noise, "range_bias": a.range_bias,
+        scenario = {"object": [*centre, .5 if a.task == "approach" and a.height == .3 else a.height], "radius": radius, "range_noise": a.range_noise, "bearing_noise_deg": a.bearing_noise_deg, "range_bias": a.range_bias,
                     "delay_s": a.delay_s, "seed": a.seed, "marks": str(a.out / "marks.jsonl")}
         if a.task == "approach":
+            if way or a.watch:
+                scenario["way"] = dict(things=way, dark=a.dark, save=str(a.out / "pictures") if a.save_pictures else None)
+                (a.out / "pictures").mkdir()
             scenario.update(start=[x, y], w2=dict(drop_frames=a.drop_frames,
                 loss_mode=a.loss_mode, loss_after_m=a.loss_after_m, verdict_gap_s=a.verdict_gap_s, verdict_gap_after_m=a.verdict_gap_after_m,
-                camera_gap_s=a.camera_gap_s, camera_gap_after_m=a.camera_gap_after_m, depth_map=a.depth_map,
+                camera_gap_s=a.camera_gap_s, camera_gap_after_m=a.camera_gap_after_m, depth_map=a.depth_map, floor_deg=[a.floor_noise_deg, a.floor_bias_deg],
                 worker_fault=a.worker_fault, worker_fault_after_m=a.worker_fault_after_m, worker_hang_s=a.worker_hang_s))
         os.environ["HB_SIM_SCENARIO"] = json.dumps(scenario)
         time.sleep(.2)
@@ -232,16 +363,33 @@ def main():
             recorder.join()
             result.update(measure(trace, scenario, scene, None, None, time.monotonic()), final_state=status.values.get("state"))
             return
+        if a.task == "arrived":
+            result.update(arrived(a, truth, scene, trace, scenario), final_state=status.values.get("state"))
+            stop.set()
+            recorder.join()
+            return
+        if a.task == "halt":
+            result.update(halt(a, truth, trace), final_state=status.values.get("state"))
+            stop.set()
+            recorder.join()
+            return
+        if a.task == "walk":
+            result.update(straight(a, truth, status))
+            stop.set()
+            recorder.join()
+            return
         import runtime
         import sim_sensor
         runtime.perception, runtime.Sensor = sim_sensor.perception_stamped, sim_sensor.StampedSensor
+        if "way" in scenario:
+            runtime.obstacle_stop.watch = sim_obstacles.watch
         profile = json.loads((REPO / "assistant/config/approach.json").read_text())
         # Same four switches install_assistant.sh turns on for a run with an operator.
         profile["execute"] = profile["clear_corridor_confirmed"] = True
         profile["planner"]["corridor"]["operator_confirmed"] = True
         profile["gait_approach"]["execute_enabled"] = True
         profile.update(runs_dir=str(a.out / "approach"), active_marker="/run/hb-approach/active", camera_lock="/run/hb-approach/camera.lock")
-        for key, value in (("max_v_mps", a.speed_mps), ("max_accel_mps2", a.accel_mps2)):
+        for key, value in (("max_v_mps", a.speed_mps), ("max_accel_mps2", a.accel_mps2), ("max_total_commanded_m", a.total_m)):
             if value is not None:
                 profile["rolling"][key] = value
         runtime.validate_config(profile)
@@ -314,6 +462,8 @@ def main():
         recorder.join()
         result.update(measure(trace, scenario, scene, moving, fault_at, ended), **hold_stats(a.out / "controller.log"))
         result.update(arrival_check(result))
+        if way:
+            result["way"] = sim_obstacles.clearance(scene, trace, len(way))
         if a.loop:
             result.update(arm.measure(scene, trace, [*centre, a.height], scenario["object"], (result.get("pointing") or {}).get("status") == "pointed"),
                           arm_still_owned=robot.pointing, pointing_fault=a.pointing_fault,
@@ -538,18 +688,29 @@ class ArmAgent:
         at = {name: int(model.joint(name).qposadr[0]) for name in robot_agent.ARM_JOINTS + ("waist_roll_joint", "waist_yaw_joint")}
 
         class State(robot_agent.RobotState):
+            goal = None
+
             def __init__(self, interface):
                 self.motion = robot_agent.Motion()
 
             def latest(self):
                 q = truth.read()["qpos"]
                 self.motion.add(time.monotonic(), math.degrees(yaw_of(q)), robot_agent.stick_moved(Path("/run/hb/remote").read_bytes()[:40]))
-                return {"time_s": time.monotonic(), "q": [q[at[name]] for name in robot_agent.ARM_JOINTS] + [0., 0.],
+                waist = math.degrees(q[at["waist_yaw_joint"]])
+                now, old = time.monotonic(), getattr(self, "old", None)
+                if old is None or now - old[0] >= .02:
+                    self.speed = 0. if old is None else (waist - old[1]) / (now - old[0])
+                    self.old = now, waist
+                goal = self.goal and self.goal()   # no head here: it is where it was told to be
+                head = math.degrees(goal[1][-2]) if goal else 0.
+                return {"waist_yaw_deg": waist, "waist_speed_deg_s": self.speed, "head_yaw_deg": head, "head_speed_deg_s": 0.,
+                        "time_s": now, "q": [q[at[name]] for name in robot_agent.ARM_JOINTS] + [0., 0.],
                         "waist_roll_rad": q[at["waist_roll_joint"]], "waist_yaw_rad": q[at["waist_yaw_joint"]], "body_heading_deg": math.degrees(yaw_of(q))}
         robot_agent.RobotState = State
         robot_agent.open = lambda path, mode: open("/run/hb/arm_sender.lock", mode)  # /tmp is shared by parallel trials, /run is not
         self.goals, self.releases, self.began, self.target, self.said, self.quiet = [], [], None, None, None, None
         self.agent = robot_agent.Agent(argparse.Namespace(runtime_root=str(REPO), interface="lo", yaw_port=5571))
+        self.agent.reader.goal = lambda: self.agent.goal
         ramp = self.agent.set_joints
 
         def set_joints(joints, **options):
@@ -997,7 +1158,7 @@ def measure(trace, scenario, scene, moving, fault_at, ended):
     data = mujoco.MjData(model)
     data.mocap_pos[0] = scenario["object"] if scenario["object"][2] != .5 else [*scenario["object"][:2], .3]
     target = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "hb_object")
-    robot = [g for g in range(model.ngeom) if g != target and model.geom_bodyid[g] and (model.geom_contype[g] or model.geom_conaffinity[g])]
+    robot = [g for g in range(model.ngeom) if model.body_rootid[model.geom_bodyid[g]] == model.body("pelvis").id and (model.geom_contype[g] or model.geom_conaffinity[g])]   # not a thing in the way
     rows = np.array(trace)
     planar = np.hypot(rows[:, 2] - scenario["object"][0], rows[:, 3] - scenario["object"][1]) - scenario["radius"]
 

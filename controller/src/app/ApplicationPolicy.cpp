@@ -143,7 +143,7 @@ void Application::AdvanceLocoModeSwap(const RobotState& rs) {
     const bool same_ctrl = next == locomotion_;
     const bool upper_idle = arm_gesture_.Idle() && gesture_history_release_s_ <= 0.0f &&
                             StreamWeight() <= 0.0f && h4_history_release_s_ <= 0.0f &&
-                            h4_head_release_s_ <= 0.0f;
+                            h4_head_release_s_ <= 0.0f && !waist_.Owned();
     bool stable = rs.gyro.norm() <= tuning_.gait_stability_gyro_norm &&
                   JointVelocityRms(rs) <= tuning_.gait_stability_joint_velocity_rms;
     if (const GaitModeScheduler* fsm = GaitFsmOf(locomotion_)) {
@@ -205,6 +205,7 @@ void Application::RunPolicy(const InputCommand& cmd) {
 
     // Giữ hướng khi đi thẳng: có thể ghi đè cmd_yaw_ bằng lệnh sửa (no-op nếu tắt).
     ApplyHeadingHold(rs);
+    UpdateWaist(cmd, rs, holding);
 
     const UpperBodyCommand ub = UpdateUpperBody(
         cmd, rs, caps, holding, move_intent,
@@ -247,6 +248,7 @@ void Application::RunPolicy(const InputCommand& cmd) {
         if (ub.use_teleop) (ub.use_assist ? assist_ : teleop_).BlendInto(overlay_q);
         else               arm_gesture_.BlendInto(overlay_q);
     }
+    if (waist_.Owned()) send_q[spec::kWaistYawPolicyIdx] = waist_.Target();
     if (tuning_.state_motion_guard) {
         const auto finite = [](const auto& values) {
             return std::all_of(values.begin(), values.end(), [](float x) { return std::isfinite(x); });
@@ -376,6 +378,29 @@ void Application::UpdateBaseCommand(const InputCommand& cmd, const PolicyOverlay
         cmd_yaw_ = requested_yaw;
     } else {
         cmd_vx_ = cmd_vy_ = cmd_yaw_ = 0.0f;
+    }
+}
+
+void Application::UpdateWaist(const InputCommand& cmd, const RobotState& rs, bool holding) {
+    if (state_ != AppState::kLocomotion) {
+        waist_.Drop();
+        return;
+    }
+    // target_*: the raw stick, which stays visible while the velocity ramp is held at zero below.
+    const bool stick = std::abs(cmd.vx) > .05f || std::abs(cmd.vy) > .05f || std::abs(cmd.yaw) > .05f ||
+                       std::abs(cmd.target_vx) > 1e-3f || std::abs(cmd.target_vy) > 1e-3f ||
+                       std::abs(cmd.target_yaw) > 1e-3f;
+    const bool abort = stick || holding || teleop_runtime_on_ || cmd.want_teleop_toggle ||
+                       loco_mode_ != LocoMode::kWalk || !cmd.is_active ||
+                       !input_.gamepad().InputActive() || !input_.gamepad().packet_valid();
+    // Only the Flat-Plus gait contract was checked with the waist hidden from it.
+    const bool may_start = dynamic_cast<const FlatPlusGaitController*>(active_) != nullptr &&
+        blend_alpha_ >= 1.0f && cmd_vx_ == 0.0f && cmd_vy_ == 0.0f && cmd_yaw_ == 0.0f &&
+        rs.gyro.norm() <= tuning_.gait_stability_gyro_norm &&
+        JointVelocityRms(rs) <= tuning_.gait_stability_joint_velocity_rms;
+    if (waist_.Update(rs.q[spec::kWaistYawPolicyIdx], may_start, abort, spec::kLoopDt)) {
+        cmd_vx_ = cmd_vy_ = cmd_yaw_ = 0.0f;
+        input_.ZeroVelocity();
     }
 }
 
@@ -615,6 +640,7 @@ bool Application::StepPolicy(const RobotState& rs, const PolicyOverlayCaps& caps
         ctx.arm_authority = ub_active ? tuning_.armres_authority_overlay
                                       : tuning_.armres_authority_idle;
     }
+    ctx.waist_yaw_hidden = waist_.Owned();
     if (ub_active && (gesture_overlay_supported || h4_overlay_supported)) {
         // H4/gait mask frame 83-D before history. Feedforward balance stays
         // legacy-only until it has its own acceptance evidence.

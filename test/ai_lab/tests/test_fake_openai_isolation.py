@@ -40,8 +40,11 @@ def test_product_never_imports_fake_openai():
 
 def test_product_has_no_dynamic_fake_import():
     markers = (*IMPORTS, "fake_openai/", "speed/fakes", "test/ai_lab")
-    for path, node in product_nodes():
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+    text = set()  # docstrings: nothing imports from them, and they may name the bench
+    for path, node in product_nodes():  # an expression statement comes before the string in it
+        if isinstance(node, ast.Expr):
+            text.add(node.value)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node not in text:
             assert not any(marker in node.value for marker in markers), path
 
 

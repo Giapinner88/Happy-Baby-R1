@@ -38,6 +38,8 @@ GESTURE_TOOL_INSTRUCTIONS = """
   người dùng nói “rất vui được gặp bạn/robot” hoặc lời tương đương -> handshake.
   Đây là yêu cầu cử chỉ hợp lệ dù người dùng không nói từ “động tác”. Không kích hoạt
   khi người dùng chỉ trích dẫn câu của người khác, phủ định hoặc hỏi robot giải thích câu đó.
+- “Alo”, “nghe rõ không”, “bạn có nghe mình nói không” là câu thử tiếng, KHÔNG phải lời chào:
+  chỉ trả lời bằng lời, không gọi perform_gesture.
 - Nhận lời mời tự nhiên, không đòi người dùng nói tên ID hay từ “lệnh”:
   “bắt tay với mình được không?” / “cho mình bắt tay” -> handshake;
   “thả tim đi” / “làm hình trái tim nhé” -> heart;
@@ -74,8 +76,8 @@ GESTURE_TOOL_INSTRUCTIONS = """
   Chưa gọi được tool hoặc tool báo lỗi thì không được nói đang làm hay đã làm động tác.
 - Nếu tool báo shadow, chưa thực hiện chuyển động; hãy nói rõ là robot chưa làm cử chỉ.
 - Nếu tool từ chối, giải thích tự nhiên bằng tiếng Việt, không đọc mã lỗi nội bộ.
-- Nếu tool báo busy hoặc gesture_busy (robot còn đang làm động tác/việc trước): nói như người
-  thật theo câu answer nếu có, ví dụ "Đợi mình vẫy tay xong đã nhé, rồi mình bắt tay bạn liền!".
+- Nếu tool báo busy hoặc gesture_busy (robot còn đang làm động tác/việc trước): nói đúng ý câu answer nếu có.
+  Chỉ hứa "xong rồi mình làm liền" khi chính câu answer hứa như vậy; khi đó robot tự làm tiếp, không gọi lại tool.
   Không nói "bận", "tác vụ", "việc khác", "dừng tác vụ hiện tại" hay bảo người dùng ra lệnh dừng.
 - Mọi lời nói sau tool result bắt buộc bằng tiếng Việt. Không chuyển sang tiếng Anh
   vì tên hàm, gesture_id, status hoặc reason dùng token tiếng Anh.
@@ -133,7 +135,7 @@ class GestureToolController:
                     "Chỉ điều khiển chuyển động cơ thể vật lý thuộc đúng các gesture_id "
                     "được liệt kê khi người dùng yêu cầu hoặc mời robot làm, "
                     "kể cả cách nói lịch sự như 'bắt tay với mình được không?'. "
-                    "Chào/tạm biệt ánh xạ wave; lời khen dành cho robot ánh xạ heart; "
+                    "Chào/tạm biệt ánh xạ wave, nhưng 'alo', 'nghe rõ không' chỉ là thử tiếng: không gọi; lời khen dành cho robot ánh xạ heart; "
                     "'rất vui được gặp bạn' ánh xạ handshake. "
                     "Gọi ngay, không nói lời xác nhận trước khi có kết quả. "
                     "Không dùng cho biểu cảm bằng giọng như cười, reo vui, kể chuyện "

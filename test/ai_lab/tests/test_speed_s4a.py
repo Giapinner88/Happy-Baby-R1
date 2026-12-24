@@ -9,7 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "assistant" / "runtime"))
-from r1_assistant import service, voice  # noqa: E402
+from r1_assistant import service, trouble, voice  # noqa: E402
 
 
 class Backend(object):
@@ -215,7 +215,7 @@ def test_voice_waits_and_reports_the_result(monkeypatch):
     asyncio.run(voice.invoke(params, "find_and_point"))
     assert time.monotonic() - begin < 0.15  # no sleep between the two waits
     assert [path for path, _ in log] == ["/tasks", "/status/wait", "/status/wait"]
-    assert log[1][1] == {"task_id": "t", "wait_ms": 1000}
+    assert log[1][1] == {"task_id": "t", "wait_ms": 1000, "stage": "looking"}
     assert params.results == [{"status": "completed", "answer": "xong", "task_id": "t"}]
 
 
@@ -342,3 +342,36 @@ def test_http_round_trip_through_the_real_server(world, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+STOPPING = {"status": "cancel_requested", "task_id": "t", "stop": {"status": "cancel_requested"}, "answer": trouble.STOPPING[0]}
+
+
+@pytest.mark.parametrize("asked,states,status,answer", [
+    (STOPPING, [RUNNING, RUNNING, {"status": "cancelled", "active": False, "task_id": "t"}], "cancelled", voice.STOPPED),
+    (STOPPING, [RUNNING, {"status": "fault", "active": True, "task_id": "t"}], "stop_unconfirmed", None),
+    (dict(STOPPING, stop={"status": "stop_unconfirmed"}), [RUNNING], "stop_unconfirmed", None),
+    (dict(STOPPING, stop={"status": "stop_unconfirmed"}), [RUNNING, DONE], "cancelled", voice.STOPPED),
+    (STOPPING, [RUNNING], "cancel_requested", trouble.STOPPING),
+    ({"status": "idle", "active": False}, [], "idle", None)])
+def test_a_stop_is_told_only_when_the_task_is_over(monkeypatch, asked, states, status, answer):
+    monkeypatch.setattr(voice, "STOP_WAIT_S", .3)
+    monkeypatch.setattr(voice, "STOP_POLL_S", .02)
+    serve(monkeypatch, {"/cancel": [asked], "/status": states})
+    params = Params()
+    asyncio.run(voice.cancel(params))
+    said, = params.results
+    assert said["status"] == status and (answer is None or said["answer"] in answer)
+    assert status == "cancelled" or "dừng rồi" not in said.get("answer", "")
+    assert status != "stop_unconfirmed" or said["answer"] == trouble.NOT_STOPPED
+
+
+def test_the_stop_of_a_real_task_waits_for_its_end(world, monkeypatch):
+    coordinator, _ = world
+    task_id = start(coordinator)
+    monkeypatch.setattr(voice, "call", lambda path, payload: coordinator.route(path, payload)[1])
+    params = Params()
+    asyncio.run(voice.cancel(params))
+    said, = params.results
+    assert said.pop("answer") in voice.STOPPED and said == {"status": "cancelled", "task_id": task_id}
+    assert coordinator.active is None

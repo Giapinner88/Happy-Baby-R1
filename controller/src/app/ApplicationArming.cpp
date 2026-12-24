@@ -100,6 +100,7 @@ bool Application::TickDisarmed(const InputCommand& cmd) {
 void Application::EnterConflict() {
     armed_ = false;
     state_ = AppState::kConflict;
+    waist_.Drop();
     ClearVoiceCommandGesture();
     arm_gesture_.Cancel();
     conflict_flag_.store(false);
@@ -136,6 +137,7 @@ void Application::EnterDisarmed() {
     // subsequent tick must remain silent until a new, neutral-rearmed handover.
     armed_ = false;
     state_ = AppState::kDisarmed;
+    waist_.Drop();
     active_ = nullptr;
     input_.ZeroVelocity();
     cmd_vx_ = cmd_vy_ = cmd_yaw_ = 0.0f;

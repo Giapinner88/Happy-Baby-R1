@@ -71,6 +71,19 @@ class VisionToolControllerTest(unittest.IsolatedAsyncioTestCase):
         await controller.inspect_camera(params)
         self.assertEqual(order, ["image", "result"])
 
+    async def test_the_open_question_goes_with_the_picture(self):
+        controller = self.controller()
+        controller._capture_authorized = lambda *a, **k: CameraCapture(jpeg=b"\xff\xd8frame\xff\xd9", elapsed_ms=1., sha256="abc")
+        for arguments, there in (({"question": "có mấy người", "where": "bên trái bạn"}, True), ({}, False)):
+            params, got = FakeParams(), []
+            params.arguments = arguments
+
+            async def result(value):
+                got.append(value["guidance"])
+            params.result_callback.side_effect = result
+            await controller.inspect_camera(params)
+            self.assertEqual("Ảnh chụp bên trái bạn. Câu cần trả lời: \"có mấy người\"" in got[0], there)
+
     async def test_capture_failure_returns_safe_result_without_image(self):
         controller = self.controller()
 

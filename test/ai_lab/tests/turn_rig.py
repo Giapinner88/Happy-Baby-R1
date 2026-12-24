@@ -381,7 +381,13 @@ class Rig:
         async def drop():
             await self.llm.send_client_event(events.InputAudioBufferClearEvent())
         self.mic.set_turn_discard_hook(drop)
-        self.opened, self.unclean = 0, False
+        self.opened, self.unclean, self.spoke = 0, False, False
+        speaking = self.gate.set_voice_speaking
+
+        async def noted(on):
+            await speaking(on)
+            self.spoke = self.spoke or on
+        self.gate.set_voice_speaking = noted
         self.chunk_wait_s = 0.002  # CHUNK_S plays in real time, for what the product measures on a clock
 
         def open_turn():
@@ -465,6 +471,7 @@ class Rig:
         value, samples = level + 10 * self.voices, round(seconds / CHUNK_S) * CHUNK
         self.server.phrases[value] = (phrase, samples)
         await self.play(np.full(samples, value))
+        self.spoke = False
 
     async def click(self):
         """15 ms: loud, but not a word."""
@@ -477,6 +484,8 @@ class Rig:
 
     async def robot_done(self):
         """The robot has started to talk, has finished, and the echo tail is over. The room is quiet."""
-        await self.until(lambda: self.gate.snapshot.voice_speaking or not self.tts.free.is_set())
+        # `spoke`: its short answer may be over already on a busy machine, before the test comes here.
+        await self.until(lambda: self.spoke or self.gate.snapshot.voice_speaking or not self.tts.free.is_set())
         while self.gate.snapshot.voice_speaking:
             await self.quiet(CHUNK_S)
+        self.spoke = False

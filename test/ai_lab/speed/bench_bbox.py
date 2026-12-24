@@ -93,7 +93,8 @@ def completed(value):
 
 REFUSAL = {"status": "completed", "output": [{"type": "message", "content": [{"type": "refusal", "refusal": "no"}]}]}
 RED, MORE = "quả bóng đỏ", "quả bóng đỏ có chữ"
-CENTRE, LEFT, RIGHT, FAR = box(450, 400, 550, 600), box(300, 400, 400, 600), box(600, 400, 700, 600), box(60, 400, 160, 600)
+# With the camera 22 deg down, LEFT is about 22 deg to the side, inside the 25 deg of the head; FAR needs the waist.
+CENTRE, LEFT, RIGHT, FAR = box(450, 400, 550, 600), box(315, 400, 415, 600), box(600, 400, 700, 600), box(60, 400, 160, 600)
 MATCH = {"kind": "match", "colour": "match", "attributes": "match"}
 
 

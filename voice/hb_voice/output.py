@@ -10,6 +10,7 @@ import time
 from array import array
 from pathlib import Path
 
+import numpy as np
 from loguru import logger
 
 from pipecat.audio.utils import create_stream_resampler
@@ -121,7 +122,32 @@ LEAD_S = 0.25
 WRITE_S = 0.1
 HOLD_LIMIT_S = 3.0  # a hold that nobody ends must not leave the robot silent
 STOP_ACK_S = 0.5
+DRY_LOG_S = 0.06  # heard as a break; the pauses of the voice itself are in the sound and do not count
+# The first sound waits until so much of it is here, but not longer than START_WAIT_S. On 2026-12-24 the OpenAI reader sent 0.4 s
+# of a sentence and then nothing for 0.6 s: a hole of 240 ms in the first word.
+START_S = 0.8
+START_WAIT_S = 0.35
+# The controller takes the speaker for 4.3 s when the battery is low. Then the answer goes on from the last short pause in it.
+BACK_S = 1.5
+PAUSE_S = 0.08
+RESUME_LIMIT_S = 8.0  # what is older than this fits nothing any more
 STOPPED_MESSAGE = "r1_bridge speaker stopped"
+
+
+def _after_pause(pcm: bytes, rate: int) -> int:
+    """Where to begin again: the byte behind the last pause of PAUSE_S in this sound, or its end if there is none."""
+    step = rate // 100
+    samples = np.abs(np.frombuffer(pcm, np.int16).astype(np.int32))
+    count = len(samples) // step
+    if not count:
+        return len(pcm)
+    peaks = samples[len(samples) - count * step:].reshape(count, step).max(1)
+    quiet = peaks < max(200, 0.03 * peaks.max())
+    need = round(PAUSE_S * 100)
+    for end in range(count, need - 1, -1):
+        if quiet[end - need:end].all():
+            return len(pcm) - (count - end) * step * 2
+    return len(pcm)
 
 
 class UnitreeSpeakerBridge(FrameProcessor):
@@ -187,7 +213,11 @@ class UnitreeSpeakerBridge(FrameProcessor):
         self._queue = bytearray()  # PCM of the bridge format that was not written yet
         self._pump_task: asyncio.Task | None = None
         self._wake = asyncio.Event()
-        self._held_until = 0.0
+        self._held_until, self._was_held = 0.0, False
+        self._whole = True  # nothing more of this answer is to come from the TTS, so the start need not wait for it
+        self._queued_at: float | None = None  # when the first sound of the queue came
+        self._history = bytearray()  # the last BACK_S of what was written
+        self._taken_at: float | None = None  # the controller has the speaker since then
         self._written = 0  # bytes since the start, without what stop_now() cut off
         self._answer_from = 0  # value of _written where the current answer starts
         self._stopping: asyncio.subprocess.Process | None = None
@@ -213,9 +243,33 @@ class UnitreeSpeakerBridge(FrameProcessor):
             # cannot retract.
             self._clear_deferred_audio()
             await self._preempt_process()
+        elif old.speaker_allowed and not new.speaker_allowed:
+            self._step_back()
         elif not old.speaker_allowed and new.speaker_allowed:
+            taken_at, self._taken_at = self._taken_at, None
+            if taken_at is not None and time.monotonic() - taken_at > RESUME_LIMIT_S:
+                logger.info("The speaker was taken for {:.1f}s: the rest of the answer is dropped", time.monotonic() - taken_at)
+                self._clear_deferred_audio()
+                self._drop_queue()
+                self._drop_until_next_tts = not self._whole
             self._start_pump()
             await self._flush_deferred_audio()
+
+    def _step_back(self) -> None:
+        """Somebody else has the speaker now: what was written and not heard, and the words back to the last pause, are said again."""
+        self._taken_at = time.monotonic()
+        unplayed = self._unplayed_bytes()
+        if not (unplayed or self._queue):
+            return
+        heard = len(self._history) - unplayed
+        back = len(self._history) - _after_pause(bytes(self._history[:max(0, heard)]), self._sample_rate)
+        back = min(back, self._written - self._answer_from, len(self._history)) & ~1
+        if back > 0:
+            self._queue[:0] = self._history[-back:]
+            del self._history[-back:]
+            self._written -= back
+        self._playback_deadline = time.monotonic()
+        logger.info("The answer goes on {:.2f}s before the place where it was stopped", max(0, back - unplayed) / 2 / self._sample_rate)
 
     def _clear_deferred_audio(self) -> None:
         self._deferred_audio.clear()
@@ -253,7 +307,7 @@ class UnitreeSpeakerBridge(FrameProcessor):
 
     async def hold(self) -> None:
         """Pause the answer. What the bridge already has (at most LEAD_S) is still played; nothing is lost."""
-        self._held_until = time.monotonic() + HOLD_LIMIT_S
+        self._held_until, self._was_held = time.monotonic() + HOLD_LIMIT_S, True
 
     async def resume(self) -> None:
         self._held_until = 0.0
@@ -289,11 +343,17 @@ class UnitreeSpeakerBridge(FrameProcessor):
         """
         return max(0, self._written - self._unplayed_bytes() - self._answer_from) / (self._sample_rate * 2)
 
+    def left_s(self) -> float:
+        """Seconds of speech that are here and not played yet; 0 when nothing is heard."""
+        return max(0.0, self._playback_deadline - time.monotonic()) + len(self._queue) / (self._sample_rate * 2)
+
     def _unplayed_bytes(self) -> int:
         return int(max(0.0, self._playback_deadline - time.monotonic()) * self._sample_rate) * 2
 
     def _drop_queue(self) -> None:
         self._queue.clear()
+        self._history.clear()
+        self._queued_at = None
         self._answer_from = min(self._answer_from, self._written)
 
     def _start_pump(self) -> None:
@@ -316,7 +376,9 @@ class UnitreeSpeakerBridge(FrameProcessor):
                     return  # started again when the speaker is free
                 now = time.monotonic()
                 lead = self._playback_deadline - now
-                if now < self._held_until:
+                if lead <= 0 and (wait_s := self._start_wait_s(now)) > 0:
+                    await self._wait(wait_s)
+                elif now < self._held_until:
                     await self._wait(self._held_until - now)
                 elif lead > LEAD_S - WRITE_S:
                     await asyncio.sleep(lead - (LEAD_S - WRITE_S))
@@ -326,6 +388,12 @@ class UnitreeSpeakerBridge(FrameProcessor):
                     await self._write_to_bridge(size)
         finally:
             self._pump_task = None
+
+    def _start_wait_s(self, now: float) -> float:
+        """Nothing plays now: how much longer to collect sound, so that the next words come without a hole."""
+        if self._whole or self._queued_at is None or len(self._queue) >= START_S * self._sample_rate * 2:
+            return 0.0
+        return self._queued_at + START_WAIT_S - now
 
     async def _write_to_bridge(self, size: int) -> None:
         if self._stopping:
@@ -339,14 +407,23 @@ class UnitreeSpeakerBridge(FrameProcessor):
             self._stopping = None
         process = await self._ensure_process()
         if not process or not process.stdin:
-            self._drop_queue()
-            return
+            if not self._gate or self._gate.snapshot.speaker_allowed:
+                self._drop_queue()
+            return  # otherwise it goes on when the speaker is free
         # Nothing awaits between here and the end of the bookkeeping, so a stop never sees half of it.
         audio = bytes(self._queue[:size])
-        if not audio or self._stopping or time.monotonic() < self._held_until:
+        if not audio or self._stopping or time.monotonic() < self._held_until or self._gate and not self._gate.snapshot.speaker_allowed:
             return
         del self._queue[:size]
+        self._queued_at = time.monotonic() if self._queue else None
+        self._history += audio
+        del self._history[:-int(self._sample_rate * (BACK_S + LEAD_S)) * 2]
         starts_at = max(time.monotonic(), self._playback_deadline)
+        dry_s = starts_at - self._playback_deadline
+        if self._bot_speaking and dry_s >= DRY_LOG_S:
+            logger.info("Speech had a gap of {:.0f} ms: {}", dry_s * 1000,
+                        "it was held for a sound" if self._was_held else "the next sound came late")
+        self._was_held = False
         self._written += len(audio)
         self._extend_playback_deadline(len(audio))
         try:
@@ -555,6 +632,8 @@ class UnitreeSpeakerBridge(FrameProcessor):
             return
 
         audio = await self._resampler.resample(audio, frame.sample_rate, self._sample_rate)
+        if audio and not self._queue:
+            self._queued_at = time.monotonic()
         self._queue += self._apply_gain(audio)
         self._start_pump()
 
@@ -691,7 +770,7 @@ class UnitreeSpeakerBridge(FrameProcessor):
             # _preempt_process() (đường double-tap Select) chỉ xả được PCM ĐÃ xếp
             # hàng; nó không chặn được frame đến muộn — những frame đó sẽ được ghi
             # thẳng vào tiến trình bridge mới và phát đè lên câu trả lời mới.
-            self._drop_until_next_tts = True
+            self._drop_until_next_tts = self._whole = True
             self._clear_deferred_audio()
             self._drop_queue()
             # Trạng thái bộ lọc thuộc về luồng vừa bị bỏ; mang sang lượt sau là méo.
@@ -699,7 +778,7 @@ class UnitreeSpeakerBridge(FrameProcessor):
             async with self._write_lock:
                 self._resampler = create_stream_resampler(quality="QQ")
         elif isinstance(frame, TTSStartedFrame):
-            self._drop_until_next_tts = False
+            self._drop_until_next_tts = self._whole = False
             if self._gate and not self._gate.snapshot.speaker_allowed:
                 self._drop_queue()
             # A new response supersedes any old response that was waiting for
@@ -717,7 +796,8 @@ class UnitreeSpeakerBridge(FrameProcessor):
             # Generation can finish while the speaker bridge still has seconds
             # of queued PCM.  _clear_voice_after_idle sends BotStopped only once
             # the estimated playback deadline has elapsed.
-            pass
+            self._whole = True
+            self._wake.set()
         elif isinstance(frame, (CancelFrame, EndFrame)):
             await self._stop_process()
 

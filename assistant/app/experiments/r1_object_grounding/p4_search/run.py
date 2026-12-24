@@ -8,10 +8,11 @@ from pathlib import Path
 import shlex
 import signal
 import sys
-from backends import Replay,FeedbackReplay,ProcessBackend,AgentBackend,PipelineBackend,FrontGateReplay,FrontGatePipelineBackend
-from front_gate import FrontGatePipeline,QwenHttpGrounder,validate_front_gate_config
+from backends import prune_missed,Replay,FeedbackReplay,ProcessBackend,AgentBackend,PipelineBackend,FrontGateReplay,FrontGatePipelineBackend
+from front_gate import FrontGatePipeline,QwenHttpGrounder,validate_front_gate_config,watched_words
 from perception_worker import ViewPool,settings_from_args
 from search import Finished,Search,validate_config
+import watcher
 
 HERE=Path(__file__).resolve().parent
 
@@ -37,6 +38,7 @@ def main():
     p.add_argument('--front-gate-config',type=Path,help='JSON config for YOLO26n front-gate filter and verifier')
     p.add_argument('--current-view-only',action='store_true',help='Check only the current front view without scanning or pointing')
     p.add_argument('--prefer-heading-deg',type=float,help='Body-frame IMU heading where the object was last seen; candidates there go first')
+    p.add_argument('--known-target',type=lambda text:[float(v) for v in text.split(',')],help='HEADING,ELEVATION in deg of the object found a moment ago: face it and look again instead of searching')
     p.add_argument('--resume-run',type=Path,help='Reuse two candidate boxes and capture from a prior clarification')
     p.add_argument('--candidate-index',type=int,choices=(0,1))
     p.add_argument('--cancel-file',type=Path)
@@ -107,7 +109,12 @@ def main():
         pool=ViewPool(a.perception_workers,settings_from_args(args),a.perception_ready_timeout_s,a.perception_view_timeout_s)
         b=(FrontGatePipelineBackend(transport,out,fg_pipeline,args,pool,turn_id=out.name,scope=fg_scope)
            if fg_pipeline else PipelineBackend(transport,out,args,pool))
+        if fg_pipeline:b.face_only=a.face_only;b.warm()
+    if fg_pipeline and not a.replay and fg_pipeline.detector is not None and fg_pipeline.config['watch']['enabled']:
+        b.seen_words,b.seen_name=watched_words(a.query,fg_pipeline.config,fg_pipeline.detector.names)
+        b.seen=watcher.recall(b.seen_words);save('remembered.json',b.seen)
     if a.prefer_heading_deg is not None:b.expected={'heading_deg':a.prefer_heading_deg,'elevation_deg':None,'tolerance_deg':2*c['same_object_deg'],'required':False}
+    if a.known_target is not None:c['known_target']=dict(zip(('heading_deg','elevation_deg'),a.known_target))
     original=b.cancelled;cancelled=[False]
     b.cancelled=lambda:cancelled[0] or (a.cancel_file is not None and a.cancel_file.exists()) or original()
     handlers={}
@@ -118,7 +125,8 @@ def main():
             pool.cancelled=b.cancelled
             # Warmed while the arms rest and the head turns; the search does not wait for it. A resumed run reuses its
             # captured view and starts the workers only if it has to look again.
-            if not a.resume_run:pool.start()
+            # A local verifier plans in this process: the two workers would only take the CPU while the search begins.
+            if not a.resume_run and not fg_local:pool.start()
         with (out/'events.jsonl').open('w') as log:
             def emit(event):log.write(json.dumps({'round':round_index+1,**event},ensure_ascii=False)+'\n');log.flush()
             episodes=[];query=a.query;round_index=0
@@ -166,7 +174,8 @@ def main():
         return 1 if result['status']=='failed' else 0
     finally:
         if pool:
-            pool.close();save('perception_workers.json',pool.stats)
+            pool.close();save('perception_workers.json',pool.stats);prune_missed(out.parent)
+            watcher.learn(getattr(b,'looked',[]))   # what this search saw in the other directions helps the next one
         for sig,handler in handlers.items():signal.signal(sig,handler)
 
 

@@ -340,7 +340,7 @@ def test_ownership_and_turn_mismatch_rejected(bad_reply, expected_status):
 
 
 # ---------------------------------------------------------------- 4. Blur, unsupported, timeout, error, bounded fallback
-def test_blurry_image_unassessable_skips_verifier():
+def test_blurry_image_is_searched_but_nothing_found_stays_open():
     det = _StubDetector({})
     verifier = _RecordingVerifier(lambda **kw: pytest.fail("verifier must not be called on blurry frame"))
     pipe = fg.FrontGatePipeline({"enabled": True, "verifier_backend": "none"}, detector=det, verifier=verifier)
@@ -349,7 +349,7 @@ def test_blurry_image_unassessable_skips_verifier():
     assert out["gate_status"] == "unassessable"
     assert out["fallback_reason"] == "blurry_image"
     assert out["verifier_called"] is False
-    assert det.calls == 0
+    assert det.calls == 1
 
 
 def test_unsupported_class_bounded_fallback():
@@ -435,14 +435,14 @@ def test_cancel_during_verifier_drops_late_result():
 def test_1ab0e8a_answers_and_shared_runtime_wiring(tmp_path, monkeypatch):
     from r1_assistant import backends as rt_backends
 
-    assert len(rt_backends._SEARCH_ANSWERS["found"]) == 3
+    assert len(rt_backends._SEARCH_ANSWERS["found"]) == 5
     assert len(rt_backends._SEARCH_ANSWERS["not_found_in_observed_views"]) == 3
     a1 = rt_backends._search_answer({"request_id": "req-1"}, "found")
     a2 = rt_backends._search_answer({"request_id": "req-1"}, "found")
     assert a1 == a2 and a1 in rt_backends._SEARCH_ANSWERS["found"]
 
     calls = []
-    fake = SimpleNamespace(run_search=lambda query, **opts: calls.append((query, opts)))
+    fake = SimpleNamespace(run_search=lambda query, **opts: calls.append((query, opts)) or {})
     monkeypatch.setattr(rt_backends.importlib, "import_module", lambda name: fake)
     cfg = {
         "camera_lock": str(tmp_path / "camera.lock"), "hb_root": "/x", "runs_dir": "/x", "search_python": "p",
@@ -478,6 +478,24 @@ def test_server_allows_local_qwen_without_openai_key(tmp_path, monkeypatch):
     assert "--front-gate" in seen[0]
     assert "--current-view-only" in seen[0]
     assert "--front-gate-config" in seen[0]
+
+
+def test_a_search_without_the_robot_state_says_so(tmp_path, monkeypatch):
+    import server as p5_server
+
+    class Search:
+        def __init__(self, command, **_):
+            self.out = Path(command[command.index("--output-dir") + 1])
+
+        def communicate(self, timeout):
+            self.out.mkdir(parents=True)
+            (self.out / "result.json").write_text(json.dumps({"status": "failed", "reason": "RuntimeError: no fresh LowState"}))
+            return "", None
+
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    monkeypatch.setattr(p5_server.subprocess, "Popen", Search)
+    result = p5_server.run_search("Tìm ghế", adapter_argv="/a", output_root=tmp_path, face_only=True)
+    assert result["status"] == "failed" and "trạng thái cơ thể" in result["answer"]
 
 
 def test_existing_line_and_worker_contracts():
@@ -629,3 +647,60 @@ def test_known_things_are_named_without_asking_qwen(monkeypatch):
     assert asked == []
     gate.grounder.english("thùng các tông màu nâu", 1)  # the colour still has to be translated
     assert "thùng các tông -> cardboard box" in asked[0][1]
+
+
+# ---------------------------------------------------------------- the open-vocabulary YOLOE model
+def _open_model(tmp_path, monkeypatch, names, boxes):
+    """A YOLOE export whose session returns boxes: (column, score, box in the 640 px input)."""
+    def run(_names, _feed):
+        logits = np.full((1, len(boxes), len(names)), -20.0, np.float32)
+        out = np.zeros((1, len(boxes), 4), np.float32)
+        for i, (column, score, (x0, y0, x1, y1)) in enumerate(boxes):
+            logits[0, i, column] = np.log(score / (1 - score))
+            out[0, i] = np.array([(x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0]) / 640
+        return [logits, out]
+    model = tmp_path / "yoloe.onnx"
+    model.with_suffix(".classes.json").write_text(json.dumps(names))
+    monkeypatch.setitem(fg._SESSION_CACHE, (str(model.resolve()), "gpu"), SimpleNamespace(run=run))
+    return str(model)
+
+
+@pytest.mark.parametrize("query,word", [
+    ("Tìm bình cứu hỏa", "fire extinguisher"), ("tìm thùng các tông màu nâu", "cardboard box"),
+    ("chỉ vào cái hộp bên trái cái bàn", "box"), ("find the fire extinguisher", "fire extinguisher"),
+    ("giá treo quần áo", None), ("máy pha cà phê", None)])
+def test_vocabulary_word_only_when_nothing_else_names_the_thing(query, word):
+    assert fg.vocabulary_word(query) == word
+
+
+def test_open_vocabulary_word_goes_to_yolo_and_qwen_only_confirms(tmp_path, monkeypatch):
+    names = ["box", "fire extinguisher", "tv", "computer monitor"]
+    model = _open_model(tmp_path, monkeypatch, names, [(0, .9, (10, 200, 60, 260)), (1, .06, (200, 200, 240, 320))])
+    verifier = _RecordingVerifier(lambda **kw: {"verdict": "selected", "selected_id": kw["candidates"][0]["candidate_id"],
+                                                "image_id": kw["image_id"], "turn_id": kw["turn_id"]})
+    pipe = fg.FrontGatePipeline({"enabled": True, "yolo_model_path": model, "verifier_backend": "none"}, verifier=verifier,
+                                grounder=lambda *a, **kw: pytest.fail("Qwen must not search the whole picture"))
+    out = pipe.evaluate_view(_sharp_image(w=640, h=640), "Tìm bình cứu hỏa đỏ", image_id="i", turn_id="t")
+    assert (out["decision"], out["target_class"], out["candidate_count"]) == ("selected", "fire extinguisher", 1)
+    assert out["selected_candidate"]["bbox_px"] == [200, 200, 240, 320]
+    assert verifier.calls[0]["candidates"][0]["name_en"] == "red fire extinguisher"
+
+
+def test_open_vocabulary_synonyms_are_one_object_and_a_word_has_its_own_threshold(tmp_path, monkeypatch):
+    names = ["tv", "computer monitor", "chair"]
+    model = _open_model(tmp_path, monkeypatch, names,
+                        [(0, .06, (100, 100, 200, 200)), (1, .5, (101, 100, 200, 200)), (2, .9, (400, 100, 500, 200))])
+    found = fg.Yolo26Detector(model).detect(_sharp_image(w=640, h=640), "tv", image_id="i", turn_id="t", score_threshold=.05)
+    assert [(c["class_name"], c["score"]) for c in found] == [("tv", .5)]
+    pipe = fg.FrontGatePipeline({"enabled": True, "yolo_model_path": model, "verifier_backend": "none",
+                                 "word_thresholds": {"chair": .95}})
+    assert pipe.evaluate_view(_sharp_image(w=640, h=640), "cái ghế", image_id="i", turn_id="t")["gate_status"] == "no_candidate"
+
+
+def test_a_word_outside_the_model_stays_with_qwen(tmp_path, monkeypatch):
+    model = _open_model(tmp_path, monkeypatch, ["tv"], [])
+    asked = []
+    pipe = fg.FrontGatePipeline({"enabled": True, "yolo_model_path": model, "verifier_backend": "none"},
+                                grounder=lambda *a, **kw: asked.append(1) or [])
+    pipe.evaluate_view(_sharp_image(), "bình cứu hỏa", image_id="i", turn_id="t")
+    assert asked == [1]

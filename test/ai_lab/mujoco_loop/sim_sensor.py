@@ -94,7 +94,11 @@ def measurement(scenario, qpos, rng, depth_map="linear"):
     point = visible_point(qpos, scenario)
     planar = math.hypot(point[0], point[1])
     gain = scenario["range_bias"] * (1 + rng.gauss(0, scenario["range_noise"])) * (mapped_range(planar, depth_map) / planar if planar > 0 else 1.)
-    turn = rng.gauss(0, math.radians(1))
+    turn = rng.gauss(0, math.radians(scenario.get("bearing_noise_deg", 1.)))
+    noise, bias = scenario.get("w2", {}).get("floor_deg", (0., 0.))
+    if noise or bias:   # the floor range: camera height over the tangent of the angle below the horizon
+        down = math.atan2(1.15, planar) - math.radians(bias + rng.gauss(0, noise))
+        gain *= min(1.15 / math.tan(max(down, .02)), 12.) / planar
     x, y = point[0] * gain, point[1] * gain
     return [x * math.cos(turn) - y * math.sin(turn), x * math.sin(turn) + y * math.cos(turn), point[2] * gain]
 
@@ -219,7 +223,8 @@ def frame_header(sequence, capture_s, state, camera_epoch=0):
 def frame_event(header, sequence, dropped, track, point, task_id):
     """Observation for one captured frame. The stamp is the frame's capture time and `point` was computed from its own snapshot, never from a later read."""
     event = {"task_id": task_id, "sequence": sequence, "dropped_input_frames": dropped, "local_requested_monotonic_s": header["local_requested_monotonic_s"],
-             "capture": {"ok": True, "event": "image", "sequence": header["sequence"], "camera_epoch": header["camera_epoch"]},
+             "capture": {"ok": True, "event": "image", "sequence": header["sequence"], "camera_epoch": header["camera_epoch"],
+                         "pose_sync": {"state_near_rpc_midpoint_proxy": {"imu_quaternion_wxyz": list(header["sim_snapshot"]["qpos"][3:7])}}},
              "tracker": track, "depth": None, "body_frame_proposal": None}
     if track["status"] == "tracked":
         event.update(temporal={"status": "single_frame_estimate", "measurement_mode": "single_frame", "samples": 1, "range_m": math.hypot(point[0], point[1])},
@@ -309,7 +314,7 @@ def perception_stamped(config, frames, poses, observations, cancel, seed_path, s
     silence, still = Silence(0. if "verdict_gap" in fired else w2["verdict_gap_s"], w2["verdict_gap_after_m"]), Stillness()
     fault = "none" if fired & {"worker_death", "worker_hang"} else w2["worker_fault"]
     if capture_now is not None:
-        from runtime import PRIORITY_CAPTURE_PERIOD_S, after_capture_fence, stale_input
+        from runtime import capture_period, after_capture_fence, stale_input
     fence, next_request_at, last_admitted = None, 0., 0
     drop_offset = scenario["seed"] % 12
     capture_count = 0
@@ -327,7 +332,7 @@ def perception_stamped(config, frames, poses, observations, cancel, seed_path, s
                 cancel.wait(next_request_at - now)
                 continue
             fence = now
-            next_request_at = now + PRIORITY_CAPTURE_PERIOD_S
+            next_request_at = now + capture_period(reseed is not None and reseed.is_set())
             capture_now.set()
         value = frames.read(previous, .1)
         if value is None:

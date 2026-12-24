@@ -52,7 +52,14 @@ TESTING = "HBSW_HOME" in os.environ
 FLAG = RUN / "hb_new_active"
 SAVED = RUN / "hb_switch_old_units"
 STATUS = RUN / "hb" / "status.env"
+# The new version keeps three models on the GPU. At the full 918 MHz the detector alone raised the over-current counter of the
+# computer (OC3); at 714 MHz the detector, the depth model and Qwen together raised none (2026-12-24). A reboot clears the limit.
+GPU_MAX = Path(os.environ.get("HBSW_GPU_MAX", "/sys/class/devfreq/17000000.ga10b/max_freq"))
+GPU_LIMIT_HZ = 714000000
+GPU_SAVED = RUN / "hb_switch_gpu_max"
 GUARD = "hb-switch-guard.conf"
+VOICE_STATE = "hbnew_voice"     # the original version has no such folder; uninstall keeps it
+VOICE_DROP_IN = "hbnew_voice.service.d"     # written by an update that does not run install again; says the same
 
 # template -> new unit, in start order. The retired r1-p6-search stays with the original version.
 # Quest templates live in teleop/systemd and are optional, see teleop_missing().
@@ -74,6 +81,8 @@ OLD_UNITS = ["hb-stack.target"] + [name + ".service" for name in (
     "hb_qwen", "r1-p5-agent", "hb_high_level", "hb_integration")]
 NEW_UNITS = [name + ".service" for name in UNITS.values()]
 TELEOP_UNITS = [name + ".service" for name in TELEOP.values()]
+# Not in NEW_UNITS on purpose: a power log that fails must never block or undo a switch.
+LOG_NAME, LOG_UNIT = "hb_power_log", "hbnew_power_log.service"
 TELEOP_ETC = "/etc/hb/teleop/"      # as the services see it
 
 
@@ -175,10 +184,13 @@ def render(name, text, iface):
     tree = "BindReadOnlyPaths" if "ProtectHome=read-only" in text or name == "hb_teleop_cert" else "BindPaths"
     extra = ["%s=%s:%s" % (tree, NEW, OLD), "BindReadOnlyPaths=%s:%s" % (NEW_ETC, OLD_ETC),
              "Environment=HB_HIGH_UNIT=%s.service" % UNITS["hb_high_level"]]
+    if name == "hb_high_level":   # waist turn of the object search (WaistYawReceiver); the original stays without it
+        extra.append("Environment=P4_WAIST_PORT=5574")
     if name == "hb_assistant":
         extra.append("BindPaths=%s:%s" % (RUNS_NEW, RUNS))
     if name == "hb_voice":
         extra.append("ReadWritePaths=-/run/hb-approach")    # camera lease shared with the assistant
+        extra.append("StateDirectory=" + VOICE_STATE)       # /var/lib/hbnew_voice: the sound of the robot's own sentences, paid once
     if name == "hb_teleop_runtime":
         extra.append("Environment=HB_TELEOP_CERT_UNIT=%s.service" % TELEOP["hb_teleop_cert"])
     if name == "hb_teleop_cert":        # the only unit that writes config: the new version's certificate
@@ -285,6 +297,27 @@ def install_teleop():
         os.chown(str(path), user.pw_uid, user.pw_gid)
 
 
+def install_power_log(iface):
+    """Optional: any problem is only reported."""
+    try:
+        text = render(LOG_NAME, (NEW / "integration/systemd" / (LOG_NAME + ".service.in")).read_text(encoding="utf-8"), iface)
+        user = pwd.getpwnam(RUN_USER)
+        for path in (NEW / "integration/logs", NEW / "integration/logs/power"):
+            path.mkdir(exist_ok=True)
+            os.chown(str(path), user.pw_uid, user.pw_gid)
+        write(UNIT_DIR / LOG_UNIT, text)
+    except (SwitchError, OSError) as error:
+        if (UNIT_DIR / LOG_UNIT).exists():
+            (UNIT_DIR / LOG_UNIT).unlink()
+        say("goes on without the power log: %s" % error)
+
+
+def power_log(action):
+    """start or stop, without waiting and without looking at the result."""
+    if (UNIT_DIR / LOG_UNIT).exists():
+        systemctl(action, "--no-block", LOG_UNIT, check=False)
+
+
 def installed_units():
     return [unit for unit in NEW_UNITS if (UNIT_DIR / unit).exists()]
 
@@ -336,6 +369,7 @@ def install():
         install_teleop()
     for name, text in units.items():
         write(UNIT_DIR / (name + ".service"), text)
+    install_power_log(iface)
     systemctl("daemon-reload")
     if not TESTING:     # a root-owned copy: sudo must not run a file that the robot user can edit
         shutil.copyfile(str(Path(__file__).resolve()), "/usr/local/bin/hb-switch.tmp")
@@ -347,10 +381,12 @@ def install():
 def uninstall():
     if FLAG.exists():
         raise SwitchError("the new version is running; run 'hb-switch old' first")
-    for unit in NEW_UNITS:
+    power_log("stop")
+    for unit in NEW_UNITS + [LOG_UNIT]:
         path = UNIT_DIR / unit
         if path.exists():
             path.unlink()
+    shutil.rmtree(str(UNIT_DIR / VOICE_DROP_IN), ignore_errors=True)
     systemctl("daemon-reload")
     say("units removed; %s and %s are kept" % (NEW, NEW_ETC))
 
@@ -420,6 +456,31 @@ def qwen_ready():
         return False
 
 
+def limit_gpu():
+    """Lower the GPU clock limit for the new version only; the value of the original version is kept in /run."""
+    try:
+        found = int(GPU_MAX.read_text())
+        if not GPU_SAVED.exists():
+            GPU_SAVED.write_text("%d\n" % found)
+        if found > GPU_LIMIT_HZ:
+            GPU_MAX.write_text("%d\n" % GPU_LIMIT_HZ)
+        if int(GPU_MAX.read_text()) > GPU_LIMIT_HZ:
+            raise OSError("the kernel did not take it")
+    except (OSError, ValueError) as error:
+        raise SwitchError("cannot limit the GPU clock (%s): %s" % (GPU_MAX, error))
+
+
+def restore_gpu():
+    """Give the original version its GPU clock back. Never in the way of starting it."""
+    if not GPU_SAVED.exists():
+        return
+    try:
+        GPU_MAX.write_text(GPU_SAVED.read_text())
+        GPU_SAVED.unlink()
+    except OSError as error:
+        say("the GPU clock limit stays until the next reboot: %s" % error)
+
+
 def start_new():
     """Quest is held to the same rule as the other units: if it does not stay up, the switch is undone."""
     units = installed_units()
@@ -441,7 +502,9 @@ def start_new():
 
 def start_old():
     """Stop the new version, then start exactly the original units that ran before the switch."""
+    power_log("stop")
     stop(NEW_UNITS)
+    restore_gpu()
     unblock_old()
     units = SAVED.read_text().split() if SAVED.exists() else ["hb-stack.target"]
     since = time.monotonic()
@@ -467,6 +530,8 @@ def to_new():
     try:
         block_old()
         stop(OLD_UNITS)
+        limit_gpu()
+        power_log("start")      # first, so that it also sees the models load
         start_new()
     except (SwitchError, OSError, KeyboardInterrupt) as error:
         say("new version failed: %s" % (error or "interrupted"))
@@ -492,8 +557,12 @@ def to_old():
 
 def status():
     say("selected: %s" % ("NEW " + str(NEW) if FLAG.exists() else "ORIGINAL " + str(OLD)))
+    try:
+        say("GPU clock limit: %d MHz" % (int(GPU_MAX.read_text()) // 1000000))
+    except (OSError, ValueError):
+        say("GPU clock limit: unknown")
     say("controller PIDs: %s, %s" % (controllers() or "none", "DISARMED" if disarmed() else "not confirmed DISARMED"))
-    for unit in OLD_UNITS + NEW_UNITS:
+    for unit in OLD_UNITS + NEW_UNITS + [LOG_UNIT]:
         if show(unit, "LoadState") == "loaded":
             print("  %-32s %s" % (unit, show(unit, "ActiveState")))
     if len(controllers()) > 1:

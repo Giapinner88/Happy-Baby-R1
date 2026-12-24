@@ -130,6 +130,14 @@ class VoiceConfig:
         openai = _section(raw, "openai", path)
         tts = _section(raw, "tts", path)
         audio_raw = _section(raw, "audio", path)
+        speaker = tts.get("voice") or None  # one name chooses the voice
+        if speaker == "happybaby":
+            tts = {**tts, "provider": "elevenlabs"}
+        elif speaker in SUPPORTED_VOICES:
+            tts = {**tts, "provider": "openai_reader", "reader": {**(tts.get("reader") or {}), "voice": speaker}}
+        elif speaker is not None:
+            choices = ", ".join(["happybaby", *sorted(SUPPORTED_VOICES)])
+            raise VoiceConfigError(f"tts.voice={speaker!r} in {path} is unsupported; choose: {choices}")
         tts_override_path = os.getenv("HB_TTS_CONFIG", "").strip()
         if tts_override_path:
             override_file = Path(tts_override_path)
