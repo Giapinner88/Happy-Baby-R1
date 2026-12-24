@@ -165,7 +165,7 @@ KINDS = {"bàn ăn": ("dining table", None),
 SIMILAR_SCORE = .3   # from here a refused box is a table for sure, only not the kind that was asked for (the coffee table had .31 to .50)
 
 # The same word again near the direction of the object that was chosen a moment ago is that object. A few degrees come from the turn of the body
-# itself: 1.2 to 4.7 deg on the robot (2026-12-24). As wide as same_object_deg of the search, which tells it from its twins.
+# itself: 1.2 to 4.7 deg on the robot (2026-12-24). Narrower than same_object_deg of the search (16): in between only a sure box needs no verifier.
 SAME_PLACE_DEG = 8.0
 
 # Things YOLO has no class for. Qwen alone turns "thùng các tông" into "tonneau" and "đàn ghi ta" into "piano".
@@ -217,7 +217,23 @@ _PHRASE_TO_ENGLISH.update({
     "tủ": "cabinet", "kệ": "shelf", "khung ảnh": "picture frame", "khung tranh": "picture frame", "giấy khen": "certificate",
     "công tắc": "light switch", "công tắc đèn": "light switch", "dây điện": "electric cable", "bảng": "whiteboard",
     "cây nước": "water dispenser", "máy lọc nước": "water dispenser", "hộp khăn giấy": "tissue box", "quạt trần": "ceiling fan",
+    # Without these Qwen searched the whole picture: 4 to 8 s per view instead of 0.2 s (robot, 2026-12-24).
+    "chân máy": "tripod", "chân máy quay": "tripod", "chân máy quay phim": "tripod", "chân đế máy ảnh": "tripod",
+    **{f"{box} {board}": "cardboard box" for box in ("thùng", "hộp", "thùng giấy", "hộp giấy", "thùng bìa", "hộp bìa")
+       for board in ("các tông", "cát tông", "cạc tông", "các-tông", "cáctông", "carton")},
+    "thùng bìa": "cardboard box", "hộp bìa": "cardboard box",
 })
+
+# "người mặc áo đen": YOLO finds every person and the verifier picks the one with these clothes. The whole request has to be of this form, so
+# that "con gấu mặc áo đỏ" is no person and "người không mặc áo đen" is not turned into its opposite.
+_WEARERS = ("người", "người đàn ông", "đàn ông", "người phụ nữ", "phụ nữ", "em bé", "cậu bé", "cô bé",
+            "bạn", "bạn nam", "bạn nữ", "anh", "chị", "em", "cô", "chú", "bác", "ông", "bà")
+_CLOTHES = {
+    "áo sơ mi": "shirt", "áo thun": "T-shirt", "áo phông": "T-shirt", "áo khoác": "jacket", "áo vest": "suit jacket", "áo len": "sweater",
+    "áo": "shirt or jacket", "quần": "trousers", "quần áo": "clothes", "đồ": "clothes", "bộ đồ": "clothes", "váy": "dress or skirt",
+    "đầm": "dress", "mũ": "hat", "nón": "hat", "mũ bảo hiểm": "helmet", "nón bảo hiểm": "helmet", "kính": "glasses",
+    "khẩu trang": "face mask", "cà vạt": "tie",
+}
 
 _ATTRIBUTE_TOKENS = (
     "đỏ", "xanh dương", "xanh lam", "xanh biển", "xanh lá", "xanh lục", "xanh",
@@ -227,6 +243,8 @@ _ATTRIBUTE_TOKENS = (
     "black", "white", "grey", "gray", "silver", "bright", "dark", "light",
     "big", "large", "small", "tiny", "tall", "short",
 )
+
+_COLOURS = _ATTRIBUTE_TOKENS[:_ATTRIBUTE_TOKENS.index("to")]
 
 _SPATIAL_PHRASES = (
     "bên trái", "bên phải", "phía trái", "phía phải", "bên cạnh", "phía sau", "đằng sau",
@@ -366,10 +384,38 @@ class ParsedQuery:
     unsupported_reason: str | None = None
 
     @property
+    def wearing(self) -> str | None:
+        """What the person that the request names wears, in English for the verifier, or None."""
+        return _wearing(_target_text(_norm(self.raw_query)))
+
+    @property
     def kind(self) -> tuple[str, str | None] | None:
         """The entry of KINDS that the request names, or None."""
         text = _norm(self.raw_query)
         return next((KINDS[phrase] for phrase in KINDS if self.target_class == "dining table" and _contains_phrase(text, phrase)), None)
+
+
+def _target_text(text: str) -> str:
+    """Without the trailing reference to another thing: "ghế đỏ bên trái bàn" -> "ghế đỏ", so that the target is no "bàn"."""
+    for spatial in sorted(_SPATIAL_PHRASES, key=len, reverse=True):
+        m = re.search(r"(?<!\w)" + re.escape(spatial) + r"(?!\w)", text)
+        if m and m.start() > 0:
+            return text[:m.start()].strip()
+    return text
+
+
+def _wearing(text: str) -> str | None:
+    """"người mặc áo đen quần trắng" -> "black shirt or jacket and white trousers"; None unless every word fits."""
+    def one_of(words):
+        return "|".join(re.escape(word) for word in sorted(words, key=len, reverse=True))
+    piece = rf"(?:cái |chiếc )?({one_of(_CLOTHES)})(?: (?:màu )?({one_of(_COLOURS)}))?"
+    link = r"(?:đang )?(?:mặc|đội|đeo|mang) "
+    m = re.fullmatch(rf"(?:(?:{one_of(_FILLER_WORDS | {'chỗ'})}) )*(?:{one_of(_WEARERS)}) (?:nào |kia |đó )?"
+                     rf"(?P<clothes>(?:{link})?{piece}(?:,? (?:và |với )?(?:{link})?{piece})*)(?: (?:{one_of(_FILLER_WORDS)}))*", text)
+    if m is None:
+        return None
+    return " and ".join(" ".join(filter(None, (_ATTR_TO_EN.get(colour), _CLOTHES[thing])))
+                        for thing, colour in re.findall(rf"(?<!\w){piece}(?!\w)", m["clothes"]))
 
 
 def parse_query(raw_query: str, *, action: str | None = None) -> ParsedQuery:
@@ -385,12 +431,10 @@ def parse_query(raw_query: str, *, action: str | None = None) -> ParsedQuery:
 
     # Cut trailing relative-reference clause when extracting the primary target noun,
     # e.g., "ghế đỏ bên trái bàn" -> target noun is "ghế đỏ" (chair), not "bàn" (dining table).
-    head_text = text
-    for sp in sorted(_SPATIAL_PHRASES, key=len, reverse=True):
-        m = re.search(r"(?<!\w)" + re.escape(sp) + r"(?!\w)", head_text)
-        if m and m.start() > 0:
-            head_text = head_text[:m.start()].strip()
-            break
+    head_text = _target_text(text)
+    wearing = _wearing(head_text)
+    if wearing:     # never without an attribute: YOLO alone cannot tell which person it is
+        return ParsedQuery(raw_query, "person", True, attrs or (wearing,), needs_context, scope, scene_desc)
 
     # Explicit COCO exceptions that contain substrings from UNSUPPORTED_PHRASES.
     if _contains_phrase(head_text, "bàn chải đánh răng"):
@@ -432,12 +476,7 @@ def vocabulary_word(query: str) -> str | None:
 
     Only when the other words cannot change what the thing is: "giá treo quần áo" must not look for trousers.
     """
-    text = _norm(query)
-    for spatial in sorted(_SPATIAL_PHRASES, key=len, reverse=True):
-        m = re.search(r"(?<!\w)" + re.escape(spatial) + r"(?!\w)", text)
-        if m and m.start() > 0:
-            text = text[:m.start()]
-            break
+    text = _target_text(_norm(query))
     words = {**{word: word for word in VOCABULARY}, **_PHRASE_TO_ENGLISH}
     known = next((p for p in sorted(words, key=len, reverse=True) if _contains_phrase(text, p)), None)
     if known is None:
@@ -451,7 +490,7 @@ def vocabulary_word(query: str) -> str | None:
 def watched_words(query: str, config: dict, names) -> tuple[dict[str, float], str | None]:
     """(detector word -> lowest score, English name for the verifier) that a search for this query looks for; no words: YOLO cannot help."""
     parsed = parse_query(query)
-    target, english = (parsed.target_class if parsed.class_supported else None), None
+    target, english = (parsed.target_class if parsed.class_supported else None), (f"person wearing {parsed.wearing}" if parsed.wearing else None)
     if target is None and not parsed.scene_description:
         target = vocabulary_word(query)
         english = target and " ".join([*(_ATTR_TO_EN.get(a, a) for a in parsed.attributes), target])
@@ -892,6 +931,8 @@ def _english_target_hint(query: str) -> str:
     parsed = parse_query(query)
     if not parsed.class_supported or not parsed.target_class:
         return query
+    if parsed.wearing:      # not "black person"
+        return f"person wearing {parsed.wearing}"
     en_attrs = [_ATTR_TO_EN.get(a, a) for a in parsed.attributes]
     return " ".join([*en_attrs, parsed.kind[0] if parsed.kind else parsed.target_class])
 
@@ -1001,7 +1042,7 @@ class QwenHttpVerifier:
             else f"Does a tile clearly show a {en_hint}? (Original request: {query})"
         )
         color_note = (
-            f"Pay strict attention to the requested attribute(s): {', '.join(_ATTR_TO_EN.get(a, a) for a in parsed_q.attributes)}. "
+            f"Pay strict attention to the requested attribute(s): {parsed_q.wearing or ', '.join(_ATTR_TO_EN.get(a, a) for a in parsed_q.attributes)}. "
             "Reject if the color/attribute does not clearly match (e.g. do NOT treat red as pink, or blue as red).\n"
             if parsed_q.attributes else ""
         )
@@ -1291,7 +1332,8 @@ class FrontGatePipeline:
         if limit is not None and getattr(self.detector, "open_vocabulary", False):
             # Chosen seconds ago, and the same word again in the same direction. Qwen refused the small dark extinguisher
             # here, and the robot searched a second time (2026-12-24).
-            same = next((c for c in candidates if c.get("same_place_deg", math.inf) <= SAME_PLACE_DEG and not c.get("doubt") and not c.get("lookalike") and not c.get("refused_before")), None)
+            # Not for a person by the clothes: somebody else may stand that close, or walk there.
+            same = None if parsed.wearing else next((c for c in candidates if c.get("same_place_deg", math.inf) <= SAME_PLACE_DEG and not c.get("doubt") and not c.get("lookalike") and not c.get("refused_before")), None)
             if same is not None:
                 return same
         if limit is None or parsed.attributes or parsed.kind or not getattr(self.detector, "open_vocabulary", False):

@@ -668,6 +668,8 @@ def _open_model(tmp_path, monkeypatch, names, boxes):
 @pytest.mark.parametrize("query,word", [
     ("Tìm bình cứu hỏa", "fire extinguisher"), ("tìm thùng các tông màu nâu", "cardboard box"),
     ("chỉ vào cái hộp bên trái cái bàn", "box"), ("find the fire extinguisher", "fire extinguisher"),
+    ("chân máy", "tripod"), ("đi tới chân máy quay", "tripod"), ("chân máy giặt", None), ("chân máy chiếu", None),
+    ("thùng giấy các tông", "cardboard box"), ("hộp giấy carton màu nâu", "cardboard box"), ("thùng bìa cát tông", "cardboard box"),
     ("giá treo quần áo", None), ("máy pha cà phê", None)])
 def test_vocabulary_word_only_when_nothing_else_names_the_thing(query, word):
     assert fg.vocabulary_word(query) == word

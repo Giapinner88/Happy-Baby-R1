@@ -45,7 +45,7 @@
     ]
   ],
   "waist_limit_deg": 95,
-  "same_object_deg": 8,
+  "same_object_deg": 16,
   "enable_body": true,
   "recenter_attempts": 2,
   "recenter_step_deg": 60,

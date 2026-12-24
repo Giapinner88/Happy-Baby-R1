@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "assistant/app/experiments/r1_object_grounding/p4_search"))
 import front_gate as fg  # noqa: E402
 
-NAMES = ("bottle", "fire extinguisher", "chair", "office chair", "door", "tv", "laptop", "ladder", "couch", "stool", "computer monitor")
+NAMES = ("bottle", "fire extinguisher", "chair", "office chair", "door", "tv", "laptop", "ladder", "couch", "stool", "computer monitor", "person")
 
 
 class Detector(fg.Yolo26Detector):
@@ -283,3 +283,34 @@ def test_a_trace_of_a_laptop_is_decided_by_the_verifier(monkeypatch, yes, decisi
 def test_a_large_thing_behind_or_below_is_no_rival():
     found, asked = look([({"bottle": .6}, (300, 300, 40, 100)), ({"ladder": .9}, (300, 300, 300, 300))], "chai nước")
     assert found["decision"] == "selected" and asked == []
+
+
+@pytest.mark.parametrize("query, wearing", [
+    ("người mặc áo đen", "black shirt or jacket"), ("đi tới chỗ bạn mặc áo màu xanh dương", "blue shirt or jacket"),
+    ("người áo đỏ", "red shirt or jacket"), ("người đang mặc áo khoác", "jacket"), ("cô mặc váy hồng bên trái", "pink dress or skirt"),
+    ("người mặc áo trắng quần đen", "white shirt or jacket and black trousers"), ("người đội mũ vàng", "yellow hat"),
+    ("chỉ vào người mặc áo cam", "orange shirt or jacket"),
+    ("người", None), ("áo đen", None), ("con gấu mặc áo đỏ", None), ("người không mặc áo đen", None), ("cái áo của người đó", None),
+    ("ghế đen", None)])
+def test_a_person_by_the_clothes(query, wearing):
+    parsed = fg.parse_query(query)
+    assert parsed.wearing == wearing
+    if wearing:
+        assert parsed.target_class == "person" and parsed.class_supported and parsed.attributes
+        assert fg._english_target_hint(query) == f"person wearing {wearing}"
+
+
+@pytest.mark.parametrize("query", ["người mặc áo đen", "người mặc áo khoác"])
+def test_yolo_finds_the_people_and_the_verifier_picks_one_by_the_clothes(query):
+    people = [({"person": .95}, LEFT), ({"person": .9}, RIGHT)]
+    found, asked = look(people, query)          # look() fails when Qwen searches the whole picture
+    assert found["decision"] == "not_found" and asked == [["person", "person"]]
+    found, asked = look(people, query, answer="selected")
+    assert found["decision"] == "selected" and found["target_class"] == "person" and found["verifier_called"] and len(asked) == 1
+
+
+def test_a_person_in_the_same_place_is_still_checked_for_the_clothes():
+    gate = fg.FrontGatePipeline({"sure_score": .5}, detector=Detector([]))
+    near = [{"score": .9, "same_place_deg": 1.}]
+    assert gate._sure(near, fg.parse_query("người mặc áo đen")) is None
+    assert gate._sure(near, fg.parse_query("người")) is not None
