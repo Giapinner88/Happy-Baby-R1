@@ -411,6 +411,9 @@ struct Tuning {
     // luôn thắng, gesture nhường. Chỉ dùng với policy có H4 (teleop_h4_enabled).
     bool  assist_enabled          = false;
     int   assist_udp_port         = 5561;
+    // true: tìm/chỉ/đi tới (quay thân, quay eo, APV1) chạy cả ở R2+X khi START tắt.
+    // false: chỉ ở R2+A.
+    bool  assist_teleop_mode_enabled = false;
     float teleop_timeout_ms       = 300.0f; // mất gói quá lâu -> thu tay về policy
     float teleop_blend_in_s       = 0.4f;
     float teleop_retract_s        = 0.5f;
@@ -432,7 +435,7 @@ struct Tuning {
     // (vx/vy/yaw = 0). teleop_policy (R2+X) luôn cho phép vừa đi vừa teleop.
     bool  teleop_lock_base        = true;
     // false: START chỉ bật teleop ở R2+X (teleop_policy); ở R2+A (walk_policy) bị từ chối,
-    // để tìm/chỉ/đi tới bằng giọng nói (chỉ chạy ở R2+A) không bao giờ gặp teleop.
+    // để tìm/chỉ/đi tới bằng giọng nói ở phím đó không bao giờ gặp teleop.
     // Tắt teleop bằng START luôn được. Không ảnh hưởng H4 ZERO TORQUE.
     bool  teleop_walk_mode_enabled = false;
     // Cần Quest điều khiển base trong LOCOMOTION khi teleop H4 đang ACTIVE (START +

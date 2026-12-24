@@ -125,7 +125,7 @@ class PowerLogTest(unittest.TestCase):
         self.assertIn("boot aaaaaaaa", out)
         self.assertIn("CUT OFF", out)
         self.assertIn("last 5 s: input min 4600 mV, max 6100 mA; battery min ? mV; new over-current events OC1 +0, OC2 +0, OC3 +5", out)
-        self.assertNotIn("77.12", out)
+        self.assertNotIn("\n77.12,", out)   # a line start: an uptime such as 1235177.12 is not it
 
     def test_battery_is_polled_without_a_callback(self):
         calls = []

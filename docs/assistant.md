@@ -130,7 +130,7 @@ KB002 trả lời trước OpenAI theo khóa `dialogue` của cùng file đó ([
 
 ### 4.3 Dùng hằng ngày
 
-1. Đặt robot xuống, bàn giao và ARM theo [controls.md](controls.md), chọn đi bộ (R2+A). Tìm vật không cần START: đầu/tay
+1. Đặt robot xuống, bàn giao và ARM theo [controls.md](controls.md), chọn đi bộ (R2+A, hoặc R2+X với START tắt; R2+X chưa thử trên robot, xem [safety.md](safety.md) §6). Tìm vật không cần START: đầu/tay
    đi qua cổng riêng 5561. Nếu Quest đang START và bóp cò thì Quest giữ tay, tác vụ tìm vật thất bại; nhả cò rồi nói
    lại. Nếu thân bị khóa thì owner từ chối lệnh đi.
 2. Giữ `SELECT`, nói lệnh.
@@ -208,7 +208,7 @@ Dữ liệu mỗi lượt ở `~/hb_assistant/runs/`:
 | `policy pin out of date`                  | Đã đổi `walk_policy`: `bash ~/HB/integration/scripts/install_assistant.sh pin`          |
 | `lacks the approach receiver`             | `./hb deploy controller` (đổi controller/policy đang chạy: xem kỹ `./hb diff` trước) |
 | Robot nói "Mình chưa nghe rõ"           | Chốt camera không nhận được câu nói rõ; giữ SELECT và nói lại                      |
-| `head target not tracking` trong log tìm | R2+A? Quest đang bóp cò? `journalctl -u hb_high_level \| grep Assist`                       |
+| `head target not tracking` trong log tìm | R2+A hoặc R2+X? Quest đang bóp cò? `journalctl -u hb_high_level \| grep Assist`                       |
 | Robot nói "đang gặp một xíu vấn đề" hoặc câu tương tự | Ra lệnh lại. Nguyên nhân nằm ở `reason` trong `result.json` và trong log: `lease=taken` hoặc `status=11` là cần điều khiển hay chế độ, `lease=ran_out` là lệnh tới trễ quá 0,1 s, `head target not tracking` là đầu và tay chưa được cấp quyền (START, R2+A) |
 
 ## 9. Phát triển tiếp

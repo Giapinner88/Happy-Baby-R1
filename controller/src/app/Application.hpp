@@ -302,6 +302,11 @@ private:
     std::unique_ptr<PolicyController> teleop_ctrl_;
     PolicyController* locomotion_ = nullptr;
     LocoMode loco_mode_ = LocoMode::kWalk;
+    // Tìm/chỉ/đi tới được cầm thân và eo ở chế độ này không. R2+X: cần cờ và START tắt.
+    bool AssistModeAllowed() const {
+        return loco_mode_ == LocoMode::kWalk ||
+               (tuning_.assist_teleop_mode_enabled && !teleop_runtime_on_);
+    }
     std::string walk_policy_label_;
     std::string teleop_policy_label_;
     // Chu kỳ gait đã giải cho từng route (override YAML hoặc bundle). Không đọc

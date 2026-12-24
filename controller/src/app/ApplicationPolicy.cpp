@@ -352,12 +352,12 @@ void Application::UpdateBaseCommand(const InputCommand& cmd, const PolicyOverlay
     float requested_yaw = unshaped ? cmd.target_yaw : cmd.yaw;
     const bool manual_motion = std::abs(requested_vx) > .05f || std::abs(requested_vy) > .05f ||
                                std::abs(requested_yaw) > .05f;
-    // Keep the R2+X policy and Quest stream untouched. Drain the search socket
-    // even in X so a queued packet cannot be replayed after switching to A.
+    // Drain the search socket even while the mode refuses it (AssistModeAllowed), so a
+    // queued packet cannot be replayed later.
     search_yaw_.Apply(
         requested_vx, requested_vy, requested_yaw, manual_motion,
         cmd.is_active && state_ == AppState::kLocomotion &&
-            loco_mode_ == LocoMode::kWalk && !holding,
+            AssistModeAllowed() && !holding,
         cmd.want_emergency_stop);
     const bool teleop_locks_base = tuning_.teleop_lock_base && teleop_runtime_on_ &&
         (legacy_arm_overlay_supported || h4_overlay_supported);
@@ -366,7 +366,7 @@ void Application::UpdateBaseCommand(const InputCommand& cmd, const PolicyOverlay
     const bool approach_walking = approach_receiver_.Apply(requested_vx, requested_vy, requested_yaw,
         manual_motion,
         state_fresh_ && armed_.load() && cmd.is_active &&
-            state_ == AppState::kLocomotion && loco_mode_ == LocoMode::kWalk &&
+            state_ == AppState::kLocomotion && AssistModeAllowed() &&
             !holding && !teleop_locks_base && !history_gesture_holds_base,
         cmd.want_emergency_stop);
     if (heading_hold_.SetOwner(approach_walking))
@@ -391,10 +391,10 @@ void Application::UpdateWaist(const InputCommand& cmd, const RobotState& rs, boo
                        std::abs(cmd.target_vx) > 1e-3f || std::abs(cmd.target_vy) > 1e-3f ||
                        std::abs(cmd.target_yaw) > 1e-3f;
     const bool abort = stick || holding || teleop_runtime_on_ || cmd.want_teleop_toggle ||
-                       loco_mode_ != LocoMode::kWalk || !cmd.is_active ||
+                       !AssistModeAllowed() || !cmd.is_active ||
                        !input_.gamepad().InputActive() || !input_.gamepad().packet_valid();
-    // Only the Flat-Plus gait contract was checked with the waist hidden from it.
-    const bool may_start = dynamic_cast<const FlatPlusGaitController*>(active_) != nullptr &&
+    // Checked in simulation with the Flat-Plus gait contract only; legs-only policies (R2+X) are not.
+    const bool may_start = active_ && active_->SupportsWaistYawOverlay() &&
         blend_alpha_ >= 1.0f && cmd_vx_ == 0.0f && cmd_vy_ == 0.0f && cmd_yaw_ == 0.0f &&
         rs.gyro.norm() <= tuning_.gait_stability_gyro_norm &&
         JointVelocityRms(rs) <= tuning_.gait_stability_joint_velocity_rms;

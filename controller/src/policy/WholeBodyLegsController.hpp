@@ -57,6 +57,7 @@ public:
 
     // Tay nhận target teleop trực tiếp ở bước gửi lệnh; obs giữ q/dq tay thật.
     bool SupportsH4TeleopOverlay() const override { return true; }
+    bool SupportsWaistYawOverlay() const override { return !waist_in_policy(); }
     // Policy chỉ xuất action chân (+ eo). Gesture có thể ghi đè target tay trực tiếp;
     // q/dq tay thật vẫn nằm trong observation nên không mask chúng.
     bool SupportsDirectArmGestureOverlay() const override { return true; }
@@ -91,6 +92,7 @@ protected:
     void BuildFrame(const ControlContext& ctx, It out) {
         frame_.assign(r1::obs83::kDim, 0.0f);
         r1::obs83::Build(ctx, default_q_, last_action_, frame_);
+        if (ctx.waist_yaw_hidden && SupportsWaistYawOverlay()) r1::obs83::HideWaistYaw(frame_);
         std::copy(frame_.begin(), frame_.begin() + r1::obs83::kActionsOffset, out);
         for (int i = 0; i < action_dim_; ++i)
             out[r1::obs83::kActionsOffset + i] = last_action_[i];

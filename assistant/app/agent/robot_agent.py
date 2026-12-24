@@ -242,7 +242,7 @@ def check_runtime_processes(runtime_root,proc_root=Path('/proc')):
 
 
 def require_walk_search_mode(path=Path('/run/hb/status.env'), now_s=None):
-    """R2+A only: never compete with the R2+X Quest/teleop UDP sender."""
+    """R2+A or R2+X with Quest START off. In R2+X the owner also needs assist_teleop_mode_enabled."""
     try:
         values=dict(line.split('=',1) for line in path.read_text().splitlines() if '=' in line)
         stamp=int(values['updated_monotonic_ms'])
@@ -253,8 +253,8 @@ def require_walk_search_mode(path=Path('/run/hb/status.env'), now_s=None):
         raise RuntimeError('HB owner status stale for search')
     if (values.get('high_alive')!='1' or values.get('high_armed')!='1' or
         values.get('remote_alive')!='1' or values.get('high_state')!='LOCOMOTION' or
-        values.get('high_mode')!='walk'):
-        raise RuntimeError('object search requires armed R2+A locomotion; release R2+X/Quest')
+        values.get('high_mode') not in ('walk','teleop')):
+        raise RuntimeError('object search requires armed R2+A or R2+X locomotion')
     # START on = Quest owns arms/head/base. Missing or unknown (older owner) blocks too.
     if values.get('high_teleop')!='0':
         raise RuntimeError('Quest teleop START is on (high_teleop='+values.get('high_teleop','missing')+'); press START to turn teleop off')
@@ -688,7 +688,7 @@ def main():
         allow_reuse_address=True
         daemon_threads=True
     server=Server(('127.0.0.1',a.port),Handler)
-    print('P4 agent listening on loopback; arm owner manually with R2+A; Quest START must be off.',flush=True)
+    print('P4 agent listening on loopback; arm owner manually with R2+A or R2+X; Quest START must be off.',flush=True)
     def shutdown(*_):raise KeyboardInterrupt()
     signal.signal(signal.SIGTERM,shutdown)
     try:server.serve_forever(poll_interval=.1)

@@ -101,6 +101,16 @@ def test_agent_search_mode_requires_start_off(tmp_path):
             agent.require_walk_search_mode(status(tmp_path, teleop))
 
 
+@pytest.mark.parametrize("mode", ["walk", "teleop"])
+def test_agent_search_runs_in_both_walking_modes_with_start_off(tmp_path, mode):
+    agent = load_agent(AGENT)
+    agent.require_walk_search_mode(status(tmp_path, "0", high_mode=mode))
+    with pytest.raises(RuntimeError, match="START"):
+        agent.require_walk_search_mode(status(tmp_path, "1", high_mode=mode))
+    with pytest.raises(RuntimeError, match="locomotion"):
+        agent.require_walk_search_mode(status(tmp_path, "0", high_mode="none"))
+
+
 def test_agent_ignores_quest_processes_but_blocks_unguarded_senders(tmp_path):
     agent = load_agent(AGENT)
     runtime = tmp_path / "HB"

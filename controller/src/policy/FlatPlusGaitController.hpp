@@ -23,6 +23,7 @@ public:
     std::string Name() const override { return "FlatPlusGaitH4"; }
     bool SupportsHistoryGestureOverlay() const override { return true; }
     bool SupportsH4TeleopOverlay() const override { return true; }
+    bool SupportsWaistYawOverlay() const override { return true; }
 
     void ConfigureGait(const GaitModeConfig& config,
                        float gait_period_s = spec::kGaitPeriodS,

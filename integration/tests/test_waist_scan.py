@@ -220,7 +220,7 @@ def test_an_abort_at_95_gives_the_waist_back(robot, cause, monkeypatch):
         owner.lost = True
     elif cause == "mode":
         def refuse(*a, **k):
-            raise RuntimeError("object search requires armed R2+A locomotion")
+            raise RuntimeError("object search requires armed R2+A or R2+X locomotion")
         monkeypatch.setattr(m, "require_walk_search_mode", refuse)
     else:
         agent.last_rpc -= 36
@@ -706,7 +706,7 @@ def view_of(tmp_path, bearing, capture_waist, status="planned", sag=0.):
 
 
 @pytest.mark.parametrize("bearing,capture_waist,waist", [
-    (100, 95, 80), (117, 95, 95), (-120, -85, -88), (-128, -85, -95), (60, 95, 40), (0, 95, 0)])
+    (100, 95, 80), (117, 95, 95), (-120, -85, -88), (-128, -85, -95), (-131, -85, -95), (60, 95, 40), (0, 95, 0)])
 def test_pointing_turns_the_waist_and_aims_at_the_object(tmp_path, bearing, capture_waist, waist):
     backend, arm, point, q, urdf = view_of(tmp_path, bearing, capture_waist, sag=2.)
     vg = geometry()[0]
@@ -726,9 +726,9 @@ def test_an_object_straight_ahead_keeps_the_planned_target(tmp_path):
     assert backend.act_with_waist({"observation_id": "o"}, 95) == {"status": "as planned"} and arm.calls == []
 
 
-@pytest.mark.parametrize("bearing", [121, 130, 180, -131, -140, -170])
+@pytest.mark.parametrize("bearing", [121, 130, 180, -133, -140, -170])
 def test_behind_cannot_be_pointed_at_without_a_step_and_nothing_moves(tmp_path, bearing):
-    """With the camera 22 deg down, waist and head together reach about 118 deg to the left and 129 deg to the right. Beyond that the
+    """With the camera 22 deg down, waist and head together reach about 120 deg to the left and 132 deg to the right. Beyond that the
     search turns the body once, looks again and points (test_an_object_behind_is_faced_seen_again_and_pointed_at)."""
     backend, arm, *_ = view_of(tmp_path, bearing, 95 if bearing > 0 else -85)
     backend.on_waist_turn = lambda: arm.calls.append(("announced", {}))

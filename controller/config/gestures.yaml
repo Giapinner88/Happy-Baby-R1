@@ -104,7 +104,7 @@ gesture_voice_give_gift_slot: 4
 
 # START là toggle cạnh nhấn cho teleop H4/legacy. Mặc định CHỈ bật được ở R2+X:
 # ở R2+A START bị từ chối (phát voice_teleop_refused) để tìm/chỉ/đi tới bằng giọng nói,
-# vốn chỉ chạy ở R2+A, không bao giờ gặp teleop. true = cho bật cả ở R2+A như trước.
+# ở phím đó không bao giờ gặp teleop (ở R2+X tác vụ chỉ chạy khi START tắt). true = cho bật cả ở R2+A như trước.
 # Tắt bằng START luôn được. Xem teleop_lock_base bên dưới.
 teleop_walk_mode_enabled: false
 # Quest có thể vào trước hoặc sau.
@@ -120,6 +120,10 @@ teleop_udp_port: 5560
 # thu tay trước khi Quest nhận. Cần teleop_h4_enabled. false = không mở cổng.
 assist_enabled: true
 assist_udp_port: 5561
+# true = tìm/chỉ/đi tới bằng giọng nói chạy cả ở R2+X (teleop_policy), chỉ khi START tắt.
+# Quay eo với teleop_policy CHƯA được kiểm (mô phỏng hay robot): lần đầu phải treo giá, có
+# E-stop. false = chỉ ở R2+A.
+assist_teleop_mode_enabled: true
 teleop_timeout_ms: 300
 teleop_blend_in_s: 0.4
 teleop_retract_s: 0.5

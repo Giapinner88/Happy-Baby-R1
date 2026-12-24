@@ -55,7 +55,7 @@ def search(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("reason", ["RuntimeError: head target not tracking", "RuntimeError: waist yaw stale state", "RuntimeError: verifier timeout",
-                                    "RuntimeError: the operator moved the stick", "RuntimeError: object search requires armed R2+A locomotion; release R2+X/Quest"])
+                                    "RuntimeError: the operator moved the stick", "RuntimeError: object search requires armed R2+A or R2+X locomotion"])
 def test_a_failed_search_asks_for_the_order_again_and_keeps_the_cause_apart(search, reason):
     result = search(reason)
     assert result["status"] == "failed" and result["answer"] in trouble.LINES and result["reason"] == reason

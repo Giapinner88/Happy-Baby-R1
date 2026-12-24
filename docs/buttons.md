@@ -29,7 +29,7 @@ Các nhóm phím: **L2** = an toàn/tư thế, **R2** = di chuyển, **R1** = nh
 | Việc | R3 | Bàn phím |
 | --- | --- | --- |
 | Đi bộ thường (`walk_policy`), dùng cho tìm vật | **R2+A** | 1 |
-| Đi bộ teleop (`teleop_policy`) | **R2+X** | T |
+| Đi bộ teleop (`teleop_policy`); tìm vật được khi START tắt | **R2+X** | T |
 | Nhanh / chậm | **R2+Lên** / **R2+Xuống** | Tab |
 | Tiến–lùi | stick trái ↑↓ | W / S |
 | Sang ngang | stick trái ←→ | A / D |
@@ -75,7 +75,7 @@ Huỷ điệu: **L2+Lên**.
 | Quest: đổi passthrough ↔ camera robot | **A** trên tay cầm phải Quest |
 | Kết thúc bình thường | nhả cò phải → **START** |
 
-Thứ tự ưu tiên tay: **Quest (START + cò) > tìm vật (R2+A, không cần START) > động tác tay**.
+Thứ tự ưu tiên tay: **Quest (START + cò) > tìm vật (R2+A hoặc R2+X, không cần START) > động tác tay**.
 
 **START bật thì tìm/chỉ và đi tới bằng giọng nói bị từ chối** (robot nói "nhấn START để tắt điều khiển bằng kính").
 Nhấn START lần nữa để tắt là dùng lại được ngay; service teleop cứ chạy nền, không cần dừng.

@@ -283,6 +283,7 @@ void Tuning::Apply(const std::string& key, const std::string& value, bool& known
     else if (key == "teleop_max_rate_rad_s")   teleop_max_rate_rad_s = f();
     else if (key == "teleop_head_rate_limit_rad_s") teleop_head_rate_limit_rad_s = f();
     else if (key == "teleop_lock_base")       teleop_lock_base = ToBool(value);
+    else if (key == "assist_teleop_mode_enabled") assist_teleop_mode_enabled = ToBool(value);
     else if (key == "teleop_walk_mode_enabled") teleop_walk_mode_enabled = ToBool(value);
     else if (key == "teleop_quest_base_enabled") teleop_quest_base_enabled = ToBool(value);
     else if (key == "teleop_quest_base_deadzone") teleop_quest_base_deadzone = f();

@@ -57,7 +57,8 @@ Làm tròn vào trong từ 66 774 frame encoder đã ghi; **chưa** phải giớ
 - Không đổi đồng thời logic điều khiển và cấu hình mạng trong cùng một lần thử nếu chưa có kế hoạch rollback (`./hb rollback` từ máy trạm — xem [deploy.md](deploy.md)).
 - Đổi policy theo [policies.md](policies.md); không chạy policy chưa có checksum trong manifest/`policy.yaml`.
 - Khi `walk_policy` và `teleop_policy` là hai model **khác nhau**, lần đầu đổi chế độ R2+A ↔ R2+X phải làm trên giá treo, có người giữ E-stop.
-- Tác vụ tìm vật cử động đầu/tay qua `assist_udp_port` **không cần START** (chỉ cần ARMED, R2+A, R3 sống, robot ổn định). Lần đầu chạy bản có hai cổng (tìm vật + Quest) phải thử trên giá treo, có E-stop: tìm vật một mình, rồi bóp cò Quest giữa lúc tìm vật đang chỉ tay (tay phải thu về rồi Quest mới nhận). Tắt luồng này: `assist_enabled: false`.
+- Tác vụ tìm vật cử động đầu/tay qua `assist_udp_port` **không cần START** (chỉ cần ARMED, R2+A hoặc R2+X, R3 sống, robot ổn định). Lần đầu chạy bản có hai cổng (tìm vật + Quest) phải thử trên giá treo, có E-stop: tìm vật một mình, rồi bóp cò Quest giữa lúc tìm vật đang chỉ tay (tay phải thu về rồi Quest mới nhận). Tắt luồng này: `assist_enabled: false`.
+- Tìm/chỉ/đi tới ở **R2+X** (`assist_teleop_mode_enabled: true`) quay eo tới ±95° và đi bằng `teleop_policy`. Policy này **chưa được kiểm** với eo quay hay với đi tới, cả trong mô phỏng lẫn trên robot. Lần đầu phải trên giá treo, có người giữ E-stop. Tắt riêng R2+X: `assist_teleop_mode_enabled: false`.
 
 ## 7. Chưa được nghiệm thu trên phần cứng
 

@@ -52,6 +52,7 @@ enum Btn : uint16_t {
     kA = 0x0100, kB = 0x0200, kX = 0x0400, kUp = 0x1000,
 };
 
+const char* kU14cSha = "7a8816b80b2ceaadbd78a357a25f3fdb5db2e8256789e5e7d932e65a7efaedb5";
 const char* kWalkSha = "7daeea2a351abda42e2e361836637b85bb8122c7d1c5d09339b909ecad815ccb";
 const char* kU4Sha = "23021a5fd4e636e6d5f0b17f900cd74c6bbbbe5fdd2523b6df4ccffbe1382cb9";
 const char* kU10Sha = "9ee0448002d9c4d0fc722c1a38f004078fd8b84ec000631b6d4deedbacfb9d19";
@@ -652,6 +653,72 @@ struct ApplicationTestAccess {
         check_arms(a.tuning_.armres_authority_idle);
     }
 
+    // Object search in R2+X: with START off and assist_teleop_mode_enabled the search may turn
+    // the waist and the base; the policy sees the waist at its default. START or the flag ends it.
+    void ScriptAssistInTeleopMode() {
+        const auto* ctrl = dynamic_cast<const WholeBodyLegsGaitController*>(a.teleop_ctrl_.get());
+        CHECK(ctrl && ctrl->SupportsWaistYawOverlay());
+        CHECK(!WholeBodyLegsGaitController(14).SupportsWaistYawOverlay());
+        const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+        CHECK(fd >= 0);
+        uint32_t seq = 0;
+        auto send = [&](const char* port, uint32_t magic, float yaw) {
+            const WaistYawReceiver::Packet p{magic, ++seq, yaw, 1};
+            sockaddr_in to{};
+            to.sin_family = AF_INET;
+            to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            to.sin_port = htons(static_cast<uint16_t>(std::atoi(std::getenv(port))));
+            CHECK(::sendto(fd, &p, sizeof(p), 0, reinterpret_cast<sockaddr*>(&to), sizeof(to)) ==
+                  static_cast<ssize_t>(sizeof(p)));
+        };
+        auto stream_waist = [&](int ticks, float yaw) {
+            for (int i = 0; i < ticks; ++i) {
+                if (i % 25 == 0) send("P4_WAIST_PORT", WaistYawReceiver::kMagic, yaw);
+                Step();
+            }
+        };
+        auto base_yaw = [&] { send("P4_YAW_PORT", 0x31593450, 0.3f); Step(); return a.cmd_yaw_; };
+        const int waist = spec::MotorIdl(spec::kWaistYawPolicyIdx);
+
+        a.tuning_.assist_teleop_mode_enabled = true;
+        WaitFor(AppState::kIdle, 10); Wait(50);
+        Press(kL2 | kUp);
+        WaitFor(AppState::kStandLock, 5000); Wait(200);
+        Press(kR2 | kA); Wait(600);
+        Press(kR2 | kX);
+        for (int i = 0; i < 4000 && a.loco_swap_pending_; ++i) Step();
+        CHECK(a.loco_mode_ == LocoMode::kTeleop && a.active_ == ctrl);
+        Wait(1000);
+        const float rest = measured_q[waist];
+
+        stream_waist(2000, 1.0f);
+        CHECK(a.waist_.Owned() && std::fabs(measured_q[waist] - 1.0f) < 0.01f);
+        CHECK(a.cmd_vx_ == 0.0f && a.cmd_yaw_ == 0.0f);
+        // Term-major: 4 x (3+3+3+2), then joint_pos[24] and joint_vel[24], 4 steps each.
+        for (int k = 0; k < 4; ++k) {
+            CHECK(ctrl->last_obs()[44 + 24 * k + spec::kWaistYawPolicyIdx] == 0.0f);
+            CHECK(ctrl->last_obs()[140 + 24 * k + spec::kWaistYawPolicyIdx] == 0.0f);
+        }
+
+        // START on: the waist comes back although the search keeps sending; the base refuses too.
+        a.teleop_runtime_on_ = true;
+        CHECK(base_yaw() == 0.0f);
+        stream_waist(3000, 1.0f);
+        CHECK(!a.waist_.Owned() && std::fabs(measured_q[waist] - rest) < 0.1f);
+        a.teleop_runtime_on_ = false;
+        Wait(500);
+        CHECK(std::fabs(base_yaw() - 0.3f) < 1e-6f);
+
+        // Flag off: the legacy rule, search only in R2+A.
+        a.tuning_.assist_teleop_mode_enabled = false;
+        Wait(1000);
+        CHECK(base_yaw() == 0.0f);
+        stream_waist(500, 1.0f);
+        CHECK(!a.waist_.Owned());
+        CHECK(a.state_ == AppState::kLocomotion);
+        ::close(fd);
+    }
+
     // waist_kp/waist_kd of the teleop bundle (U4 holds the waist by PD) reach rt/lowcmd
     // only while R2+X drives; R2+A keeps the walk policy's metadata gains.
     void ScriptWaistGainOverride(float kp, float kd) {
@@ -729,6 +796,19 @@ int main() {
         fs::remove_all(bad);
         CHECK(what.find("waist_kp and waist_kd go together") != std::string::npos);
     }
+
+    const fs::path assist = MakeProject(kU14cSha, "u14c_seed42");
+    setenv("P4_YAW_PORT", "45571", 1);
+    setenv("P4_WAIST_PORT", "45572", 1);
+    {
+        Application app(assist.string(), "lo");
+        ApplicationTestAccess r{app};
+        r.Configure();
+        r.ScriptAssistInTeleopMode();
+    }
+    unsetenv("P4_YAW_PORT");
+    unsetenv("P4_WAIST_PORT");
+    fs::remove_all(assist);
 
     const fs::path armres = MakeProject(kU10Sha, "u10_seed42", "r1_wb_legs_armres_gait_h4_v1_ref");
     {
