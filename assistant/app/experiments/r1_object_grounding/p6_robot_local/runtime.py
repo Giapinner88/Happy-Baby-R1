@@ -426,7 +426,7 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
     from ai_modules.vision.range_window import RangeWindow
     from ai_modules.vision.camera_frames import CameraFrames
     from ai_modules.navigation.target_odom import TargetOdom
-    from ai_modules.vision.range_calibration import validate_config as validate_range_cal, apply_range_calibration
+    from ai_modules.vision.range_calibration import validate_config as validate_range_cal, apply_range_calibration, aim_at_object_center
     range_cal=validate_range_cal(config.get('range_calibration'),ROOT)
     cal_matrix=cal_dist=None
     if range_cal and range_cal.get('ground_plane_enabled'):
@@ -574,6 +574,8 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                         event['range_calibration']=cal_meta
                         if point is not None and cal_meta.get('applied'):
                             body_proposal=body.project(point,header.get('pose_sync'))
+                            if cal_meta.get('selected_source')=='ground_plane':   # walk to the floor contact, point at the middle
+                                body_proposal=aim_at_object_center(body_proposal,track.get('bbox_xyxy_pixels'),cal_matrix,cal_dist)
                     event['depth']=estimate
                     if estimate['range_m'] is not None:
                         # The floor and the depth model differ by 0.3 m. While the robot walks a change of source is no jump of the object;

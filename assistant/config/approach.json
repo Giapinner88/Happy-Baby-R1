@@ -132,21 +132,9 @@
     ],
     "mount_parent_frame": "head_yaw_link",
     "optical_to_mount_rotation": [
-      [
-        0,
-        0,
-        1
-      ],
-      [
-        -1,
-        0,
-        0
-      ],
-      [
-        0,
-        -1,
-        0
-      ]
+      [0.0, -0.374606593, 0.927183855],
+      [-1.0, 0.0, 0.0],
+      [0.0, -0.927183855, -0.374606593]
     ],
     "camera_origin_in_mount_m": [
       0.0,
@@ -154,12 +142,18 @@
       0.0
     ],
     "mount_verified": false,
-    "mount_source": "Nominal orientation/zero offset from experiments/r1_target_control/vision_config.json; not measured camera extrinsic",
+    "mount_source": "Camera pitched 22 deg down, estimated 2026-12-23 from door verticals (20.7), tape 1.50 m (21.7), 0.50 m bottle height (22.3) and tape 2.93 m (23.3); about 1 deg uncertain, zero offset nominal, not verified",
     "max_state_gap_s": 0.05,
     "max_bracket_span_s": 0.1,
     "max_joint_speed_rad_s": 0.2,
     "max_waist_speed_rad_s": 1.0,
     "note": "Pelvis-link coordinates, not ground-footprint origin or odom. Camera mount and exposure timing remain unverified."
+  },
+  "range_calibration": {
+    "enabled": true,
+    "ground_plane_enabled": true,
+    "object_on_floor": true,
+    "require_mount_verified": false
   },
   "odom": {
     "max_pose_gap_s": 0.1,

@@ -303,6 +303,36 @@ def ground_plane_distance(
         return {'status': 'unavailable', 'source': 'ground_plane', 'reason': str(exc)}
 
 
+def aim_at_object_center(body_proposal, bbox_xyxy, camera_matrix, dist_coeffs):
+    """Raise a floor-contact body point to the height of the box centre, for pointing.
+
+    x and y, which decide the walk, stay those of the floor contact; only z changes. The object is taken as upright
+    above its contact point. On any doubt the proposal is returned unchanged (the arm then aims at the contact point).
+    """
+    import cv2
+    import numpy as np
+    try:
+        contact = np.asarray(body_proposal['estimated_point_body_m'], dtype=np.float64)
+        T = np.asarray(body_proposal['T_body_camera'], dtype=np.float64)
+        x0, y0, x1, y1 = (float(v) for v in bbox_xyxy)
+        px = np.array([[[0.5 * (x0 + x1), 0.5 * (y0 + y1)]]], dtype=np.float64)
+        und = cv2.fisheye.undistortPoints(px, np.asarray(camera_matrix, dtype=np.float64),
+                                          np.asarray(dist_coeffs, dtype=np.float64).reshape(4, 1)).reshape(2)
+        if contact.shape != (3,) or not np.isfinite(contact).all() or not np.isfinite(und).all() \
+                or float(np.max(np.abs(und))) > DEFAULT_MAX_UNDISTORT_NORM:
+            return body_proposal
+        ray = T[:3, :3] @ np.array([und[0], und[1], 1.0])
+        scale = float(np.hypot(*(contact[:2] - T[:2, 3]))) / float(np.hypot(*ray[:2]))
+        height = float(T[2, 3] + scale * ray[2])
+        if not math.isfinite(height) or height < float(contact[2]):
+            return body_proposal
+    except (KeyError, TypeError, ValueError, ZeroDivisionError, cv2.error):
+        return body_proposal
+    point = [float(contact[0]), float(contact[1]), height]
+    return dict(body_proposal, estimated_point_body_m=point, floor_contact_body_m=contact.tolist(),
+                body_range_m=float(np.linalg.norm(point)))
+
+
 def apply_range_calibration(
     estimate: Dict[str, Any],
     point_cam: Optional[Sequence[float]],

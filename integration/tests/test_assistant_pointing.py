@@ -42,7 +42,7 @@ class AssistantPointingTest(unittest.TestCase):
             self.assertEqual(limits, self.vision[f"head_command_{axis.lower()}_rad"])
 
     def test_side_target_beyond_the_head_asks_for_a_body_turn(self):
-        self.assertEqual("planned", self.plan(-0.45)["status"])
+        self.assertEqual("planned", self.plan(-0.42)["status"])
         self.assertEqual("unreachable_head", self.plan(-0.55)["status"])
         self.assertEqual("planned", self.plan(0.6)["status"])
 

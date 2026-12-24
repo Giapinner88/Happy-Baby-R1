@@ -4,7 +4,7 @@
   "allow_other_arm_if_ik_fails": true,
   "try_measured_arm_seed": true,
   "camera_mount_verified": false,
-  "optical_to_head_rotation": [[0, 0, 1], [-1, 0, 0], [0, -1, 0]],
+  "optical_to_head_rotation": [[0, -0.374606593, 0.927183855], [-1, 0, 0], [0, -0.927183855, -0.374606593]],
   "camera_translation_in_head_m": [0.0, 0.0, 0.0],
   "max_state_rpc_gap_s": 0.1,
   "head_solver_iterations": 60,
