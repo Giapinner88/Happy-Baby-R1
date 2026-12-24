@@ -452,7 +452,7 @@ class ChangeOfVoiceTest(ReaderCase):
 
 class SwitchTest(unittest.TestCase):
     def load(self, old='provider: "elevenlabs"', new='provider: "openai_reader"', **env):
-        text = (HB_ROOT / "voice/config/tuning.yaml").read_text(encoding="utf-8")
+        text = (HB_ROOT / "voice/config/tuning.yaml").read_text(encoding="utf-8").replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
         self.assertEqual(1, text.count(old))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tuning.yaml"

@@ -70,8 +70,8 @@ không tự trả lời.
 
 | `tts.provider` | Ai nói | KB002 |
 | --- | --- | --- |
-| `elevenlabs` (mặc định) | ElevenLabs. Khi ElevenLabs hỏng thì OpenAI đọc thay | Bật |
-| `openai_reader` | OpenAI đọc nguyên văn, không cần key ElevenLabs | Bật |
+| `elevenlabs` | ElevenLabs. Khi ElevenLabs hỏng thì OpenAI đọc thay | Bật |
+| `openai_reader` (đang chọn từ 2026-12-24) | OpenAI đọc nguyên văn, không cần key ElevenLabs | Bật |
 | `openai` | Realtime tự nói | Tắt |
 
 - Tự đổi khi ElevenLabs từ chối vì chưa trả tiền, hết quota, sai quyền, kết thúc câu mà không có tiếng, hoặc khi không kết nối được sau các lần thử lại.

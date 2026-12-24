@@ -30,13 +30,20 @@ def launched_environment(**extra):
 
 
 class VoiceIdentityTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):        # the clone voice, whichever voice the checked-in tuning selects now
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tuning = Path(folder.name) / "tuning.yaml"
+        self.tuning.write_text((ROOT / "voice/config/tuning.yaml").read_text(encoding="utf-8").replace(
+            'provider: "openai_reader"', 'provider: "elevenlabs"', 1), encoding="utf-8")
+
     def test_missing_or_placeholder_credentials_never_select_another_voice(self):
         for keys in ({}, {"ELEVENLABS_API_KEY": "k"}, {"ELEVENLABS_VOICE_ID": "v"},
                      {"ELEVENLABS_API_KEY": "your-elevenlabs-api-key-here", "ELEVENLABS_VOICE_ID": "v"}):
             for strict in ({}, {"HB_TTS_STRICT": "0"}, {"HB_TTS_STRICT": "1"}):
                 with self.subTest(keys=keys, strict=strict), patch.dict(os.environ, {**BASE, **keys, **strict}, clear=True):
                     with self.assertRaisesRegex(VoiceConfigError, "ELEVENLABS_"):
-                        VoiceConfig.load()
+                        VoiceConfig.load(self.tuning)
 
     def test_launcher_disables_the_overlay_fallback_even_if_configured_off(self):
         self.assertEqual("1", launched_environment()["HB_TTS_STRICT"])
@@ -48,7 +55,7 @@ class VoiceIdentityTest(unittest.IsolatedAsyncioTestCase):
             with patch.dict(os.environ, {**BASE, "HB_TTS_STRICT": launched_environment()["HB_TTS_STRICT"]}, clear=True):
                 install_tts_fallback()
                 with self.assertRaisesRegex(VoiceConfigError, "ELEVENLABS_"):
-                    VoiceConfig.load()
+                    VoiceConfig.load(self.tuning)
         finally:
             VoiceConfig.load = original
             if "_r1_tts_fallback" in vars(VoiceConfig):

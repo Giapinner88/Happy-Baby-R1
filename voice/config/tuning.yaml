@@ -21,7 +21,8 @@ tts:
   # Thiếu ELEVENLABS_API_KEY/ELEVENLABS_VOICE_ID trong /etc/hb/stack.env thì hb_voice báo lỗi
   # và không nói. Có key nhưng ElevenLabs từ chối (chưa trả tiền, hết quota, sai quyền) hoặc không kết nối được
   # sau các lần thử lại thì giọng ở mục reader nói thay cho tới hết phiên, log ghi "ElevenLabs is out".
-  provider: "elevenlabs"
+  # 2026-12-24: tạm dùng giọng OpenAI theo yêu cầu chủ robot. Muốn về giọng clone: đổi lại thành "elevenlabs".
+  provider: "openai_reader"
 
   # CHỌN GIỌNG Ở ĐÂY bằng một tên, rồi khởi động lại hb_voice. Tên ở đây được ưu tiên hơn provider ở trên.
   #   ""                       theo provider ở trên

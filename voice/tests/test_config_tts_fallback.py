@@ -45,9 +45,10 @@ class TtsFallbackTests(unittest.TestCase):
             with self.assertRaises(VoiceConfigError):
                 VoiceConfig.load(self.path)
 
-    def test_repository_default_selects_elevenlabs(self):
-        with patch.dict(os.environ, {"ELEVENLABS_API_KEY": "k" * 32, "ELEVENLABS_VOICE_ID": "v" * 20}):
-            self.assertEqual(VoiceConfig.load().tts_provider, "elevenlabs")
+    def test_repository_default_selects_the_openai_reader_with_or_without_elevenlabs_keys(self):
+        for key, voice in (("k" * 32, "v" * 20), ("", "")):
+            with patch.dict(os.environ, {"ELEVENLABS_API_KEY": key, "ELEVENLABS_VOICE_ID": voice}):
+                self.assertEqual(VoiceConfig.load().tts_provider, "openai_reader")
 
 
 if __name__ == "__main__":

@@ -94,7 +94,7 @@ class StaticSafetyTest(unittest.TestCase):
         # tuning decision and must not fail the safety suite.
         self.assertRegex(tuning, r'model: "gpt-realtime[^"]*"')
         self.assertIn('voice: "sage"', tuning)
-        self.assertRegex(tuning, r'(?m)^  provider: "elevenlabs"$')
+        self.assertRegex(tuning, r'(?m)^  provider: "(elevenlabs|openai_reader|openai)"$')
         self.assertIn('model: "eleven_flash_v2_5"', tuning)
         self.assertIn("ElevenLabsTTSService", app)
         self.assertIn('output_modalities = ["text"]', app)
