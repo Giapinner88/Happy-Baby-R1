@@ -304,7 +304,8 @@ class SwitchTest(unittest.TestCase):
                "RestartSec=0.3\n\n[Install]\nWantedBy=default.target\n" % (wants, command)
 
     def tearDown(self):
-        names = [n + ".service" for n in hb_switch.UNITS] + hb_switch.NEW_UNITS + ["hb-stack.target", hb_switch.LOG_UNIT]
+        names = [n + ".service" for n in hb_switch.UNITS] + hb_switch.NEW_UNITS + ["hb-stack.target", hb_switch.LOG_UNIT, hb_switch.BOOT_UNIT]
+        self.ctl("disable", hb_switch.BOOT_UNIT)
         self.ctl("stop", *names)
         for name in names:
             if (self.units / name).exists():
@@ -502,6 +503,29 @@ class SwitchTest(unittest.TestCase):
         time.sleep(1)
         self.switch("old")
         self.assert_original_runs()
+
+    def test_boot_selects_the_new_version_once(self):
+        self.switch("install")
+        self.assertIn("after a boot: ORIGINAL", self.switch("status"))
+        self.switch("boot-on")
+        self.assertIn("after a boot: NEW", self.switch("status"))
+        self.assertEqual(self.ctl("is-enabled", hb_switch.BOOT_UNIT), "enabled")
+        self.assert_original_runs()                 # nothing switched yet
+        self.assertIn("next boot selects the new", self.switch("boot"))
+        self.assertTrue(self.active("hbnew_high_level"))
+        self.switch("old")                          # hb_new_stop: the original stays for the rest of this boot
+        self.assertIn("already done in this boot", self.switch("boot", ok=False))
+        self.assert_original_runs()
+        (self.run_dir / "hb_new_boot_done").unlink()        # the next boot, with a broken new version
+        template = self.home / "HB_new/integration/systemd/hb_voice.service.in"
+        template.write_text(re.sub("ExecStart=.*", "ExecStart=/bin/false", template.read_text()))
+        self.switch("install")
+        self.assertIn("the original version runs again", self.switch("boot", ok=False))
+        self.assert_original_runs()
+        self.switch("boot-off")
+        self.assertFalse((self.units / hb_switch.BOOT_UNIT).exists())
+        self.assertNotEqual(self.ctl("is-enabled", hb_switch.BOOT_UNIT), "enabled")
+        self.assert_original_files_untouched()
 
     def test_broken_new_version_returns_to_the_original(self):
         for name in ("hb_high_level", "hb_voice"):

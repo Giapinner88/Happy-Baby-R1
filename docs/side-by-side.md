@@ -10,7 +10,8 @@ Mỗi lúc chỉ một bản chạy. Bản gốc (`/home/unitree/HB`, `/etc/hb`,
 | Kết quả tìm vật | `~/hb_assistant` | `~/hb_assistant_new` |
 
 Dịch vụ mới nhìn thấy `HB_new` ở đường dẫn `/home/unitree/HB` và `/etc/hb_new` ở `/etc/hb`. Vì vậy các đường dẫn viết
-cố định trong mã vẫn đúng. Khởi động lại robot luôn trở về bản gốc.
+cố định trong mã vẫn đúng. Khởi động lại robot luôn vào bản gốc trước; muốn tự
+chuyển sang bản mới thì bật mục 5.
 
 **Không dùng `./hb deploy` cho bản mới.** Lệnh đó ghi vào bản gốc và khởi động lại dịch vụ của bản gốc.
 
@@ -102,7 +103,22 @@ hai lệnh `sudo hb-switch` ở trên, nên chạy chúng là xác nhận robot 
 - Trong lúc bản mới chạy, mọi lần bật dịch vụ của bản gốc đều bị bỏ qua.
 - Nếu `status` báo nhiều hơn một `run_r1`, nhấn E-stop trước rồi mới xử lý.
 
-## 5. Nhật ký nguồn điện
+## 5. Tự chạy bản mới khi bật máy
+
+Chỉ bật sau khi đã chạy thử bản mới bằng tay (mục 4) và thấy ổn:
+
+```bash
+sudo hb-switch boot-on --operator-ready    # từ nay mỗi lần bật máy đều chuyển sang bản mới
+sudo hb-switch boot-off                    # trở lại: bật máy là chạy bản gốc
+```
+
+- **Robot phải được treo hoặc đỡ mỗi khi bật nguồn**, vì lúc này không còn ai xác nhận. Bộ điều khiển tắt trong lúc chuyển.
+- Bản gốc lên trước rồi mới chuyển. Đừng ARM trước khi chuyển xong (`hb-switch status` báo `selected: NEW`). Đã ARM thì lệnh từ chối và
+  robot ở lại bản gốc.
+- Bản mới lỗi, hoặc Quest không có mạng `wlan0` sau 60 giây, thì robot chạy bản gốc. Xem lý do: `journalctl -u hbnew_boot`.
+- `~/HB_new/hb_new_stop` ngừng bản mới và chạy bản gốc tới lần bật máy sau. Lần bật máy sau lại vào bản mới.
+
+## 6. Nhật ký nguồn điện
 
 Khi bản mới chạy, `hbnew_power_log` ghi điện áp, dòng, số lần quá dòng, xung GPU, nhiệt độ, RAM trống và pin (25 dòng mỗi
 giây) vào `~/HB_new/integration/logs/power`. Nó chỉ đọc. Nếu nó lỗi, việc chuyển bản và các dịch vụ khác không đổi. Nó chỉ

@@ -7,6 +7,8 @@
   sudo hb-switch new --operator-ready       stop the original version, start the new one
   sudo hb-switch old --operator-ready       stop the new version, start the original one
   hb-switch status                          which version runs
+  sudo hb-switch boot-on --operator-ready   from now on every boot ends in the new version (robot supported at every boot!)
+  sudo hb-switch boot-off                   every boot stays on the original version again
   sudo hb-switch uninstall                  remove the hbnew_* units (HB_new and /etc/hb_new stay)
 
 Quest teleop (hbnew_teleop_*) is installed when the original version has it and HB_new holds teleop/. It runs
@@ -20,7 +22,8 @@ config need no edits. Only one version may own the motors:
   * The original units get that condition from drop-ins in /run while the new version runs. They must be gone
     before the original starts: its preflight refuses a hb_high_level that has drop-ins.
   * No Conflicts=: a start attempt of a blocked original unit would still stop the new controller.
-  * A reboot clears /run, so the robot always boots the original version.
+  * A reboot clears /run, so the original version always starts first. With boot-on, hbnew_boot.service then runs
+    'hb-switch boot' once: the same switch as 'new', with the same checks and the same way back to the original.
 """
 import argparse
 import fcntl
@@ -82,6 +85,8 @@ OLD_UNITS = ["hb-stack.target"] + [name + ".service" for name in (
 NEW_UNITS = [name + ".service" for name in UNITS.values()]
 TELEOP_UNITS = [name + ".service" for name in TELEOP.values()]
 # Not in NEW_UNITS on purpose: a power log that fails must never block or undo a switch.
+BOOT_UNIT = "hbnew_boot.service"
+BOOT_DONE = RUN / "hb_new_boot_done"        # once per boot: after 'hb-switch old' the original stays until the next boot
 LOG_NAME, LOG_UNIT = "hb_power_log", "hbnew_power_log.service"
 TELEOP_ETC = "/etc/hb/teleop/"      # as the services see it
 
@@ -322,6 +327,15 @@ def installed_units():
     return [unit for unit in NEW_UNITS if (UNIT_DIR / unit).exists()]
 
 
+def quest_interface():
+    return env_values(NEW_ETC / "teleop/runtime.env").get("HB_TELEOP_RUNTIME_HOST_INTERFACE", "wlan0")
+
+
+def has_address(name):
+    return bool(subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", name, "scope", "global"],
+                               stdout=subprocess.PIPE, universal_newlines=True).stdout.strip())
+
+
 def check_teleop(base):
     """Find a Quest problem while the running version is still up."""
     env = env_values(NEW_ETC / "teleop/runtime.env")
@@ -330,10 +344,8 @@ def check_teleop(base):
         raise SwitchError("Quest Python is missing: %s" % (python or "HB_TELEOP_RUNTIME_PYTHON is not set"))
     if TESTING:
         return
-    interface_name = env.get("HB_TELEOP_RUNTIME_HOST_INTERFACE", "wlan0")
-    address = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", interface_name, "scope", "global"],
-                             stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
-    if not address:
+    interface_name = quest_interface()
+    if not has_address(interface_name):
         raise SwitchError("Quest needs an IPv4 address on %s; the running version was not touched" % interface_name)
     paths = "%s/teleop/src:%s/teleop/third_party/xr_teleoperate/teleop/televuer/src:%s" % (
         OLD, OLD, env.get("HB_TELEOP_RUNTIME_SDK_PYTHONPATH", ""))
@@ -381,6 +393,7 @@ def install():
 def uninstall():
     if FLAG.exists():
         raise SwitchError("the new version is running; run 'hb-switch old' first")
+    boot_off()
     power_log("stop")
     for unit in NEW_UNITS + [LOG_UNIT]:
         path = UNIT_DIR / unit
@@ -544,7 +557,8 @@ def to_new():
         start_old()
         raise SwitchError("the original version runs again")
     quest = "on" if set(TELEOP_UNITS) <= set(installed_units()) else "off (not installed)"
-    say("the NEW version runs, DISARMED. Quest is %s. A reboot returns to the original version" % quest)
+    after = "new" if (UNIT_DIR / BOOT_UNIT).exists() else "original"
+    say("the NEW version runs, DISARMED. Quest is %s. The next boot selects the %s version" % (quest, after))
 
 
 def to_old():
@@ -555,8 +569,53 @@ def to_old():
     say("the ORIGINAL version runs, DISARMED")
 
 
+def boot_on():
+    missing = [unit for unit in NEW_UNITS if unit not in TELEOP_UNITS and not (UNIT_DIR / unit).exists()]
+    if missing:
+        raise SwitchError("%s is not installed; run 'hb-switch install'" % missing[0])
+    # Type=simple: the boot does not wait for the switch. After=: the original units are up, so the way back is complete.
+    write(UNIT_DIR / BOOT_UNIT, """[Unit]
+Description=[HB_new] Select the new version once after boot
+After=%s
+
+[Service]
+Type=simple
+ExecStart=%s boot
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target
+""" % (" ".join(OLD_UNITS), os.environ.get("HBSW_COMMAND", "/usr/local/bin/hb-switch")))
+    systemctl("daemon-reload")
+    systemctl("enable", BOOT_UNIT)
+    say("every boot now ends in the NEW version. Keep the robot supported at every boot and do not arm it before the switch")
+
+
+def boot_off():
+    if (UNIT_DIR / BOOT_UNIT).exists():
+        systemctl("disable", BOOT_UNIT)
+        (UNIT_DIR / BOOT_UNIT).unlink()
+        systemctl("daemon-reload")
+    say("every boot stays on the original version")
+
+
+def boot():
+    """Run by hbnew_boot.service. Any problem leaves the original version running."""
+    if BOOT_DONE.exists():
+        raise SwitchError("already done in this boot; use 'hb-switch new'")
+    BOOT_DONE.touch()
+    if FLAG.exists():
+        return
+    wait(disarmed, 180, "the original controller does not report DISARMED; it stays selected")
+    if not TESTING and any((UNIT_DIR / unit).exists() for unit in TELEOP_UNITS):
+        name = quest_interface()        # Wi-Fi comes up late
+        wait(lambda: has_address(name), 60, "no IPv4 address on %s, which Quest needs; the original stays" % name)
+    to_new()
+
+
 def status():
     say("selected: %s" % ("NEW " + str(NEW) if FLAG.exists() else "ORIGINAL " + str(OLD)))
+    say("after a boot: %s" % ("NEW" if (UNIT_DIR / BOOT_UNIT).exists() else "ORIGINAL"))
     try:
         say("GPU clock limit: %d MHz" % (int(GPU_MAX.read_text()) // 1000000))
     except (OSError, ValueError):
@@ -571,14 +630,15 @@ def status():
 
 def main():
     parser = argparse.ArgumentParser(description="Run HB or HB_new, one at a time")
-    parser.add_argument("command", choices=["install", "check", "new", "old", "status", "uninstall"])
+    parser.add_argument("command", choices=["install", "check", "new", "old", "status", "boot-on", "boot-off", "boot",
+                                            "uninstall"])
     parser.add_argument("--operator-ready", action="store_true",
                         help="the robot is supported and someone holds the E-stop")
     args = parser.parse_args()
     try:
         if args.command != "status" and os.geteuid() and not TESTING:
             raise SwitchError("%s needs sudo" % args.command)
-        if args.command in ("install", "new", "old") and not args.operator_ready:
+        if args.command in ("install", "new", "old", "boot-on") and not args.operator_ready:
             raise SwitchError("%s needs --operator-ready: robot supported, clear area, someone at the E-stop"
                               % args.command)
         if args.command == "status":
@@ -591,7 +651,8 @@ def main():
                 raise SwitchError("another hb-switch is running")
             signal.signal(signal.SIGHUP, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, interrupted)
-            {"install": install, "check": check, "new": to_new, "old": to_old, "uninstall": uninstall}[args.command]()
+            {"install": install, "check": check, "new": to_new, "old": to_old, "uninstall": uninstall,
+             "boot-on": boot_on, "boot-off": boot_off, "boot": boot}[args.command]()
     except SwitchError as error:
         print("hb-switch: ERROR: %s" % error, file=sys.stderr)
         return 1
