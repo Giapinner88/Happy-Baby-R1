@@ -234,7 +234,7 @@
   "rolling": {
     "max_v_mps": 0.4,
     "max_accel_mps2": 0.3,
-    "max_total_commanded_m": 8.0,
+    "max_total_commanded_m": 5.0,
     "max_duration_s": 95.0
   },
   "release_owner_after_stop": true

@@ -94,14 +94,14 @@ class StaticSafetyTest(unittest.TestCase):
         # tuning decision and must not fail the safety suite.
         self.assertRegex(tuning, r'model: "gpt-realtime[^"]*"')
         self.assertIn('voice: "sage"', tuning)
-        self.assertRegex(tuning, r'(?m)^  provider: "(elevenlabs|openai_reader|openai)"$')
+        spoken = (HB_ROOT / "voice" / "config" / "giong_noi.conf").read_text(encoding="utf-8")
+        for name in ("giong_doc", "am_luong", "micro", "micro_khuech_dai_db", "nguong_nghe"):
+            self.assertRegex(spoken, rf"(?m)^{name} *=")
         self.assertIn('model: "eleven_flash_v2_5"', tuning)
         self.assertIn("ElevenLabsTTSService", app)
         self.assertIn('output_modalities = ["text"]', app)
         pipeline = app[app.index("pipeline_steps = ["):app.index("pipeline = Pipeline(pipeline_steps)")]
         self.assertLess(pipeline.index("pipeline_steps.append(external_tts)"), pipeline.index("speaker_processor,"))
-        self.assertIn("gain_db: 0.0", tuning)
-        self.assertIn('source: "alsa_usb"', tuning)
         # The default source is external and the startup restriction is configurable.
         self.assertRegex(tuning, r"(?m)^  require_external_mic: (true|false)$")
         self.assertIn('if conversation_require_external_mic and mic_source != "alsa_usb":', config)
@@ -111,7 +111,6 @@ class StaticSafetyTest(unittest.TestCase):
         self.assertNotIn("nudge_after_s", tuning)
         self.assertNotIn("run_idle_nudges", app)
         self.assertNotIn("ResponseCreateEvent(", app)
-        self.assertIn("response_volume_percent:", tuning)
         self.assertIn('mode: "both"', tuning)
         self.assertIn("allow_during_startup: true", tuning)
         self.assertIn("str(self._response_volume_percent)", output)
@@ -203,31 +202,15 @@ class StaticSafetyTest(unittest.TestCase):
         self.assertIn("User=@RUN_USER@", high_level_service)
         self.assertIn("User=@RUN_USER@", voice_service)
 
-    def test_deploy_discovers_robot_and_writes_manifest_from_runtime_preflight(self):
-        deploy = (HB_ROOT / "integration" / "scripts" / "deploy_stack.sh").read_text()
+    def test_walk_policy_manifest_comes_from_the_runtime_preflight(self):
         finder = (HB_ROOT / "integration" / "scripts" / "find_robot.sh").read_text()
         activate = (HB_ROOT / "integration" / "scripts" / "activate_services.sh").read_text()
-        self.assertIn('source "$SCRIPT_DIR/find_robot.sh"', deploy)
-        self.assertIn("find_robot", deploy)
+        manifest = (HB_ROOT / "integration" / "scripts" / "update_model_manifest.sh").read_text()
         self.assertIn("192.168.145.209", finder)
-        # The walk-policy manifest comes from run_r1 --preflight, never guessed.
-        check = deploy.split("local_controller_check() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("[Preflight\\] MODEL", check)
-        self.assertIn('cat >"$MANIFEST_TMP"', check)
+        # Never guessed: run_r1 --preflight prints it.
+        self.assertIn("--preflight", manifest)
+        self.assertIn("[Preflight\\] MODEL", manifest)
         self.assertIn('if [[ "$NO_RESTART" == "0" ]]', activate)
-
-    def test_controller_is_not_written_while_armed_and_restart_is_rechecked(self):
-        deploy = (HB_ROOT / "integration" / "scripts" / "deploy_stack.sh").read_text()
-        plan = deploy.split("plan() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn('[[ "$(probe high)" == armed ]]', plan)
-        self.assertIn("HELD_BACK=1", plan)
-        apply = deploy.split("apply_controller() {", 1)[1].split("\n}\n", 1)[0]
-        # Robot preflight with the new binary before any restart; restore on failure.
-        self.assertLess(apply.index("robot preflight high"), apply.index("robot restart-high"))
-        self.assertIn("controller_abort", apply)
-        steps = (HB_ROOT / "integration" / "scripts" / "robot_steps.sh").read_text()
-        restart = steps.split("step_restart_high() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertLess(restart.index("return 3"), restart.index("systemctl restart hb_high_level"))
 
     def test_motor_owner_stops_and_restarts_only_when_disarmed(self):
         ctl = (HB_ROOT / "integration" / "scripts" / "stack_ctl.sh").read_text()
@@ -237,22 +220,6 @@ class StaticSafetyTest(unittest.TestCase):
             self.assertLess(case.index("refuse_armed"), case.index("sudo systemctl"), command)
         self.assertIn('grep -qx "high_armed=0"', ctl)
         self.assertIn('grep -q "^high_state=DISARMED"', ctl)
-        deploy = (HB_ROOT / "integration" / "scripts" / "deploy_stack.sh").read_text()
-        self.assertIn("stack_ctl.sh' $COMMAND", deploy)
-
-    def test_voice_only_deploy_never_pulls_or_restarts_high_level(self):
-        deploy = (HB_ROOT / "integration" / "scripts" / "deploy_stack.sh").read_text()
-        voice = deploy.split("apply_voice() {", 1)[1].split("\n}\n", 1)[0]
-        voice += deploy.split("sync_voice_parts() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("sync_voice", voice)
-        self.assertIn("robot build voice", voice)
-        self.assertIn("robot restart-units", voice)
-        self.assertNotIn("sync_high", voice)
-        self.assertNotIn("hb_high_level", voice)
-        self.assertNotIn("restart-high", voice)
-        steps = (HB_ROOT / "integration" / "scripts" / "robot_steps.sh").read_text()
-        units = steps.split("step_restart_units() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("--job-mode=ignore-dependencies restart", units)
 
     def test_a_pinned_robot_address_is_verified_not_trusted(self):
         """A stale ROBOT must not abort the deploy.
@@ -326,10 +293,8 @@ class StaticSafetyTest(unittest.TestCase):
         self.assertIn("mic_source=", status)
 
     def test_a_turn_with_no_speech_is_never_sent(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text()
         mic_input = (HB_ROOT / "voice" / "hb_voice" / "input.py").read_text()
         resilience = (HB_ROOT / "voice" / "hb_voice" / "resilience.py").read_text()
-        self.assertIn("min_speech_peak: 500", tuning)
         # Readiness, not just the commit, is gated: an unheard turn must never
         # reach OpenAI, which would answer the empty turn with a greeting.
         self.assertIn("self.peak < self.minimum_peak", resilience)
@@ -490,10 +455,8 @@ class StaticSafetyTest(unittest.TestCase):
         self.assertLess(spawn, output.index("await self._gate.set_voice_speaking(True)"))
 
     def test_mode_cue_tells_the_operator_which_mode_is_live(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text()
         app = (HB_ROOT / "voice" / "hb_voice" / "app.py").read_text()
         output = (HB_ROOT / "voice" / "hb_voice" / "output.py").read_text()
-        self.assertIn("mode_cue: true", tuning)
         self.assertIn("def mode_cue_pcm", output)
         self.assertIn("async def play_mode_cue", output)
         # Locally generated tones only: no cloud TTS on a mode change. Rising
@@ -506,7 +469,7 @@ class StaticSafetyTest(unittest.TestCase):
 
     def test_scripts_that_change_the_original_refuse_to_run_from_hb_new(self):
         changes = re.compile(r"systemctl (?:--\S+ )*[\"$]?(?:start|stop|restart|enable|disable)\b|> \"?/etc/|conda create|cert\.pem\"?\}")
-        read_only = {"copy_hb_new.sh", "health_check.sh", "preflight.sh", "robot_runtime_preflight.sh", "run_robot_teleop.sh"}
+        read_only = {"health_check.sh", "preflight.sh", "robot_runtime_preflight.sh", "run_robot_teleop.sh"}
         found = set()
         for folder in ("integration/scripts", "teleop/scripts", "object_search/runtime"):
             for path in (HB_ROOT / folder).glob("*.sh"):
@@ -516,7 +479,7 @@ class StaticSafetyTest(unittest.TestCase):
                 found.add(path.name)
                 self.assertIn("!= /home/unitree/HB_new/* ]]", text, path)
         for name in ("activate_services.sh", "install_services.sh", "install_assistant.sh", "install_object_search.sh", "stack_ctl.sh",
-                     "robot_steps.sh", "install_robot_runtime.sh", "bootstrap_robot_runtime.sh", "refresh_robot_cert.sh", "runtime_mode.sh"):
+                     "install_robot_runtime.sh", "bootstrap_robot_runtime.sh", "refresh_robot_cert.sh", "runtime_mode.sh"):
             self.assertIn(name, found)
 
 

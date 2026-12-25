@@ -54,11 +54,12 @@ Làm tròn vào trong từ 66 774 frame encoder đã ghi; **chưa** phải giớ
 ## 6. Thay đổi phần mềm
 
 - Mã mới phải qua `./hb test` và `./hb preflight` trước khi chạy trên robot.
-- Không đổi đồng thời logic điều khiển và cấu hình mạng trong cùng một lần thử nếu chưa có kế hoạch rollback (`./hb rollback` từ máy trạm — xem [deploy.md](deploy.md)).
+- Không đổi đồng thời logic điều khiển và cấu hình mạng trong cùng một lần thử nếu chưa có kế hoạch quay lại (cài lại commit cũ hoặc về bản gốc, xem [deploy.md](deploy.md)).
 - Đổi policy theo [policies.md](policies.md); không chạy policy chưa có checksum trong manifest/`policy.yaml`.
 - Khi `walk_policy` và `teleop_policy` là hai model **khác nhau**, lần đầu đổi chế độ R2+A ↔ R2+X phải làm trên giá treo, có người giữ E-stop.
 - Tác vụ tìm vật cử động đầu/tay qua `assist_udp_port` **không cần START** (chỉ cần ARMED, R2+A hoặc R2+X, R3 sống, robot ổn định). Lần đầu chạy bản có hai cổng (tìm vật + Quest) phải thử trên giá treo, có E-stop: tìm vật một mình, rồi bóp cò Quest giữa lúc tìm vật đang chỉ tay (tay phải thu về rồi Quest mới nhận). Tắt luồng này: `assist_enabled: false`.
 - Tìm/chỉ/đi tới ở **R2+X** (`assist_teleop_mode_enabled: true`) quay eo tới ±95° và đi bằng `teleop_policy`. Policy này **chưa được kiểm** với eo quay hay với đi tới, cả trong mô phỏng lẫn trên robot. Lần đầu phải trên giá treo, có người giữ E-stop. Tắt riêng R2+X: `assist_teleop_mode_enabled: false`.
+- "Quay một vòng" (`turn_circle`) quay cả người 360° tại chỗ. Robot hỏi xung quanh có trống không và chỉ quay sau khi được đồng ý. Camera chỉ thấy phía trước, **không thấy hai bên và sau lưng**. Trên robot, lệnh bị từ chối khi watcher không trả lời được câu hỏi về vật ở gần. Chỉ mô phỏng (`HB_SIM_NETNS=1`) được quay khi không có câu trả lời đó: **không đặt biến này trên robot**. Mới thử trong mô phỏng: lần đầu trên robot phải treo giá, có E-stop. E-stop giữa vòng làm robot mềm người và ngã như mọi lúc đang bước.
 
 ## 7. Chưa được nghiệm thu trên phần cứng
 

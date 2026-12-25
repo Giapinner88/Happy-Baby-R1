@@ -1,11 +1,13 @@
 """Something in the way of a walk: what counts, when the robot stops, what it says, and that "đi tiếp đi" goes on. No robot, no network."""
 import asyncio
-import importlib
+import importlib.util
 import json
 import math
 from pathlib import Path
+import struct
 import sys
 import threading
+import time
 import types
 
 import pytest
@@ -41,6 +43,171 @@ def corridor(target=3., pictures=()):
 def test_the_empty_dark_floor_is_not_a_table_and_a_wide_thing_without_a_foot_is_the_floor():
     floor_boxes = [(.74, (50, 340, 1250, 720), "desk"), (.68, (20, 330, 1270, 720), "podium")]   # seen on 2026-12-24, and in a drawn picture
     assert way.things_on_floor(floor_boxes, SIZE, floor) == []
+
+
+def test_the_bare_floor_goes_from_one_side_of_the_picture_to_the_other():
+    """As it was called in the trials: "desk" up to 0.86, "bed" up to 0.77. A real desk 0.4 m away fills 0.55 of the width."""
+    extinguisher = (.7, (610, 380, 670, 504), "fire extinguisher")   # it stands on the floor, and so "on" that desk
+    for score, word in ((.86, "desk"), (.77, "bed"), (.56, "dining table")):
+        for box in ((0, 330, 1279, 720), (2, 130, 1254, 720)):
+            seen = way.things_on_floor([(score, box, word), extinguisher], SIZE, floor)
+            assert [t["word"] for t in seen] == ["fire extinguisher"]
+    for box, word in (((300, 240, 1010, 720), "desk"), ((100, 380, 1260, 720), "desk"), ((0, 380, 1200, 720), "desk"), ((1, 170, 1279, 720), "couch"), ((74, 137, 1280, 720), "bed"), ((50, 137, 1280, 720), "desk"),
+                      ((568, 259, 1079, 720), "bench")):   # a desk 0.1 m before the body in the dark, and a cabinet
+        assert [t["word"] for t in way.things_on_floor([(.8, box, word)], SIZE, floor)] == [word]
+
+
+def test_the_floor_does_not_hide_the_sofa_in_front_of_it():
+    seen = way.things_on_floor([(.8, (0, 180, 1279, 720), "bed"), (.7, (60, 175, 1270, 720), "couch")], SIZE, floor)
+    assert [t["word"] for t in seen] == ["couch"]
+
+
+def test_a_desk_without_a_foot_stops_the_walk_also_when_its_target_is_measured_far_behind_it():
+    """The floor range of a laptop on a desk is 2.9 times too long: 4.2 m for 1.46 m. The robot pushed against the desk."""
+    c = way.Corridor()
+    laptop, desk = (.8, (600, 300, 680, 412), "laptop"), (.6, (280, 240, 990, 720), "desk")
+    for i in range(1, 4):
+        c.move(.2 * i, 0., 0.)
+        c.aim(.2 * i, (4.2, 0., -.6))
+        c.see(.2 * i, way.things_on_floor([desk, laptop], SIZE, floor), .2 * i)
+    blocked, furniture = c.near(0.)
+    assert blocked["word"] == "desk" and furniture is None
+
+
+@pytest.mark.parametrize("believed", [(.95, 0., .2), (1.6, 0., .2), (3., .1, -.6), (4.2, 0., -.6)])
+def test_the_cabinet_of_a_television_stops_the_walk_wherever_the_television_is_believed(believed):
+    """Live walk of 2026-12-24, 17:20: the cabinet was a "desk" of 0.74 without a foot, and the television stood too near its front edge to
+    count as standing on it. Nothing stopped the robot. Boxes of a drawn picture of that room."""
+    television, cabinet = (.86, (346, 36, 1152, 634), "tv"), (.74, (54, 389, 1224, 720), "desk")
+    c = way.Corridor()
+    for i in range(1, 4):
+        c.move(.2 * i, 0., 0.)
+        c.aim(.2 * i, believed)
+        c.see(.2 * i, way.things_on_floor([television, cabinet], SIZE, floor), .2 * i)
+    blocked, furniture = c.near(0.)
+    if believed[0] > 1.:                                          # nearer than that the robot takes no step at all
+        assert (furniture or blocked)["word"] == "desk" and bool(furniture) == (believed[0] < 2.)
+
+
+# ---- furniture at an angle (2026-12-24: stopped 0.6 m too early for the corner of a desk that stood beside the way) ----
+TURNED = (.8, (0, 200, 700, 720 - 120), "desk")   # its foot is read 0.90 m ahead, its sides 1.17 m left and 0.12 m right of the middle
+
+
+def strip(*found):
+    asked = []
+
+    def again(x0, x1):
+        asked.append((x0, x1))
+        return list(found)
+    again.asked = asked
+    return again
+
+
+def test_the_narrow_end_of_a_cabinet_at_the_feet_is_found_in_the_middle_of_the_picture():
+    whole = [(.53, (3, 266, 1272, 718), "desk"), (.27, (624, 260, 1106, 718), "bench")]     # as drawn on 2026-12-24: the floor, and the cabinet
+    end = (.75, (624, 255, 958, 719), "podium")
+    assert way.things_on_floor(whole, SIZE, floor, strip(end)) == []                       # a walk to an object looks as before
+    seen, = way.things_on_floor(whole, SIZE, floor, strip((.9, (700, 200, 760, 719), "lamp"), end), True)
+    assert seen["word"] == "podium" and seen["cut"] and seen["table"] and seen["wide"]
+    c = corridor(1.5, [[seen]] * 2)
+    assert (c.near(0.)[0] or c.near(0.)[1])["word"] == "podium"                              # the walk does not begin
+    for other in ((.75, (322, 255, 958, 719), "podium"), (.49, end[1], "podium"), (.75, (624, 255, 958, 500), "podium"), (.75, end[1], "rug")):
+        assert way.things_on_floor(whole, SIZE, floor, strip(other), True) == []             # the floor, too weak, its foot is seen, flat
+    again = strip(end)
+    assert [t["word"] for t in way.things_on_floor([(.8, (200, 200, 1000, 719), "desk")], SIZE, floor, again, True)] == ["desk"] and not again.asked
+
+
+def test_a_desk_at_an_angle_becomes_a_part_in_the_way_and_a_part_beside_it():
+    again = strip((.7, (440, 200, 700, 520), "podium"), (.9, (440, 200, 700, 470), "laptop"))
+    inside, beside = way.things_on_floor([TURNED], SIZE, floor, again)
+    x0, x1 = again.asked[0]
+    assert abs(x0 - 440) < 3 and abs(x1 - 840) < 3   # 0.40 m to both sides
+    assert abs(inside["near"] - (1.35 - way.WIDE_SHORT_M)) < .01 and inside["left"] == way.STRIP_M and "beside" not in inside
+    assert abs(beside["near"] - .75) < .01 and beside["right"] == way.STRIP_M and abs(beside["left"] - 1.17 * .75 / .9) < .01 and beside["beside"]
+
+
+def test_only_a_clear_second_look_moves_a_desk_away():
+    for found in ((), ((.2, (440, 200, 700, 470), "desk"),), ((.9, (700, 100, 840, 470), "desk"),), ((.9, (440, 200, 700, 719), "desk"),)):
+        only, = way.things_on_floor([TURNED], SIZE, floor, strip(*found))   # nothing, too weak, somewhere else, without its foot
+        assert only["unsure"] and abs(only["near"] - .75) < .01
+    only, = way.things_on_floor([TURNED], SIZE, floor, strip((.7, (440, 200, 700, 600), "desk")))   # as near in the way as beside it
+    assert "unsure" not in only and abs(only["near"] - .75) < .01
+    for box, word in (((560, 200, 700, 600), "desk"), ((440, 200, 700, 600), "box"), ((0, 200, 700, 470), "desk")):   # narrow, no furniture, still far away
+        again = strip()
+        assert len(way.things_on_floor([(.8, box, word)], SIZE, floor, again)) == 1 and not again.asked
+
+
+def test_the_part_in_the_way_stops_the_robot_and_the_part_beside_it_only_slows_it_down():
+    desk_ = lambda *a: dict(thing(*a, "desk"), wide=True)
+    parts = [desk_(1.1, .4, -.1), dict(desk_(.6, 1.3, .4), beside=True)]
+    c = corridor(3., [parts] * 3)
+    assert c.near(.4)[0] is None and c.careful() and c.ahead()["distance_m"] == 1.1
+    c = corridor(3., [[desk_(.5, .4, -.1)]] * 3)
+    assert c.near(.4)[0]["word"] == "desk"
+    assert not corridor(3., [[desk_(1.5, .4, -.1)]] * 3).careful() and not corridor(3., [[desk_(.8, 1.4, .7)]] * 3).careful()
+
+
+def test_furniture_near_by_does_not_go_away_when_its_foot_leaves_the_picture():
+    inside, beside = dict(thing(1., .4, 0., "bed"), wide=True), dict(thing(.6, 1.9, .4, "bed"), wide=True, beside=True)
+    c = corridor(3., [[inside, beside]] * 3)   # as a cabinet at 45 degrees on 2026-12-24, which the robot then touched
+    cut = dict(thing(.45, 1.9, .02, "bed", cut=True), wide=True, table=True)
+    for i in range(17):
+        now = .8 + .2 * i
+        c.move(now, .2, 0.)
+        c.see(now, [cut] if i < 5 else [], now)
+    assert c.near(.2)[0]["word"] == "bed"
+    far = dict(inside, near=1.8)
+    c = corridor(3., [[far]] * 3)
+    for i in range(way.MISSES):   # seen well and no longer there
+        c.see(.8 + .2 * i, [], .8 + .2 * i)
+    assert c.ahead() is None
+
+
+def test_wide_things_are_taken_nearer_than_their_foot_is_read():
+    read = lambda box, word: way.things_on_floor([(.8, box, word)], SIZE, floor)[0]["near"]
+    assert abs(read((200, 200, 900, 600), "couch") - .75) < .01 and abs(read((200, 200, 900, 600), "chair") - .75) < .01   # a sofa was a "chair"
+    assert abs(read((560, 200, 720, 600), "chair") - .9) < .01 and abs(read((200, 200, 900, 600), "person") - .9) < .01
+
+def test_one_unsure_picture_keeps_the_measured_place_and_two_are_believed():
+    near = dict(thing(.95, .9, -.1, "desk"), unsure=True)
+    c = corridor(3., [[thing(1.2, .4, -.1, "desk")]] * 3)
+    c.see(.8, [near], .8)
+    assert c.ahead()["distance_m"] == 1.2 and c.ahead()["unsure"]
+    c.see(1., [near], 1.)
+    assert c.ahead()["distance_m"] < 1.1
+
+
+# ---- the desk that carries the target (2026-12-24: the robot pushed against it) ----
+def desk(near, target=2., up=.2, word="desk", left=.9, right=-.9, more=(), **kw):
+    c = way.Corridor()
+    c.move(0., 0., 0.)
+    c.aim(0., (target, 0., up))
+    for i in (1, 2, 3):
+        c.move(.2 * i, 0., 0.)
+        c.see(.2 * i, [dict(thing(near, left, right, word), **kw), *more], .2 * i)
+    return c
+
+
+def test_the_desk_of_the_target_ends_the_walk_and_is_no_obstacle():
+    for word in ("desk", "podium", "bench", "cabinet"):
+        blocked, table = desk(.5, word=word).near(.4)
+        assert blocked is None and table["word"] == word
+    assert desk(.9).near(.4) == (None, None) and desk(.6).near(0.)[1]
+
+
+def test_what_does_not_carry_the_target_stays_an_obstacle():
+    assert desk(.5, up=-.43).near(.4)[0]["word"] == "desk"            # the target stands on the floor behind it
+    assert desk(.55, target=1.14, up=-.43).near(.4)[1]                 # or right at it
+    assert desk(.5, target=2.8).near(.4)[0]                           # too far behind its edge
+    assert desk(1.5, target=2.4, more=[thing(.5, word="chair")]).near(.4)[0]["word"] == "chair"
+    blocked, table = desk(.5, target=2.2, more=[thing(1.6, .9, -.9, "desk")]).near(.4)   # a low table before the desk
+    assert blocked["word"] == "desk" and table is None
+
+
+def test_a_desk_without_its_foot_in_the_picture_counts_whatever_stands_on_it():
+    seen = lambda score, x: way.things_on_floor([(score, (500, 380, 1100, 719), "desk"), (.9, (x - 40, 380, x + 40, 470), "laptop")], SIZE, floor)
+    for score, x, counts in ((.8, 900, True), (.6, 640, True), (.6, 900, True), (.45, 900, True), (.3, 640, False)):
+        assert bool(corridor(1.5, [[t for t in seen(score, x) if t["word"] == "desk"]] * 3).near(0.)[1]) is counts
 
 
 def test_things_on_walls_flat_things_and_weak_words_do_not_count():
@@ -140,7 +307,8 @@ CONFIG = {"max_v_mps": .4, "max_accel_mps2": .3, "max_total_commanded_m": 3., "m
 class Walk:
     """The planner with an owner that takes every command at once, a target 2.5 m ahead and a thing at `at`."""
 
-    def __init__(self, blocks):
+    def __init__(self, blocks, desk=lambda w: None, target=2.5, unseen_s=0.):
+        self.desk, self.target, self.unseen_s, self.lost, self.stops = desk, target, unseen_s, None, set()
         self.p, self.blocks, self.now, self.ack, self.x, self.sent = RollingApproach(CONFIG, {"standoff_m": 1.}), blocks, 0., None, 0., []
 
     def step(self, tracked=True):
@@ -150,9 +318,11 @@ class Walk:
             stamp = self.now - .04
             event = {"capture": {"ok": True}, "local_requested_monotonic_s": stamp,
                      "tracker": {"status": "tracked", "target_id": "a"} if tracked else {"status": "lost", "reason": "geometry_gate"},
-                     "temporal": {"status": "single_frame_estimate", "measurement_mode": "single_frame", "samples": 1, "range_m": 2.5 - self.x},
-                     "body_frame_proposal": {"status": "diagnostic_proposal", "frame": "pelvis_link", "estimated_point_body_m": [2.5 - self.x, 0., 0.]}}
-        self.p.blocked = self.blocks(self)
+                     "temporal": {"status": "single_frame_estimate", "measurement_mode": "single_frame", "samples": 1, "range_m": self.target - self.x},
+                     "body_frame_proposal": {"status": "diagnostic_proposal", "frame": "pelvis_link", "estimated_point_body_m": [self.target - self.x, 0., 0.]}}
+        if self.lost and self.x > self.lost[0]:
+            self.lost, self.unseen_s = None, self.now + self.lost[1]
+        self.p.blocked, self.p.furniture, self.p.unseen = self.blocks(self), self.desk(self), self.now < self.unseen_s
         s = self.p.update(event, self.now, camera_capture_s=self.now - .04, worker_progress_s=self.now, ack=self.ack)
         v = s["proposal"]["vx_mps"]
         if s["send"] and (self.ack is not None or s["state"] == "APPROACH"):   # the owner is opened for the first leg
@@ -160,6 +330,7 @@ class Walk:
             self.sent.append((self.now, v))
         self.now += .001
         self.x += .05 * v
+        self.stops.add(s["stop_reason"])
         return s
 
     def end(self, limit=60., **kw):
@@ -171,6 +342,65 @@ class Walk:
 
 
 BOX = {"word": "box", "score": .8, "distance_m": .5}
+DESK = {"word": "desk", "score": .8, "distance_m": .5}
+
+
+def test_the_walk_ends_at_the_desk_as_an_arrival_only_when_the_object_is_near_enough():
+    for at, reason in ((.9, "estimated_visual_goal"), (.3, "obstacle_ahead")):   # 1.6 m and 2.2 m from the target
+        walk = Walk(lambda w: None, lambda w: DESK if w.x > at else None)
+        end = walk.end()
+        assert end["reason"] == reason and walk.x < at + .05
+        assert (end["at_furniture"], end["obstacle"]) == ((DESK, None) if at == .9 else (None, DESK))
+
+
+def test_nothing_moves_when_the_desk_is_right_in_front_and_the_first_leg_waits_for_the_first_pictures():
+    walk = Walk(lambda w: None, lambda w: DESK, target=1.5)
+    assert walk.end()["at_furniture"] == DESK and not any(v for _, v in walk.sent)
+    began = []
+    for unseen in (0., 1.8, 99.):
+        walk = Walk(lambda w: None, unseen_s=unseen)
+        while walk.p.phase == "LOOK":
+            walk.step()
+        began.append(walk.now)
+    assert began[0] < 1.2 and 1.8 <= began[1] < 2.1
+    assert walk.p.terminal == ("ABORTED", "watch_off") and began[2] < 5. and not any(v for _, v in walk.sent)
+
+
+def test_a_leg_stops_when_the_watch_is_lost_and_goes_on_only_when_it_is_back():
+    for away, reason in ((2., "estimated_visual_goal"), (99., "watch_off")):
+        walk = Walk(lambda w: None)
+        walk.lost = (.5, away)
+        end = walk.end()
+        assert end["reason"] == reason and "watch_lost" in walk.stops
+        if reason == "watch_off":
+            assert walk.x < .75
+
+
+def test_an_object_that_is_already_near_needs_no_watch():
+    walk = Walk(lambda w: None, target=1., unseen_s=99.)
+    assert walk.end()["reason"] == "estimated_visual_goal" and walk.now < 1.5
+
+
+def test_after_a_stop_for_the_desk_no_leg_goes_nearer():
+    """Moving it counts from 0.7 m on, standing from 0.62 m: the leg that stopped between the two was followed by another one."""
+    walk = Walk(lambda w: None, lambda w: DESK if w.x > .9 and w.p.vx > 0 else None)
+    end = walk.end()
+    assert end["at_furniture"] == DESK and end["segment_index"] == 1
+
+
+def test_unsure_furniture_is_looked_at_once_more_before_the_walk_ends():
+    desk_ = dict(DESK, unsure=True)
+    walk = Walk(lambda w: desk_ if w.x > .5 and "look_closer" not in w.stops else None)   # the look showed that it stands beside the way
+    assert walk.end()["reason"] == "estimated_visual_goal" and "look_closer" in walk.stops
+    walk = Walk(lambda w: desk_ if w.x > .5 else None)
+    end = walk.end()
+    assert end["reason"] == "obstacle_ahead" and end["obstacle"] == desk_ and "look_closer" in walk.stops and walk.x < .75
+
+
+def test_beside_furniture_the_robot_goes_slowly():
+    walk = Walk(lambda w: None)
+    walk.p.careful = True
+    assert walk.end()["reason"] == "estimated_visual_goal" and max(v for _, v in walk.sent) <= walk.p.steer_v + 1e-6
 
 
 def test_a_stop_is_zero_at_once_and_ends_the_round_after_the_robot_stands():
@@ -219,20 +449,141 @@ def test_peek_leaves_the_event_of_the_tracker_alone():
     assert way.peek(slot, 0) == (1, b"one") and way.peek(slot, 1) is None and slot.changed.is_set()
 
 
-def test_without_the_yolo_process_the_watch_ends_quietly(capfd):
-    def camera(config):
-        raise FileNotFoundError("yolo.sock")
-    way.watch({}, None, None, None, threading.Event(), camera=camera)
-    assert "obstacle watch off" in capfd.readouterr().err
+class Eyes:
+    """The camera of the watch. The YOLO process is away for the first `away` tries and once more after `breaks` pictures."""
+
+    def __init__(self, away=0, breaks=None):
+        self.away, self.breaks, self.tries, self.pictures = away, breaks, 0, 0
+
+    def __call__(self, config):
+        self.tries += 1
+        if self.tries <= self.away:
+            raise FileNotFoundError("yolo.sock")
+        return self
+
+    def look(self, header, jpeg, poses):
+        self.pictures += 1
+        if self.pictures == self.breaks:
+            raise ConnectionError("the YOLO process closed the connection")
+        return [], SIZE, floor
+
+
+def watching(eyes, monkeypatch, until, seconds=3.):
+    """Runs the watch on pictures that keep coming, until `until`(seen) or the time is over. Returns what it published last."""
+    from ai_modules.navigation.latest_slot import LatestSlot
+    monkeypatch.setattr(way, "RETRY_S", .02)
+    frames, seen, cancel = LatestSlot(1000), LatestSlot(1000), threading.Event()
+    thread = threading.Thread(target=way.watch, args=({}, frames, None, seen, cancel), kwargs={"camera": eyes})
+    thread.start()
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not until(seen):
+        header = json.dumps({"ok": True, "local_requested_monotonic_s": time.monotonic()}).encode()
+        frames.publish(struct.pack("!I", len(header)) + header)
+        time.sleep(.01)
+    cancel.set()
+    thread.join(2)
+    assert not thread.is_alive()
+    return way.peek(seen, 0)
+
+
+@pytest.mark.skipif(importlib.util.find_spec("cv2") is None, reason="the watch needs cv2")
+def test_the_watch_comes_back_when_the_yolo_process_does_and_says_the_trouble_once(capfd, monkeypatch):
+    assert watching(Eyes(away=99), monkeypatch, lambda seen: False, .3) is None
+    assert capfd.readouterr().err.count("obstacle watch interrupted") == 1
+    assert watching(Eyes(away=3), monkeypatch, lambda seen: way.peek(seen, 0))
+    eyes = Eyes(breaks=2)
+    assert watching(eyes, monkeypatch, lambda seen: way.peek(seen, 2)) and eyes.tries == 2
+
+
+class Process:
+    alive = True
+
+    def is_alive(self):
+        return self.alive
+
+
+def guard():
+    from ai_modules.navigation.latest_slot import LatestSlot
+    g = way.Guard.__new__(way.Guard)
+    g.seen, g.last, g.corridor, g.report, g.failed, g.process = LatestSlot(1000), 0, way.Corridor(), None, False, Process()
+    return g
+
+
+def test_the_guard_knows_when_nobody_looks_at_the_way():
+    planner = types.SimpleNamespace(held_vx=0., held_wz=0., vx=0., measurement=None)
+
+    def check(g, now, stamp=None):
+        if stamp is not None:
+            g.seen.publish(json.dumps({"stamp": stamp, "things": []}).encode())
+        g.check(planner, now)
+        return planner.unseen
+    g = guard()
+    assert check(g, 10.) and check(g, 10.2, 10.1) and not check(g, 10.4, 10.3)   # two pictures
+    assert not planner.careful and not check(g, 11.25) and not planner.careful
+    assert not check(g, 11.35) and planner.careful                               # the newest is 1 s old: slowly
+    assert not check(g, 12.25) and check(g, 12.35)                               # 2 s: hung, or nothing to see with
+    assert not check(g, 12.5, 12.4) and not planner.careful                      # it works again
+    assert check(g, 14.5, 13.6)                                                  # a picture that is too old to be used is none
+    assert not check(g, 14.6, 14.5)
+    g.process.alive = False
+    assert check(g, 14.7)
+    g = guard()
+    check(g, 10., 9.9), check(g, 10.1, 10.05)
+    assert not planner.unseen
+    g.corridor.see = None   # the check itself fails
+    assert check(g, 10.2, 10.15) and check(g, 10.3)
+
+
+def test_the_blind_way_of_a_hung_watch_ends_before_what_it_could_not_show_yet():
+    from ai_modules.navigation import rolling_approach
+    assert way.UNSEEN_S == rolling_approach.WATCH_AGE_S
+    walk, hung = Walk(lambda w: None, target=7.), None
+    walk.p.max_total = 8.
+    while walk.x < 1.:
+        walk.step()
+    at, x = walk.now, walk.x
+    while walk.sent[-1][1] > 0:
+        age = walk.now - at
+        walk.p.careful = age > way.SLOW_S
+        walk.unseen_s = math.inf if age > way.UNSEEN_S else 0.
+        walk.step()
+    assert "watch_lost" in walk.stops and 1.3 * (walk.x - x) + rolling_approach.brake_reserve(.2) < 1.05
 
 
 # ---- the words ----
+def test_the_sentence_at_the_desk_asks_for_nothing_and_changes():
+    from r1_assistant import way_lines
+    last = None
+    for _ in range(40):
+        for thing_, name in (({"word": "podium", "score": .4}, "cái bàn"), ({"word": "cabinet", "score": .9}, "cái tủ"), ({"word": "bed", "score": .3}, "chỗ để đồ")):
+            text = way_lines.at_furniture(thing_)
+            assert name in text and text.endswith(", ") and text != last and not any(w in text for w in ("lấy", "dời", "dẹp", "cất"))
+            last = text
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_the_arm_stays_at_the_side_when_the_object_stands_on_something(side):
+    folder = ROOT / "assistant/app/experiments/r1_target_control"
+    sys.path.insert(0, str(folder))
+    from vision_geometry import plan_point
+    from control import point_fk
+    control, vision = (json.loads((folder / n).read_text()) for n in ("config.json", "vision_config.json"))
+    from control import JOINTS
+    joints = dict(zip(JOINTS, control["default_arm_rad"] + [0., 0.]), waist_roll_joint=0., waist_yaw_joint=0.)
+    urdf, reach = ROOT / "assistant/app/assets/R1.urdf", {}
+    for tucked in (False, True):
+        plan = plan_point([1.2, .3 if side == "left" else -.3, .1], joints, urdf, control, vision, head_required=False, tucked=tucked)
+        assert plan["status"] == "planned" and plan["details"]["selected_arm"] == side
+        reach[tucked] = point_fk(urdf, side, plan["joints_rad"], control)[0][0]
+    assert reach[True] < reach[False] - .12
+
+
 def test_the_sentences_name_what_is_sure_and_never_repeat_the_last_one():
     from r1_assistant import way_lines
     last, person, thing = None, (way_lines.PERSON, way_lines.PERSON_AGAIN), (way_lines.THING, way_lines.THING_AGAIN)
     way_lines._asked.clear()
     for n in range(60):
-        for obstacle, first, lines in (({"word": "person", "score": .5}, not n, person), ({"word": "podium", "score": .97}, not n, thing),
+        for obstacle, first, lines in (({"word": "person", "score": .5}, not n, person), ({"word": "podium", "score": .97}, False, (way_lines.UNSURE,) * 2),
                                        (None, False, thing), ({"word": "chair", "score": .4}, False, thing)):
             text, lines = way_lines.sentence(obstacle), lines[not first]   # a second stop within a minute knows of the first
             assert text in lines and text != last
@@ -261,7 +612,7 @@ def test_after_a_minute_it_asks_like_the_first_time(monkeypatch):
 def test_every_name_belongs_to_a_word_that_can_stop_the_robot():
     from r1_assistant import way_lines
     named = {*way_lines.NAMES, *way_lines.FIXED_NAMES}
-    assert not named & way.NOT_IN_THE_WAY and way.SURFACES <= named
+    assert not named & way.NOT_IN_THE_WAY and way.SURFACES <= named | set(way_lines.TABLES)   # a podium is only ever "đồ", or the desk one arrived at
     assert not {"dog", "cat", "shoes", "helmet", "podium", "mouse", "robot"} & named   # often wrong, a toy, or worn by somebody
     classes = Path.home() / "workspace/hb-assets/models/yoloe26m/yoloe.classes.json"
     if classes.is_file():
@@ -269,6 +620,36 @@ def test_every_name_belongs_to_a_word_that_can_stop_the_robot():
 
 
 # ---- the order around it ----
+def test_all_pictures_vote_for_the_name_and_two_close_names_give_none():
+    from r1_assistant import way_lines
+    pictures = [("backpack", .7), ("chair", .85), ("backpack", .75), ("backpack", .7)]
+    c = corridor(3., [[thing(.8, word=w, score=s)] for w, s in pictures])
+    seen = c.ahead()
+    assert seen["word"] == "chair" and seen["votes"] == {"backpack": [2.15, .75], "chair": [.85, .85]}
+    same = lambda lines, text, name="": text in [l.format(it=name) for l in lines]
+    first = lambda *a: (way_lines._asked.clear(), way_lines.sentence(*a))[1]   # not the sentence of a second stop
+    for _ in range(20):
+        assert same(way_lines.NAMED, way_lines.sentence(seen), "cái ba lô")
+        assert same(way_lines.THING, first(dict(seen, votes={"backpack": [1.4, .7], "chair": [.9, .9]})))
+        assert same(way_lines.NAMED, way_lines.sentence(dict(seen, votes={"chair": [.8, .8], "stool": [.7, .7]})), "cái ghế")   # one name for both
+        assert same(way_lines.UNSURE, way_lines.sentence(dict(seen, votes={"cabinet": [1., .8], "box": [.9, .8]})))   # nobody carries it away
+        assert same(way_lines.THING, first(dict(seen, votes={"person": [.9, .5], "chair": [.8, .8]})))
+        assert same(way_lines.UNSURE, way_lines.sentence({"word": "chair", "score": .9, "wide": True}))   # a sofa
+        assert "chỗ để đồ" in way_lines.at_furniture(dict(seen, votes={"cabinet": [1., .8], "desk": [.9, .8]}))
+        assert "cái bàn" in way_lines.at_furniture(dict(seen, votes={"podium": [1., .8], "desk": [.9, .8]}))
+
+
+@pytest.mark.parametrize("word,query,named", [
+    ("chair", "cái ghế màu đỏ", False), ("chair", "cái ba lô", True), ("desk", "cái bàn phím", True), ("desk", "cái bàn", False),
+    ("water bottle", "cái chai", False), ("washing machine", "máy tính", True), ("backpack", "Ba lô", False), ("person", "người", True)])
+def test_no_name_that_is_also_the_name_of_the_target(word, query, named):
+    from r1_assistant import way_lines
+    way_lines._asked.clear()   # a first stop
+    text = way_lines.sentence({"word": word, "score": .9}, query)
+    name = way_lines.NAMES.get(word) or way_lines.FIXED_NAMES.get(word)
+    assert (text in way_lines.PERSON) if word == "person" else (name in text) is named
+
+
 def robot(states):
     """The assistant's own approach loop; the rounds are given."""
     from r1_assistant import backends

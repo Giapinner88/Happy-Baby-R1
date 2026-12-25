@@ -362,6 +362,51 @@ class InputProbe:
             self.lease.close()
 
 
+class WayWatch:
+    """Camera and obstacle watch for a straight walk of `length_m` ahead, which has no target and needs no tracker. It holds the camera
+    lock and nothing that can move the robot."""
+    def __init__(self,config,length_m,cancel):
+        from types import SimpleNamespace
+        from ai_modules.navigation.rolling_approach import STANDOFF_M
+        from voice_tools import claim_camera
+        self.cancel=cancel;self.sensor=self.guard=self.log=None
+        ctx=mp.get_context('spawn');self.stop=ctx.Event();self.lease=claim_camera(config['camera_lock'])
+        try:
+            frames,poses,pinned=LatestSlot(5*1024*1024,ctx),LatestSlot(65536,ctx),threading.Event();pinned.set()   # pictures at the rate of a walk
+            self.slots=frames,poses   # a slot that nobody holds is gone before the new process opens it
+            folder=ROOT/config['runs_dir'];folder.mkdir(parents=True,exist_ok=True);self.log=(folder/'way_watch.log').open('w')
+            self.sensor=Sensor(config,frames,poses,self.stop,self.log,pinned)
+            self.guard=obstacle_stop.Guard(ctx,dict(config,look_at_the_feet=True),frames,poses,self.stop)
+            # As if an object stood on something 1 m behind the end of the walk: furniture on the way counts also without its foot in the picture.
+            self.plan=SimpleNamespace(held_vx=0.,held_wz=0.,vx=0.,measurement={'stamp':time.monotonic(),'point':[length_m+STANDOFF_M,0.,0.]})
+        except BaseException:self.close();raise
+
+    def ready(self,timeout_s):
+        """Waits until the watch works. False: nobody looks at the way, so no walk."""
+        end=time.monotonic()+timeout_s
+        while time.monotonic()<end and not self.cancel.is_set():
+            self.check(time.monotonic(),0.)
+            if not self.plan.unseen:return True
+            time.sleep(.02)
+        return False
+
+    def check(self,now,speed):
+        """None: go on. Otherwise {'reason','obstacle'}. `speed` is the one that is commanded since the last call."""
+        self.plan.held_vx=speed;self.plan.vx=speed and speed+.08   # it stops 3 to 4 cm earlier than a walk to an object: the hands hang before the body
+        thing=self.guard.check(self.plan,now) or self.plan.furniture
+        if thing:return {'reason':'obstacle_ahead','obstacle':thing}
+        return None if self.guard.looking(now,obstacle_stop.SLOW_S) else {'reason':'watch_off','obstacle':None}   # it does not slow down, so it stops earlier
+
+    def close(self):
+        self.stop.set()
+        try:
+            if self.sensor is not None:self.sensor.close()
+            if self.guard is not None:self.guard.close()
+        finally:
+            if self.log is not None:self.log.close()
+            self.lease.close()
+
+
 def check_inputs(config,cancel):
     """What can be known before looking for the object: camera, calibration. Raises.
 
@@ -384,7 +429,8 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
     from ai_modules.vision.range_window import RangeWindow
     from ai_modules.vision.camera_frames import CameraFrames
     from ai_modules.navigation.target_odom import TargetOdom
-    from ai_modules.vision.range_calibration import validate_config as validate_range_cal, apply_range_calibration, aim_at_object_center
+    from ai_modules.vision.range_calibration import validate_config as validate_range_cal, aim_at_object_center
+    from ai_modules.vision.object_range import Carried
     try:
         # The floor is the only source of a range: where the object meets it, seen from the camera pose. A frame without it has no range,
         # and no range never starts a motion. The DAC depth model is gone (2026-12-24): it read about half the true range, was run for
@@ -399,7 +445,9 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
         seed=None
         while not cancel.is_set() and seed is None:seed=seed_box.read(timeout=.1)
         if seed is None:return
-        box=json.loads(seed[1])
+        box=json.loads(seed[1]);support={'on':'floor','p_floor':1.}   # a box alone counts as on the floor, as before
+        if isinstance(box,dict):box,support=box['box'],box.get('support')
+        carried=Carried(support,range_cal,cal_matrix,cal_dist)
         seed_image=cv2.imread(str(seed_path));check_calibration(config,(seed_image.shape[1],seed_image.shape[0]))
         if heartbeat is None:tracker=FeatureTarget(config['tracker'],seed_image,box)
         else:
@@ -477,14 +525,15 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                     header=attach_pose(header,json.loads(metadata[1]) if metadata else [])
                     event['capture']=header
                     pose=body.pose_only(header.get('pose_sync'))
-                    estimate,point,cal_meta=apply_range_calibration(
-                        {'status':'unavailable','range_m':None},None,pose,track,cal_matrix,cal_dist,range_cal,
+                    estimate,point,cal_meta=carried.measure(
+                        {'status':'unavailable','range_m':None},None,pose,track,
                         object_on_floor=True,image_size_hw=image.shape[:2])
                     if not cal_meta['applied']:cal_meta['selected_source']='none'
                     event.update(range_calibration=cal_meta,depth=estimate)
-                    # walk to the floor contact, point at the middle
+                    # walk to the floor contact, or to the lower edge at the height of what carries it; point at the middle
                     body_proposal=pose if point is None else aim_at_object_center(
                         body.project(point,header.get('pose_sync')),track.get('bbox_xyxy_pixels'),cal_matrix,cal_dist)
+                    if point is not None and carried.spread:body_proposal=dict(body_proposal,range_spread=carried.spread,floor_more_m=cal_meta.get('floor_more_m',0.))   # how wrong the height, and so every range, may be
                     temporal=window.update(stamp,time.monotonic(),estimate['range_m'])
                     if point is not None:
                         event['point_camera_optical_m']=point
@@ -717,7 +766,7 @@ class Manager:
                     raise ValueError('grounding '+proposal.get('decision','unavailable'))
                 box=pixel_box(proposal['bbox'],image.shape[1],image.shape[0])['xyxy']
             if self.cancel.is_set():raise ValueError('cancelled')
-            seed_box.publish(json.dumps(box).encode())
+            seed_box.publish(json.dumps({'box':box,'support':(payload.get('target') or {}).get('support')}).encode())
             engine=ApproachShadow(self.config['planner']);gate=ExecutionGate(self.config['execution'])
             orient=None if rolling else build_navigation(self.config)
             from observation_policy import ObservationPolicy
@@ -857,6 +906,7 @@ class Manager:
             if reason=='estimated_visual_goal' and status.get('arrival_look'):result['arrival_look']=status['arrival_look']   # body point of the final standing look, for pointing
             elif rolling and rolling.measurement:result['last_look']=dict(rolling.measurement)   # where a lost target was, for the next search
             if rolling and rolling.obstacle:result['obstacle']=rolling.obstacle
+            if rolling and rolling.at_furniture:result['at_furniture']=rolling.at_furniture
             if rolling and len(rolling.samples)>1:looks.append(look_record([s[0] for s in rolling.samples],fallback))   # a look that never got its five pictures
             if looks:result['looks']=looks;print('r1_assistant: standing looks: '+json.dumps(looks),file=sys.stderr,flush=True)
             try:atomic(out/'result.json',result)

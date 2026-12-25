@@ -1,10 +1,13 @@
+# TINH CHỈNH KỸ THUẬT của giọng nói. Những gì người dùng hay đổi (giọng, âm lượng, micro, câu chờ, mô hình trò chuyện...) nằm ở
+# voice/config/giong_noi.conf và chỉ ở đó. Đừng thêm lại vào file này.
 # Đồng bộ từ máy dev; không đặt API key tại đây. Sửa xong restart hb_voice.
 
 openai:
   # Đang chạy ổn định; chỉ đổi model trong đợt kiểm thử riêng.
   model: "gpt-realtime-2.1"
 
-  # Gợi ý: marin/cedar. Khác: alloy, ash, ballad, coral, echo, sage, shimmer, verse.
+  # Chỉ dùng khi giong_doc = realtime: Realtime tự nói, KB002 tắt. Voice và speed dưới đây là của giọng đó.
+  # Voice: alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin, cedar.
   voice: "sage"
 
   # 0.25-1.5; gợi ý sự kiện: 0.95-1.05.
@@ -15,69 +18,24 @@ openai:
   max_response_tokens: 512
 
 tts:
-  # elevenlabs: OpenAI Realtime sinh text, ElevenLabs phát giọng clone.
-  # openai_reader: OpenAI Realtime sinh text, một mô hình OpenAI thứ hai (mục reader ở dưới) đọc nguyên văn.
-  # openai: rollback về audio trực tiếp bằng openai.voice ở trên; KB002 không chạy ở chế độ này.
-  # Thiếu ELEVENLABS_API_KEY/ELEVENLABS_VOICE_ID trong /etc/hb/stack.env thì hb_voice báo lỗi
-  # và không nói. Có key nhưng ElevenLabs từ chối (chưa trả tiền, hết quota, sai quyền) hoặc không kết nối được
-  # sau các lần thử lại thì giọng ở mục reader nói thay cho tới hết phiên, log ghi "ElevenLabs is out".
-  # 2026-12-24: tạm dùng giọng OpenAI theo yêu cầu chủ robot. Muốn về giọng clone: đổi lại thành "elevenlabs".
-  provider: "openai_reader"
-
-  # CHỌN GIỌNG Ở ĐÂY bằng một tên, rồi khởi động lại hb_voice. Tên ở đây được ưu tiên hơn provider ở trên.
-  #   ""                       theo provider ở trên
-  #   happybaby                giọng clone ElevenLabs; hỏng thì giọng ở mục reader, đã nối sẵn, nói thay
-  #   marin, cedar, sage, ...  một giọng OpenAI đọc nguyên văn, không cần ElevenLabs
-  voice: ""
-
+  # Mục này chỉ còn phần kỹ thuật của giọng clone ElevenLabs. Chọn giọng: giong_doc trong giong_noi.conf.
   # Model streaming độ trễ thấp, hỗ trợ language_code=vi.
   model: "eleven_flash_v2_5"
   language: "vi"
 
-  # Tuning giọng clone. Voice ID và API key nằm trong /etc/hb/stack.env.
-  # stability CÀNG CAO thì giọng CÀNG GIỐNG NHAU giữa các lượt nói; càng thấp
-  # thì biểu cảm hơn nhưng mỗi lần sinh lại lệch chất giọng một chút, nghe như
-  # đổi người nói. Đã nâng 0.55 -> 0.75 ngày 2026-08-05 vì nghe rõ giọng đổi
-  # giữa các câu. Muốn biểu cảm hơn thì hạ dần 0.05 một, đừng xuống dưới 0.5.
-  stability: 0.75
-  similarity_boost: 0.85
-  speed: 1.05
+  # Voice ID và API key nằm trong /etc/hb/stack.env. Độ ổn định và độ giống mẫu: happybaby_* trong giong_noi.conf.
   use_speaker_boost: true
+  # Tốc độ gốc của giọng clone. Tốc độ chung cho mọi giọng: toc_do trong giong_noi.conf, nhân thêm vào đây.
+  speed: 1.05
 
   # sentence: chờ model viết xong câu đầu rồi mới đọc (hành vi cũ).
   # clause: đọc ngay từ vế đầu, trước dấu phẩy, nên bắt đầu nói sớm hơn. CHƯA nghe thử bằng
   # giọng thật: câu bị tách làm hai lần sinh có thể lệch ngữ điệu. Nghe đạt rồi mới bật.
   first_chunk: "sentence"
 
-  # Giọng OpenAI đọc nguyên văn. voice: marin hoặc cedar. fallback false: không tự đổi khi ElevenLabs hỏng.
-  reader:
-    model: "gpt-realtime-2.1-mini"
-    voice: "marin"
-    fallback: true
-
 input:
-  # Hai nguồn: USB trên PC2 và multicast từ PC1. Nhấn F2 để chuyển thủ công.
-  # Nếu USB chưa cắm, nhấn F2 chọn PC1; không tự đổi nguồn trong chế độ manual.
-  source: "alsa_usb"
-
-  # Mic TTGK cũ có mức output lớn; giữ 0 dB để không làm tín hiệu clipping nặng hơn.
-  # Có thể giảm tới -12 dB nếu sau khi hạ ALSA Capture mà peak vẫn chạm 0 dB.
-  gain_db: 0.0
-
-  # NGHE KHÔNG RA TIẾNG THÌ TUYỆT ĐỐI KHÔNG TRẢ LỜI. Áp dụng cho CẢ HAI chế độ:
-  #   - giữ nút: lượt chỉ được gửi khi đỉnh cả lượt vượt mức này;
-  #   - auto (F1): chỉ những đoạn vượt mức này mới chảy tới VAD của OpenAI, giữ
-  #     mở thêm 1.5s sau tiếng cuối để không cắt vụn câu, và có đệm ~0.3s phía
-  #     trước để không mất âm đầu.
-  # Đây là thứ chặn tiếng servo/đuôi tiếng loa kích VAD làm robot tự trả lời
-  # mình (2026-08-05: 5 lượt trả lời mà không ai nói).
-  # Đỉnh tín hiệu tính theo thang 0-32767. Gửi lượt im lặng KHÔNG làm
-  # robot im: OpenAI vẫn đáp lại lượt rỗng bằng câu chào xã giao, nghe như robot
-  # tự nói một mình (đã xảy ra 01:25 ngày 2026-08-05 khi mic đeo chết).
-  # Nói bình thường vào mic đeo cho đỉnh vài nghìn, nên 500 (~-36 dBFS) là rộng rãi.
-  # Khách nói nhỏ mà robot làm ngơ -> hạ xuống 300. Robot đáp cả tiếng ồn -> nâng lên.
-  # Đặt 0 để tắt (quay lại hành vi cũ: im lặng cũng gửi đi).
-  min_speech_peak: 500
+  # Nguồn micro, gain của micro ngoài, ngưỡng nghe và âm báo đổi micro: micro, micro_khuech_dai_db, nguong_nghe, am_bao_micro
+  # trong giong_noi.conf.
 
   # auto: mic ngoài PC2=near_field, mic tích hợp PC1=far_field.
   # Có thể đặt rõ near_field/far_field/off khi cần tuning.
@@ -120,11 +78,6 @@ input:
   # ============================================================================
   mic_switch: manual
 
-  # Âm báo ngắn mỗi khi đổi nguồn mic, để biết F2 đã ăn mà không cần nhìn log:
-  #   nốt CAO  = mic ngoài PC2      nốt THẤP = mic thân robot
-  # Khác hẳn cặp hai-nốt của F1 (lên = auto, xuống = giữ nút) nên không lẫn.
-  mic_source_cue: true
-
   # Mic ngoài CÂM bao lâu thì coi như chết. Có dự phòng -> chuyển nguồn; không có
   # dự phòng -> chỉ ghi cảnh báo. Ngưỡng "câm" = đỉnh <= 32/32767 (~-60 dBFS).
   # ĐO THẬT trên robot 2026-08-05: mic chết vẫn dao động 1-2 LSB chứ KHÔNG phải 0
@@ -154,13 +107,9 @@ input:
   fallback_recover_check_s: 20
 
 audio:
-  # 0-100; hiện tối đa. Nếu quá lớn/rè, giảm về 75-85.
-  response_volume_percent: 100
-
-  # 0.0-2.0; hệ số biên độ PCM. <= 1.0 chỉ giảm; > 1.0 khuếch đại, đỉnh được nén mềm
-  # từ 70% full scale (không tràn số). 2.0 ~ +6 dB ở đoạn nhỏ, đoạn to bị nén nhiều
-  # hơn. Rè hoặc robot tự nghe tiếng mình thì giảm về 1.3-1.5.
-  response_gain: 1.0
+  # Âm lượng của mọi âm thanh: am_luong trong giong_noi.conf.
+  # Tiếng của các giọng OpenAI nhỏ hơn nhạc và giọng thu sẵn khoảng 8 dB. 2.5 đưa về ngang nhau; đỉnh được chặn mềm. 0 đến 3; rè thì giảm.
+  response_gain: 2.5
 
   # Sau khi đẩy xong PCM cuối, đợi thêm bao nhiêu giây mới mở lại mic. Bù phần
   # voice KHÔNG nhìn thấy được: chặng DDS sang PC1, bộ đệm của loa, và tiếng
@@ -201,19 +150,9 @@ activation:
 
 conversation:
   # Hands-free F1 phải KHỞI ĐỘNG bằng mic TTGK/ALSA trên PC2; fail startup nếu ai
-  # đổi input.source về mic multicast PC1. Mất mic ngoài lúc đang chạy là việc của
+  # đặt micro = robot trong giong_noi.conf. Mất mic ngoài lúc đang chạy là việc của
   # input.fallback_to_robot_mic, không phải của núm này.
   require_external_mic: false
-
-  # Âm báo ngắn phát ra loa mỗi khi đổi chế độ, để người vận hành biết robot đang
-  # ở chế độ nào mà không cần nhìn log:
-  #   hai nốt ĐI LÊN  = vào CHẾ ĐỘ AUTO   (robot tự nghe liên tục, không bấm gì)
-  #   hai nốt ĐI XUỐNG = về CHẾ ĐỘ GIỮ NÚT (chỉ mở mic khi đang giữ Select)
-  # Cả hai chế độ đều CHỈ đổi bằng double-click F1. Select không đổi chế độ: nó là
-  # cách nói khi đang ở chế độ giữ nút, còn double-tap Select là cắt lời robot.
-  # Âm báo bám trạng thái THẬT: bấm F1 mà OpenAI từ chối thì vẫn kêu đi xuống.
-  # Tự tắt khi high-level đang chiếm loa (không tranh loa).
-  mode_cue: true
 
   # Chỉ bật Semantic VAD ở chế độ auto; chế độ giữ nút vẫn commit thủ công lúc nhả.
   vad_eagerness: "medium"

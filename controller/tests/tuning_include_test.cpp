@@ -47,7 +47,7 @@ int main() {
     assert(tuning.teleop_h4_model_sha256.empty());
     // Audio cues and per-motor head gains are part of the active runtime
     // config; dropping audio.yaml values silently falls back to Tuning defaults.
-    assert(std::fabs(tuning.voice_volume - 0.95f) < 1e-6f);
+    assert(std::fabs(tuning.voice_volume - 1.0f) < 1e-6f);
     assert(tuning.voice_startup == "src/audio/start2.mp3");
     assert(tuning.voice_stand_lock == "src/audio/khoacung2.mp3");
     assert(tuning.voice_locomotion == "src/audio/batchedodichuyen2.mp3");

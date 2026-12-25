@@ -99,6 +99,10 @@ def measurement(scenario, qpos, rng, depth_map="linear"):
     if noise or bias:   # the floor range: camera height over the tangent of the angle below the horizon
         down = math.atan2(1.15, planar) - math.radians(bias + rng.gauss(0, noise))
         gain *= min(1.15 / math.tan(max(down, .02)), 12.) / planar
+    base = scenario.get("w2", {}).get("as_floor", 0.)
+    if base:   # a thing whose foot is this high, measured with the floor range as the product does: too far away, and on the floor
+        gain *= 1.15 / (1.15 - base)
+        point = [point[0], point[1], (-.82 + .15) / gain]
     x, y = point[0] * gain, point[1] * gain
     return [x * math.cos(turn) - y * math.sin(turn), x * math.sin(turn) + y * math.cos(turn), point[2] * gain]
 

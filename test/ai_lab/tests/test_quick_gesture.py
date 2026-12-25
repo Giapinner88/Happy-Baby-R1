@@ -31,6 +31,23 @@ def test_what_is_no_reason_for_a_gesture(text):
     assert local_talk.LocalTalk().quick_gesture(text) is None
 
 
+@pytest.mark.parametrize("text", [
+    "Bạn không đẹp", "bạn chẳng dễ thương gì cả", "bạn chưa giỏi lắm", "robot không thông minh lắm", "bạn đâu có đẹp", "bạn kém thông minh quá",
+    "bạn có đẹp đâu", "bạn hết dễ thương rồi", "Em bé dễ thương quá", "bạn gái mình dễ thương lắm", "robot ơi em bé dễ thương quá",
+    "bạn của mình giỏi lắm", "bạn ấy dễ thương quá", "cô bạn dễ thương quá", "các bạn giỏi quá", "chị em dễ thương quá", "dễ thương quá em bé ơi",
+    "con mình giỏi quá", "robot kia đẹp quá", "bạn trai em đẹp quá", "cháu dễ thương quá", "bạn thấy em bé dễ thương không", "cái áo bạn đẹp quá"])
+def test_praise_that_is_negated_or_for_somebody_else(text):
+    assert social_gesture.read(text) is None
+
+
+@pytest.mark.parametrize("text", [
+    "Bạn đẹp quá", "bạn dễ thương ghê", "bạn rất thông minh", "bạn hôm nay đẹp quá", "em dễ thương quá", "chú robot này dễ thương quá", "robot của mình giỏi quá",
+    "giỏi quá bạn ơi", "dễ thương quá", "mình thấy bạn dễ thương lắm", "cảm ơn bạn, bạn giỏi quá", "robot ơi bạn dễ thương quá", "bạn nói chuyện dễ thương quá",
+    "Em robot xinh gái quá", "bạn đẹp trai ghê", "tuyệt quá, bạn giỏi thật", "bạn tuyệt vời"])
+def test_praise_for_the_robot_still_gets_a_heart(text):
+    assert social_gesture.read(text) == ("heart", True)
+
+
 def test_a_social_gesture_is_not_wanted_while_something_runs():
     talk = local_talk.LocalTalk()
     assert talk.quick_gesture("xin chào robot", social=False) is None and talk.quick_gesture("vẫy tay đi", social=False)

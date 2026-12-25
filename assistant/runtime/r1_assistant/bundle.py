@@ -149,12 +149,11 @@ def build(source, output, install_root, calibration=None, hb_source_root=None, i
     if tts_provider:
         tuning = output / "hb_source/voice/config/tuning.yaml"
         lines = tuning.read_text().splitlines(keepends=True)
-        selected = [i for i, line in enumerate(lines) if line.lstrip().startswith("provider:")]
-        if len(selected) != 1:
-            raise ValueError("expected exactly one tts provider selection in voice/config/tuning.yaml")
-        index = selected[0]
-        indent = lines[index][:-len(lines[index].lstrip())]
-        lines[index] = indent + 'provider: "%s"\n' % tts_provider
+        lines = [line for line in lines if not line.lstrip().startswith("provider:")]
+        if lines.count("tts:\n") != 1:
+            raise ValueError("expected exactly one tts section in voice/config/tuning.yaml")
+        # Counts as long as this trial copy has no /etc/hb/giong_noi.conf, which decides first.
+        lines.insert(lines.index("tts:\n") + 1, '  provider: "%s"\n' % tts_provider)
         tuning.write_text("".join(lines))
         baseline["files_sha256"]["voice/config/tuning.yaml"] = sha(tuning)
         baseline.setdefault("variant", {}).update(tts_provider_override=tts_provider,

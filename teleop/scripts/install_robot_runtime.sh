@@ -172,7 +172,7 @@ if [[ -e "$SEARCH_BLOCK" ]]; then
         rm -f "$SEARCH_BLOCK"
         echo "[INSTALL] removed obsolete search-mode block on Quest (agent port=$agent_port)"
     else
-        echo "[INSTALL] Quest stays blocked: the search agent still sends on port ${agent_port}; run ./hb deploy assistant" >&2
+        echo "[INSTALL] Quest stays blocked: the search agent still sends on port ${agent_port}; run ./hb_new.sh on the workstation" >&2
     fi
 fi
 systemctl daemon-reload

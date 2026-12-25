@@ -1,4 +1,4 @@
-"""Rolling approach planner: one walk of up to 3 m (8 m with the obstacle watch) at up to 0.40 m/s, corrected by the camera while the robot moves.
+"""Rolling approach planner: one walk of up to 3 m (with the obstacle watch up to max_total_commanded_m of approach.json) at up to 0.40 m/s, corrected by the camera while the robot moves.
 
 Pure: no threads, no I/O, no clock reads; time is passed in. Every input that is missing, stale or inconsistent
 commands zero. Distances and angles integrated here are acknowledged commands, never measured displacement.
@@ -23,7 +23,14 @@ A frame the tracker is still recovering from ('recovering', at most 3 frames and
 does not accelerate until a tracked one arrives. A tracker loss, an invalid input or a dead process stops at once. The standing look
 after it ends within LOST_LOOK_S if the tracker does not come back, and the assistant searches again.
 Something in the way (`blocked`, set by the runtime before every update, see obstacle_stop.py) stops the leg at once, or keeps it from
-beginning; the round then ends as 'obstacle_ahead'. It never starts a motion and is not looked at while the robot turns in place.
+beginning; the round then ends as 'obstacle_ahead'. Once a round, when the pictures did not show which part of a piece of furniture is in
+the way (`unsure`), it first looks again standing ('look_closer'). It never starts a motion and is not looked at while the robot turns in place.
+The desk that carries the target (`furniture`, set in the same way) stops the leg too, but there the walk is over: right ahead and at most
+FURNITURE_ARRIVAL_MAX_M away the object counts as arrived (`at_furniture`), farther away the round ends as 'obstacle_ahead'.
+Without that watch (`unseen`) nobody looks at the way: a leg stops ('watch_lost') and the next look waits up to WATCH_WAIT_S for its
+pictures. Without them it may still show an arrival, or end the round as 'watch_off'; it begins no leg.
+Commands without motion: a range that hardly shrinks over STUCK_M of commands stops the leg ('no_motion'), and one leg without progress
+ends the round as 'depth_no_progress'. The robot then touches something that it does not know, so that is no arrival and the arm stays down.
 
 Frozen input contract of update(event, now, cancelled=False, *, ...). W2b and the simulator build against it.
 All stamps are time.monotonic() seconds on the clock of `now`.
@@ -74,6 +81,9 @@ WATCH_AGE_S = 2.    # the watch counts as looking while its newest used picture 
 #                     also with 30 % more way than commanded, the robot then still stops before anything that these pictures could not show yet
 BUDGET_MARGIN_M = .08   # more than brake_reserve exceeds the planned braking distance at any speed, so the leg ends in a planned stop
 SPENT_ARRIVAL_MAX_M = 1.3   # with the distance budget spent, right ahead and this near counts as arrived; no step is added
+WATCH_WAIT_S = 4.5   # it has them long before, unless its process starts late or the YOLO process starts again
+FURNITURE_BEARING_RAD = .30   # there the waist turns to the object: turning in place moves the robot some centimetres nearer to the desk
+FURNITURE_ARRIVAL_MAX_M = 1.8   # standing in front of the furniture that carries the object; the finger shows it from there as after a search
 MAX_LEGS, MAX_LEG_S, MIN_LEG_M = 4, 20., .10   # a leg over 3 m gets the time for its length at the steering speed
 SAMPLES, WINDOW_S = 5, 2.
 DWELL_S, LOOK_TIMEOUT_S, SETTLE_TIMEOUT_S = .8, 5., 5.   # from .8 s after a leg on, five pictures give the range within 2 cm and the bearing within 1.7 deg of a longer wait (56 simulated stops and one real one)
@@ -87,6 +97,7 @@ LOST_LOOK_S = 2.   # of the look timeout, for a tracker that is still lost: a re
 MEASUREMENT_MAX_AGE_S = .60   # to accept one measurement, and to accelerate
 WALK_TRACK_AGE_S = 1.         # moving blind, for any reason: the only limit on missing frames while walking (D37)
 INNOVATION_MAX_M = .30
+SPREAD_MAX = .5   # and this share of the range at most, when it is not known how high the target stands: then every range is wrong by the same factor
 CAMERA_HEIGHT_M, FLOOR_ERROR_RAD = 1.15, math.radians(1.)   # the floor gives the range: one degree is 0.08 m at 2 m, 0.4 m at 5 m, 0.8 m at 7 m
 CAMERA_STALE_S, CAMERA_FAULT_S, CAMERA_TIMEOUTS, WORKER_STALL_S = .30, .45, 2, .50   # standing only
 # A range measured on the floor is too long by a constant factor when the object stands on something, and then it also shrinks faster than the robot walks.
@@ -94,11 +105,14 @@ CAMERA_IN_PELVIS_M = (.0275, .4205)   # ahead and up
 TOO_LONG = 1.5            # shrinking faster than this is no motion of the robot, which goes up to 1.3 times as far as commanded
 TOO_LONG_STEADY = 1.3     # and at least this fast in both halves of the way: an object that was moved once is no such range
 TOO_LONG_WAY_M = .40      # commanded way that such a verdict needs
+PROOF_WAY_M, FITS = 1.5, (.6, TOO_LONG)   # commanded way after which a range of unsure height counts as proven, and how many times as much it may have shrunk
 ACK_MAX_AGE_S, ACK_LATENCY_S, ACK_WINDOW_S, TICK_S, MAX_GAP_S = .25, .002, .050, .05, .25
 SEND_MIN_S, ACK_GAP_S, SEND_EPS_S, DISPATCH_SLACK_S = .050, .025, 1e-6, .010
 TRAVEL_FACTOR = 1.05   # the robot may cover this much more than was commanded
 MAX_WALK_BEARING_RAD = .30
-NO_PROGRESS_MIN_LEG_M, NO_PROGRESS_MIN_GAIN_M = .15, .03
+NO_PROGRESS_MIN_LEG_M, NO_PROGRESS_MIN_GAIN_M, NO_PROGRESS_MIN_PART = .15, .03, .15   # the depth model alone shows at least a fifth of the way
+STUCK_ERRORS = 2.   # times floor_error: with half a degree of noise in every picture the difference of two medians of three stays far below
+STUCK_M, STUCK_LAG_S = .25, .8   # the robot follows its commands up to .74 s late (measured 2026-12-24)
 YAW_IGNORE_RAD, STEER_MAX_RADPS, ALIGN_MAX_RADPS, ALIGN_TIMEOUT_S, YAW_ACK_MAX_RADPS = .05, .20, .45, 5., .50
 MAX_ALIGN, ALIGN_GAIN = 2, .75   # turns in a row, and what the first must leave of the bearing at most for a second
 STEER_MAX_MPS, FORWARD_MIN_MPS, FORWARD_MIN_S, RATE_MIN = .20, .05, .10, 1e-6
@@ -108,7 +122,7 @@ LIMITS = {'max_v_mps': (.15, V_CAP), 'max_accel_mps2': (0., A_CAP),   # config k
 WEAK_REASONS = {'forward_flow_failed', 'backward_flow_failed', 'insufficient_consistent_features',
                 'insufficient_features_after_update', 'affine_estimation_failed', 'geometry_gate'}
 GONE_REASONS = {'object_outside_image', 'appearance_mismatch'}
-LOOK_ONCE_STOPS = ('bearing_exceeded',)   # look again once a round, then they end it. Every rolling_fault ends it, the other stops look again ('too_close' in a turn: the look allows no motion there)
+LOOK_ONCE_STOPS = ('bearing_exceeded', 'look_closer')   # look again once a round, then they end it. Every rolling_fault ends it, the other stops look again ('too_close' in a turn: the look allows no motion there)
 STATE = {'LOOK': 'WAITING', 'SETTLE': 'WAITING', 'ADVANCE': 'APPROACH', 'ALIGN': 'ALIGN', 'DONE': 'DONE', 'ABORTED': 'ABORTED'}
 
 
@@ -116,9 +130,14 @@ def _num(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def floor_error(distance):
+    """What one degree of tilt does to a range that the floor gives."""
+    return FLOOR_ERROR_RAD * (distance ** 2 + CAMERA_HEIGHT_M ** 2) / CAMERA_HEIGHT_M
+
+
 def innovation_max(distance):
     """How far one range may lie from the expected one: 0.30 m, and beyond 4 m what one degree of tilt does to the floor range."""
-    return max(INNOVATION_MAX_M, FLOOR_ERROR_RAD * (distance ** 2 + CAMERA_HEIGHT_M ** 2) / CAMERA_HEIGHT_M)
+    return max(INNOVATION_MAX_M, floor_error(distance))
 
 
 def pull_in(point, factor):
@@ -247,6 +266,9 @@ class RollingApproach:
         self.zero_since, self.zero_after, self.dwell = None, -math.inf, START_DWELL_S
         self.samples, self.moving = [], collections.deque(maxlen=3)
         self.measurement = self.look = self.prev_look_d = self.identity = self.accepted_window = None
+        self.range_spread = 0.   # of the last look: how wrong its range may be, as a share of it
+        self.standoff = STANDOFF_M
+        self.unproven, self.most_total = False, self.max_total   # the limit was set by a range of unsure height; the setting
         self.last_event_stamp = self.tracked_capture_s = self.first_loss = self.stop_reason = self.terminal = None
         self.looked_once = set()   # LOOK_ONCE_STOPS that this round has had
         self.weak = self.recovering = self.camera_stale = self.camera_seen = self.worker_seen = self.worker_ok = False
@@ -258,12 +280,15 @@ class RollingApproach:
         self.used_m, self.watched, self.limit_m = used_m, False, None   # commanded in earlier rounds; the obstacle watch looks ahead; limit of the whole order
         self.too_long, self.track, self.unsure = 1., collections.deque(maxlen=600), 0   # factor taken off every range; (way, range as measured) since the first look; stops in a row without an explanation
         self.watch_wait = None   # since when a standing look is complete and only the watch is missing
-        self.leg_index, self.no_progress, self.capture_epoch = legs_used, 0, 0  # legs of earlier rounds count too
+        self.leg_index, self.stuck, self.capture_epoch = legs_used, False, 0  # legs of earlier rounds count too
+        self.ranges = collections.deque(maxlen=600)   # (stamp, distance) of every picture of this leg, also of those that the correction ignores
         self.send, self.send_due, self.last_send = True, None, None
         self.plan_m = self.leg_start = self.yaw_goal = None
         self.safe_range = self.metric_stamp = None
         self.extension_locked = False
         self.blocked = self.obstacle = None   # what is in the way now, and what this round stopped for
+        self.unseen = self.careful = False   # nobody looks at the way; furniture is near, so slowly
+        self.furniture = self.met = self.at_furniture = None   # the desk that carries the target, once it is near, the one a leg stopped for, and the one where this round ended
 
     # ---- one control tick ----
     def update(self, event, now, cancelled=False, *, camera_capture_s=None, camera_timeouts=0,
@@ -410,8 +435,11 @@ class RollingApproach:
                 and body.get('frame') == 'pelvis_link' and isinstance(point, (list, tuple)) and len(point) == 3
                 and all(_num(v) for v in point)) or not 0 <= now - stamp <= MEASUREMENT_MAX_AGE_S:
             return None, None
+        spread, more = body.get('range_spread'), body.get('floor_more_m')
+        self.range_spread = min(SPREAD_MAX, max(0., spread)) if _num(spread) else 0.
+        far = {'far_m': math.hypot(point[0], point[1]) + (max(0., more) if _num(more) else 0.)} if self.range_spread else {}   # for the obstacle stop
         point = pull_in(point, self.too_long) if self.too_long > 1. else point
-        self.measurement = {'stamp': stamp, 'point': list(point)}
+        self.measurement = {'stamp': stamp, 'point': list(point), **far}
         return None, (stamp, math.hypot(point[0], point[1]), math.atan2(point[1], point[0]), list(point), body_yaw(event))
 
     # ---- phases ----
@@ -434,7 +462,7 @@ class RollingApproach:
                 self.samples = early
                 return self._plan(now, early=True)
         if now >= self.deadline - (LOOK_TIMEOUT_S - LOST_LOOK_S if self.weak and not self.recovering else 0.):
-            self._abort('target_lost: ' + self.first_loss if self.first_loss else
+            self._abort('target_lost: ' + self.first_loss if self.first_loss else 'watch_off' if self.unseen else
                         'visual recheck timeout' if self.plan_m is not None else 'initial visual measurement timeout', now)
 
     def _limit(self):
@@ -443,6 +471,8 @@ class RollingApproach:
 
     def _wait_for_watch(self, now):
         """Standing where only a walk with the watch may go on: give it WATCH_AGE_S to show a picture before the walk ends here."""
+        if self.unseen and statistics.median(s[1] for s in self.samples) > ARRIVAL_MAX_M and now - self.phase_start < WATCH_WAIT_S:
+            return True   # no leg begins without it, however short
         spent = self.total_m + BUDGET_MARGIN_M + MIN_LEG_M
         if self.watched or statistics.median(s[1] for s in self.samples) <= SPENT_ARRIVAL_MAX_M or not self._limit() < spent <= self.max_total:
             self.watch_wait = None
@@ -474,15 +504,21 @@ class RollingApproach:
         distance = statistics.median(s[1] for s in looked)
         bearing = statistics.median(s[2] for s in looked)
         self.accepted_window = {'capture_s': [s[0] for s in looked], 'decision_s': now, 'early': early}   # diagnostic only, never read by control
-        self.measurement = {'stamp': aim[-1][0], 'point': [statistics.median(axis) for axis in zip(*(s[3] for s in aim))]}
+        self.measurement = {**(self.measurement or {}), 'stamp': aim[-1][0], 'point': [statistics.median(axis) for axis in zip(*(s[3] for s in aim))]}
         self.track.extend([(self.total_m, distance * self.too_long)] * SAMPLES)
         factor = self._range_factor()
         if factor > 1.:
             self.measurement['point'] = pull_in(self.measurement['point'], factor / self.too_long)
             distance, self.too_long = math.hypot(*self.measurement['point'][:2]), factor
         self.look, self.samples = (distance, bearing), []
+        if self.stuck:   # the last leg was stopped because the robot did not move: it touches something, however near the object is
+            return self._abort('depth_no_progress', now)
         if self.limit_m is None:   # the first look of the round: the walk ends 1 m before the object, so its distance leaves 1 m of margin
-            self.max_total = min(self.max_total, max(NEAR_TOTAL_M - self.used_m, distance))
+            sure = distance * (1. - self.range_spread)   # of a range that may be too long only the near end allows a long walk
+            self.max_total = min(self.max_total, max(NEAR_TOTAL_M - self.used_m, sure))
+            self.limit_m, self.unproven = self.used_m + self.max_total, self.range_spread > 0
+        elif self.unproven and (factor > 1. or self._range_fits()):   # the walk has shown what the range is worth: now it may go all the way
+            self.max_total, self.unproven = max(self.max_total, min(self.most_total, self.total_m + distance)), False
             self.limit_m = self.used_m + self.max_total
         elif factor > 1.:   # the first look promised too much way
             self.max_total = min(self.max_total, self.total_m + distance)
@@ -493,19 +529,24 @@ class RollingApproach:
         if distance <= MIN_RANGE_M:
             return self._abort('too_close', now)
         if self.after_leg:   # one forward leg ago; a turn in place is not progress and not the lack of it
-            if self.last_leg_m >= NO_PROGRESS_MIN_LEG_M and self.prev_look_d - distance * self.too_long < NO_PROGRESS_MIN_GAIN_M:
-                self.no_progress += 1
-            else:
-                self.no_progress = 0
             self.after_leg = False
-        if self.no_progress >= 2:
-            return self._abort('depth_no_progress', now)
-        align = distance <= ARRIVAL_MAX_M   # near enough, so only the bearing is wrong: a turn needs no leg and no budget
+            if self.last_leg_m >= max(NO_PROGRESS_MIN_LEG_M, floor_error(distance)) and self.prev_look_d - distance * self.too_long < max(NO_PROGRESS_MIN_GAIN_M, NO_PROGRESS_MIN_PART * self.last_leg_m):
+                return self._abort('depth_no_progress', now)
+        furniture = self.furniture or self.met   # standing it counts from 0.62 m on, but the leg already stopped for it
+        if furniture:   # no step nearer
+            if distance > FURNITURE_ARRIVAL_MAX_M:
+                return self._abort('obstacle_ahead', now)
+            if abs(bearing) <= FURNITURE_BEARING_RAD:
+                self.at_furniture = furniture
+                return self._finish('DONE', 'estimated_visual_goal', now)
+        align = distance <= ARRIVAL_MAX_M or bool(furniture)   # near enough, so only the bearing is wrong: a turn needs no leg and no budget
         if self.leg_index >= MAX_LEGS and not align:
             return self._abort('leg_limit', now)
         if self.unsure >= 2 and not align:   # twice the pictures did not fit the walk, and nothing explains it: no third leg with such a range
             return self._abort('range_unsure', now)
-        plan = min(max(distance - STANDOFF_M, MIN_LEG_M), self._limit() - self.total_m - BUDGET_MARGIN_M)
+        # A first leg by a range of unsure height ends where also its near end leaves MIN_RANGE_M; the look there knows how it has shrunk.
+        self.standoff = STANDOFF_M if self.plan_m is not None else max(STANDOFF_M, MIN_RANGE_M / (1. - self.range_spread))
+        plan = min(max(distance - self.standoff, MIN_LEG_M), self._limit() - self.total_m - BUDGET_MARGIN_M)
         if plan < MIN_LEG_M and not align:
             if self.total_m and distance <= SPENT_ARRIVAL_MAX_M and abs(bearing) <= FINAL_BEARING_RAD:
                 return self._finish('DONE', 'estimated_visual_goal', now)
@@ -516,6 +557,8 @@ class RollingApproach:
             return self._abort('alignment not converged', now)
         if self.blocked and not align:
             return self._abort('obstacle_ahead', now)
+        if self.unseen and not align:
+            return self._abort('watch_off', now)
         self.aligned, self.align_bearing = self.aligned + 1 if align else 0, abs(bearing)
         if align:
             self.phase = 'ALIGN'
@@ -526,6 +569,7 @@ class RollingApproach:
         self.goal, self.turned, self.leg_m, self.leg_start, self.phase_start = goal, 0., 0., now, now
         self.zero_since, self.zero_after, self.stop_reason, self.dwell = None, math.inf, None, DWELL_S
         self.moving.clear()
+        self.ranges.clear()
         self.history.clear()
         self.history.append((now, self.total_m, self.turned))
         self.range_at_sample, self.total_at_sample, self.safe_range = distance, self.total_m, distance
@@ -567,7 +611,8 @@ class RollingApproach:
             return self._stop('align_time' if align else 'leg_time', now)
         if self.weak and not self.recovering or self.tracked_capture_s is None or max(self.blind_s, now - self.tracked_capture_s) > WALK_TRACK_AGE_S:
             return self._stop('strict_loss: ' + (self.first_loss or 'verdict_gap'), now)
-        early = 'obstacle_ahead' if self.blocked and not align else self._moving_stop(sample, now)
+        early = ('look_closer' if self.blocked.get('unsure') and 'look_closer' not in self.looked_once else 'obstacle_ahead') if self.blocked and not align else 'furniture_ahead' if self.furniture and not align else \
+            'watch_lost' if self.unseen and not align else self._moving_stop(sample, now)
         if early:
             return self._stop(early, now)
         if now + SEND_EPS_S < self._due():
@@ -583,7 +628,7 @@ class RollingApproach:
             if not self.goal and wz == 0.:
                 return self._stop('align_done', now)
             return None
-        top = min(max(self.steer_v, self.held_vx - self.max_a * h) if self.goal or wz else self.max_v, self.held_vx + self.max_a * q)
+        top = min(max(self.steer_v, self.held_vx - self.max_a * h) if self.goal or wz or self.careful else self.max_v, self.held_vx + self.max_a * q)
         if self.recovering or now - self.metric_stamp > MEASUREMENT_MAX_AGE_S:
             top = min(top, self.held_vx)   # frames were dropped or not verified: do not accelerate
         vx = profile_speed(self.leg_m_target - self.leg_m - self.held_vx * latency, self.max_a * h, h, top)
@@ -637,7 +682,7 @@ class RollingApproach:
         if self.phase == 'ALIGN':
             return 'too_close' if sample and sample[1] <= MIN_RANGE_M else None
         if sample and self.metric_stamp < sample[0] < self.leg_start:
-            if abs(sample[1] - self.range_at_sample) <= innovation_max(self.range_at_sample):
+            if abs(sample[1] - self.range_at_sample) <= self._innovation_max(self.range_at_sample):
                 self.metric_stamp = sample[0]   # taken standing, published after departure: proves freshness, corrects nothing
         elif sample and sample[0] > self.metric_stamp:
             stamp, distance, bearing = sample[:3]
@@ -646,12 +691,16 @@ class RollingApproach:
                 return 'rolling_fault: invalid metric history'
             if abs(bearing) > MAX_WALK_BEARING_RAD:
                 return 'bearing_exceeded'
+            self.ranges.append((stamp, distance))
+            if self._no_motion():
+                self.stuck = True
+                return 'no_motion'
             self.track.append((total, distance * self.too_long))
             if self._shrinks_too_fast():
                 return 'range_too_long'
             predicted = self.range_at_sample - (total - self.total_at_sample)
             error = distance - predicted
-            if abs(error) <= innovation_max(predicted):   # an outlier is ignored and refreshes nothing: repeated ones end in stale_metric
+            if abs(error) <= self._innovation_max(predicted):   # an outlier is ignored and refreshes nothing: repeated ones end in stale_metric
                 self.range_at_sample = predicted + .35 * max(-.12, min(.12, error))
                 self.total_at_sample, self.metric_stamp = total, stamp
                 self.moving.append((stamp, distance, total, turned + bearing))
@@ -663,11 +712,25 @@ class RollingApproach:
             goal = statistics.median(m[3] for m in self.moving)
             if abs(goal - self.turned) > YAW_IGNORE_RAD:
                 self.yaw_goal = goal
-        remaining = min(r_now - STANDOFF_M, self.safe_range - MIN_RANGE_M, self._limit() - self.total_m - BUDGET_MARGIN_M)
+        remaining = min(r_now - self.standoff, self.safe_range - MIN_RANGE_M, self._limit() - self.total_m - BUDGET_MARGIN_M)
         target = self.leg_m + max(0., remaining)
         self.leg_m_target = min(self.leg_m_target, target) if self.extension_locked else target
         self.extension_locked |= remaining < .05
         return self._forward_guard(self.held_vx)
+
+    def _no_motion(self):
+        """The range has hardly shrunk although STUCK_M was commanded, and long enough ago for the robot to have followed. Far away the range
+        itself swings by more than that, so there it takes more commanded way: 0.25 m up to 2.6 m, 0.5 m at 4 m, 1.8 m at 7.5 m."""
+        if len(self.ranges) < 6:
+            return False
+        newest = list(self.ranges)[-3:]
+        done, now_m = self._at(newest[0][0] - STUCK_LAG_S)[0], statistics.median(r[1] for r in newest)
+        way = max(STUCK_M, STUCK_ERRORS * floor_error(now_m))
+        old = [r for r in self.ranges if done - self._at(r[0])[0] >= way]
+        if len(old) < 3:
+            return False
+        went = self._at(newest[1][0])[0] - self._at(old[-2][0])[0]
+        return statistics.median(r[1] for r in old[-3:]) - now_m < max(.05, NO_PROGRESS_MIN_PART * went)
 
     def _shrinks_too_fast(self):
         """While walking: the range has lost clearly more than the robot can have walked since the last standing look. A look decides then."""
@@ -687,9 +750,20 @@ class RollingApproach:
         if len(middle) < 3 or first - last < TOO_LONG_STEADY * way + INNOVATION_MAX_M / 2:
             return self.too_long
         t, d = (statistics.median(column) for column in zip(*middle))
-        if min((first - d) / t, (d - last) / (way - t)) < TOO_LONG_STEADY or (first - last) / way < TOO_LONG:
+        if min((first - d) / t, (d - last) / (way - t)) < TOO_LONG_STEADY or (first - last) / way < (TOO_LONG_STEADY if self.range_spread else TOO_LONG):   # of a thing of unsure height a factor is expected
             return self.too_long
         return (first - last) / way
+
+    def _range_fits(self):
+        """Whether the range has shrunk as far as the robot has walked since the first look, over a way that shows it."""
+        way = self.total_m
+        if way < PROOF_WAY_M:
+            return False
+        first, last = (statistics.median(d for t, d in self.track if t == at) for at in (0., way))
+        return FITS[0] < (first - last) / way < FITS[1]
+
+    def _innovation_max(self, distance):
+        return max(innovation_max(distance), self.range_spread * distance)
 
     def _at(self, stamp):
         """(total_m, turned) commanded at an earlier time of this leg, interpolated."""
@@ -714,6 +788,8 @@ class RollingApproach:
             self.last_leg_m, self.after_leg, self.stop_v = self.leg_m, True, self.held_vx
         if reason == 'obstacle_ahead':
             self.obstacle = self.blocked
+        if reason == 'furniture_ahead':
+            self.met = self.furniture
         self.vx, self.wz, self.goal, self.stop_reason = 0., 0., 0., reason
         self.phase, self.phase_start, self.deadline = 'SETTLE', now, now + SETTLE_TIMEOUT_S
         self.zero_since, self.zero_after, self.samples, self.stopped_at = None, now, [], now
@@ -724,7 +800,7 @@ class RollingApproach:
         if self.blocked and not self.terminal and reason.startswith(('target_lost', 'visual recheck', 'initial visual')):
             reason = 'obstacle_ahead'   # it stands before the camera and hides the target: no reason to search again
         if reason == 'obstacle_ahead':
-            self.obstacle, self.stop_reason = self.obstacle or self.blocked, reason
+            self.obstacle, self.stop_reason = self.obstacle or self.blocked or self.furniture or self.met, reason
         return self._finish('ABORTED', reason, now)
 
     def _finish(self, phase, reason, now):
@@ -748,6 +824,6 @@ class RollingApproach:
                 'visual_bearing_rad': None if self.look is None else self.look[1],
                 'segment_index': self.leg_index, 'segment_commanded_m': self.leg_m, 'total_commanded_m': self.total_m,
                 'capture_epoch': self.capture_epoch, 'freshness_limit_s': MEASUREMENT_MAX_AGE_S,
-                'plan_m': self.plan_m, 'range_factor': self.too_long, 'distance_limit_m': self.limit_m, 'watched': self.watched, 'leg_target_m': self.leg_m_target, 'turn_commanded_rad': self.turned, 'weak': self.weak, 'first_loss_reason': self.first_loss, 'stop_reason': self.stop_reason, 'obstacle': self.obstacle,
+                'plan_m': self.plan_m, 'range_factor': self.too_long, 'distance_limit_m': self.limit_m, 'watched': self.watched, 'leg_target_m': self.leg_m_target, 'turn_commanded_rad': self.turned, 'weak': self.weak, 'first_loss_reason': self.first_loss, 'stop_reason': self.stop_reason, 'obstacle': self.obstacle, 'at_furniture': self.at_furniture,
                 'camera_age_s': self.camera_age, 'stationary_samples': len(self.samples), 'accepted_window': self.accepted_window,
                 'zero_ack_since_s': self.zero_since, 'send': self.send, 'send_due_s': self.send_due, 'last_send_s': self.last_send, 'brake_reserve_m': brake_reserve(max(self.held_vx, self.vx))}

@@ -166,6 +166,30 @@ def sounds_in(thing: object, text: str) -> bool:
     return len(name) >= CLEAR_NAME and _distance(name, sound(text)) <= THING_SHARE * len(name)
 
 
+def _plain_end(name: str) -> str:
+    return name[:-1] + "k" if name[-1:] in ("p", "t", "k", "C") else name  # nobody hears whether "rác" or "rap" was said
+
+
+def thing_heard(words: str, named=()) -> str | None:
+    """The thing that these words, and nothing beside them, are the name of: "thùng rap" is "thùng rác". Short names have to be exact."""
+    heard = sound(_bare(words))
+    best = None
+    lately = [n for n in named if isinstance(n, str) and n.strip()]
+    for thing in dict.fromkeys((*lately, *THINGS, "ti vi")):
+        name = sound(_bare(thing))
+        if len(name) < CLEAR_NAME and name != sound("ti vi"):
+            if _bare(thing) == _bare(words):  # "từ từ" is no "tủ"
+                return thing
+            continue
+        if abs(len(name) - len(heard)) > 2:
+            continue
+        a, b = _plain_end(name), _plain_end(heard)
+        apart = max(_distance(a, b), _distance(b, a)) - (0.75 if thing in lately else 0.0)
+        if apart <= THING_SHARE * len(name) and (best is None or apart < best[0]):
+            best = apart, thing
+    return best[1] if best else None
+
+
 def sounds_like_order(text: str, named=()) -> bool:
     """These words may be a misheard order to find a thing or to walk to it. `named`: things that were talked about."""
     if not 2 <= len(text.split()) <= LONGEST:

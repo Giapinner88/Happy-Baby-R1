@@ -91,7 +91,8 @@ commit_source_record() {
 build_high() {
     ensure_onnxruntime_links || return
     touch_changed_sources "$HB_ROOT/controller" "$HB_ROOT/controller/build" || return
-    cmake -S "$HB_ROOT/controller" -B "$HB_ROOT/controller/build" -DCMAKE_BUILD_TYPE=Release || return
+    # The tests are not sent to the robot (hb_deploy.py), and run_r1 does not need them.
+    cmake -S "$HB_ROOT/controller" -B "$HB_ROOT/controller/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF || return
     cmake --build "$HB_ROOT/controller/build" --target run_r1 --parallel "$JOBS" || return
     commit_source_record "$HB_ROOT/controller/build"
 }

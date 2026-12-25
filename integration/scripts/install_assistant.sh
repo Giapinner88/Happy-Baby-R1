@@ -3,6 +3,7 @@
 #   bash install_assistant.sh prepare                      # as unitree, once: HB/assistant/.venv
 #   bash install_assistant.sh pin                          # as unitree: pin vision/look-at config to HB's walk_policy
 #   bash install_assistant.sh check                        # as unitree: files, envs, vision models, policy pin, owner, voice hook
+#   bash install_assistant.sh check-code                   # check without loading a model: light enough for a standing robot
 #   sudo bash install_assistant.sh enable --operator-ready  # DISARMED + supported: render config, start
 #   sudo bash install_assistant.sh disable                 # DISARMED: back to hb_local_approach / object_search voice
 # Self-contained: everything runs from /home/unitree/HB (code, venv, vision models) plus HB's own services; it does not
@@ -58,7 +59,7 @@ wait_qwen() {  # the model takes a while to load; without it every search fails
 }
 
 # The vision/look-at pipeline refuses a policy that differs from the one it was pinned to. HB's selected walk_policy
-# (controller/config/locomotion.yaml) can change with any ./hb deploy, so pin to whatever this robot's HB selects.
+# (controller/config/locomotion.yaml) can change with any ./hb_new_full.sh, so pin to whatever this robot's HB selects.
 pin_policy() {  # pin_policy [--verify]
     python3 - "$HB_ROOT" "$APP/app" "${1:-}" <<'PY'
 import hashlib, json, os, sys
@@ -100,7 +101,7 @@ PY
 
 prepare() {
     [[ "$EUID" -ne 0 ]] || die "run prepare as the robot user, not root"
-    [[ -f "$APP/EXPORT.json" ]] || die "assistant/ bundle missing; run ./hb deploy assistant first"
+    [[ -f "$APP/EXPORT.json" ]] || die "assistant/ bundle missing; run ./hb_new.sh on the workstation first"
     if [[ ! -x "$VENV/bin/python" ]]; then
         # Jetson system packages (NumPy, OpenCV, TensorRT) are used on purpose; the system pip is not touched.
         python3 -m venv --system-site-packages "$VENV"
@@ -109,7 +110,18 @@ prepare() {
     echo "prepare OK: $VENV"
 }
 
-check() {
+check_models() {    # the model files, and that each one runs
+    verify_vision_models
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$APP/app/experiments/r1_object_grounding/p4_search" "$HB_ROOT/object_search/.venv/bin/python" -c \
+        'import sys, front_gate; front_gate.Yolo26Detector(sys.argv[1])._get_session()' "$APP/models/yolo26n/yolo.onnx" \
+        || die "YOLO does not load in the object_search venv (onnxruntime); run install_object_search.sh as unitree"
+    [[ -f "$APP/models/yolo26n/yolo.engine" ]] || echo "note: no yolo.engine, YOLO runs on the CPU (docs/side-by-side.md)" >&2
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HB_ROOT/voice" "$HB_ROOT/voice/.venv/bin/python" -c \
+        'import sys; from hb_voice.turn_judge import TurnJudge; assert TurnJudge(sys.argv[1]).complete(bytes(32000)) is not None' \
+        "$APP/models/duplexturn-nano/duplexturn_nano_eou_int8.onnx" >/dev/null || die "the turn model does not run in the voice venv"
+}
+
+check() {   # check [--code]
     [[ -f "$APP/EXPORT.json" && -f "$APP/bin/r1-assistant" ]] || die "assistant/ bundle missing; export it from VLA"
     [[ -x "$APPROACH_PYTHON" ]] || die "approach Python missing: $APPROACH_PYTHON (run: bash install_assistant.sh prepare)"
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$APP/app:$APP/app/experiments/r1_object_grounding/p6_robot_local" "$APPROACH_PYTHON" -c \
@@ -118,10 +130,10 @@ check() {
     pin_policy --verify || die "policy pin out of date"
     # The owner build must contain the approach receiver (HB develop controller has it; an old build does not).
     grep -aq R1_APPROACH_ALLOW_NONZERO "$HB_ROOT/controller/build/run_r1" 2>/dev/null \
-        || die "controller/build/run_r1 lacks the approach receiver; run ./hb deploy controller from develop"
+        || die "controller/build/run_r1 lacks the approach receiver; run ./hb_new_full.sh on the workstation"
     # Search moves the head/arms on run_r1's own assist port; Quest keeps teleop_udp_port (no shared sender).
     grep -aq assist_udp_port "$HB_ROOT/controller/build/run_r1" 2>/dev/null \
-        || die "controller/build/run_r1 lacks the search arm/head port (assist_udp_port); run ./hb deploy controller"
+        || die "controller/build/run_r1 lacks the search arm/head port (assist_udp_port); run ./hb_new_full.sh on the workstation"
     python3 - "$HB_ROOT" <<'PY' || die "search agent port does not match controller assist_udp_port"
 import json, sys
 from pathlib import Path
@@ -142,14 +154,7 @@ PY
         || die "/usr/bin/python3 cannot import what r1-p5-agent needs (numpy, unitree_sdk2py)"
     [[ -x "$HB_ROOT/object_search/.venv/bin/python" ]] || die "object_search venv missing (search uses it); run install_object_search.sh"
     [[ -x "$HB_ROOT/voice/.venv/bin/python" ]] || die "voice venv missing"
-    verify_vision_models
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$APP/app/experiments/r1_object_grounding/p4_search" "$HB_ROOT/object_search/.venv/bin/python" -c \
-        'import sys, front_gate; front_gate.Yolo26Detector(sys.argv[1])._get_session()' "$APP/models/yolo26n/yolo.onnx" \
-        || die "YOLO does not load in the object_search venv (onnxruntime); run install_object_search.sh as unitree"
-    [[ -f "$APP/models/yolo26n/yolo.engine" ]] || echo "note: no yolo.engine, YOLO runs on the CPU (docs/side-by-side.md)" >&2
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HB_ROOT/voice" "$HB_ROOT/voice/.venv/bin/python" -c \
-        'import sys; from hb_voice.turn_judge import TurnJudge; assert TurnJudge(sys.argv[1]).complete(bytes(32000)) is not None' \
-        "$APP/models/duplexturn-nano/duplexturn_nano_eou_int8.onnx" >/dev/null || die "the turn model does not run in the voice venv"
+    [[ "${1:-}" == --code ]] || check_models
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HB_ROOT/voice" "$HB_ROOT/voice/.venv/bin/python" -c \
         'from hb_voice.local_talk import LocalTalk; LocalTalk()' >/dev/null || die "KB002 or a file in voice/config/events does not load"
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$APP/runtime:$APP/app" "$APPROACH_PYTHON" -c \
@@ -159,7 +164,7 @@ PY
         PYTHONPATH="$APP/overlay:$APP/runtime:$HB_ROOT/voice" "$HB_ROOT/voice/.venv/bin/python" -c \
         "from hb_voice.vision_tools import VisionToolController; c=VisionToolController(network_interface='lo'); \
 assert {'find_and_point','approach_object','cancel_task','task_status'} <= {t.name for t in c.tools}" \
-        || die "voice extension check failed (on an interface mismatch: ./hb deploy assistant, then ./hb deploy voice)"
+        || die "voice extension check failed (on an interface mismatch: install both from the same folder with ./hb_new.sh)"
     echo "assistant check OK"
 }
 
@@ -247,9 +252,10 @@ disable() {
 
 case "${1:-check}" in
     check) check ;;
+    check-code) check --code ;;
     enable) shift; enable "$@" ;;
     disable) disable ;;
     prepare) prepare ;;
     pin) [[ "$EUID" -ne 0 ]] || die "run pin as the robot user, not root"; pin_policy ;;
-    *) die "usage: install_assistant.sh prepare | pin | check | enable --operator-ready | disable" ;;
+    *) die "usage: install_assistant.sh prepare | pin | check | check-code | enable --operator-ready | disable" ;;
 esac

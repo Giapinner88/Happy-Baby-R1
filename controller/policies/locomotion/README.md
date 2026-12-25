@@ -22,8 +22,8 @@ teleop_policy: <tên>    # R2+X — policy thứ hai; bỏ trống = dùng walk_
 ```
 
 Thêm policy mới: `./hb policy add <file.onnx> <tên> [--contract C]`, rồi đổi
-tên trong `locomotion.yaml`, chạy `./hb build && ./hb preflight` (hoặc `./hb deploy policy`
-từ máy dev). `./hb policy list` liệt kê bundle hiện có. Checklist đầy đủ: `docs/policies.md`.
+tên trong `locomotion.yaml`, chạy `./hb build && ./hb preflight` rồi `./hb_new_full.sh`
+từ máy dev. `./hb policy list` liệt kê bundle hiện có. Checklist đầy đủ: `docs/policies.md`.
 
 `_archive/flat_plus/` giữ các model 335-D/332-D cũ để so sánh/rollback qua route
 `flat_model` + `flat_policy_contract` (xem README trong đó); không chọn được bằng `walk_policy`.

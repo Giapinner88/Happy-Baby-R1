@@ -7,31 +7,32 @@ Nhánh `develop` là **bản tích hợp chuẩn để chạy trên robot Unitre
 ## Mô hình triển khai
 
 ```text
-máy trạm (repo git, sửa code, test)  ──./hb deploy (SSH, LAN hoặc Tailscale)──►  robot: /home/unitree/HB
+máy trạm (repo git, sửa code, test)  ──./hb_new.sh hoặc ./hb_new_full.sh (SSH)──►  robot: /home/unitree/HB_new
 ```
 
 - **Máy trạm là nguồn sự thật duy nhất.** Repo chỉ được clone và sửa trên máy trạm; robot không có git, không clone, không sửa tại chỗ.
-- `./hb deploy` tự thấy phần nào đổi và chỉ deploy phần đó; controller chỉ được ghi và restart khi robot `DISARMED`. Lệnh và quy tắc: [docs/deploy.md](docs/deploy.md).
-- Lỡ sửa config trên robot thì kéo về bằng `./hb pull` trước khi deploy, nếu không lần deploy sau sẽ ghi đè.
+- `./hb_new.sh` cập nhật mọi thứ trừ bộ điều khiển động cơ, dùng được khi robot đang đứng. `./hb_new_full.sh` cập nhật tất cả, chỉ khi robot `DISARMED` và được đỡ. Lệnh và quy tắc: [docs/deploy.md](docs/deploy.md).
+- Không sửa trên robot: lần cài sau sẽ ghi đè. `--dry-run` in ra tệp nào đã bị sửa trên robot.
+- Bản gốc `/home/unitree/HB` nằm cạnh và không bị đụng tới ([docs/side-by-side.md](docs/side-by-side.md)).
 
 ## Buổi chạy
 
 ```bash
 # 1. Treo robot lên giá, bật nguồn. Chưa bấm L2+R2 / R1+R2 (robot phải DISARMED để controller được restart).
-./hb deploy         # hoặc ./hb field (qua Tailscale); chỉ deploy phần có thay đổi
+./hb_new_full.sh    # hoặc ./hb_new.sh khi không đổi bộ điều khiển; chỉ gửi phần có thay đổi
 # 2. Bật tay cầm R3; thao tác theo docs/controls.md (bàn giao L2+R2 rồi giữ R1+R2, ...)
 ./hb logs high      # theo dõi controller (hoặc ./hb ssh để vào shell robot)
 ```
 
-Không đổi gì thì không cần deploy; robot tự chạy stack khi bật nguồn. Bảng lệnh: [docs/deploy.md](docs/deploy.md). Thao tác nút: [docs/controls.md](docs/controls.md).
+Không đổi gì thì không cần cài lại. Robot bật nguồn vào bản gốc; bật bản mới bằng `~/HB_new/hb_new_start` trên robot. Bảng lệnh: [docs/deploy.md](docs/deploy.md). Thao tác nút: [docs/controls.md](docs/controls.md).
 
 ## Chuẩn bị (một lần)
 
 **Máy trạm** (Ubuntu x86_64):
 
-- Clone repo này; `cmake`, `g++`, `rsync`, `python3`.
+- Clone repo này; `cmake`, `g++`, `python3` 3.9 trở lên. Chỉ để cài lên robot thì cần `git`, `ssh`, `python3` (Windows: Git Bash).
 - Tailscale đăng nhập cùng tailnet với robot (`tailscale status` thấy `robot-r1`). Robot có IP Tailscale cố định `100.82.165.36`; đổi bằng `HB_ROBOT_TAILSCALE=<ip>`.
-- Khuyến nghị: `~/.config/hb/robot.env` chứa `ROBOT=unitree@100.82.165.36`, để mọi lệnh `./hb` (không chỉ `field`/`ssh`) đi thẳng Tailscale thay vì thử IP LAN cũ trước.
+- Khuyến nghị: `~/.config/hb/robot.env` chứa `ROBOT=unitree@100.82.165.36`, để mọi lệnh `./hb` (không chỉ `ssh`) đi thẳng Tailscale thay vì thử IP LAN cũ trước.
 
 **Robot** (Ubuntu 20.04 aarch64, DDS nội bộ `eth10`), chỉ cần có sẵn — không clone repo:
 
@@ -39,7 +40,7 @@ Không đổi gì thì không cần deploy; robot tự chạy stack khi bật ng
 - Unitree SDK2 C++ cài vào hệ thống (`find_package(unitree_sdk2)`), mã nguồn SDK2 có audio R1 ở `~/unitree_sdk2` hoặc `~/unitree_sdk2-main` (voice bridge), `uv` ở `~/.local/bin/uv`, `cmake`, `g++`, zlib. ONNX Runtime đã có trong `controller/thirdparty/`.
 - Secret (API key) trong `/etc/hb/stack.env` (deploy tạo từ mẫu nếu chưa có, không bao giờ ghi đè hay đồng bộ file này).
 
-Robot mới: `./hb deploy all` (tạo `/home/unitree/HB`, cài service systemd, env Python voice và runtime teleop).
+Robot mới: xem [docs/side-by-side.md](docs/side-by-side.md) mục 1 đến 3.
 
 ## Cấu trúc
 

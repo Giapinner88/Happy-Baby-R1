@@ -40,18 +40,22 @@ def _doing(action, query="", gesture=None):
         return TURNS.get(query, "quay sang")
     if action == "walk":
         return WALKS.get(query.partition(" ")[0], "đi")
+    if action == "circle":
+        return "quay một vòng"
     return "làm việc này"
 
 
 TURNS = {"left": "quay sang trái", "right": "quay sang phải", "front": "quay lại phía trước", "back": "quay ra phía sau"}
 WALKS = {"forward": "đi tới", "backward": "lùi lại"}
 SEARCHES = ("find_and_point", "approach")
-MOVES = ("turn", "walk")  # their query is not a thing: "left", or "backward 0.50" with the metres
+MOVES = ("turn", "walk", "circle")  # their query is not a thing: "left", or "backward 0.50" with the metres
 
 
 def _known_move(action, query):
     if action == "turn":
         return query in TURNS
+    if action == "circle":
+        return query in ("left", "right")
     direction, _, metres = query.partition(" ")
     return direction in WALKS and re.fullmatch(r"[01]\.\d\d", metres) is not None
 
@@ -690,8 +694,19 @@ class Coordinator:
             return self.reserve_camera()
         if path == "/camera/release":
             return self.release_camera(payload.get("task_id"))
+        if path == "/circle/room":  # before the robot asks whether the space around it is free
+            with self.lock:
+                busy = self.active is not None   # the camera belongs to that task: the question is asked again before the turn
+            return 200, (None if busy else self.backends.circle_refusal()) or {"status": "ok"}
         if path == "/gesture/status":
             return 200, self.backends.owner("status")
+        if path == "/hurry":  # "không cần vậy nữa, quay luôn": the gesture ends the usual safe way, and the order that waits for it begins
+            with self.lock:
+                if self.pending is None or not self.pending["after"] or not self.active or self.active["task"]["action"] != "gesture":
+                    return 200, {"ok": True, "status": "idle"}
+                task_id = self.active["task"]["task_id"]
+            code, result = self.cancel(task_id)
+            return code, dict(result, ok=True, status="hurried") if result.get("status") == "cancel_requested" else result
         if path == "/gesture/cancel":
             with self.lock:
                 self._drop_promised()

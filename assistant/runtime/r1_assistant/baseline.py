@@ -66,4 +66,4 @@ def validate(root, record):
         target = root / path
         if not target.is_file() or sha(target) != digest:
             raise ValueError("HB differs from team baseline: " + name +
-                             "; sync the team's checkout using ./hb deploy, then repack")
+                             "; install the team's checkout again (docs/deploy.md), then repack")

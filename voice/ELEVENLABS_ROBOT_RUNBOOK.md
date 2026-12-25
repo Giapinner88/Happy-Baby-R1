@@ -13,7 +13,7 @@ Giữ Select
   -> loa robot
 ```
 
-OpenAI không tạo giọng khi `tts.provider: "elevenlabs"`. Vì vậy giọng miền
+OpenAI không tạo giọng khi `giong_doc = happybaby`. Vì vậy giọng miền
 Nam, âm sắc và độ ổn định phụ thuộc chủ yếu vào mẫu clone, `voice_id` và nhóm
 setting `tts`.
 
@@ -53,22 +53,12 @@ secret. Sau khi lưu:
 sudo chmod 600 /etc/hb/stack.env
 ```
 
-## 4. Chọn ElevenLabs trong source
+## 4. Chọn giọng ElevenLabs
 
-File `voice/config/tuning.yaml` phải có:
+Trong `voice/config/giong_noi.conf` đặt `giong_doc = happybaby`. Tốc độ, độ ổn định và độ giống mẫu là các dòng `happybaby_*` cùng file.
+Đổi các dòng này thì các câu cố định phải trả tiền làm lại, xem ghi chú trong file.
 
-```yaml
-tts:
-  provider: "elevenlabs"
-  model: "eleven_flash_v2_5"
-  language: "vi"
-  stability: 0.55
-  similarity_boost: 0.85
-  speed: 1.0
-  use_speaker_boost: true
-```
-
-Không ghi `voice_id` vào YAML. Runtime luôn đọc nó từ
+Không ghi `voice_id` vào file cấu hình. Runtime luôn đọc nó từ
 `ELEVENLABS_VOICE_ID`.
 
 ## 5. Deploy từ laptop
@@ -78,9 +68,8 @@ sửa gì khi copy folder giữa máy dev và máy trạm):
 
 ```bash
 cd <thư-mục-HB-của-bạn>
-./hb diff
-./hb deploy voice
-./hb status
+./hb_new.sh --dry-run
+./hb_new.sh
 ```
 
 Địa chỉ robot được giải theo thứ tự: biến `ROBOT` -> file riêng của máy
@@ -93,7 +82,7 @@ cp integration/config/robot.env.example ~/.config/hb/robot.env
 ```
 
 File nằm NGOÀI thư mục HB nên copy folder qua lại không đụng tới nó. Muốn ép
-nhanh một lần: `ROBOT=unitree@<ip> ./hb deploy voice`.
+nhanh một lần: `ROBOT=unitree@<ip> ./hb_new.sh`.
 SSH robot máy dev hiện tại: `ssh unitree@10.42.0.33` (mật khẩu `mk123`). Deploy
 tạo môi trường Python và cài dependency ngay trên ARM64; không copy `.venv` từ
 laptop.
@@ -131,39 +120,20 @@ loa robot. Không nhấn nhanh hai lần; đây là push-to-talk kiểu giữ đ
 
 ## 7. Điều chỉnh giọng và độ trễ
 
-- Giọng thay đổi giữa các câu: tăng `tts.stability` từng bước `0.05`, ví dụ
-  `0.55 -> 0.60`.
-- Giọng không giống mẫu: tăng nhẹ `tts.similarity_boost`.
-- Giọng bị noise/rè: giảm `similarity_boost`, làm sạch hoặc tạo lại voice từ
-  mẫu thu tốt hơn.
-- Nói quá nhanh/chậm: chỉnh `tts.speed` trong khoảng `0.7-1.2`.
-- Loa nhỏ: giữ `audio.response_gain` không quá `1.0`, tăng
-  `audio.response_volume_percent` đến mức không rè.
-- Trễ trước khi nói: dùng `eleven_flash_v2_5`, trả lời ngắn trong
-  `config/prompt.txt`, đồng thời kiểm tra độ trễ mạng tới cả OpenAI và
-  ElevenLabs.
+Sửa trong `voice/config/giong_noi.conf` rồi chạy `./hb_new.sh` ở thư mục dự án:
 
-Sau mỗi lần sửa tuning:
+- Giọng thay đổi giữa các câu: tăng `happybaby_on_dinh` từng bước `0.05`.
+- Giọng không giống mẫu: tăng nhẹ `happybaby_giong_mau`. Bị noise hoặc rè thì giảm, hoặc làm lại voice từ mẫu thu tốt hơn.
+- Nói quá nhanh/chậm: `toc_do`, từ `0.8` đến `1.2`, cho mọi giọng.
+- Loa nhỏ: đặt `am_luong = 100` trước, sau đó mới tăng `audio.response_gain` trong `tuning.yaml` (mặc định `2.5`, tối đa `3.0`; trên `1.0` là khuếch đại có nén đỉnh). Rè
+  hoặc robot tự trả lời tiếng loa của mình khi rảnh tay thì giảm lại.
+- Trễ trước khi nói: dùng `eleven_flash_v2_5` (`tts.model` trong `tuning.yaml`), trả lời ngắn trong
+  `voice/config/prompt.txt`, đồng thời kiểm tra độ trễ mạng tới cả OpenAI và ElevenLabs.
 
-```bash
-sudo systemctl restart hb_voice.service
-```
+## 8. Về giọng OpenAI
 
-Nếu sửa trên robot trực tiếp, lần deploy tiếp theo có thể ghi đè. Cấu hình
-production nên được sửa trên laptop rồi deploy.
-
-## 8. Rollback về giọng OpenAI
-
-Trong `voice/config/tuning.yaml`, đổi:
-
-```yaml
-tts:
-  provider: "openai"
-```
-
-Khi đó runtime bỏ ElevenLabs và dùng `openai.voice`, `openai.speed` trong cùng
-file. `ELEVENLABS_API_KEY` và `ELEVENLABS_VOICE_ID` không còn bắt buộc. Deploy
-và restart lại `hb_voice.service`.
+Đặt `giong_doc = marin` (OpenAI đọc nguyên văn, KB002 vẫn chạy) hoặc `giong_doc = realtime` (Realtime tự nói bằng `openai.voice`,
+`openai.speed` trong `tuning.yaml`, KB002 tắt). `ELEVENLABS_API_KEY` và `ELEVENLABS_VOICE_ID` khi đó không bắt buộc.
 
 ## 9. Chẩn đoán nhanh
 
@@ -244,7 +214,7 @@ pgrep -af 'hb_voice|bot.py|r1_bridge'
 ### Robot tự nói một mình, giọng đổi giữa câu
 
 Nghe như robot đổi người nói giữa chừng thì **không phải** đổi voice ID: chỉ có
-một giọng được tổng hợp, `openai.voice` chỉ dùng khi `tts.provider: openai`.
+một giọng được tổng hợp, `openai.voice` chỉ dùng khi `giong_doc = realtime`.
 Thật ra là **hai câu trả lời phát chồng lên nhau** — Semantic VAD chốt một lượt
 không ai nói, OpenAI đáp lại lượt rỗng bằng câu chào xã giao, mà
 `interrupt_response=False` nên lượt cũ không bị hủy.
@@ -268,8 +238,8 @@ Xử lý theo thứ tự:
 2. Nâng `audio.echo_tail_external_s` nếu dùng mic ngoài, hoặc
    `audio.echo_tail_robot_s` nếu dùng mic thân, khi robot hay nói nối đuôi ngay
    sau khi vừa dứt câu.
-3. Nâng `input.min_speech_peak` nếu nó đáp cả tiếng ồn xung quanh.
-4. Giọng lệch giữa các câu (chứ không chồng tiếng) thì nâng `tts.stability`.
+3. Nâng `nguong_nghe` trong `giong_noi.conf` nếu nó đáp cả tiếng ồn xung quanh.
+4. Giọng lệch giữa các câu (chứ không chồng tiếng) thì nâng `happybaby_on_dinh`.
 
 ### Vừa cắm mic ngoài vào thì loạn, một lúc mới ổn
 
@@ -308,4 +278,4 @@ Thứ tự cắm đúng: **bật mic đeo trước, rồi mới cắm cục thu 
 
 PTT/hands-free, audio gate, quyền ưu tiên high-level, systemd supervisor và
 bridge loa Unitree vẫn được giữ nguyên. Mic multicast PC1 chỉ còn là đường
-rollback khi đổi `input.source` về `r1_multicast`.
+rollback khi đặt `micro = robot`.

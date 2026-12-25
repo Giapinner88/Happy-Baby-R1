@@ -1,6 +1,7 @@
 # Voice/audio runtime config. Empty values disable an optional cue.
 voice_enabled: true
-voice_volume: 0.95
+# Chỉ dùng khi không có am_luong trong voice/config/giong_noi.conf.
+voice_volume: 1.0
 voice_speaker_id: 0
 voice_startup: "src/audio/start2.mp3"
 startup_voice_delay_s: 0

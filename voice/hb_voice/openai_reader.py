@@ -23,6 +23,8 @@ from pipecat.services.settings import TTSSettings
 from pipecat.services.tts_service import TTSService
 from websockets.protocol import State
 
+from . import lines
+from .stretch import Stretch
 from .own_lines import OwnLines, Refused, Unpaid, fill
 
 DEFAULT_MODEL = "gpt-realtime-2.1-mini"
@@ -76,6 +78,7 @@ class _Job:
         self.seconds = 0.0  # of its sound
         self.keep: bytearray | None = None  # a sentence of the robot's own: its sound is kept for the next time
         self.silent = False  # only for later, nobody hears it now
+        self.stretch: Stretch | None = None
 
 
 class _Turn:
@@ -102,7 +105,9 @@ class OpenAIReader:
         connect_timeout_s: float = 10.0,
         silence_s: float = 8.0,
         retry_s: float = 0.3,
+        speed: float = 1.0,
     ) -> None:
+        self.speed = speed
         self._api_key, self.model, self.voice, self._url = api_key, model, voice, url
         self._connect_timeout_s, self._silence_s, self._retry_s = connect_timeout_s, silence_s, retry_s
         self._host: TTSService | None = None
@@ -115,8 +120,8 @@ class OpenAIReader:
         self._tasks: list = []
         self._resampler = create_stream_resampler()
         self.words_per_s = WORDS_PER_S
-        manner = hashlib.sha256(INSTRUCTIONS.encode()).hexdigest()[:12]  # another way of reading is another sound
-        self.lines = OwnLines(f"openai/{model}/{voice}/{manner}", RATE)
+        self.instructions, self.lines = self.store_of(lines.current())
+        self._filling: asyncio.Task | None = None
         self.idle = lambda: False  # whether nobody speaks and nothing runs; without it nothing is read in advance
         self._read_at = float("-inf")  # the last sentence for somebody
         self._spare: OpenAIReader | None = None  # makes sentences in advance
@@ -126,14 +131,36 @@ class OpenAIReader:
 
     def start(self) -> None:
         if not self._tasks:
-            self._tasks = [self._host.create_task(work) for work in (self._work(), self._keep_contexts(), self._fill())]
+            self._tasks = [self._host.create_task(work) for work in (self._work(), self._keep_contexts())]
+            self._filling = self._host.create_task(self._fill())
 
     async def stop(self) -> None:
-        tasks, self._tasks = self._tasks, []
+        tasks, self._tasks, self._filling = [*self._tasks, *filter(None, [self._filling])], [], None
         for task in tasks:
             await self._host.cancel_task(task)
         self._turns.clear()
         await self._hang_up()
+
+    def store_of(self, found: lines.LineSet | None) -> tuple[str, OwnLines]:
+        """How this voice reads a set of sentences, and where the sound of that set is."""
+        instructions = INSTRUCTIONS if found is None else found.manner(INSTRUCTIONS)
+        manner = hashlib.sha256(instructions.encode()).hexdigest()[:12]  # another way of reading is another sound
+        return instructions, OwnLines(f"openai/{self.model}/{self.voice}/{manner}", RATE, found=found)
+
+    def sound_missing(self, found: lines.LineSet) -> int:
+        return self.store_of(found)[1].sound_missing()
+
+    async def use_lines(self) -> None:
+        """The set of sentences is another one now, and nothing is being read. Nothing is read in the old manner after the first step."""
+        self.instructions, self.lines = self.store_of(lines.current())
+        old, self._socket = self._socket, None
+        filling, self._filling = self._filling, None
+        if filling is not None:
+            await self._host.cancel_task(filling)
+        if self._tasks:
+            self._filling = self._host.create_task(self._fill())
+        if old is not None:
+            await old.close()  # _next() takes a new connection, with the new instructions
 
     # What the host calls
 
@@ -231,7 +258,7 @@ class OpenAIReader:
                 "type": "realtime",
                 "output_modalities": ["audio"],
                 "audio": {"output": {"voice": self.voice, "format": {"type": "audio/pcm", "rate": RATE}}},
-                "instructions": INSTRUCTIONS,
+                "instructions": self.instructions,
             },
         }))
         return socket
@@ -253,8 +280,9 @@ class OpenAIReader:
 
     async def _fill(self) -> None:
         """Make the robot's own sentences in advance, once this voice has spoken for somebody."""
+        mine = self.lines
         try:
-            await fill(self.lines, self._make, lambda: self._read_at > float("-inf") and self.idle() and self._current is None and self._jobs.empty())
+            await fill(mine, self._make, lambda: self.lines is mine and self._read_at > float("-inf") and self.idle() and self._current is None and self._jobs.empty())
         finally:
             spare, self._spare = self._spare, None
             if spare is not None:
@@ -265,7 +293,7 @@ class OpenAIReader:
         if self._spare is None:
             self._spare = OpenAIReader(api_key=self._api_key, model=self.model, voice=self.voice, url=self._url,
                                        connect_timeout_s=self._connect_timeout_s, silence_s=self._silence_s)
-            self._spare.lines = self.lines
+            self._spare.instructions, self._spare.lines = self.instructions, self.lines
         job = _Job(text, "")
         job.silent = True
         try:
@@ -448,6 +476,12 @@ class OpenAIReader:
         if job.silent:
             job.sounded = job.sounded or bool(pcm)
             return
+        if self.speed != 1.0 and pcm:       # behind job.keep: what is kept has the speed of the voice itself
+            job.stretch = job.stretch or Stretch(self.speed, RATE)
+            pcm = job.stretch.put(pcm)
+        await self._out(job, pcm)
+
+    async def _out(self, job: _Job, pcm: bytes) -> None:
         turn = self._turns.get(job.context_id)
         if job.cancelled_at is not None or turn is None or not pcm:
             return
@@ -475,7 +509,9 @@ class OpenAIReader:
             )
 
     async def _flush(self, job: _Job) -> None:
-        """A resampler holds back the last few milliseconds; push them out with silence."""
+        """The stretcher and a resampler hold back the last few milliseconds; push them out."""
+        if job.stretch is not None:
+            await self._out(job, job.stretch.end())
         if self._host.sample_rate != RATE:
             await self._append(job, bytes(RATE // 10 * 2))
 
@@ -549,6 +585,12 @@ class OpenAIReaderTTSService(TTSService):
 
     def should_recover_after_error(self, error_frame) -> bool:
         return True
+
+    def sound_missing(self, found) -> int:
+        return self._reader.sound_missing(found)
+
+    async def use_lines(self) -> None:
+        await self._reader.use_lines()
 
     async def recover_connection(self) -> bool:
         return await self._reader.recover()

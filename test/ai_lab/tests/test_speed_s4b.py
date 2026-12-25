@@ -149,7 +149,9 @@ def test_every_view_tries_to_measure_the_range(runs):
     for name in ("centre", "left", "cloud_match_local_range"):
         sample = json.loads((runs[(name, "cli")]["out"] / "range_sample.json").read_text())
         geometry = json.loads((runs[(name, "cli")]["out"] / "geometry.json").read_text())["details"]
-        assert sample["error"] == "unknown_depth_convention" and geometry["range_fallback_reason"] == "unknown_depth_convention"
+        # The floor is the only source of a range. Without it none is claimed: the arm points with the assumed one and says so.
+        assert sample["error"] == geometry["range_fallback_reason"] == "floor_unavailable" and sample["value_m"] is None
+        assert geometry["range_source"] == "assumed_not_measured"
     assert json.loads((runs[("left", "cli")]["out"] / "target.json").read_text())["selected_arm"] == "left"
 
 

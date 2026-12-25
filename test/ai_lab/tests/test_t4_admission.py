@@ -333,6 +333,12 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "APV", FakeAPV)
     monkeypatch.setattr(runtime, "owner_permits", lambda: events.append("owner"))
     monkeypatch.setattr(FakeSensor, "stuck", False)
+
+    def free_way(config, frames, poses, seen, cancel):   # the obstacle watch works and sees nothing: without it no leg begins
+        while not cancel.is_set():
+            seen.publish(json.dumps({"stamp": time.monotonic(), "things": []}).encode())
+            cancel.wait(.05)
+    monkeypatch.setattr(runtime.obstacle_stop, "watch", free_way)
     return World(runtime=runtime, config=config, events=events, patch=monkeypatch, size=size)
 
 

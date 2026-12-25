@@ -24,7 +24,7 @@ from websockets.protocol import State
 
 from .openai_reader import ERROR_PREFIX as READER_ERROR
 from .openai_reader import RATE, OpenAIReader
-from . import own_lines
+from . import lines, own_lines
 from .own_lines import OwnLines, Refused, Unpaid, fill
 
 REFUSALS = (
@@ -137,7 +137,7 @@ class FirstClauseAggregator(SimpleTextAggregator):
     async def _check_sentence_with_lookahead(self, char: str) -> Aggregation | None:
         if self._first and char == " " and self._text[-2:-1] in (",", ":"):
             clause = self._text.strip()
-            if len(clause.split()) >= self.MIN_WORDS and not any(line.startswith(clause) for line in own_lines.LINES):
+            if len(clause.split()) >= self.MIN_WORDS and not own_lines.begins(clause):
                 self._first = False
                 self._text = ""
                 self._needs_lookahead = False
@@ -203,7 +203,17 @@ class ResilientElevenLabsTTSService(ElevenLabsTTSService):
         if reader is not None:
             reader.attach(self)
             sound = [self._settings.voice, self._settings.model, self._voice_settings, str(self._settings.language)]
-            self.lines = OwnLines("elevenlabs/" + hashlib.sha256(json.dumps(sound).encode()).hexdigest(), RATE)
+            self._hb_sound = "elevenlabs/" + hashlib.sha256(json.dumps(sound).encode()).hexdigest()
+            self.lines = OwnLines(self._hb_sound, RATE, found=lines.current())
+
+    def sound_missing(self, found) -> int:
+        return OwnLines(self._hb_sound, RATE, found=found).sound_missing() if self.lines is not None else 0
+
+    async def use_lines(self) -> None:
+        if self.lines is not None:
+            self.lines = OwnLines(self._hb_sound, RATE, found=lines.current())
+        if self.reader is not None:
+            await self.reader.use_lines()
 
     @property
     def reading(self) -> bool:

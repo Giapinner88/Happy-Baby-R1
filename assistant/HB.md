@@ -17,11 +17,11 @@ thư mục này, `EXPORT.json` ghi hash và commit nguồn.
 
 Chạy hoàn toàn từ `/home/unitree/HB`; **không dùng** `/home/unitree/r1_assistant` (stack thử nghiệm) và không phụ
 thuộc gói cũ `r1_local_approach`. Thứ cần riêng cho robot nằm dưới `HB/assistant/` và được bỏ qua khi
-`./hb deploy assistant` đồng bộ (không bị xóa): `.venv/` (Python dùng gói hệ thống Jetson: NumPy, OpenCV, TensorRT) và
+`./hb_new.sh` chép mã (không bị xóa): `.venv/` (Python dùng gói hệ thống Jetson: NumPy, OpenCV, TensorRT) và
 `models/` (YOLO, Qwen, DuplexTurn; không đưa vào git). Khoảng cách chỉ tính theo mặt sàn, không dùng mô hình độ sâu DAC.
 
 ```bash
-./hb deploy assistant                                    # máy trạm: đồng bộ assistant/ + integration/
+./hb_new.sh                                              # máy trạm: chép vào ~/HB_new. Bản mới dùng hb-switch thay cho các dòng dưới
 bash ~/HB/integration/scripts/install_assistant.sh prepare   # robot, user unitree, một lần: tạo .venv
 bash ~/HB/integration/scripts/install_assistant.sh check     # kiểm tra, chỉ đọc
 sudo bash ~/HB/integration/scripts/install_assistant.sh enable --operator-ready
@@ -29,18 +29,18 @@ sudo bash ~/HB/integration/scripts/install_assistant.sh disable   # quay lại h
 ```
 
 - `pin` (tự chạy trong `enable`) ghim cấu hình nhìn/chỉ theo `walk_policy` mà **HB trên robot đang chọn**
-  (`controller/config/locomotion.yaml`); đổi `walk_policy` sau `./hb deploy controller` thì chạy lại `pin`
+  (`controller/config/locomotion.yaml`); đổi `walk_policy` sau `./hb_new_full.sh` thì chạy lại `pin`
   (`check` báo lỗi nếu lệch).
 - `enable` từ chối khi stack thử nghiệm r1_assistant còn cài (`/etc/r1-assistant/enabled`, drop-in
   `hb_voice.service.d/r1-assistant.conf`, hoặc `hb_r1_assistant` còn chạy): chạy rollback của nó trước. Nó cũng cần
   `r1-p5-agent` đang chạy (chế độ search) và `controller/build/run_r1` có bộ nhận lệnh đi tới (có trong develop).
 - `enable` ghi cấu hình chạy vào `/etc/hb/assistant/`, đặt `R1_APPROACH_PORT=5573`, `R1_APPROACH_ALLOW_NONZERO=1` trong
   `/etc/hb/stack.env` (sao lưu `stack.env.assistant.bak`), dừng `hb_local_approach` (dùng chung khóa camera), restart
-  `hb_high_level` và `hb_voice`. Dữ liệu chạy ở `/home/unitree/hb_assistant/runs` (ngoài HB nên `./hb deploy` không xóa).
+  `hb_high_level` và `hb_voice`. Dữ liệu chạy ở `/home/unitree/hb_assistant/runs` (ngoài HB nên lệnh cài không xóa).
 
 ## Giọng ElevenLabs
 
-`voice/config/tuning.yaml` chọn `tts.provider: elevenlabs`. Thiếu `ELEVENLABS_API_KEY`/`ELEVENLABS_VOICE_ID` trong
+Chọn bằng `giong_doc = happybaby` trong `voice/config/giong_noi.conf`. Thiếu `ELEVENLABS_API_KEY`/`ELEVENLABS_VOICE_ID` trong
 `/etc/hb/stack.env` thì `hb_voice` tự dùng giọng OpenAI và ghi cảnh báo; thêm key rồi
 `sudo systemctl restart hb_voice` là đổi giọng. `HB_TTS_STRICT=1` để báo lỗi thay vì tự chuyển.
 

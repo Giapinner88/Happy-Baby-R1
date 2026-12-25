@@ -30,6 +30,12 @@ WALKS = {
     "lùi 0,4 mét": ("backward", .4), "đi thẳng": ("forward", None), "đi tới đi": ("forward", None), "tiến lên": ("forward", None), "tiến lên nào": ("forward", None),
     "đi tiến": ("forward", None), "đi về phía trước một mét": ("forward", 1), "tiến lên năm mươi phân": ("forward", .5), "đi một bước": ("forward", .3),
     "robot ơi đi thẳng được không": ("forward", None), "đi tới hai bước": ("forward", .6), "tiến một mét rưỡi": ("forward", 1.5)}
+CIRCLES = {
+    "left": ("quay một vòng", "Quay một vòng đi bạn.", "xoay một vòng tròn", "bạn quay 1 vòng tại chỗ nhé", "xoay 360 độ đi", "quay một vòng bên trái",
+             "bạn có thể quay một vòng không", "quay tròn một vòng cho mình xem", "xoay người một vòng nào", "vòng tròn đi"),
+    "right": ("quay một vòng bên phải", "xoay một vòng sang phải đi", "quay phải một vòng", "quay sang bên phải một vòng nhé")}
+NO_CIRCLE = ("chạy một vòng quanh phòng", "đi một vòng đi", "đi vòng quanh cái bàn", "quay trái", "quay phải", "đừng quay một vòng", "hôm qua mình quay một vòng",
+             "quay phim một vòng", "quay một vòng quanh cái bàn", "mình quay một vòng rồi", "quay một vòng tìm cái ghế", "vòng tay của mẹ", "quay một vòng là gì")
 NOTHING = (
     "mình đi lùi thì ngã", "quay phim", "quay phim bên trái", "quay lại chuyện lúc nãy", "nó ở bên phải cái bàn", "lùi lịch lại", "lùi lịch họp một tuần",
     "đừng quay trái", "không lùi nữa", "hôm qua mình quay trái", "nếu quay trái thì sao", "bên trái có gì", "nhìn sang trái có gì không", "nhìn lại đi",
@@ -51,6 +57,32 @@ class WordsTest(unittest.TestCase):
                 direction, metres = movement.walk_order(text)
                 self.assertEqual((direction, metres and round(metres, 2)), walk)
                 self.assertEqual(clear_order(text), "walk_straight")
+
+    def test_circles(self):
+        for side, texts in CIRCLES.items():
+            for text in texts:
+                with self.subTest(text):
+                    self.assertEqual(movement.order(text), ("turn_circle", {"direction": side}))
+                    self.assertEqual(clear_order(text), "turn_circle")
+        for text in NO_CIRCLE:
+            with self.subTest(text):
+                self.assertIsNone(movement.circle_order(text))
+                self.assertNotEqual(clear_order(text), "turn_circle")
+
+    def test_a_circle_is_no_gesture_by_rule(self):
+        from hb_voice import social_gesture
+        for text in (*CIRCLES["left"], *CIRCLES["right"], "ừ", "trống rồi", "xung quanh trống rồi bạn"):
+            self.assertIsNone(social_gesture.read(text), text)
+
+    def test_answers_to_is_it_free_all_round(self):
+        circle = movement.Circle("left", 0., 1, 0.)
+        for text in ("ừ", "trống rồi", "ok quay đi", "xung quanh trống rồi", "rồi, quay một vòng đi", "không có ai đâu", "được"):
+            self.assertTrue(circle.agreed(text), text)
+        for text in ("chưa", "khoan", "đợi chút", "không", "quay phải", "có cái ghế", "sao phải quay", ""):
+            self.assertFalse(circle.agreed(text), text)
+        for question in movement._ASK_CIRCLE:
+            self.assertTrue(circle.is_asked_in(question))
+            self.assertIn("trống", question)
 
     def test_what_is_no_movement(self):
         for text in NOTHING:
@@ -119,8 +151,25 @@ class GateTest(unittest.IsolatedAsyncioTestCase):
         async def back(value, **_):
             results.append(value)
         gate = self.consent._gated_move if tool in movement.MOVE_TOOLS else self.consent._gated
-        await gate(handler, tool=tool)(types.SimpleNamespace(arguments=arguments, result_callback=back))
+        run = gate(handler, tool=tool) if self.refusal is None else self.through_the_gate(handler, tool)
+        await run(types.SimpleNamespace(arguments=arguments, result_callback=back))
         return results[-1]
+
+    refusal = None
+
+    def refuse(self, refusal):
+        self.refusal = refusal
+
+    def through_the_gate(self, handler, wanted):
+        """As the assistant hands its tools over: the reason why no circle is possible hangs on the handler of turn_circle."""
+        from pipecat.adapters.schemas.function_schema import FunctionSchema
+
+        async def circle(params):
+            await handler(params)
+        circle.refusal = self.refusal
+        tools = [FunctionSchema(name=name, description="", properties={}, required=[], handler=circle if name == "turn_circle" else handler)
+                 for name in ("turn_view", "turn_circle", "walk_straight")]
+        return next(tool.handler for tool in self.consent.gate(tools) if tool.name == wanted)
 
     def person(self, text):
         self.item += 1
@@ -168,6 +217,85 @@ class GateTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.consent.expected(yes), ("walk_straight", {"direction": "backward", "distance_m": .3}), yes)
             await self.call("walk_straight", direction="forward", distance_m=9)
             self.assertEqual(self.ran, [("walk_straight", {"direction": "backward", "distance_m": .3})], yes)
+
+    async def ask_circle(self, text="quay một vòng đi", **arguments):
+        self.person(text)
+        answer = await self.call("turn_circle", **arguments)
+        self.assertEqual(answer["status"], "needs_confirmation")
+        self.consent.note_assistant(answer["answer"])
+        return answer["answer"]
+
+    async def test_a_circle_needs_a_yes_and_keeps_the_side(self):
+        for text, side in (("quay một vòng đi", "left"), ("xoay một vòng bên phải", "right"), ("làm một cú xoay tròn đi", "left")):
+            for yes in ("ừ", "trống rồi", "quay đi", "xung quanh trống rồi bạn"):
+                await self.asyncSetUp()
+                self.assertIn(await self.ask_circle(text), movement._ASK_CIRCLE)
+                self.assertEqual(self.ran, [])
+                self.person(yes)
+                self.assertEqual(self.consent.expected(yes), ("turn_circle", {"direction": side}), (text, yes))
+                await self.call("turn_circle", direction="left")
+                self.assertEqual(self.ran, [("turn_circle", {"direction": side})])
+                self.person("ừ")
+                await self.call("turn_circle")
+                self.assertEqual(len(self.ran), 1)  # one yes is one circle
+
+    async def test_a_circle_that_is_impossible_is_refused_before_the_question(self):
+        """The robot knows that it cannot turn: it says so at once and does not ask whether the space is free."""
+        cannot = {"status": "cannot_see", "answer": "Quay trọn một vòng thì mình chưa làm được."}
+        asked = []
+
+        async def refusal():
+            asked.append(1)
+            return cannot
+        for tool in ("turn_circle", "walk_straight"):
+            await self.asyncSetUp()
+            self.refuse(refusal)
+            self.person("quay một vòng đi")
+            answer = await self.call(tool, direction="forward")
+            self.assertEqual((answer["status"], answer["answer"], answer["ok"]), ("cannot_see", cannot["answer"], False))
+            self.consent.note_assistant(answer["answer"])
+            self.person("ừ")
+            self.assertIsNone(self.consent.expected("ừ"))
+            await self.call("turn_circle")
+            self.assertEqual(self.ran, [])
+        count = len(asked)
+        await self.asyncSetUp()
+        self.refuse(refusal)
+        await self.ask("lùi lại một bước")
+        self.assertEqual(len(asked), count)     # a walk is no circle
+        cannot = None
+        self.assertIn(await self.ask_circle(), movement._ASK_CIRCLE)
+
+    async def test_no_circle_without_its_yes(self):
+        for no in ("chưa", "khoan", "không", "có cái ghế kìa", "quay phải", "để mình xem"):
+            await self.asyncSetUp()
+            await self.ask_circle()
+            self.person(no)
+            self.assertIsNone(self.consent.expected(no), no)
+            await self.call("turn_circle")
+            self.assertEqual(self.ran, [], no)
+
+    async def test_a_yes_is_only_for_the_movement_that_was_asked_about(self):
+        await self.ask_circle()
+        self.person("ừ")
+        self.assertFalse((await self.call("walk_straight", direction="forward"))["ok"])
+        self.assertEqual(self.ran, [])
+        await self.asyncSetUp()
+        await self.ask()
+        self.person("ừ")
+        self.assertFalse((await self.call("turn_circle"))["ok"])
+        self.assertEqual(self.ran, [])
+
+    async def test_a_lap_or_a_look_to_a_side_is_no_circle(self):
+        for text in ("chạy một vòng quanh phòng", "quay trái", "đừng quay một vòng"):
+            await self.asyncSetUp()
+            self.person(text)
+            answer = await self.call("turn_circle")
+            self.assertNotIn(answer.get("answer"), movement._ASK_CIRCLE)
+            self.assertEqual(self.ran, [], text)
+        self.person("quay trái đi")
+        await self.call("turn_view", side="left")
+        self.assertEqual(self.ran, [("turn_view", {"side": "left"})])  # at once, as before
 
     async def test_no_yes_no_walk(self):
         for no in ("chưa", "không", "thôi", "khoan đã", "ừ mà khoan", "để mình xem", "hả", "lùi một mét đi", "đi tới đi", "tiến lên", "hôm nay vui quá", "à",

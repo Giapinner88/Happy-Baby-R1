@@ -13,11 +13,11 @@ from ai_modules.navigation import obstacle_stop, rolling_approach as ra  # noqa:
 from r1_assistant import far_lines  # noqa: E402
 
 CONFIG = json.loads((ROOT / "assistant/config/approach.json").read_text())
-CONFIG["rolling"]["max_total_commanded_m"] = 8.   # the long walk is tested here, whatever this tree ships: the file of the robot still says 3.0
+CONFIG["rolling"]["max_total_commanded_m"] = 8.   # the long walk is tested here, whatever approach.json allows at the moment
 TICK, DELAY, PERIOD = .05, .2, 1 / 6
 
 
-def walk(distance, watched=lambda total, now: True, tilt_deg=0., bias_deg=0., moved=lambda total: 0., blocked=lambda left: None, setting=None, used=0., seed=1, stretch=1., legs_used=0):
+def walk(distance, watched=lambda total, now: True, tilt_deg=0., bias_deg=0., moved=lambda total: 0., blocked=lambda left: None, setting=None, used=0., seed=1, stretch=1., legs_used=0, spread=None):
     """The real planner against an ideal robot. The range error is that of the floor: `tilt_deg` per frame, `bias_deg` constant; `stretch`: every range is so many times too long.
     Returns (last status, metres walked, all statuses)."""
     planner = ra.RollingApproach(dict(CONFIG["rolling"], **({"max_total_commanded_m": setting} if setting else {})), CONFIG["planner"]["controller"], legs_used, used_m=used)
@@ -37,7 +37,7 @@ def walk(distance, watched=lambda total, now: True, tilt_deg=0., bias_deg=0., mo
             stamp, d = due.pop(0)
             event = {"local_requested_monotonic_s": stamp, "capture": {"ok": True}, "tracker": {"status": "tracked", "target_id": "t"},
                      "temporal": {"status": "single_frame_estimate", "measurement_mode": "single_frame", "samples": 1, "range_m": d},
-                     "body_frame_proposal": {"status": "diagnostic_proposal", "frame": "pelvis_link", "estimated_point_body_m": [d, 0., -.7]}}
+                     "body_frame_proposal": {"status": "diagnostic_proposal", "frame": "pelvis_link", "estimated_point_body_m": [d, 0., -.7], **({"range_spread": spread} if spread else {})}}
         planner.watched, planner.blocked = watched(planner.total_m, now), blocked(true)
         status = planner.update(event, now, camera_capture_s=now - .02, worker_progress_s=now - .01, ack=ack)
         log.append(status)
@@ -74,6 +74,23 @@ def test_a_setting_of_three_metres_holds_also_with_the_watch(distance):
         assert status["reason"] == "estimated_visual_goal" and .9 < distance - gone < ra.ARRIVAL_MAX_M
     else:
         assert status["reason"] == "insufficient_motion_budget" and gone > 2.7
+
+
+@pytest.mark.parametrize("distance", [4., 4.55, 5., 5.9])
+def test_five_metres_are_enough_for_a_thing_at_five_metres(distance):
+    """The setting since 2026-12-24: the robot stops 1 m before the thing, so the way is shorter than the distance."""
+    status, gone, log = walk(distance, setting=5.)
+    assert status["reason"] == "estimated_visual_goal" and legs(log) == 1 and .9 < distance - gone < ra.ARRIVAL_MAX_M and gone <= 5.
+
+
+@pytest.mark.parametrize("distance", [6.5, 8.])
+def test_beyond_the_setting_the_robot_goes_as_far_as_it_may_and_says_what_is_left(distance):
+    status, gone, _ = walk(distance, setting=5.)
+    assert status["reason"] == "insufficient_motion_budget" and 4.7 < gone <= 5. and status["distance_limit_m"] == 5.
+    said = far_lines.sentence({"last_look": {"point": [distance - gone, 0., -.7]}})
+    assert said in far_lines.NEAR or "mét" in said
+    status, gone, _ = walk(distance - gone, setting=5.)   # "đi tiếp" is a new task with a new 5 m
+    assert status["reason"] == "estimated_visual_goal"
 
 
 def test_a_watch_that_ends_on_the_way_stops_the_walk_at_once():
@@ -152,6 +169,31 @@ def test_a_range_that_is_too_long_is_found_out_and_the_robot_arrives(true, stret
     assert math.hypot(*status["arrival_look"]["point"][:2]) < ra.ARRIVAL_MAX_M
 
 
+@pytest.mark.parametrize("distance,spread", [(7.45, .5), (6., .35), (7.45, .12)])
+def test_a_range_of_unsure_height_gets_the_long_way_only_after_the_walk_has_proven_it(distance, spread):
+    status, gone, log = walk(distance, spread=spread)
+    first = next(s["distance_limit_m"] for s in log if s["distance_limit_m"])
+    assert first == pytest.approx(max(3., distance * (1 - spread)), abs=.01)
+    assert status["reason"] == "estimated_visual_goal" and legs(log) <= 2 and .9 < distance - gone < ra.ARRIVAL_MAX_M
+    assert status["distance_limit_m"] <= distance + .1
+
+
+@pytest.mark.parametrize("true", [2.3, 3.4, 4.6, 6.])
+@pytest.mark.parametrize("spread,factor", [(.35, .7), (.35, 1.), (.35, 1.3), (.35, 1.5), (.5, .7), (.5, 1.), (.5, 1.3), (.5, 1.5), (.5, 2.), (.5, 2.4)])
+def test_a_range_of_unsure_height_never_brings_the_robot_too_near(spread, factor, true):
+    """Every range is `factor` times too long. With the wider gate alone 1.5 ended 0.60 m before the thing."""
+    status, gone, log = walk(true, stretch=factor, spread=spread)
+    assert status["reason"] == "estimated_visual_goal" and legs(log) <= 2 and .69 < true - gone < 1.6
+
+
+def test_a_floor_range_of_a_raised_thing_does_not_promise_its_whole_length():
+    """The TV on a cabinet: 10.57 m read, 4.6 m true (simulation, 2026-12-24 15:42)."""
+    status, gone, log = walk(4.6, stretch=10.57 / 4.6, spread=.5)
+    first = next(s["distance_limit_m"] for s in log if s["distance_limit_m"])
+    assert first <= 10.57 / 2 + .01 and 4.6 - gone > ra.NEAR_ARRIVAL_M and status["distance_limit_m"] < 5.3
+    assert status["reason"] == "estimated_visual_goal"
+
+
 @pytest.mark.parametrize("stretch", [1., 1.15, 1.3])
 def test_a_range_that_nearly_fits_is_not_corrected(stretch):
     status, _, log = walk(4., stretch=stretch)
@@ -196,6 +238,8 @@ def test_the_watch_counts_only_with_fresh_pictures():
     assert not guard.looking(10., 1.)
     guard.corridor.see(8.6, [], 9.5)   # older than PICTURE_AGE_S when it came: the corridor did not use it
     assert not guard.looking(9.5, 1.)
+    guard.corridor.see(9.4, [], 9.8)
+    assert not guard.looking(10., 1.)   # one picture shows no thing yet, see CONFIRM
     guard.corridor.see(9.5, [], 9.8)
     assert guard.looking(10., 1.) and not guard.looking(10.6, 1.) and not guard.looking(9., 1.)
     guard.failed = True

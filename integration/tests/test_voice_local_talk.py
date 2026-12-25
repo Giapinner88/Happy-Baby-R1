@@ -1,4 +1,4 @@
-"""KB002 answers all talk itself, with the model that `mode` in model_routing.json names. No real model is asked here."""
+"""KB002 answers all talk itself, with the model that `mo_hinh` in giong_noi.conf names. No real model is asked here."""
 import asyncio
 import http.client
 import http.server
@@ -13,9 +13,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "voice"), str(ROOT / "assistant/runtime")]
-from hb_voice import local_talk, talk_models  # noqa: E402
+from hb_voice import local_talk, settings, talk_models  # noqa: E402
 from hb_voice.kb002 import stage2  # noqa: E402
-from r1_assistant import profile  # noqa: E402
 
 
 def ask(talk, text):
@@ -271,7 +270,7 @@ class ModeTest(unittest.TestCase):
                 asked.append(name)
                 raise TimeoutError
             return ask
-        self.assertEqual(set(talk_models.ORDER), set(profile.MODEL_MODES))
+        self.assertEqual(set(talk_models.ORDER), set(settings.SETTINGS["mo_hinh"].allowed))
         for mode, order in talk_models.ORDER.items():
             asked = []
             with patch.dict(os.environ, {"HB_MODEL_MODE": mode}), patch.object(talk_models, "openai", lambda *_: fails("openai")), \
@@ -281,7 +280,6 @@ class ModeTest(unittest.TestCase):
                 with self.assertRaises(TimeoutError):
                     models([])
             self.assertEqual(tuple(asked), order)
-            self.assertEqual(["local" if name == "qwen" else "cloud" for name in order], list(profile.resolve_model_order(mode)))
 
     def test_the_backup_answers(self):
         def fails(messages, **_):
@@ -289,7 +287,10 @@ class ModeTest(unittest.TestCase):
         self.assertEqual(talk_models.Models(("a", fails), ("b", lambda messages, **_: "được"))([]), "được")
 
     def test_the_config_reaches_the_voice(self):
-        env = profile.build_runtime_env()
+        with patch.dict(os.environ, {"HB_VOICE_SETTINGS": "/none"}):
+            for name in ("HB_MODEL_MODE", "HB_TALK_MODEL", "HB_TALK_EFFORT"):
+                os.environ.pop(name, None)
+            env = settings.environment()
         self.assertEqual((env["HB_MODEL_MODE"], env["HB_TALK_MODEL"], env["HB_TALK_EFFORT"]), ("qwen_fallback", "gpt-6-luna", "none"))
 
 

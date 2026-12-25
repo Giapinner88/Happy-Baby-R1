@@ -107,7 +107,7 @@ void Application::EnterConflict() {
     std::cerr << "\n[FATAL] 🔴 PHÁT HIỆN LOWCMD LẠ khi đang điều khiển — BUILT-IN QUAY LẠI.\n"
                  "        Đã NHẢ QUYỀN (ngừng publish). Bấm E-stop cứng nếu robot loạn.\n";
     if (!tuning_.voice_conflict.empty())
-        music_.Say(tuning_.voice_conflict, tuning_.voice_volume, tuning_.voice_speaker_id);
+        music_.Warn(tuning_.voice_conflict, tuning_.voice_speaker_id);
 }
 
 bool Application::TryDisarm(const InputCommand& cmd, const LowState_& low) {

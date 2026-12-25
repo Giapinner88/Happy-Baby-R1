@@ -151,6 +151,21 @@ def test_an_arrival_is_followed_by_pointing_after_the_walk_gave_up_its_owner(rob
     control.validate_target(robot.target["joints_rad"], control.limits(URDF, CONTROL))
 
 
+def test_in_front_of_a_desk_the_robot_says_so_and_points_with_the_elbow_at_its_side(robot, geometry):
+    """The walk stopped before the desk that carries the object: that is an arrival, and the arm must not sweep into the desk."""
+    control, _ = geometry
+    reach = {}
+    for desk in (None, {"word": "desk", "score": .8, "distance_m": .4}):
+        made = robot(**({"at_furniture": desk} if desk else {}))
+        made.look["point"] = [1.2, .3, -.45]            # low enough to count as an object on the floor without the desk
+        result = made.run()
+        assert result["status"] == "estimated_goal" and result["pointing"]["status"] == "pointed"
+        assert ("cái bàn" in result["answer"]) == bool(desk) and (not desk or result["answer"].endswith("nó đây nè."))
+        side, joints = made.target["selected_arm"], dict(made.target["joints_rad"], waist_roll_joint=.04, waist_yaw_joint=-.08)
+        reach[bool(desk)] = transform(["waist_roll_joint", "waist_yaw_joint"] + ["%s_%s_joint" % (side, part) for part in control.ARM_NAMES], joints)[0, 3]
+    assert reach[True] < reach[False] - .08
+
+
 def test_the_body_point_reaches_the_arm_frame_through_the_measured_waist(geometry):
     _, vg = geometry
     q = {"waist_roll_joint": .15, "waist_yaw_joint": -.17}
@@ -781,7 +796,8 @@ class Live:
         return bool(on) and q[self.agent.elbow] == pytest.approx(self.aim(), abs=.1)
 
     def aim(self):
-        return max(q[self.agent.elbow] for on, q, _ in self.agent.packets if on)
+        elbows = [q[self.agent.elbow] for on, q, _ in self.agent.packets if on]
+        return max(elbows, key=lambda q: abs(q - elbows[0]))   # the farthest from where it hung: up, or bent back when the object stands on something
 
 
 @pytest.fixture

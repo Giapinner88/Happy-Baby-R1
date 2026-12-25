@@ -42,4 +42,4 @@ def test_only_matching_versions_load(tmp_path, mix):
         assert done.returncode == 0 and "loaded" in done.stdout, done.stderr[-2000:]
         return
     assert done.returncode != 0 and "loaded" not in done.stdout
-    assert "deploy both, ./hb deploy assistant then ./hb deploy voice" in done.stderr
+    assert "install both from the same folder with ./hb_new.sh (docs/deploy.md)" in done.stderr

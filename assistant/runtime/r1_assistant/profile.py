@@ -1,4 +1,5 @@
-"""Single-source-of-truth loaders for model routing (OpenAI/Qwen) and robot TTS voice."""
+"""Loaders for the technical part of the model routing and for the TTS file of the lab. Who answers, which model and which voice:
+voice/config/giong_noi.conf, see voice/hb_voice/settings.py."""
 from __future__ import annotations
 
 import json
@@ -7,11 +8,10 @@ from pathlib import Path
 import sys
 from typing import Any
 
-MODEL_MODES = ("qwen_only", "openai_only", "qwen_fallback", "openai_fallback")
 TTS_PROVIDERS = ("elevenlabs", "openai", "openai_reader")
 OPENAI_VOICES = ("alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar")
 TURN_STRUCTURES = ("s0", "s1", "s2", "s3")
-FRONT_GATE_BACKENDS = ("auto", "qwen", "openai", "none")
+FRONT_GATE_BACKENDS = ("qwen", "openai", "none")
 
 DEFAULT_CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
 
@@ -28,27 +28,15 @@ def _check_int(val: Any, name: str, lo: int, hi: int) -> int:
     return val
 
 
-def resolve_model_order(mode: str) -> tuple[str, ...]:
-    """Return ordered list of LLM/VLM backends ('local' for Qwen, 'cloud' for OpenAI)."""
-    if mode == "qwen_only":
-        return ("local",)
-    if mode == "openai_only":
-        return ("cloud",)
-    if mode == "qwen_fallback":
-        return ("cloud", "local")
-    if mode == "openai_fallback":
-        return ("local", "cloud")
-    raise ValueError(f"unsupported model routing mode: {mode!r}; expected one of {MODEL_MODES}")
-
-
 def load_model_routing(path: str | Path | None = None) -> dict[str, Any]:
     target = Path(path) if path else DEFAULT_CONFIG_DIR / "model_routing.json"
     raw = json.loads(target.read_text(encoding="utf-8"))
     if raw.get("schema") != "hb_model_routing.v1":
         raise ValueError("unsupported model_routing schema")
-    mode = raw.get("mode")
-    if mode not in MODEL_MODES:
-        raise ValueError(f"model_routing.mode must be one of {MODEL_MODES}, got {mode!r}")
+    moved = [name for name, place in (("mode", raw), ("dialogue", raw), ("dialogue_model", raw.get("openai")), ("dialogue_effort", raw.get("openai")),
+                                      ("barge_in", raw.get("turn_taking"))) if name in (place or {})]
+    if moved:  # one place for each setting
+        raise ValueError(f"model_routing: {', '.join(moved)} moved to voice/config/giong_noi.conf")
     qwen = raw.get("qwen") or {}
     openai = raw.get("openai") or {}
     if not isinstance(qwen, dict) or not isinstance(openai, dict):
@@ -64,34 +52,14 @@ def load_model_routing(path: str | Path | None = None) -> dict[str, Any]:
     if not isinstance(openai.get("model"), str) or not openai["model"].strip():
         raise ValueError("model_routing.openai.model required")
     _check_num(openai.get("timeout_s", 12.0), "openai.timeout_s", 0.5, 120.0)
-    if not isinstance(openai.get("dialogue_model", "gpt-6-luna"), str) or not openai.get("dialogue_model", "gpt-6-luna").strip():
-        raise ValueError("model_routing.openai.dialogue_model must be a model name")
-    if openai.get("dialogue_effort", "none") not in ("none", "low", "medium", "high"):
-        raise ValueError("model_routing.openai.dialogue_effort must be none, low, medium or high")
-    fg_backend = raw.get("front_gate_backend", "auto")
+    fg_backend = raw.get("front_gate_backend", "qwen")
     if fg_backend not in FRONT_GATE_BACKENDS:
         raise ValueError(f"front_gate_backend must be one of {FRONT_GATE_BACKENDS}, got {fg_backend!r}")
-    if fg_backend == "auto":
-        fg_resolved = "openai" if mode in ("openai_only", "qwen_fallback") else "qwen"
-    else:
-        fg_resolved = fg_backend
     tt = raw.get("turn_taking") or {}
     struct = tt.get("structure", "s0")
     if struct not in TURN_STRUCTURES:
         raise ValueError(f"turn_taking.structure must be one of {TURN_STRUCTURES}, got {struct!r}")
-    barge_in = tt.get("barge_in", False)
-    if type(barge_in) is not bool:
-        raise ValueError("turn_taking.barge_in must be bool")
-    if raw.get("dialogue", "openai") not in ("kb002", "openai"):
-        raise ValueError("model_routing.dialogue must be 'kb002' or 'openai'")
-    order = resolve_model_order(mode)
-    return {
-        **raw,
-        "resolved_order": order,
-        "primary": order[0],
-        "fallback": order[1] if len(order) > 1 else None,
-        "resolved_front_gate_backend": fg_resolved,
-    }
+    return raw
 
 
 def load_tts_voice(path: str | Path | None = None) -> dict[str, Any]:
@@ -107,7 +75,7 @@ def load_tts_voice(path: str | Path | None = None) -> dict[str, Any]:
     if type(raw.get("normalize_vi", True)) is not bool:
         raise ValueError("tts_voice.normalize_vi must be bool")
     _check_int(raw.get("response_volume_percent", 100), "response_volume_percent", 0, 100)
-    _check_num(raw.get("response_gain", 1.0), "response_gain", 0.0, 2.0)
+    _check_num(raw.get("response_gain", 1.0), "response_gain", 0.0, 3.0)
     el = raw.get("elevenlabs") or {}
     oa = raw.get("openai") or {}
     if not isinstance(el, dict) or not isinstance(oa, dict):
@@ -149,16 +117,11 @@ def build_runtime_env(
     tt = routing.get("turn_taking") or {}
     env = {
         "HB_MODEL_ROUTING_CONFIG": str(r_path.resolve()),
-        "HB_MODEL_MODE": routing["mode"],
         "HB_QWEN_MODEL": routing["qwen"]["model"],
         "HB_QWEN_URL": routing["qwen"]["url"],
-        "HB_DIALOGUE": routing.get("dialogue", "openai"),
-        "HB_TALK_MODEL": routing["openai"].get("dialogue_model", "gpt-6-luna"),
-        "HB_TALK_EFFORT": routing["openai"].get("dialogue_effort", "none"),
         "HB_TTS_CONFIG": str(t_path.resolve()),
         "HB_TTS_NORMALIZE_VI": "1" if tts.get("normalize_vi", True) else "0",
         "HB_TURN_STRUCTURE": tt.get("structure", "s0"),
-        "HB_BARGE_IN": "1" if tt.get("barge_in", False) else "0",
     }
     if tt.get("turn_model"):
         # "none" switches the model off; a relative path starts at assistant/.
@@ -166,10 +129,9 @@ def build_runtime_env(
     return env
 
 
-if __name__ == "__main__" and sys.argv[1:] == ["voice"]:  # for run_voice.sh; sound and voice stay in voice/config/tuning.yaml
+if __name__ == "__main__" and sys.argv[1:] == ["voice"]:  # for run_voice.sh, which takes the rest from giong_noi.conf
     for name, value in build_runtime_env().items():
-        if name in ("HB_TURN_STRUCTURE", "HB_BARGE_IN", "HB_TURN_MODEL", "HB_DIALOGUE", "HB_QWEN_URL",
-                    "HB_MODEL_MODE", "HB_TALK_MODEL", "HB_TALK_EFFORT"):
+        if name in ("HB_TURN_STRUCTURE", "HB_TURN_MODEL", "HB_QWEN_URL"):
             print(f"{name}={value}")
 elif __name__ == "__main__":
     print(json.dumps(build_runtime_env(), ensure_ascii=False, indent=2))

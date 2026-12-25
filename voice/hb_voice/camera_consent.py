@@ -21,11 +21,12 @@ import time
 import unicodedata
 from collections import deque
 from collections.abc import Callable
+from functools import partial
 
 from loguru import logger
 
-from . import inner_text, movement
-from .hearing import THINGS, sounds_in, sounds_like_lowering, sounds_like_order
+from . import inner_text, lines, movement, own_lines, settings
+from .hearing import THINGS, sounds_in, sounds_like_lowering, sounds_like_order, thing_heard
 
 LOOK_TOOLS = frozenset({"inspect_camera"})
 TASK_TOOLS = frozenset({"find_and_point", "approach_object"})
@@ -125,12 +126,13 @@ _TASK = re.compile(
 # What the person orders. The object is never compared word by word: the model hears the voice itself and names it.
 _ACTION = {
     "approach_object": r"(?:đi|tiến|bước|chạy|lại|ra|qua|sang)\s+(?:tới|đến|lại|ra|vào|qua|sang|gần|chỗ|bên|cạnh|về phía)"
+                       r"|(?:đi|chạy|bước)\s+(?:trên|lên)\s+(?:cái|chiếc)"  # written down for "đi đến cái" on 2026-12-24
                        r"|(?:tới|đến)\s+(?:gần|chỗ|bên|cạnh)|(?:^|[,.!?…]\s*|\b(?:bạn|hãy|rồi|và)\s+)(?:tới|đến)",
     "find_and_point": r"tìm(?!\s+hiểu)|(?:^|\bbạn\s+)tim|kiếm|chỉ(?!\s+(?:chào|cần|muốn|hỏi|nói|là|có|đường)\b)",
 }
 # An order that is clear from its words alone: it begins with the action and is about a thing in the room.
 _BEGINS = re.compile(r"(?:(?:ơi|này|bạn|em|robot|ừ|ờ|ừm|à|dạ|vâng|ok|thế|thì|vậy|giờ|bây giờ|rồi|hãy|xin|mời|làm ơn|giúp mình|giúp tôi|"
-                     rf"mình muốn bạn|có thể|thử)[\s,]+)*(?:{'|'.join(_ACTION.values())})(?=\s|[,.!?…]|$)")
+                     rf"mình muốn bạn|có thể|thử)[\s,.!]+)*(?:{'|'.join(_ACTION.values())})(?=\s|[,.!?…]|$)")
 _NO_THING = re.compile(r"\b(?:cách|thông tin|bài|chuyện|truyện|đường|việc|phim|nhạc|trên mạng|ngoài|bước|mét|thẳng|lùi|về nhà|đây)\b")
 # A condition, a story or another verb ("tìm hiểu") is no order.
 _NOT_AN_ORDER = re.compile(r"\b(?:(?:tới|đến) đâu|nếu|thì sao|hôm qua|hôm trước|lúc nãy|hồi nãy|vừa nãy|đã|từng|có nên|kể)\b")
@@ -142,7 +144,15 @@ _WHERE = re.compile(r"\b(?:đâu|(?:chỗ|phía|bên|hướng|góc)\s+nào)\b")
 _AROUND_WHERE = frozenset(
     "ở nằm để đặt cất đang đi mất rồi vậy thế ta nhỉ hả hở hử hen ạ à ừ ờ ừm dạ vâng nè nha nhé ơi bạn em robot r1 có biết không thấy cho hỏi xem "
     "là thì mà của trong phòng quanh đây này kia đó đấy ấy nó còn giúp mình tôi tớ với giờ bây cái chiếc quả trái con cuốn quyển màu".split())
-FOUND_S = 60.0  # as long as the walk remembers where the thing was, see KNOWN_S in r1_assistant/backends.py
+FOUND_S = 60.0  # nho_vat_s in giong_noi.conf; by default as long as the walk remembers where the thing was, see KNOWN_S in r1_assistant/backends.py
+
+
+def _keep_as_set() -> None:
+    global FOUND_S
+    FOUND_S = settings.number("nho_vat_s")
+
+
+settings.TOLD.append(_keep_as_set)
 _COLOURS = frozenset("đỏ xanh vàng trắng đen nâu xám hồng tím cam lá dương to nhỏ lớn bé cao thấp".split())
 # "Mình có thấy cái ghế đâu" says that there is none.
 _NOWHERE = re.compile(r"\b(?:có|không|chưa|chẳng|chả|phải)\b.*(?<!\bở )(?<!\bnằm )(?<!\bđể )\bđâu\W*$")
@@ -209,6 +219,9 @@ _NO = re.compile(r"\b(?:không|thôi|đừng|chưa|khỏi|đâu)\b")
 
 _NOT_DONE = frozenset({"not_found_in_observed_views", "not_found", "needs_clarification", "target_lost_after_recenter", "target_unreachable"})
 
+# After these the second of two orders is not offered: the person stopped the first one, or the robot asks something else.
+_NO_MORE = frozenset({"cancelled", "cancel_requested", "replaced", "needs_clarification", "needs_confirmation", "busy", "teleop_on", "not_armed", "not_ready",
+                      "unavailable", "blocked", "fault"})
 _FOR_THE_LOG = re.compile(r"kết quả thử nghiệm|kết quả hợp lệ")  # sentences of the search server that nobody should hear
 
 _OFFER = re.compile(r"\b(?:nhìn|xem|chụp|camera)\b[^.!…]*\?")
@@ -392,15 +405,100 @@ def _same_thing(text: str, query: object) -> bool:
     return bool(_plain(_things(query)) & _plain(re.findall(r"\w+", _normalise(text)))) or sounds_in(query, text)
 
 
+# "Đi ra máy tính làm việc đi": what comes behind the verb and its direction, up to the purpose or the particles.
+_WALK_THERE = re.compile(r"(?:^|[,.!?…]\s*|\s)(?:đi|chạy|bước|tiến|lại|ra|qua|sang|tới|đến)(?:\s+(?:tới|đến|lại|ra|vào|qua|sang|gần|chỗ|bên|cạnh|về|phía|trên|lên|đằng|ở))*\s+")
+_SHOW_IT = re.compile(r"\b(?:tìm|kiếm|chỉ)(?:\s+(?:vào|ra|về|phía|tay|cho|giúp|giùm|dùm|hộ|mình|tôi|tớ|em|xem|thử|kiếm|coi|bạn))*\s+")
+_BEHIND_IT = frozenset("đi nha nhé nhá nào giúp giùm dùm hộ cho rồi luôn ngay liền nữa thôi ạ bạn em robot ơi kia đó đấy ấy này để làm mà và xem coi với nè thử được "
+                       "không chứ hả xong lấy ngồi uống tới đến lại".split())
+_NO_GOAL = frozenset("thẳng trước tiến lùi trái phải sau đằng một nửa hai vài chút tí xíu xa gần nhanh chậm từ xuống lên trong ngoài mình tôi tớ tao vòng quanh "
+                     "nơi đích mặt".split())
+_THEN = re.compile(r"[\s,.]*\b(?:rồi|xong|sau đó|tiếp theo)\b(?:\s+(?:rồi|thì|hãy|bạn|mới|sau đó|xong|lại|tiếp))*\s+")
+# "Đi từ thùng rap đi", "đi bằng tivi đi": the small word was misheard, the thing says that it is a walk to it.
+_SMALL_WORD = re.compile(r"^(?:(?:ơi|này|bạn|em|robot|r1|ừ|ờ|ừm|à|dạ|vâng|ok|thế|thì|vậy|giờ|rồi|hãy|xin|mời)[\s,]+)*(?:đi|chạy|bước)\s+(\w+)\s+(?=\w)")
+_OTHER_VERB = frozenset("mua bán lấy kiếm tìm chỉ sửa rửa dọn lau mang bê cầm bật tắt mở đóng học xem coi chơi làm thuê mượn trả vẽ đếm quét đổ nhìn không".split())
+
+
+def _words_behind(rest: str) -> list[str]:
+    words = []
+    for word in re.findall(r"\w+|[,.!?…]", rest):
+        if word in _BEHIND_IT or not word[0].isalnum():
+            break
+        words.append(word)
+    return words
+
+
+def _thing_behind(said: str, verb: re.Pattern) -> str | None:
+    for found in verb.finditer(said):
+        words = _words_behind(said[found.end():])
+        thing, bare = " ".join(words), [word for word in words if word not in ("cái", "chiếc", "con", "quả")]
+        if (bare and len(words) <= 8 and bare[0] not in _NO_GOAL and _names_a_thing(thing) and not _NOT_A_THING.match(" ".join(bare))
+                and not _NO_THING.search(thing)):
+            return thing
+    return None
+
+
+def destination(text: str) -> str | None:
+    """The thing that a walk is to go to, or None: "đi ra máy tính làm việc đi" is no walk straight on."""
+    said = _last_wish(text)
+    if movement.metres_in(said) is not None or movement.cannot(said) or movement.circle_order(said) or not orders(said, "approach_object") or _is_question(said):
+        return None
+    return _thing_behind(said, _WALK_THERE)
+
+
+def perhaps_to(text: str, named=()) -> str | None:
+    """The thing in "đi" + any small word + a thing that can be found. Not certain: the robot asks, unless the thing was just talked about."""
+    said = _normalise(text)
+    found = _SMALL_WORD.match(said)
+    if not found or found[1] in _OTHER_VERB or is_withdrawal(said) or _NOT_AN_ORDER.search(said) or _is_question(said) or destination(said):
+        return None
+    return thing_heard(" ".join(_words_behind(said[found.end():])), named)
+
+
+def _wanted_thing(said: str, tool: str) -> str | None:
+    return destination(said) if tool == "approach_object" else _thing_behind(said, _SHOW_IT)
+
+
+def _ordered(clause: str) -> str | None:
+    return next((tool for tool in ("approach_object", "find_and_point") if orders(clause, tool) and _wanted_thing(clause, tool)), None)
+
+
+def counted(text: str) -> str:
+    """"Đi tới bình nước. Đi tới cái ba lô kia đi": the last thing counts. "... rồi ..." and "... và ..." mean both, see sequel()."""
+    said = _normalise(text)
+    if is_withdrawal(said) or _is_question(said):
+        return text
+    parts = [part.strip() for part in re.split(r"[,.!?;…]+", said) if part.strip()]
+    ordering = [at for at, part in enumerate(parts) if _ordered(part)]
+    if len(ordering) < 2 or _ordered(parts[ordering[-1]]) != _ordered(parts[ordering[-2]]) or re.match(r"(?:rồi|xong|sau đó|và|tiếp)\b", parts[ordering[-1]]):
+        return text
+    return ", ".join(parts[ordering[-1]:])
+
+
+def sequel(text: str) -> tuple[str, str, str] | None:
+    """(the first order, the tool of the second one, its thing) of "đi tới cái ghế rồi tới cái bàn"."""
+    said = _normalise(text)
+    if is_withdrawal(said) or _is_question(said) or _NOT_AN_ORDER.search(said):
+        return None
+    for found in _THEN.finditer(said):
+        first, second = said[:found.start()], said[found.end():]
+        if _ordered(first) and (tool := _ordered(second)):
+            return first, tool, _wanted_thing(second, tool)
+    return None
+
+
 def clear_order(text: str) -> str | None:
     """The tool that these words order beyond doubt, or None: then the model decides."""
     said = _last_wish(text)
+    if then := sequel(said):
+        said = then[0]
     if not is_withdrawal(said) and (moves := movement.order(said)):  # before "đi tới": without a thing it is a walk straight on
         return moves[0]
     if _known(thing_asked_for(said)):  # any other thing is for the model: it knows whether that is a thing
         return "find_and_point"
-    if is_withdrawal(said) or not _BEGINS.match(said) or _NO_THING.search(said):
+    if is_withdrawal(said) or not _BEGINS.match(said):
         return None
+    if _NO_THING.search(said):
+        return "approach_object" if destination(said) else None
     return next((tool for tool in ("approach_object", "find_and_point") if orders(said, tool)), None)
 
 
@@ -484,6 +582,10 @@ class CameraConsent:
         self._open: tuple[str, float] | None = None  # (question, when) that only a look answers: "sau lưng bạn ấy" says where
         self._look_at: str | None = None  # the side that this look needs first
         self._turn_view = None  # the handler of turn_view
+        self._search: tuple[str, str] | None = None  # (tool, query) of the task that runs now
+        self._then: tuple[str, str] | None = None  # (tool, thing) that the person ordered for afterwards
+        self._side_asked = 0, float("-inf")  # how often "quay sang bên nào?" was asked in a row, and when
+        self._thing_asked = ""  # the last question whether this thing is meant
 
     @classmethod
     def for_controller(cls, controller, *, local_turns: bool = False) -> CameraConsent:
@@ -593,10 +695,14 @@ class CameraConsent:
         """The thing that was named last in the talk, when it is certain which one."""
         return self._topic[0] if self._topic is not None and time.monotonic() - self._topic[1] <= FOUND_S else None
 
-    def _talked_of(self, query: str) -> bool:
-        """The model may know from the talk what "nó" is; then the talk has the word."""
+    def _talked_of(self, query: str, *, before: bool = False) -> bool:
+        """The model may know from the talk what "nó" is; then the talk has the word. `before`: before the words of this turn."""
         words, now = _plain(_things(query)) - _plain(_COLOURS), time.monotonic()
-        return bool(words) and any(now - at <= FOUND_S and words <= _plain(re.findall(r"\w+", said)) for at, said in self._talk)
+        return bool(words) and any(now - at <= FOUND_S and words <= _plain(re.findall(r"\w+", said)) and not (before and at >= self._heard_at)
+                                   for at, said in self._talk)
+
+    def perhaps_to(self, text: str) -> str | None:
+        return perhaps_to(text, self.named)
 
     def note_assistant(self, text: str) -> None:
         """An offer to look makes a bare "ừ" in the following turn a real answer."""
@@ -606,6 +712,7 @@ class CameraConsent:
             if whole and said and (whole.startswith(said) or said.startswith(whole)):
                 self._cut = None
                 return  # Playback already decided what was heard; this callback may be late.
+        text = lines.back(text)
         if text.strip():
             self._remember(text)
         self._walk_heard(text)
@@ -673,7 +780,7 @@ class CameraConsent:
     def expected(self, text: str) -> tuple[str, dict] | None:
         """(tool, arguments) when these words answer what the robot has just asked."""
         if self._agrees_to_walk(text, (None,)):  # observe() gets the words a moment later
-            return "walk_straight", self._walk.arguments
+            return self._walk.tool, self._walk.arguments
         if self._goes_on(text):
             return self._way[0], {"query": self._way[1]}
         if thing := self._to_the_found(text):
@@ -699,6 +806,10 @@ class CameraConsent:
     def asked_where(self) -> bool:
         return self._lost is not None and time.monotonic() - self._lost[2] <= self._ttl_s
 
+    @property
+    def searching(self) -> bool:
+        return self._search is not None
+
     def _open_search(self, tool: str) -> str | None:
         """What this tool did not find. A walk goes on only when it was really ordered, not when the robot asked back."""
         if not self.asked_where:
@@ -712,13 +823,17 @@ class CameraConsent:
 
     def follow_up(self, text: str) -> tuple[str, str] | None:
         """(tool, query) when the person only says where the thing is, or yes to "do you mean this thing?"."""
+        if self._search is not None and not self.in_doubt and not is_withdrawal(text) and movement.turn_side(text) is None:
+            tool, query = self._search  # "quay lại mà nhìn" while it still looks around
+            if movement.looks_back(text) or only_a_side(text, query):
+                return tool, with_side(query, side_of(text) or "sau lưng")
         if not self.asked_where or is_withdrawal(text):
             return None
         tool, query = self._lost[:2]
         if self._asked_back(tool) and agrees(text):
             return tool, query
-        if self._open_search(tool) and only_a_side(text, query):
-            return tool, with_side(query, side_of(text))
+        if self._open_search(tool) and (only_a_side(text, query) or movement.looks_back(text)):
+            return tool, with_side(query, side_of(text) or "sau lưng")
         return None
 
     def _wants_pointing(self, text: str, query: str, lost: str | None) -> bool:
@@ -732,6 +847,20 @@ class CameraConsent:
 
     def _judge_task(self, text: str, tool: str, query: str) -> str:
         """Looking and pointing start on the words alone. A walk needs its order, or a yes to the robot's question."""
+        place = self.follow_up(text)
+        if place and place[0] == tool and (self._search is not None or movement.looks_back(text)):
+            self._query, self._clear, self._again, self._lost = place[1], True, None, None
+            return GRANTED
+        if tool == "approach_object" and (thing := self.perhaps_to(text)):
+            if self._talked_of(thing, before=True) and not self.in_doubt:  # it was named in the last minute, so it is clear what is meant
+                self._query, self._clear, self._again, self._lost = thing, True, None, None
+                return GRANTED
+            query = thing
+        whole, text, then = text, counted(text), sequel(text)
+        if then:
+            text, self._then = then[0], then[1:]
+        if text != whole and (thing := _wanted_thing(text, tool)) and not _same_thing(text, query):
+            self._query = query = thing  # the model took the other one
         point, lost, side = tool == "find_and_point", self._open_search(tool), side_of(text)
         asked = self._asked_back(tool)
         agreed = asked and agrees(text)
@@ -767,7 +896,7 @@ class CameraConsent:
         return UNCLEAR
 
     def _judge(self, task: bool, tool: str, query: str) -> str:
-        text, self._query, self._clear, self._look_at = self._text or "", None, False, None
+        text, self._query, self._clear, self._look_at, self._then = self._text or "", None, False, None, None
         if is_refusal(text) or (self._local_turns and is_withdrawal(text)):
             self._again = self._lost = self._walk = self._way = None
             return REFUSED
@@ -796,23 +925,30 @@ class CameraConsent:
         return UNCLEAR
 
     def _judge_move(self, text: str, tool: str) -> str:
+        if movement.cannot(text):
+            return UNCLEAR
         if tool == "turn_view":
             if self._side_to_look(text) or self.follow_up(text):
                 return UNCLEAR  # it says where the thing is that was not found
             return GRANTED if movement.turn_side(text, clear=False) or only_a_side(text, "") and not movement.turn_side(text) else UNCLEAR
         if self._to_the_found(text):
             return UNCLEAR  # not half a metre ahead, but to that thing
-        if self._agrees_to_walk(text):
+        if self._agrees_to_walk(text) and self._walk.tool == tool:  # a yes is good for what was asked, not for another movement
             return GRANTED
-        if self._walk is not None and self._walk.answer == self._turn and movement.says_no(text) and not movement.walk_order(text):
+        if self._walk is not None and self._walk.answer == self._turn and movement.says_no(text) and not movement.order(text):
             self._walk = None
             return REFUSED
         return UNCLEAR
 
-    def _ask_to_walk(self, arguments: dict) -> str:
-        """The question before every walk. What was asked is kept, not what the model says later."""
+    def _ask_to_walk(self, arguments: dict, tool: str = "walk_straight") -> str:
+        """The question before every walk and every circle. What was asked is kept, not what the model says later."""
         if self._walk is not None and self._walk.turn == self._turn:
             return self._walk.question  # called twice for one order
+        if tool == "turn_circle":
+            side = movement.circle_order(self._text or "") or ("right" if arguments.get("direction") == "right" else "left")
+            self._walk = movement.Circle(side, 0., self._turn, time.monotonic())
+            self._again = self._next_reply = None
+            return self._walk.question
         direction, metres = movement.walk_order(self._text or "") or (arguments.get("direction"), None)
         if direction not in movement.LIMITS_M:
             direction = "backward" if str(direction).startswith(("back", "lùi")) else "forward"
@@ -861,25 +997,27 @@ class CameraConsent:
         from pipecat.adapters.schemas.function_schema import FunctionSchema
 
         self._turn_view = next((tool.handler for tool in tools if tool.name == "turn_view"), None)
+        # of the assistant: why no circle is possible here. The model may call walk_straight for it too, so every movement tool knows it.
+        refusal = next((getattr(tool.handler, "refusal", None) for tool in tools if tool.name == "turn_circle"), None)
         return [
             FunctionSchema(
                 name=tool.name,
                 description=tool.description,
                 properties=tool.properties,
                 required=tool.required,
-                handler=(self._gated_move if tool.name in MOVE_TOOLS else self._gated)(tool.handler, tool=tool.name),
+                handler=(partial(self._gated_move, refusal=refusal) if tool.name in MOVE_TOOLS else self._gated)(tool.handler, tool=tool.name),
             )
             if tool.name in LOOK_TOOLS | TASK_TOOLS | MOVE_TOOLS and tool.handler is not None
             else tool
             for tool in tools
         ]
 
-    def _gated_move(self, handler, *, tool: str):
+    def _gated_move(self, handler, *, tool: str, refusal=None):
         async def run(params) -> None:
             verdict = await self.authorize(tool=tool)
             text = self._text or ""
             if verdict == GRANTED:
-                if tool == "walk_straight":
+                if tool != "turn_view":
                     params.arguments, self._walk = self._walk.arguments, None  # one yes is one walk
                 elif side := movement.turn_side(text, clear=False):
                     params.arguments = {**params.arguments, "side": side}
@@ -892,20 +1030,64 @@ class CameraConsent:
                     self._moved_at = time.monotonic()
                 return
             status, guidance, answer = _RESULTS[verdict]
-            if verdict == UNCLEAR and (thing := self._to_the_found(text)):
+            if verdict == UNCLEAR and movement.cannot(text):
+                status, guidance, answer = "not_possible", inner_text.SAY_IT, own_lines.pick(own_lines.LAP)
+            elif (verdict == UNCLEAR and tool == "walk_straight" and not movement.walk_order(text)
+                  and (thing := destination(text) or self.perhaps_to(text))):
+                guidance, answer = f'Người dùng muốn bạn đi tới một vật. Gọi approach_object với query "{thing}".', None
+            elif verdict == UNCLEAR and (thing := self._to_the_found(text)):
                 guidance, answer = f'Người dùng muốn bạn đi tới vật vừa tìm thấy. Gọi approach_object với query "{thing}".', None
-            elif verdict == UNCLEAR and tool == "walk_straight":
-                guidance, answer = inner_text.SAY_IT, self._ask_to_walk(params.arguments)
+            elif verdict == UNCLEAR and (movement.circle_order(text) or tool == "walk_straight"
+                                         or tool == "turn_circle" and not movement.order(text) and not movement.cannot(text)):
+                guidance, answer = inner_text.SAY_IT, self._ask_to_walk(params.arguments, "turn_circle" if movement.circle_order(text) else tool)
+                asked = self._walk
+                if asked.tool == "turn_circle" and refusal is not None and (cannot := await refusal()):
+                    if self._walk is asked:
+                        self._walk = None   # nothing was asked, so a later yes starts nothing
+                    logger.info("Circle refused before the question: {}", cannot.get("status"))
+                    await params.result_callback({**cannot, "ok": False, "guidance": inner_text.SAY_IT})
+                    return
             elif verdict == UNCLEAR and self._side_to_look(text):
                 guidance, answer = "Người dùng nói chỗ cần nhìn để trả lời câu hỏi vừa rồi. Gọi inspect_camera ngay, công cụ tự quay sang đó.", None
             elif verdict == UNCLEAR:
                 place = self.follow_up(text)
                 guidance, answer = ((f'Người dùng nói chỗ của vật chưa tìm thấy. Gọi {place[0]} với query "{place[1]}".', None) if place else
-                                    (inner_text.SAY_IT, "Mình chưa nghe rõ, bạn muốn mình quay sang bên nào?"))
+                                    (inner_text.SAY_IT, self._which_side()))
             logger.info("Movement not started: {} {}", tool, verdict)
             await params.result_callback(inner_text.result(status, guidance, answer))
 
         return run
+
+    def _which_side(self) -> str:
+        """Never the same question twice in a row: the later ones name what can be said."""
+        count, at = self._side_asked
+        count = count if time.monotonic() - at <= self._ttl_s else 0
+        self._side_asked = count + 1, time.monotonic()
+        return own_lines.WHICH_SIDE[min(count, len(own_lines.WHICH_SIDE) - 1)]
+
+    def _which_thing(self, tool: str, query: str) -> str:
+        """The question before an order that is not certain. A noise after it does not make it forget the thing."""
+        act = "đi tới" if tool == "approach_object" else "tìm và chỉ vào"
+        if not _names_a_thing(query) and self.asked_where and self._lost[0] == tool:
+            query = self._lost[1]
+        if not _names_a_thing(query):
+            return f"Bạn muốn mình {act} vật nào?"
+        question = f"Bạn muốn mình {act} {query} đúng không?"
+        if question == self._thing_asked:
+            self._thing_asked = ""
+            return f"Mình {act} {query} nha, bạn nói ừ là mình làm liền?"
+        self._thing_asked = question
+        return question
+
+    def _and_then(self, value: object, then: tuple[str, str]) -> object:
+        """The first of two orders is over. The second one is not forgotten: a plain yes starts it."""
+        if not isinstance(value, dict) or not value.get("answer") or value.get("status") in _NO_MORE:
+            return value
+        tool, thing = then
+        self.note_lost(tool, thing, ordered=True)
+        self._again = tool, time.monotonic()
+        act = "đi tới" if tool == "approach_object" else "chỉ"
+        return {**value, "answer": f"{value['answer']} Còn {thing}, giờ mình {act} luôn nha?"}
 
     async def _turned_there(self, params) -> bool:
         """The open question is about another side: turn there, then the look goes on. False: it did not turn, and that is the result."""
@@ -940,8 +1122,9 @@ class CameraConsent:
                 logger.info("Camera tool refused: {}", verdict)
                 status, guidance, answer = _RESULTS[verdict]
                 if task and self._local_turns and verdict == UNCLEAR:
-                    act = "đi tới" if tool == "approach_object" else "tìm và chỉ vào"
-                    answer = f"Bạn muốn mình {act} {query} đúng không?" if _names_a_thing(query) else f"Bạn muốn mình {act} vật nào?"
+                    if tool == "approach_object" and (thing := self.perhaps_to(self._text or "")):
+                        query = thing
+                    answer = self._which_thing(tool, query)
                     guidance = (f"{inner_text.SAY_IT} Không đưa thêm lựa chọn khác. "
                                 "Khi người dùng đồng ý thì gọi lại đúng công cụ này.")
                 await params.result_callback(inner_text.result(status, guidance, answer))
@@ -956,6 +1139,7 @@ class CameraConsent:
                     query = self._query
                 params.arguments = {**params.arguments, **({"query": query} if self._query else {}), "clear_order": self._clear}
                 self._way = self._found = None
+                then, self._then = self._then, None
                 if _names_a_thing(query):
                     self.named = (*self.named[-3:], _SIDE_AT_END.sub("", query))
                     self._topic = self.named[-1], time.monotonic()
@@ -973,9 +1157,18 @@ class CameraConsent:
                         self.note_lost(tool, query, ordered=True)  # an approach that failed may have been stopped by the operator
                         if tool == "find_and_point":
                             value = self._short_failure(value, query)
+                    if then:
+                        value = self._and_then(value, then)
                     await deliver(value, **kwargs)
 
                 params.result_callback = result
+                self._search = search = tool, query
+                try:
+                    await handler(params)
+                finally:
+                    if self._search is search:
+                        self._search = None
+                return
             await handler(params)
 
         return run

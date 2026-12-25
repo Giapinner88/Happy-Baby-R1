@@ -70,7 +70,7 @@ from .latency import (
     GestureTurnGuardProcessor,
     TurnLatencyTracker,
 )
-from . import own_lines
+from . import line_switch, lines, own_lines, settings
 from .openai_reader import OpenAIReader, OpenAIReaderTTSService
 from .output import UnitreeSpeakerBridge
 from .resilience import (
@@ -233,6 +233,7 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
 
     async def say(self, text: str) -> None:
         """Speak text of the model again, like an answer."""
+        text = lines.out(text)
         for frame in (LLMFullResponseStartFrame(), LLMTextFrame(text), LLMFullResponseEndFrame()):
             await self.push_frame(frame)
 
@@ -364,8 +365,13 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
             payload = event.model_dump(exclude_none=True)
             payload.setdefault("response", {})["metadata"] = {REQUEST_METADATA: event.event_id}
             await self._ws_send(payload)
-        elif isinstance(event, SessionUpdateEvent) and self._transcriber.on:
-            await self._ws_send(self._transcriber.fill(event.model_dump(exclude_none=True)))
+        elif isinstance(event, SessionUpdateEvent):
+            if lines.style() and event.session.instructions:
+                event.session.instructions += "\n\n" + lines.style()
+            if self._transcriber.on:
+                await self._ws_send(self._transcriber.fill(event.model_dump(exclude_none=True)))
+            else:
+                await super().send_client_event(event)
         else:
             await super().send_client_event(event)
 
@@ -394,6 +400,11 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
             return
         if kind in _TURN_EVENTS:
             getattr(listener, _TURN_EVENTS[kind])()
+
+    async def use_lines(self) -> None:
+        """The model learns how the new set of sentences speaks. The conversation and the microphone go on."""
+        if self.realtime_ready:
+            await self._send_session_update()
 
     async def _receive_task_handler(self):
         if self._websocket is not None and not isinstance(self._websocket, _ServerEventTap):
@@ -539,6 +550,7 @@ def _create_external_tts(
         model=config.reader_model,
         voice=config.reader_voice,
         connect_timeout_s=config.connect_timeout_s,
+        speed=config.speaking_speed,
     )
     if config.tts_provider == "openai_reader":
         return OpenAIReaderTTSService(reader, latency_tracker=latency_tracker, text_filters=[InnerTextFilter()])
@@ -651,6 +663,9 @@ async def run_bot(
     # camera handler before the first user turn can call it.
     llm._register_advertised_tool_handlers(session_tools)
     external_tts = _create_external_tts(config, latency_tracker)
+    if external_tts:
+        line_switch.begin(external_tts.sound_missing)
+        await external_tts.use_lines()
 
     context = LLMContext(tools=session_tools)
     user_aggregator = LLMUserAggregator(
@@ -974,7 +989,7 @@ async def run_bot(
             turns.wire.speaking = lambda: gate.snapshot.voice_speaking
             turns.wire.pressing = lambda: gate.snapshot.ptt or mic_processor.turn_open
             turns.wire.may_confirm = lambda: talk_over.available and not turns.doubtful
-            turns.wire.order_line = own_lines.order_line
+            turns.wire.order_line, turns.wire.hurry = own_lines.order_line, own_lines.hurry
             if external_tts:
                 llm.reader = external_tts.reader
                 if llm.reader is not None:
@@ -1252,6 +1267,20 @@ async def run_bot(
     watchdog_task: asyncio.Task | None = None
     camera_warm_task: asyncio.Task | None = None
     turn_load_task: asyncio.Task | None = None
+    lines_task: asyncio.Task | None = None
+
+    def nothing_said() -> bool:
+        now = gate.snapshot
+        return not (now.ptt or now.voice_speaking or now.high_alive and now.high_busy) and (turns is None or turns.wire.idle())
+
+    async def new_loudness() -> None:
+        chosen = settings.given()
+        await speaker_processor.set_loudness(int(chosen.get("am_luong", config.response_volume_percent)),
+                                             config.response_gain)
+
+    async def new_lines() -> None:
+        await external_tts.use_lines()
+        await llm.use_lines()
     try:
         if turns is not None:
             turns.worn = active_mic_source != "r1_multicast"
@@ -1265,11 +1294,17 @@ async def run_bot(
         # Reconcile once after the pipeline is attached.
         await sync_gesture_dev_mode(force=True)
         watchdog_task = asyncio.create_task(connection_watchdog(), name="hb-openai-watchdog")
+        lines_task = asyncio.create_task(line_switch.follow(
+            idle=nothing_said, busy=own_lines.busy, sound_missing=external_tts.sound_missing if external_tts else None, changed=new_lines,
+            take=new_loudness), name="hb-settings")
         await runner.run()
     finally:
         if watchdog_task:
             watchdog_task.cancel()
             await asyncio.gather(watchdog_task, return_exceptions=True)
+        if lines_task is not None:
+            lines_task.cancel()
+            await asyncio.gather(lines_task, return_exceptions=True)
         if camera_warm_task is not None:
             camera_warm_task.cancel()
             await asyncio.gather(camera_warm_task, return_exceptions=True)

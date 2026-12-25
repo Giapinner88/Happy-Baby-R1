@@ -28,6 +28,10 @@ import unicodedata
 import urllib.error
 import urllib.request
 
+if str(Path(__file__).resolve().parents[3]) not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parents[3]))
+from ai_modules.vision import object_range
+
 SIZE = 640
 
 COCO_LABELS = (
@@ -599,6 +603,8 @@ class Yolo26Detector:
     Without it the model is YOLO26n with the COCO classes.
     """
 
+    _local = threading.local()     # the furniture of the picture that detect() looks at, one per thread
+
     def __init__(self, model_path: str | Path, threads: int = 2):
         self.model_path = str(Path(model_path).expanduser().resolve())
         self.threads = int(threads)
@@ -656,13 +662,16 @@ class Yolo26Detector:
         """The whole frame plus overlapping full-height tiles: at 640 px a wide frame loses a laptop 3.5 m away."""
         h, w = image_bgr.shape[:2]
         spans = _spans(w)
-        boxes = []
+        boxes, furniture = [], []
         for x0, x1 in spans:
+            self._local.furniture = []
             for score, box, name, rival, doubt, other in self._boxes(image_bgr[:, x0:x1], target_class, score_threshold):
                 # A tile edge inside the frame cuts objects; the neighbour tile or the whole frame has them complete.
                 if (x0 > 0 and box[0] < TILE_EDGE_PX) or (x1 < w and box[2] > x1 - x0 - TILE_EDGE_PX):
                     continue
                 boxes.append([score, (box[0] + x0, box[1], box[2] + x0, box[3]), name, rival, doubt, other])
+            furniture += [(score, (box[0] + x0, box[1], box[2] + x0, box[3]), name) for score, box, name in self._local.furniture
+                          if not (x0 > 0 and box[0] < TILE_EDGE_PX or x1 < w and box[2] > x1 - x0 - TILE_EDGE_PX)]
         kept = []
         for item in sorted(boxes, key=lambda item: -item[0]):
             # A laptop in front of a monitor lies inside its box and is still a second object.
@@ -679,7 +688,8 @@ class Yolo26Detector:
             n_idx = len(found) + 1
             candidate = _candidate((x0, y0, x1, y1), name, round(score, 4), (w, h), image_id, turn_id, n_idx)
             if candidate is not None:
-                found.append({**candidate, **({"rival": rival} if rival else {}), **({"doubt": doubt} if doubt else {}),
+                under = [[round(s, 3), [round(v) for v in place], word] for s, place, word in object_range.carriers_of((x0, y0, x1, y1), furniture)[:4]]
+                found.append({**candidate, **({"rival": rival} if rival else {}), **({"doubt": doubt} if doubt else {}), **({"furniture": under} if under else {}),
                               **({"lookalike": other} if other else {}), **({"is_lookalike": True} if other_score >= settled.get(other, math.inf) else {})})
         return found
 
@@ -745,6 +755,7 @@ class Yolo26Detector:
         group = CLASS_GROUPS.get(target_class, (target_class,))
         # YOLOE scores every word on its own, so only the wanted columns count: a similar word cannot take the box away.
         columns = [i for i, name in enumerate(self.names) if name in group] if self.open_vocabulary else None
+        self._local.furniture = self._furniture(raw, boxes, size, place)
         if columns == []:
             return []
         table = raw if columns is None else raw[:, columns]
@@ -765,6 +776,21 @@ class Yolo26Detector:
             rival, doubt, other = self._rival(raw, boxes, idx, vals[idx], columns, target_class) if columns else (None, None, (0., ""))
             found.append((score, box, CLASS_ALIASES.get(cls_name, cls_name) if columns else cls_name, rival, doubt, other))
         return found
+
+    def _furniture(self, raw, boxes, size, place) -> list[tuple]:
+        """(score, pixel box, word) of the furniture in a picture that the network has just looked at: what the thing may stand on."""
+        import numpy as np
+        columns = [i for i, name in enumerate(self.names) if name in object_range.CARRIERS]
+        if not columns:
+            return []
+        table = raw[:, columns]
+        rows, picks = np.nonzero(table > math.log(object_range.CARRIER_SCORE / (1 - object_range.CARRIER_SCORE)))
+        values, kept = table[rows, picks], []
+        for i in np.argsort(-values)[:60]:
+            box, word = self._pixels(boxes[rows[i]], size, place), self.names[columns[picks[i]]]
+            if box and all(word != other or not _same_box(box, seen) for _, seen, other in kept):
+                kept.append((float(1 / (1 + np.exp(-values[i]))), box, word))
+        return kept
 
     def _rival(self, raw, boxes, idx, value, columns, target_class):
         import numpy as np

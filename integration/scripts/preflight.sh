@@ -30,7 +30,7 @@ check_assistant_interface() {
     ours="$(sed -n 's/^ASSISTANT_INTERFACE = //p' "$VOICE_DIR/hb_voice/__init__.py" 2>/dev/null || true)"
     theirs="$(sed -n 's/^VOICE_INTERFACE = //p' "$overlay/runtime/r1_assistant/voice.py" 2>/dev/null || true)"
     [[ -n "$ours" && "$ours" == "$theirs" ]] || \
-        fail "voice interface=${ours:-none} but assistant interface=${theirs:-none}: deploy both, ./hb deploy assistant then ./hb deploy voice"
+        fail "voice interface=${ours:-none} but assistant interface=${theirs:-none}: install both from the same folder with ./hb_new.sh (docs/deploy.md)"
     ok "voice and assistant interface=$ours"
 }
 includes() { [[ "$MODE" == "all" || "$MODE" == "$1" ]]; }

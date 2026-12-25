@@ -1,7 +1,7 @@
 """One short straight walk of an asked length, forward or backward, over APV1.
 
-Open loop: the length is commanded speed times time, and nothing looks at the way. So it is short and slow, and only for a walk
-that a person ordered and confirmed. The controller keeps the heading and all its gates: the stick, START, the emergency stop, a
+Open loop: the length is commanded speed times time. So it is short and slow, and only for a walk that a person ordered and
+confirmed. Forward the obstacle watch looks at the way (`look`) and ends the walk; backward nothing does. The controller keeps the heading and all its gates: the stick, START, the emergency stop, a
 fall or 100 ms without a command end the walk there, and this side never opens it again by itself.
 """
 import math
@@ -40,8 +40,10 @@ def next_speed(limits, speed, left_m, since_ack_s, least_mps=0.):
     return max(0., min(limits["speed_mps"], up, math.sqrt(least_mps ** 2 + 2 * limits["accel_mps2"] * max(0., left_m))))
 
 
-def walk(apv, direction, length_m, cancel, clock=time.monotonic):
-    """Commands the walk on an open APV session, which the caller closes. Raises when the owner refuses a command."""
+def walk(apv, direction, length_m, cancel, clock=time.monotonic, look=None):
+    """Commands the walk on an open APV session, which the caller closes. Raises when the owner refuses a command.
+    `look`(now, speed) says why the walk has to end at once, or None."""
+    ended = None
     check(direction, length_m)
     limits, asked_m, length_m = LIMITS[direction], length_m, commanded(direction, length_m)
     began = acked = counted = clock()
@@ -50,9 +52,12 @@ def walk(apv, direction, length_m, cancel, clock=time.monotonic):
     while not cancel.is_set() and clock() - began < longest_s:
         now = clock()
         done, counted = done + speed * (now - counted), now   # the last speed goes on while the next command is on its way
+        ended = look(now, speed) if look else None
+        if ended:
+            break
         speed = next_speed(limits, speed, length_m - done, now - acked, LEAST_MPS[direction])
         if length_m - done < max(.005, LEAST_MPS[direction] * PERIOD_S):   # one more command would go too far
             break
         acked = apv.send(2, limits["sign"] * speed, 0.)["received_monotonic_s"]
         cancel.wait(max(0., now + PERIOD_S - clock()))
-    return {"asked_m": asked_m, "commanded_m": round(done, 3), "seconds": round(clock() - began, 2), "complete": length_m - done < .05}
+    return {"asked_m": asked_m, "commanded_m": round(done, 3), "seconds": round(clock() - began, 2), "complete": not ended and length_m - done < .05, **(ended or {})}

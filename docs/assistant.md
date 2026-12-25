@@ -63,7 +63,7 @@ SELECT + giọng nói
 | `integration/scripts/install_assistant.sh`               | `prepare` / `pin` / `check` / `enable` / `disable`                                             |
 | `integration/systemd/hb_assistant.service.in`            | Unit của dịch vụ điều phối                                                                         |
 | `integration/scripts/run_voice.sh`                       | Nạp công cụ assistant khi có `/etc/hb/assistant_enabled`                                           |
-| `voice/config/tuning.yaml`, `voice/hb_voice/config.py` | ElevenLabs; thiếu key thì báo lỗi, không đổi giọng                                                  |
+| `voice/config/tuning.yaml`, `voice/hb_voice/config.py` | Phần kỹ thuật; giọng chọn ở `voice/config/giong_noi.conf`                                                  |
 
 ## 4. Cài đặt lần đầu
 
@@ -74,20 +74,16 @@ Yêu cầu: `/etc/hb/stack.env` có `OPENAI_API_KEY`; robot có Internet; `contr
 
 ```bash
 git pull --ff-only
-./hb deploy assistant      # assistant/ + script; không restart gì
-./hb deploy voice          # voice + integration; restart voice
+./hb_new.sh                # mọi thứ trừ bộ điều khiển, trong đó voice và assistant cùng một lần
 ```
 
-Luôn deploy cả hai từ cùng một commit, theo đúng thứ tự này. Lớp assistant vá trực tiếp vào `hb_voice`, nên hai bên giữ
+Lớp assistant vá trực tiếp vào `hb_voice`, nên hai bên giữ
 chung một số phiên bản (`ASSISTANT_INTERFACE` trong `voice/hb_voice/__init__.py`, `VOICE_INTERFACE` trong
 `assistant/runtime/r1_assistant/voice.py`). Khi assistant đang bật mà hai số khác nhau, `check`, preflight của voice và
-chính voice đều từ chối và báo phải deploy cả hai. `./hb deploy` tự động không chép `assistant/`.
+chính voice đều từ chối. `./hb_new.sh` luôn chép cả hai từ cùng một thư mục nên không để lệch.
 
-Nếu assistant đã bật từ trước, chạy lại bước 4 của mục 4.2 sau khi deploy để `hb_assistant` nạp mã mới. Trước bước đó,
-tác vụ tìm hoặc đi tới có thể bị hủy ngay sau khi nhận.
-
-> **Không dùng `./hb deploy` (tự động) hoặc `deploy all` cho việc này.** Deploy chép đúng thư mục máy trạm, kể cả
-> thay đổi chưa commit; nếu có thay đổi ở `controller/` (policy, config đi bộ) thì chúng cũng lên robot.
+Lệnh này chép vào `~/HB_new`. Mục 4.2 viết cho bản gốc `~/HB` (cài từ nhánh `develop`); với bản mới thì làm theo
+[side-by-side.md](side-by-side.md) mục 2 và 3.
 
 ### 4.2 Trên robot (user `unitree`)
 
@@ -116,16 +112,13 @@ bash ~/HB/integration/scripts/install_assistant.sh check
 sudo bash ~/HB/integration/scripts/install_assistant.sh enable --operator-ready
 ```
 
-Đồng bộ `./hb deploy object-search` cùng lúc với `./hb deploy assistant`: agent tay chỉ còn ở `assistant/app/agent/`, bản cũ trong
-`object_search/agent` bị xóa trên robot. Làm khi DISARMED và chạy hết các bước trên, vì agent cũ đang chạy sẽ không chụp ảnh được nữa.
-
 `check` thử import agent bằng `/usr/bin/python3` (gồm `numpy` và `unitree_sdk2py`). `enable` từ chối khi chưa DISARMED và làm các
 việc sau: ghi lại unit `r1-p5-agent` trỏ tới agent trong `assistant/` rồi restart nó; ghim cấu hình nhìn/chỉ theo `walk_policy` robot đang chọn; ghi cấu hình chạy vào
 `/etc/hb/assistant/`; thêm `R1_APPROACH_PORT=5573`, `R1_APPROACH_ALLOW_NONZERO=1` vào `/etc/hb/stack.env` (bản sao
 `stack.env.assistant.bak`); tắt `hb_local_approach`; restart lần lượt `hb_high_level`, `hb_qwen`, `hb_assistant`, `hb_voice`. `hb_qwen` là Qwen3-VL chạy tại chỗ
 (cổng 23482, chỉ loopback); YOLO tìm thô, Qwen xác nhận, vật ngoài 80 loại của YOLO thì Qwen tự tìm trong ảnh. Rảnh tay dùng kiểu chốt
-lượt `s3` và cho chen lời theo `assistant/config/model_routing.json`; đặt `HB_TURN_STRUCTURE=s0` và `HB_BARGE_IN=0` trong `stack.env` để về kiểu cũ.
-KB002 trả lời trước OpenAI theo khóa `dialogue` của cùng file đó ([voice.md](voice.md), mục 1); đặt `HB_DIALOGUE=openai` để tắt.
+lượt `s3` theo `assistant/config/model_routing.json`; chen lời là `ngat_loi`, KB002 trả lời trước OpenAI là `tro_chuyen`, cả hai trong
+`voice/config/giong_noi.conf` ([voice.md](voice.md), mục 1). Về kiểu cũ: `HB_TURN_STRUCTURE=s0` trong `stack.env` và `ngat_loi = 0`.
 
 ### 4.3 Dùng hằng ngày
 
@@ -138,19 +131,15 @@ KB002 trả lời trước OpenAI theo khóa `dialogue` của cùng file đó ([
 
 ### 4.4 Quay về bản trước
 
-`./hb rollback` trả lại voice nhưng **không** trả `assistant/`, vì `assistant/` không nằm trong backup. Khi assistant đang
-bật, lệnh này in cảnh báo và voice có thể từ chối khởi động do lệch phiên bản. Để đưa cả hai về cùng một bản:
-
-1. Trên máy trạm, checkout commit cũ.
-2. Chạy `./hb deploy assistant`, rồi `./hb deploy voice`.
-3. Robot được đỡ và DISARMED: chạy lại `check` và `enable --operator-ready` (bước 4 của mục 4.2).
+Voice và assistant luôn đi cùng nhau. Trên máy trạm, checkout commit cũ rồi chạy `./hb_new.sh`; lệnh sẽ hỏi lại vì bản đó cũ hơn
+bản trên robot. Bộ điều khiển cũng phải về bản cũ thì dùng `./hb_new_full.sh`. Muốn bỏ hẳn bản mới: `~/HB_new/hb_new_stop` trên robot.
 
 ## 5. An toàn và giới hạn
 
 - **Khi đang đi, robot không nhìn đường, không phát hiện người hay vật cản.** Khu vực phải trống, luôn có người giữ
   E-stop. Không dùng gần trẻ em khi chưa có kiểm chứng riêng.
 - Giới hạn mặc định (`assistant/config/approach.json`): đi 0.16 m/s, quay 0.2 rad/s, dừng khi tâm thân cách mặt vật khoảng 1 m (`standoff_m`, nhỏ nhất 0,43 m; trong MuJoCo dừng ở 0,98–1,26 m khi khoảng cách đo đúng), tổng
-  quãng lệnh 3 m mỗi tác vụ, mỗi đoạn kế hoạch tối đa 0.5 m, tối đa 2 lần tìm lại trong 150 s.
+  quãng lệnh 5 m mỗi tác vụ (`rolling.max_total_commanded_m`; quá 3 m chỉ khi phần canh vật cản đang nhìn, vật xa hơn thì robot dừng và nói còn bao xa), mỗi đoạn kế hoạch tối đa 0.5 m, tối đa 2 lần tìm lại trong 150 s.
 - Quãng đi tính theo tích phân lệnh. Trong 5 đoạn thẳng 0.25–0.55 m, đo thước được 0.875–1.01 lần. Chưa đo trên quãng
   dài, sàn khác, hoặc khi quay.
 - Camera độ sâu đọc gần như phẳng 1.3–1.4 m khi vật cách 1.5–2.0 m, nên robot đi từng đoạn rồi đo lại.
@@ -163,7 +152,7 @@ bật, lệnh này in cảnh báo và voice có thể từ chối khởi động
 
 ## 6. Giọng ElevenLabs
 
-`tuning.yaml` đã chọn `tts.provider: "elevenlabs"`. Thêm `ELEVENLABS_API_KEY` và `ELEVENLABS_VOICE_ID` vào
+Đặt `giong_doc = happybaby` trong `voice/config/giong_noi.conf`. Thêm `ELEVENLABS_API_KEY` và `ELEVENLABS_VOICE_ID` vào
 `/etc/hb/stack.env` (`sudoedit`, xem [voice.md](voice.md) mục 3) rồi:
 
 ```bash
@@ -172,7 +161,7 @@ journalctl -u hb_voice -n 80 --no-pager | grep -i elevenlabs
 ```
 
 Thiếu key: `hb_voice` không khởi động và log ghi tên key bị thiếu; robot không nói bằng giọng khác. Muốn dùng giọng
-OpenAI phải đặt rõ `tts.provider: "openai"` trong `tuning.yaml` rồi restart.
+OpenAI đặt `giong_doc = marin`.
 
 ## 7. Tắt, quay lại như cũ
 
@@ -204,7 +193,7 @@ Dữ liệu mỗi lượt ở `~/hb_assistant/runs/`:
 | `... r1_assistant stack is installed`     | Làm bước 2 ở mục 4.2                                                                       |
 | `r1-p5-agent is not running`              | Chọn chế độ search (bước 3)                                                               |
 | `policy pin out of date`                  | Đã đổi `walk_policy`: `bash ~/HB/integration/scripts/install_assistant.sh pin`          |
-| `lacks the approach receiver`             | `./hb deploy controller` (đổi controller/policy đang chạy: xem kỹ `./hb diff` trước) |
+| `lacks the approach receiver`             | `./hb_new_full.sh` (đổi controller/policy đang chạy: xem kỹ bằng `--dry-run` trước) |
 | Robot nói "Mình chưa nghe rõ"           | Chốt camera không nhận được câu nói rõ; giữ SELECT và nói lại                      |
 | `head target not tracking` trong log tìm | R2+A hoặc R2+X? Quest đang bóp cò? `journalctl -u hb_high_level \| grep Assist`                       |
 | Robot nói "đang gặp một xíu vấn đề" hoặc câu tương tự | Ra lệnh lại. Nguyên nhân nằm ở `reason` trong `result.json` và trong log: `lease=taken` hoặc `status=11` là cần điều khiển hay chế độ, `lease=ran_out` là lệnh tới trễ quá 0,1 s, `head target not tracking` là đầu và tay chưa được cấp quyền (START, R2+A) |

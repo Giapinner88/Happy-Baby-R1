@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Static contracts for the canonical local build and deploy entry points."""
 
-from pathlib import Path
+import os
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 
 HB_ROOT = Path(__file__).resolve().parents[2]
@@ -20,50 +23,46 @@ class BuildDeployPathTests(unittest.TestCase):
     def test_hb_routes_through_the_guarded_scripts(self):
         hb = (HB_ROOT / "hb").read_text()
         # Service control always goes through stack_ctl.sh (DISARMED guard),
-        # locally on the robot or over SSH via deploy_stack.sh.
+        # locally on the robot or over SSH.
         self.assertIn('exec bash "$OPS/stack_ctl.sh" "$1"', hb)
-        self.assertIn('exec "$OPS/deploy_stack.sh" "$1"', hb)
-        self.assertIn('exec "$OPS/deploy_stack.sh" deploy "${DEPLOY_ARGS[@]}"', hb)
+        self.assertIn('"bash /home/unitree/HB/integration/scripts/stack_ctl.sh $1"', hb)
         self.assertNotIn("deploy_policy.sh", hb)
         self.assertNotIn("systemctl", hb)
 
-    def test_old_deploy_targets_are_aliases_of_the_new_components(self):
-        hb = (HB_ROOT / "hb").read_text()
-        aliases = hb.split("deploy_args() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("policy|dance|high)", aliases)
-        self.assertIn("target=controller", aliases)
-        self.assertIn("presets|integration)", aliases)
-        self.assertIn("target=voice", aliases)
+    def test_removed_deploy_commands_name_the_new_ones(self):
+        for command in ("deploy", "diff", "rollback", "pull", "field"):
+            done = subprocess.run(["bash", str(HB_ROOT / "hb"), command], env=dict(os.environ, HB_MODE="dev"), stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self.assertEqual(done.returncode, 2, done.stdout)
+            self.assertIn("./hb_new_full.sh", done.stdout)
 
-    def test_local_preflight_uses_canonical_incremental_build(self):
-        deploy = (SCRIPTS / "deploy_stack.sh").read_text()
-        check = deploy.split("local_controller_check() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn('cmake --build "$HIGH_DIR/build" --target run_r1', check)
-        self.assertIn('"$HIGH_DIR/build/run_r1" --preflight', check)
-        self.assertNotIn("mktemp -d", check)
-        manifest = (SCRIPTS / "update_model_manifest.sh").read_text()
-        self.assertNotIn("hb-model-check", manifest)
+    def test_service_control_runs_the_guarded_script_over_ssh(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ssh = Path(folder) / "ssh"
+            ssh.write_text('#!/bin/bash\necho "$*" >>"$LOG"\n[ "${@: -1}" = true ] || exit 7\n')
+            ssh.chmod(0o755)
+            env = dict(os.environ, HB_MODE="dev", ROBOT="unitree@robot", LOG=folder + "/log", PATH=folder + ":" + os.environ["PATH"])
+            env.pop("HB_SSH_CONTROL_PATH", None)
+            done = subprocess.run(["bash", str(HB_ROOT / "hb"), "restart", "high"], env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30)
+            self.assertEqual(done.returncode, 7, done.stdout)        # the robot's answer is passed on
+            self.assertTrue((Path(folder) / "log").read_text().endswith(
+                "unitree@robot bash /home/unitree/HB/integration/scripts/stack_ctl.sh restart-high\n"))
 
-    def test_dance_sync_excludes_non_runtime_payload(self):
-        deploy = (SCRIPTS / "deploy_stack.sh").read_text()
-        sync = deploy.split("sync_dance() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("--delete", sync)
-        for excluded in ("backup/", "artifacts/", "__pycache__/", "*.pyc", "*.pt", "*.pth", "*.onnx.*", "logs/"):
-            self.assertIn(excluded, sync + deploy.split("COMMON_EXCLUDES=", 1)[1].split("\n", 1)[0]
-                          + deploy.split("TRAINING_EXCLUDES=", 1)[1].split("\n", 1)[0])
+    def test_nothing_names_a_removed_script(self):
+        names = ("deploy_" + "stack", "copy_" + "hb_new", "robot_" + "steps")
+        for folder in ("integration", "teleop", "voice", "assistant", "docs", "object_search", "controller/src", "controller/config"):
+            for path in (HB_ROOT / folder).rglob("*"):
+                if path.suffix not in (".py", ".sh", ".md", ".cpp", ".yaml", ".in") or "ai_improvement" in path.parts or "third_party" in path.parts:
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace")
+                if path.name == "ApplicationInit.cpp":      # one old comment: changing it would make the robot build the controller again
+                    text = text.replace("// Hợp đồng máy-đọc cho chuỗi deploy. preflight.sh, " + names[0] + ".sh và", "")
+                for name in names:
+                    self.assertNotIn(name, text, path)
 
-    def test_backup_never_contains_dance_build_or_secrets_and_rotates(self):
-        steps = (SCRIPTS / "robot_steps.sh").read_text()
-        backup = steps.split("step_backup() {", 1)[1].split("\n}\n", 1)[0]
-        for excluded in ("controller/policies/dance", "controller/build", "*/.env", "*.env"):
-            self.assertIn(f"--exclude='{excluded}'", backup)
-        self.assertIn('tail -n +"$((keep + 1))"', backup)
-        self.assertIn("HB_*.tar.gz", backup)
-
-    def test_rollback_extract_refreshes_mtime_so_old_src_is_rebuilt(self):
-        steps = (SCRIPTS / "robot_steps.sh").read_text()
-        extract = steps.split("step_rollback_extract() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("tar -xzmf", extract)
+    def test_manifest_uses_the_canonical_build(self):
+        self.assertNotIn("hb-model-check", (SCRIPTS / "update_model_manifest.sh").read_text())
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import re
 import socket
 import sys
@@ -13,7 +14,7 @@ import threading
 import time
 import uuid
 
-from . import far_lines, trouble, way_lines
+from . import circle_lines, far_lines, trouble, way_lines
 
 
 _SEARCH_ANSWERS = {
@@ -222,8 +223,44 @@ class RobotBackends:
     def start_gesture(self, task):
         if self.config["mode"] == "shadow":
             return {"ok": True, "status": "shadow", "executed": False}
+        thing = self._in_front_of_the_arms(task["gesture_id"])
+        if thing:
+            return {"ok": False, "status": "no_room", "answer": way_lines.room(thing), "obstacle": thing}
         self.look_ahead(wait=False)
         return self.owner("play", task["request_id"], task["gesture_id"])
+
+    beside = None   # (furniture, time): what the last walk stopped at. The camera sees its foot no longer.
+
+    def _in_front_of_the_arms(self, gesture):
+        """The thing that the arms of this gesture would hit, or None. It takes no picture and waits for none."""
+        try:
+            for path in (Path(self.config["app_root"]), Path(self.config["app_root"]) / "experiments/r1_object_grounding/p4_search"):
+                if str(path) not in sys.path:
+                    sys.path.append(str(path))
+            import watcher
+            from ai_modules.navigation import arm_room
+            # when nobody knows, a gesture runs as before there was this check
+            return arm_room.hit(gesture, [*(watcher.front() or []), *self._still_beside(arm_room.TURNED_DEG)])
+        except Exception as exc:   # nothing is known then, as before there was a check
+            print("r1_assistant: room for the arms: %r" % exc, file=sys.stderr, flush=True)
+            return None
+
+    def _still_beside(self, turned_deg):
+        """[the furniture at which the last walk ended] while the robot has not moved since, else []."""
+        beside = self.beside
+        if not beside:
+            return []
+        moved = self._agent("state", since_s=beside[1])["moved_since"]
+        if moved["stick"] or moved["turned_deg"] is None or abs(moved["turned_deg"]) > turned_deg:
+            self.beside = None
+            return []
+        return [beside[0]]
+
+    def _stands_at(self, result):
+        """Remembers the furniture at which a walk ended. Other things and people may be gone when a gesture is asked for: the camera knows."""
+        thing = result.get("at_furniture") or result.get("obstacle")
+        self.beside = (thing, time.monotonic()) if thing and thing.get("wide") else None
+        return result
 
     def check_inputs(self, task, cancel):
         """Read-only: raises when model files, camera or calibration cannot support an approach. Nothing moves."""
@@ -251,7 +288,10 @@ class RobotBackends:
             return self._turn(task, cancel)
         self.look_ahead()
         if action == "walk":
-            return self._walk(task, cancel, progress)
+            self.beside = None
+            return self._stands_at(self._walk(task, cancel, progress))
+        if action == "circle":
+            return self._circle(task, cancel, progress)
         if action == "find_and_point":
             self.known = None
             result = self._find_and_point(task, cancel, progress)
@@ -268,7 +308,8 @@ class RobotBackends:
             return result
         if action == "approach":
             try:
-                return self._approach(task, cancel, progress, admit)
+                self.beside = None
+                return self._stands_at(self._approach(task, cancel, progress, admit))
             finally:
                 self._drop_loaded()  # not found or cancelled: the round that would have used it never came
         raise ValueError("unknown action")
@@ -345,22 +386,31 @@ class RobotBackends:
                     print("r1_assistant: look to the side: %r" % exc, file=sys.stderr, flush=True)
 
     def _walk(self, task, cancel, progress):
-        """A short straight walk that the person confirmed. Nothing looks at the way."""
+        """A short straight walk that the person confirmed. Forward it needs the obstacle watch; backward nothing looks at the way."""
         from experiments.r1_object_grounding.p6_robot_local import straight_walk
         direction, _, metres = task["query"].partition(" ")
         module = importlib.import_module("runtime")
-        apv, self.known = None, None  # the direction of the last object is another one after the walk
+        apv, way, self.known = None, None, None  # the direction of the last object is another one after the walk
         try:
             straight_walk.check(direction, float(metres))
             self._release_arm()  # arms and waist are the gait's own while it steps
             module.owner_permits()
+            stopped = None
+            if direction == "forward":
+                way = module.WayWatch(json.loads(Path(self.config["approach_config"]).read_text()), float(metres), cancel)
+                stopped = way.check(time.monotonic(), 0.) if way.ready(self.WATCH_START_S) else {"reason": "watch_off", "obstacle": None}
+                module.owner_permits()  # the camera needed its time
             if cancel.is_set():
                 return {"status": "cancelled", "answer": "Mình dừng rồi."}
-            apv = module.APV(release_after_stop=True)
-            progress({"phase": "walking"})
-            result = straight_walk.walk(apv, direction, float(metres), cancel)
+            if stopped:
+                result = dict(stopped, commanded_m=0., complete=False)
+            else:
+                apv = module.APV(release_after_stop=True)
+                progress({"phase": "walking"})
+                result = straight_walk.walk(apv, direction, float(metres), cancel, **({"look": way.check} if way else {}))
+            answer = way_lines.sentence(result.get("obstacle")) if result.get("reason") == "obstacle_ahead" else self.ROLLING_ENDS.get(result.get("reason"))
             result.update(status="completed" if result["complete"] else "failed",
-                          answer="Xong rồi nè." if result["complete"] else trouble.say())
+                          answer="Xong rồi nè." if result["complete"] else answer or trouble.say())
         except Exception as exc:
             result = {"status": "failed", "reason": repr(exc), "answer": trouble.say()}
             if "owner ACK rejected: status=10 " in str(exc):  # a controller without the backward limit
@@ -370,14 +420,78 @@ class RobotBackends:
             if apv is None and getattr(exc, "apv_cleanup", None):
                 result["stop"] = exc.apv_cleanup
         finally:
-            if apv is not None:
-                stop = apv.close()
+            try:
+                if apv is not None:
+                    stop = apv.close()
+            finally:
+                if way is not None:
+                    way.close()
         if apv is not None:
             result.update(stop=stop, motion_requests_sent=apv.sequence)
         if cancel.is_set():
             result.update(status="cancelled", answer="Mình dừng rồi.")
         return result
 
+    WATCH_START_S = 6.   # the camera and the watch start here, without a search before them that hides their time
+    TURN_ROOM_M = .60   # from the middle of the pelvis: what a turning robot may touch, low things too: the feet meet them. See circle_refusal
+
+    def _seen_near(self):
+        """What the camera sees before the robot, or None when nothing looks for near things: a watcher that is off, dead or too old to know
+        the question. It sees the front only, never what is beside or behind the robot: that is why the person is asked first."""
+        try:
+            for path in (Path(self.config["app_root"]), Path(self.config["app_root"]) / "experiments/r1_object_grounding/p4_search"):
+                if str(path) not in sys.path:
+                    sys.path.append(str(path))
+            import watcher
+            things = watcher._call({"op": "front"}, None, .2).get("things")   # an empty list says that it is free, None that nobody knows
+            return things if things is None else [*things, *self._still_beside(5.)]
+        except Exception as exc:
+            print("r1_assistant: room for a circle: %r" % exc, file=sys.stderr, flush=True)
+            return None
+
+    def circle_refusal(self):
+        """Why the robot cannot turn all the way round where it stands, or None. Asked twice: before the robot asks the person, and before it turns."""
+        if self.config["mode"] == "shadow":
+            return None
+        things = self._seen_near()
+        if things is None and os.environ.get("HB_SIM_NETNS") != "1":  # only the simulation, which sets this, may turn without that look
+            return {"status": "cannot_see", "answer": random.choice(circle_lines.NOT_BEGUN)}
+        thing = min((t for t in things or () if t["distance_m"] < self.TURN_ROOM_M), key=lambda t: t["distance_m"], default=None)
+        if thing:
+            return {"status": "no_room", "obstacle": thing, "answer": random.choice(circle_lines.NO_ROOM)}
+        return None
+
+    def _circle(self, task, cancel, progress):
+        """All the way round on the spot, after a yes of the person. The arm agent turns the body, as for the search, and measures it."""
+        refusal, result = self.circle_refusal(), {}
+        if refusal:
+            return refusal
+        try:
+            self._release_arm(self.RELEASE_RETRY_S)  # arms and waist are the gait's own while it steps
+            importlib.import_module("runtime").owner_permits()
+            if cancel.is_set():
+                return {"status": "cancelled", "answer": "Mình dừng rồi."}
+            progress({"phase": "circling"})
+            result = self._agent("circle", 6, side=task["query"])
+            while result["phase"] != "ended" and not cancel.is_set():
+                cancel.wait(.1)
+                result = self._agent("circle_state")
+        except Exception as exc:
+            result = {**result, "complete": False, "error": repr(exc)}
+        finally:
+            self._release_arm(self.RELEASE_RETRY_S)  # raises when nobody confirms that the yaw is given back: then it is a fault, see recover()
+        end = time.monotonic() + self.CIRCLE_REST_S
+        while result.get("phase", "ended") != "ended" and time.monotonic() < end:  # stopped on the way: how far it came is known when it stands
+            time.sleep(.1)
+            try:
+                result = {**self._agent("circle_state"), **({"error": result["error"]} if "error" in result else {})}
+            except Exception:
+                break
+        stopped = cancel.is_set() and not result.get("complete")
+        status = "completed" if result.get("complete") else "cancelled" if stopped else "failed"
+        return {**result, "status": status, "answer": circle_lines.ending(result, stopped)}
+
+    CIRCLE_REST_S = 2.5   # longest wait for the measurement after a stop, the agent needs 1 s
     KNOWN_S = 60.   # a walk to the object that was just found starts without a search
     known = None     # (words, direction, time) of the object of the last find
 
@@ -434,6 +548,7 @@ class RobotBackends:
     ROLLING_ENDS = {
         "too_close": "Mình đứng hơi gần vật rồi mà không đi lùi được nên dừng ở đây.",
         "depth_no_progress": "Mình đi mà thấy vật không gần thêm, nên mình dừng lại, bạn kiểm tra giúp mình nhé.",
+        "watch_off": "Mình chưa nhìn được lối đi phía trước nên mình đứng đây cho an toàn nha.",
     }
     # Stopped before the object, which is still there: said with what is left, and "đi tiếp đi" goes on without a search.
     NOT_YET = ("insufficient_motion_budget", "commanded distance budget", "leg_limit", "range_unsure", "visual segment time budget")
@@ -523,7 +638,7 @@ class RobotBackends:
             limit = state.get("distance_limit_m") or limit
             if self.asked_way is None and not cancel.is_set() and "obstacle_ahead" in (state.get("stop_reason"), state.get("reason")):
                 # Said while the robot comes to rest, not when the task has closed the camera and the depth model seconds later.
-                self.asked_way = way_lines.sentence(state.get("obstacle"))
+                self.asked_way = way_lines.sentence(state.get("obstacle"), task.get("query") or "")
                 state = dict(state, say={"status": "blocked", "answer": self.asked_way})
             progress(state)
             if not state["active"] or state.get("arrived"):  # arrived: it stands and has let go of the legs, only the camera still closes
@@ -601,6 +716,10 @@ class RobotBackends:
             if reason in self.CAMERA_GOAL:
                 intro = "Mình tìm lại được rồi, tới nơi rồi nè, " if moved else "Tới nơi rồi nè, "
                 arrived = _search_answer(task, "arrived_again" if moved else "arrived")
+                self.at_desk = bool(state.get("at_furniture"))
+                if self.at_desk:
+                    intro = way_lines.at_furniture(state["at_furniture"])
+                    arrived = intro + "nó đây nè."
                 try:
                     pointing = self._point(state, cancel, progress, {"status": "estimated_goal", "answer": arrived})
                 finally:
@@ -614,7 +733,7 @@ class RobotBackends:
                             answer="Mình dừng rồi." if cancelled else answer)
             if reason == "obstacle_ahead":
                 self._remember_way(task, state)
-                return dict(state, status="blocked", answer=self.asked_way or way_lines.sentence(state.get("obstacle")))
+                return dict(state, status="blocked", answer=self.asked_way or way_lines.sentence(state.get("obstacle"), task.get("query") or ""))
             lost = kind == "NOT_FOUND" or reason in self.LOST_TARGET or str(reason).startswith("target_lost")
             exhausted = (len(rounds) > relocations or budget - used_total < .3
                          or time_budget - (time.monotonic() - began) < self.MIN_ROUND_S)
@@ -758,6 +877,9 @@ class RobotBackends:
         x, y, z = look["point"]
         return [x * math.cos(turned) - y * math.sin(turned), x * math.sin(turned) + y * math.cos(turned), z]
 
+    RAISED_M = -.38  # an object higher than this in the pelvis frame (0.35 m above the floor) stands on something: the arm must not sweep into that
+    at_desk = False  # the walk ended in front of furniture
+
     def _point_plan(self, body_point, arm):
         """Joint target for a pelvis_link point. The object was just seen, so the head may stop at its limit; the arm may not."""
         app = Path(self.config["app_root"])
@@ -768,7 +890,11 @@ class RobotBackends:
         from vision_geometry import body_to_waist, plan_point
         control, vision = (json.loads((folder / name).read_text()) for name in ("config.json", "vision_config.json"))
         joints = dict(zip(JOINTS, arm["q"]), waist_roll_joint=arm["waist_roll_rad"], waist_yaw_joint=arm["waist_yaw_rad"])
-        plan = plan_point(body_to_waist(body_point, joints, urdf), joints, urdf, control, vision, head_required=False)
+        def planned(tucked):
+            return plan_point(body_to_waist(body_point, joints, urdf), joints, urdf, control, vision, head_required=False, tucked=tucked)
+        plan = planned(self.at_desk or body_point[2] > self.RAISED_M)
+        if plan["status"] != "planned" and not self.at_desk:
+            plan = planned(False)
         if plan["status"] != "planned":
             raise ValueError(plan["status"])
         return {"schema": "r1_target_control.v1", "kind": "arrival_body_point", "joints_rad": plan["joints_rad"],
@@ -924,7 +1050,7 @@ class RobotBackends:
                 from experiments.r1_object_grounding.p6_onboard.local_bridge import call_agent
                 return call_agent({"method": "release"}, timeout_s=2)
             return {"status": "cancel_requested"}
-        if task["action"] == "turn":
+        if task["action"] in ("turn", "circle"):
             return self._agent("release")
         if task["action"] == "find_and_point":
             active = self.search.ACTIVE if self.search else None
@@ -959,7 +1085,7 @@ class RobotBackends:
             stop = state.get("stop") or {}
             return (not state["active"] and ((not stop and not state.get("motion_requests_sent", 0))
                     or (stop.get("stop_acknowledged") is True and stop.get("release_acknowledged") is not False)))
-        if task["action"] == "turn":
+        if task["action"] in ("turn", "circle"):
             try:
                 self._release_arm()
             except Exception:

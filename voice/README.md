@@ -50,12 +50,14 @@ F2 đang chọn cái nào.
 ```text
 hb_voice/__main__.py   supervisor và headless transport
 hb_voice/app.py        OpenAI Realtime + ElevenLabs TTS
+hb_voice/settings.py   đọc giong_noi.conf
 hb_voice/config.py     đọc và kiểm tra tuning/env
 hb_voice/gate.py       PTT và ưu tiên âm thanh high-level
 hb_voice/input.py      mic ngoài PC2 qua ALSA + tự tụt/nhảy về mic PC1 dự phòng
 hb_voice/output.py     volume/gain, loa R1 và âm báo đổi chế độ
 hb_voice/resilience.py buffer PTT, reconnect và trạng thái health
-config/tuning.yaml     model, voice, mic, volume và chế độ hoạt động
+config/giong_noi.conf  giọng, âm lượng, micro, câu chờ, mô hình trò chuyện
+config/tuning.yaml     phần kỹ thuật và chế độ hoạt động
 config/prompt.txt      vai trò, tính cách và nội dung sự kiện
 unitree_bridge/        bridge SDK2 được build trực tiếp trên ARM64
 tools/test_mic.py      công cụ ghi thử mic
@@ -143,67 +145,10 @@ lại session OpenAI mà không cần SSH/restart thủ công.
 
 ## Tuning thường dùng
 
-Sửa `config/tuning.yaml` trên máy dev:
+Giọng, âm lượng, micro, ngưỡng nghe, câu chờ và mô hình trò chuyện: sửa `config/giong_noi.conf` (mỗi dòng có ghi chú) rồi chạy
+`./hb_new.sh`, xem [docs/voice.md](../docs/voice.md). Các núm kỹ thuật dưới đây ở `config/tuning.yaml`, giá trị đang dùng và lý do ghi
+ngay trong file đó. Vài điều file không nói hết:
 
-```yaml
-openai:
-  model: "gpt-realtime-1.5"
-  voice: "sage"  # chỉ dùng khi rollback về tts.provider=openai
-  speed: 1.0
-  language: "vi"
-  max_response_tokens: 512
-
-tts:
-  provider: "elevenlabs"
-  model: "eleven_flash_v2_5"
-  language: "vi"
-  stability: 0.55
-  similarity_boost: 0.85
-  speed: 1.0
-  use_speaker_boost: true
-
-input:
-  source: "alsa_usb"  # mic ngoài PC2; r1_multicast chỉ dùng để rollback mic PC1
-  gain_db: 0.0
-  noise_reduction: "auto"
-  fallback_to_robot_mic: true
-  fallback_gain_db: 6.0
-  fallback_after_failures: 3
-  fallback_recover_check_s: 20
-  mic_silence_s: 20
-
-audio:
-  response_volume_percent: 100
-  response_gain: 1.0
-  echo_tail_external_s: 0.35
-  echo_tail_robot_s: 0.8
-
-activation:
-  mode: "both"
-  allow_during_startup: true
-  startup_grace_s: 100
-
-conversation:
-  require_external_mic: true
-  mode_cue: true
-  vad_eagerness: "medium"
-  fallback_vad_eagerness: "low"
-
-resilience:
-  connect_timeout_s: 12
-  reconnect_initial_s: 2
-  reconnect_max_s: 30
-  watchdog_interval_s: 1
-```
-
-- `tts.provider=elevenlabs`: OpenAI chỉ sinh nội dung text; ElevenLabs quyết
-  định chất giọng bằng `ELEVENLABS_VOICE_ID`.
-- `tts.model=eleven_flash_v2_5`: model streaming độ trễ thấp cho robot.
-- `tts.stability`: tăng nếu giọng thay đổi giữa các câu; giảm nếu giọng quá
-  đều, thiếu tự nhiên.
-- `tts.similarity_boost`: mức bám giọng mẫu. Mức quá cao có thể làm lộ noise
-  hoặc lỗi từ bản thu clone.
-- `tts.speed`: hợp lệ `0.7-1.2`.
 - Nếu receive loop ElevenLabs hết lượt retry nội bộ, voice tạo lại riêng kết
   nối TTS tối đa ba lần với backoff `resilience.reconnect_initial_s`; phiên
   OpenAI và lịch sử hội thoại không bị hủy. Chỉ khi cả ba lần đều thất bại thì
@@ -213,36 +158,26 @@ resilience:
 - Context TTS đã hoàn tất hoặc bị interruption được đánh dấu retired. Audio
   đến muộn của context đó bị bỏ, còn deletion sentinel vẫn được xử lý để không
   rò task/context sang lượt sau.
-- `openai.voice` và `openai.speed` chỉ có hiệu lực khi đặt
-  `tts.provider: "openai"`.
+- `openai.voice` và `openai.speed` chỉ có hiệu lực khi `giong_doc = realtime`.
 - `config/prompt.txt` giữ bối cảnh sự kiện như thông tin tham khảo. Câu hỏi
   thường và yêu cầu kể chuyện được trả lời theo chủ đề khách đưa ra, không tự
   kéo về nhãn hàng hoặc giới hạn cứng hai câu.
-- `response_volume_percent`: volume phần cứng riêng cho câu trả lời voice,
-  `0-100`; hiện đặt `100`. Voice áp dụng lại mỗi khi giành quyền loa.
-- `response_gain`: chỉ cho phép `0.0-1.0` để giảm PCM, tránh khuếch đại gây vỡ
-  tiếng.
+- `am_luong`: một mức cho mọi âm thanh trừ cảnh báo. `am_luong_canh_bao` (50 đến 100): cảnh báo pin, dừng an toàn, nhả lực, xung đột.
 - `audio.echo_tail_external_s` / `audio.echo_tail_robot_s` (`0.0-3.0`): đẩy
   xong PCM cuối thì đợi thêm chừng này giây mới mở lại mic. Runtime chọn theo
   nguồn mic đang chạy để bù phần voice không quan sát được:
   chặng DDS sang PC1, bộ đệm của loa, tiếng dội phòng. Quá ngắn thì ở chế độ
   auto robot nghe đuôi tiếng của chính mình rồi tự trả lời tiếp. Robot hay nói
   nối đuôi -> nâng `0.9-1.2`; thấy phản hồi chậm -> hạ về `0.4`.
-- `input.source=alsa_usb`: production đọc mic ngoài cắm trực tiếp vào PC2.
-  `r1_multicast` chỉ dùng khi cần rollback về mic tích hợp của robot trên PC1.
-- `input.gain_db`: gain phần mềm từ `-12` đến `+12 dB`; mic TTGK dùng `0 dB`
-  vì capture thô đã từng chạm `0 dBFS`. Hạ ALSA Capture trước; chỉ tăng gain
-  phần mềm khi bản ghi thô thực sự nhỏ và không clipping.
-- `input.min_speech_peak` (`0-8000`, mặc định `500`): sàn "có tiếng người".
-  Áp dụng cho **cả hai** chế độ — giữ nút thì cả lượt phải vượt sàn mới được
+- `micro_khuech_dai_db`: hạ ALSA Capture trước; chỉ tăng gain phần mềm khi bản ghi thô thực sự nhỏ và không clipping.
+- `nguong_nghe`: sàn "có tiếng người", áp dụng cho **cả hai** chế độ. Giữ nút thì cả lượt phải vượt sàn mới được
   gửi; auto (F1) thì chỉ đoạn vượt sàn mới chảy tới VAD của OpenAI, giữ mở
   thêm `1.5s` sau tiếng cuối để không cắt vụn câu và đệm ~3 chunk phía trước
   để không mất âm đầu. Đây là lớp chặn tiếng servo / đuôi tiếng loa kích VAD
-  làm robot tự trả lời chính mình. Khách nói nhỏ mà robot làm ngơ -> hạ về
-  `300`; robot đáp cả tiếng ồn -> nâng lên. Đặt `0` để tắt hẳn.
+  làm robot tự trả lời chính mình. Đặt `0` để tắt hẳn.
 - `noise_reduction=auto`: mic PC1 dùng `far_field`, mic ngoài PC2 dùng
   `near_field`. Khi chạy mic dự phòng, giá trị này tự đổi theo mic đang sống
-  chứ không giữ theo `input.source`.
+  chứ không giữ theo `micro`.
 - `input.fallback_to_robot_mic`: **công tắc chọn có dùng mic robot làm dự phòng
   hay không.**
   - `true` — mic ngoài chết thì tự tụt xuống mic tích hợp PC1 (sau
@@ -283,16 +218,16 @@ resilience:
 - `conversation.fallback_vad_eagerness`: khi đang chạy mic dự phòng PC1, F1 vẫn
   hoạt động nhưng hạ độ nhạy xuống mức này (`low`) để tiếng servo/loa trên thân
   robot không tự kích hoạt lượt nói.
-- `conversation.mode_cue=true`: phát âm báo hai nốt mỗi lần đổi chế độ —
+- `am_bao_che_do = 1`: phát âm báo hai nốt mỗi lần đổi chế độ —
   **đi lên** = vào **chế độ auto** (robot tự nghe liên tục), **đi xuống** = về
   **chế độ giữ nút** (chỉ mở mic khi đang giữ Select). Âm báo bám trạng thái THẬT
   sau khi đồng bộ với OpenAI, nên bấm F1 mà bị từ chối thì vẫn kêu đi xuống. Tự im
-  khi high-level đang chiếm loa. Đặt `false` nếu sự kiện cần tuyệt đối yên tĩnh.
+  khi high-level đang chiếm loa. Đặt `0` nếu sự kiện cần tuyệt đối yên tĩnh.
 - Nhóm `resilience`: giới hạn thời gian kết nối và backoff; mặc định tự phục
   hồi khi Wi-Fi/DNS/OpenAI đến chậm hoặc WebSocket bị ngắt.
 
-High-level có `voice_volume`/`dance_volume` riêng. Gate chỉ cho một bên phát tại
-một thời điểm; bên giành quyền loa sẽ đặt lại volume của chính nó trước khi phát.
+High-level cũng đọc `am_luong` và `am_luong_canh_bao`; `voice_volume`/`dance_volume` chỉ dùng khi thiếu file.
+Gate chỉ cho một bên phát tại một thời điểm; bên giành quyền loa đặt lại volume trước khi phát.
 
 Prompt nội dung sự kiện nằm tại `config/prompt.txt`, không đặt chung với code.
 
@@ -319,7 +254,7 @@ ALSA_SAMPLE_RATE=48000
 # ALSA_DEVICE=plughw:CARD=BOYALINK,DEV=0   # chỉ khi cần ghim 1 trong nhiều mic USB
 ```
 
-`config/tuning.yaml` đã chọn `input.source: "alsa_usb"`, vì vậy runtime không
+`config/giong_noi.conf` đã chọn `micro = ngoai`, vì vậy runtime không
 đăng ký multicast mic PC1. **Không cần khai báo tên card:** mỗi lần bộ thu khởi
 động lại (5 giây một lần), runtime đọc `/proc/asound/cards` và lấy card USB đầu
 tiên có capture, nên cắm mic model khác vào là chạy — không phải sửa file. Tên
@@ -435,10 +370,10 @@ ls -l /run/hb/gesture_owner.sock
 Deploy riêng voice từ gốc repo trên máy dev:
 
 ```bash
-./hb deploy voice
+./hb_new.sh
 ```
 
-Lệnh tự dò robot, cập nhật voice và restart `hb_voice.service`, không restart
+Lệnh tự dò robot, cập nhật voice trong `HB_new` và restart `hbnew_voice.service`, không restart
 high-level. Nếu owner chưa có, cần xử lý riêng high-level khi robot ở trạng
 thái phù hợp; không bỏ các safety gate để ép gesture chạy.
 
@@ -465,17 +400,16 @@ thực sự thay đổi mới sửa đồng thời:
 Chỉ thay đổi voice/tuning:
 
 ```bash
-./hb diff
-./hb deploy voice
-./hb status
+./hb_new.sh --dry-run
+./hb_new.sh
 ```
 
 Sau deploy, kiểm tra trên robot:
 
 ```bash
-sudo systemctl status hb_voice.service --no-pager
+sudo systemctl status hbnew_voice.service --no-pager
 cat /run/hb/voice_status.env
-sudo journalctl -u hb_voice.service -n 100 --no-pager
+sudo journalctl -u hbnew_voice.service -n 100 --no-pager
 ```
 
 Log khởi động hợp lệ chứa
@@ -487,10 +421,8 @@ Có thay đổi policy hoặc code high-level: đưa robot về `DISARMED`, tư 
 toàn, rồi deploy toàn stack:
 
 ```bash
-./hb diff
-./hb deploy                # nếu đổi policy (chấp nhận policy đang chọn)
-# Chỉ đổi code voice: ./hb deploy voice
-./hb status
+./hb_new_full.sh --dry-run
+./hb_new_full.sh           # chỉ đổi code voice: ./hb_new.sh
 ```
 
 Deploy tự dò các địa chỉ quen thuộc; có thể đặt `ROBOT=unitree@<IP>` để dùng IP

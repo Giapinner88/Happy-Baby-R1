@@ -628,9 +628,12 @@ class FrontGatePipelineBackend(PipelineBackend):
             raise ValueError('staged capture changed before local planning')
         box=[evaluated['bbox_norm_1000'][k]*shape[k[0]=='x']/1000 for k in ('x_min','y_min','x_max','y_max')]
         heading,elevation=self.directions(directory,captured,shape,[box])[0]
+        from point_depth import thing_range
+        _,vision,calibration,urdf=self._view_setup();chosen=evaluated.get('selected_candidate') or {}
+        thing=thing_range(box,(shape[1],shape[0]),json.loads((directory/'capture.json').read_text()),urdf,vision,calibration,chosen.get('class_name'),chosen.get('furniture') or ())
         return {'observation_id':'fg_%03d'%index,'image_sha256':captured['image_sha256'],
                 'pose':captured['pose'],'captured_at_s':captured['captured_at_s'],
-                'target_heading_deg':heading,'target_elevation_deg':elevation,**evaluated}
+                'target_heading_deg':heading,'target_elevation_deg':elevation,'support':(thing or {}).get('support'),**evaluated}
 
     def _plan_local_selected(self,query,captured,directory,out,evaluated):
         capture=json.loads((directory/'capture.json').read_text())
@@ -659,7 +662,8 @@ class FrontGatePipelineBackend(PipelineBackend):
         obs_doc=json.loads((bbox_dir/'observation.json').read_text())
         if obs_doc['source_sha256']!=cap_copy['image_sha256']:
             raise ValueError('local proposal observation mismatch')
-        summary=view_core.plan_view(out,bbox_dir,cap_copy,image,query,None,vision,control,info)
+        chosen=evaluated.get('selected_candidate') or {}
+        summary=view_core.plan_view(out,bbox_dir,cap_copy,image,query,None,vision,control,info,word=chosen.get('class_name'),furniture=chosen.get('furniture') or ())
         (out/'pipeline.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2)+'\n')
         bbox_res=json.loads((bbox_dir/'result.json').read_text())
         target_heading=captured['pose']['body_heading_deg']

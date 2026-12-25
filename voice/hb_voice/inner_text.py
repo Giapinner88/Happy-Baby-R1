@@ -15,6 +15,8 @@ from collections import deque
 
 from loguru import logger
 
+from . import lines
+
 SAY_IT = "Nói đúng câu trong answer rồi chờ. Không thêm gì, không gọi công cụ trong lượt này."
 NOT_HEARD = "Mình chưa nghe rõ, bạn nói lại giúp mình nhé."
 KEEP_S = 120.0  # an instruction is read aloud right after it came, if at all
@@ -82,6 +84,9 @@ class InnerTextFilter:
         self._said, self._at = "", float("-inf")
 
     async def filter(self, text: str) -> str:
+        return lines.out(self._checked(text))  # a model that quotes a sentence of its instructions speaks the active set, too
+
+    def _checked(self, text: str) -> str:
         now = time.monotonic()
         lately = now - self._at <= ONCE_S
         say = leaked(text, after_one=lately)

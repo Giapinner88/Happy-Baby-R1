@@ -74,14 +74,14 @@ Chạy từ **máy trạm** ở gốc repo; lệnh service/status/logs tự ch�
 
 | Việc                              | Lệnh                                                                                                                                             |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deploy                             | `./hb deploy` (chỉ phần đổi) · `controller` · `voice` · `teleop` · `all` — bảng ở [deploy.md](deploy.md)                      |
+| Chép lên robot | `./hb_new.sh` (trừ bộ điều khiển, robot đang đứng vẫn được) · `./hb_new_full.sh` (tất cả, cần DISARMED và đỡ robot). Bảng ở [deploy.md](deploy.md) |
 | Shell trên robot                  | `./hb ssh [lệnh]`                                                                                                                              |
 | Policy đi bộ                     | `./hb policy list` / `./hb policy add <file.onnx> <tên>` — chọn bằng `locomotion.yaml: walk_policy / teleop_policy`                     |
-| Xem trước / quay lại / kéo về | `./hb diff` / `./hb rollback` / `./hb pull`                                                                                                 |
+| Xem trước | thêm `--dry-run` vào một trong hai lệnh trên |
 | Start / stop / restart             | `./hb start\|stop\|restart <all\|high\|integration\|voice\|presets\|teleop>` — high/all từ chối nếu chưa DISARMED; teleop lúc nào cũng được |
 | Trạng thái / log                 | `./hb status` / `./hb logs [high\|voice\|teleop\|…]`                                                                                            |
 | Build / kiểm tra (máy trạm)     | `./hb build`, `./hb test`                                                                                                                     |
-| Ép địa chỉ robot               | `ROBOT=unitree@<ip> ./hb …`, hoặc `HB_ROBOT_TAILSCALE=<ip>` cho `field`/`ssh`                                                           |
+| Ép địa chỉ robot               | `ROBOT=unitree@<ip> ./hb …`, hoặc `HB_ROBOT_TAILSCALE=<ip>` cho `ssh`                                                           |
 | Kiểm không chạy trùng          | `./hb ssh pgrep -a run_r1` (phải đúng 1 dòng)                                                                                               |
 
 Trình tự chuẩn: treo/đỡ robot → bật nguồn → **L2+R2**, giữ **R1+R2** → **L2+Lên** → đặt xuống đất → **R2+A** hoặc **R2+X** → **START** nếu teleop → điệu / động tác → **L2+Trái** khi xong. Bấm phím trước, đỡ robot sau.

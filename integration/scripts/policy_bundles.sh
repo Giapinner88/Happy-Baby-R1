@@ -178,7 +178,7 @@ EOF
     echo "Tiep theo:"
     echo "  1. Ghi provenance vao $dest/README.md"
     echo "  2. Sua controller/config/locomotion.yaml: walk_policy: $name  (hoac teleop_policy: $name)"
-    echo "  3. ./hb deploy   (may dev)"
+    echo "  3. ./hb policy use $name (sinh lai manifest), roi ./hb_new_full.sh   (may dev)"
 }
 
 # Đổi policy đang chọn. Chu kỳ, dwell và manifest đi theo bundle, nên đây là
@@ -232,8 +232,8 @@ cmd_use() {
     fi
     echo "$role: ${previous:-<trong>} -> $name  (contract $contract, gait_period_s $period)"
 
-    # Manifest sinh lai tu runtime, khong suy ra o day. ./hb deploy cung lam
-    # buoc nay, chay truoc de loi hien ra ngay luc doi chu khong luc deploy.
+    # Manifest sinh lai tu runtime, khong suy ra o day. ./hb_new_full.sh
+    # chi chep manifest, nen buoc nay la noi duy nhat sinh ra no.
     if ! bash "$HB_ROOT/integration/scripts/update_model_manifest.sh" --accept; then
         echo "preflight that bai; tra lai $role: ${previous:-<trong>}" >&2
         if [[ -n "$previous" ]]; then
@@ -243,7 +243,7 @@ cmd_use() {
         fi
         exit 1
     fi
-    echo "Tiep theo: ./hb test cpp, roi ./hb deploy (may dev)"
+    echo "Tiep theo: ./hb test cpp, roi ./hb_new_full.sh (may dev)"
 }
 
 case "${1:-help}" in

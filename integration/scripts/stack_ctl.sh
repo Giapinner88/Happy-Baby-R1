@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Robot-local service control. `./hb start|stop|restart|status|logs` call this on
-# the robot; from the dev machine the same commands run it over SSH through
-# deploy_stack.sh.
+# the robot; from the dev machine the same commands run it over SSH.
 # hb_high_level owns rt/lowcmd: it is stopped or restarted only when run_r1 reports
 # DISARMED, otherwise the robot would lose its controller mid-motion. Teleop may
 # start/stop/restart at any time: it never writes rt/lowcmd, and its loopback

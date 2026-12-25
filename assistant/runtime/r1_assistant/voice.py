@@ -43,6 +43,8 @@ INSTRUCTIONS = """
   ngoảnh đầu và xoay hông, chân đứng yên.
 - "Đi tới", "tiến lên", "lùi lại" mà không nói tới vật nào: walk_straight. Công cụ sẽ đưa một câu hỏi lại: nói đúng câu đó rồi chờ.
   Khi người dùng đồng ý thì gọi lại đúng walk_straight. Chưa có kết quả completed thì không nói là đã đi.
+- "Quay một vòng", "xoay một vòng tròn": turn_circle. Công cụ cũng hỏi lại một câu như walk_straight: nói đúng câu đó, chờ đồng ý rồi gọi lại
+  turn_circle. Chỉ kết quả completed mới là đã quay đủ vòng. "Chạy một vòng quanh phòng" thì bạn không làm được.
 - blocked: có người hoặc đồ chắn đường, bạn đã dừng và nhờ tránh ra. Khi người dùng bảo "đi tiếp đi", "tránh rồi", "dời rồi" thì gọi lại
   approach_object với đúng query cũ. Đừng tự đi tiếp, đừng gọi walk_straight.
 - Dừng/hủy: cancel_task ngay, rồi nói đúng câu answer. Không nói là đã dừng khi chưa có kết quả; cancel_requested chưa xác nhận robot đã dừng.
@@ -204,7 +206,10 @@ TAKEN = {
         "Rồi, mình xoay nè!", "Rõ hướng rồi nha!", "Theo ý bạn liền!", "Dễ thôi, xoay nè!", "Nghe lời bạn nè!"),
     "walk": ("Ok, mình đi nha!", "Rồi, mình đi từ từ nè!", "Dạ, mình đi đây!", "Có ngay, mình bước đây!", "Xuất phát nha!", "Mình bước từng bước nha!",
         "Một đoạn ngắn thôi nha!", "Vậy mình bước nha!", "Cảm ơn bạn, mình đi nha!", "Coi mình bước nè!", "Thong thả mình đi nha!",
-        "Được rồi, mình đi nè!")}
+        "Được rồi, mình đi nè!"),
+    "circle": ("Ok, mình quay một vòng nè!", "Rồi, coi mình xoay nha!", "Dạ, mình bắt đầu quay đây!", "Có ngay, một vòng nha!", "Coi mình quay nè!",
+        "Ok, xoay một vòng liền nha!", "Rồi, quay tròn cho bạn coi!",
+        "Vậy mình xoay từ từ nha!", "Cảm ơn bạn, mình quay nha!", "Được rồi, xoay vòng nè!")}
 
 
 class Lines(NamedTuple):
@@ -230,6 +235,7 @@ WAITING = Lines(
         "Tìm hơi lâu rồi, bạn kiên nhẫn với mình nha.", "Khó thiệt chứ, mình vẫn đang ráng tìm nè."))
 TAKEN_S = 1.5   # later than this the first sentence would no longer sound like an answer to the order
 RETRY_S = .2    # somebody still speaks, or the turn is not confirmed yet
+# The next three are set by giong_noi.conf, see wait_as_set.
 LOOK_S = 2.     # the user, 2026-12-24: a search of more than 2 s must not be silent
 AGAIN_S = 5.    # the user, 2026-12-24: about every 5 s while the search goes on
 MOST = 5        # then silence, or it becomes noise
@@ -321,6 +327,30 @@ async def confirm_order(tool):
     if action is None or teleop_start_state() != "off" or (await asyncio.to_thread(call, "/status", {})).get("active") is not False:
         return None
     return choose(TAKEN[action])
+
+
+async def task_runs():
+    """Whether a walk, a search, pointing or a gesture runs. Not known counts as yes."""
+    try:
+        return (await asyncio.to_thread(call, "/status", {})).get("active") is not False
+    except Exception:
+        return True
+
+
+def wait_as_set():
+    """How soon and how often it speaks while it searches, from giong_noi.conf. Called again when that file changes."""
+    global LOOK_S, AGAIN_S, MOST
+    from hb_voice.settings import number
+    LOOK_S, AGAIN_S, MOST = number("cau_cho_bat_dau_s"), number("cau_cho_cach_nhau_s"), int(number("cau_cho_nhieu_nhat"))
+
+
+async def begin_now():
+    """The person does not want to wait for the end of a gesture. True: the order that waited for it begins."""
+    try:
+        return (await asyncio.to_thread(call, "/hurry", {})).get("status") == "hurried"
+    except Exception as exc:
+        print("r1_assistant: hurry: %r" % exc, file=sys.stderr, flush=True)
+        return False
 
 
 async def end_waiting(params):
@@ -470,6 +500,22 @@ async def invoke(params, action, move=None):
                                       "answer": trouble.NOT_STOPPED})
 
 
+async def circle(params):
+    await invoke(params, "circle", "right" if params.arguments.get("direction") == "right" else "left")
+
+
+async def circle_refusal():
+    """The result that says why no circle is possible here, or None. hb_voice asks for it before its question, not after the yes."""
+    try:
+        value = await asyncio.to_thread(call, "/circle/room", {})
+    except (OSError, ValueError):
+        return None     # the same check stands before the turn itself
+    return spoken(value) if value.get("status") in ("cannot_see", "no_room") and value.get("answer") else None
+
+
+circle.refusal = circle_refusal
+
+
 async def find(params):
     await invoke(params, "find_and_point")
 
@@ -528,7 +574,7 @@ def install():
     import hb_voice
     theirs = getattr(hb_voice, "ASSISTANT_INTERFACE", None)
     if theirs != VOICE_INTERFACE:
-        message = ("assistant interface %s but hb_voice interface %s: deploy both, ./hb deploy assistant then ./hb deploy voice"
+        message = ("assistant interface %s but hb_voice interface %s: install both from the same folder with ./hb_new.sh (docs/deploy.md)"
                    % (VOICE_INTERFACE, theirs))
         print(message, file=sys.stderr, flush=True)  # sitecustomize only prints the type of the error
         raise RuntimeError(message)
@@ -538,7 +584,7 @@ def install():
     if getattr(controller, "_r1_assistant_installed", False):
         return
     original_tools = controller.tools.fget
-    replaced = {"turn_view", "walk_straight", "find_and_point", "cancel_find", "approach_object", "cancel_approach",
+    replaced = {"turn_view", "walk_straight", "turn_circle", "find_and_point", "cancel_find", "approach_object", "cancel_approach",
                 "approach_status", "cancel_task", "task_status"}
 
     def tools(self):
@@ -555,7 +601,9 @@ def install():
         side = {"side": {"type": "string", "enum": ["left", "right", "front"], "description": "Bên trái, bên phải của robot, hoặc nhìn thẳng lại."}}
         straight = {"direction": {"type": "string", "enum": ["forward", "backward"], "description": "Đi tới hoặc đi lùi."},
                     "distance_m": {"type": "number", "description": "Số mét người dùng nói; bỏ trống nếu không nói. Một bước là 0.3."}}
+        around = {"direction": {"type": "string", "enum": ["left", "right"], "description": "Chiều người dùng nói; bỏ trống nếu không nói."}}
         for name, description, handler, properties, required in (
+            ("turn_circle", "Xoay cả người trọn một vòng tại chỗ. Công cụ tự hỏi lại trước khi quay.", circle, around, []),
             ("turn_view", "Ngoảnh đầu và xoay hông sang trái, sang phải hoặc nhìn thẳng lại. Chân đứng yên.", turn, side, ["side"]),
             ("walk_straight", "Đi thẳng tới hoặc lùi lại một đoạn ngắn, không nhắm vào vật nào. Công cụ tự hỏi lại trước khi đi.", walk, straight, ["direction"]),
             ("find_and_point", "Tìm và chỉ một vật; có thể hỏi lại nếu nhiều vật phù hợp.", find, query, ["query"]),
@@ -563,7 +611,7 @@ def install():
             ("cancel_task", "Yêu cầu dừng ngay tác vụ robot đang thực hiện.", cancel, {}, []),
             ("task_status", "Đọc kết quả hoặc tiến độ tác vụ khi người dùng hỏi.", status, {}, []),
         ):
-            if name in ("turn_view", "walk_straight") and name not in MOVE_TOOLS:
+            if name in ("turn_view", "walk_straight", "turn_circle") and name not in MOVE_TOOLS:
                 continue
             available.append(FunctionSchema(name=name, description=description, properties=properties,
                                             required=required, handler=gated(handler) if name in GATED else handler))
@@ -628,8 +676,12 @@ def install():
         from .backends import PREPARED as FOUND
         from .way_lines import PREPARED
         own_lines.register([line for lines in (*TAKEN.values(), *WAITING, STOPPED, FOUND, PREPARED, KEPT.values(), trouble.LINES, trouble.NOT_POINTED) for line in lines],
-                           confirm_order)
-    except ImportError:
+                           confirm_order, begin_now, task_runs)
+        from hb_voice import settings
+        wait_as_set()
+        if wait_as_set not in settings.TOLD:
+            settings.TOLD.append(wait_as_set)
+    except (ImportError, AttributeError):
         pass  # an older hb_voice: the overlay confirms the order when the tool is called
     try:
         from hb_voice import latency
@@ -648,4 +700,5 @@ def install():
     controller._r1_assistant_installed = VOICE_INTERFACE
     gesture_tools.GestureToolController._send_owner_request = owner
     gesture_tools.GestureToolController.perform_gesture = perform_gesture
-    vision_tools.VISION_TOOL_INSTRUCTIONS += "\n\n" + INSTRUCTIONS
+    from hb_voice.deeds import ABILITIES
+    vision_tools.VISION_TOOL_INSTRUCTIONS += "\n\n" + INSTRUCTIONS + "\n- " + ABILITIES

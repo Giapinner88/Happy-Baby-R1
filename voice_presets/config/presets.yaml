@@ -23,7 +23,7 @@ playback:
 
 # Add recordings to ../assets then set `file`. Empty file means that slot is
 # visibly disabled but does not prevent the service from starting.
-# Supported formats: wav, mp3, ogg, flac, m4a. Volume is 0..100.
+# Supported formats: wav, mp3, ogg, flac, m4a. volume_percent counts only without am_luong in giong_noi.conf.
 bindings:
   UP:
     name: up

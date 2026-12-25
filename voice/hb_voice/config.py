@@ -9,6 +9,8 @@ from typing import Any
 
 import yaml
 
+from . import settings
+
 VOICE_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TUNING_PATH = VOICE_ROOT / "config" / "tuning.yaml"
 DEFAULT_PROMPT_PATH = VOICE_ROOT / "config" / "prompt.txt"
@@ -62,6 +64,7 @@ class VoiceConfig:
     elevenlabs_first_chunk: str
     response_volume_percent: int
     response_gain: float
+    speaking_speed: float
     echo_tail_external_s: float
     echo_tail_robot_s: float
     input_gain_db: float
@@ -130,14 +133,12 @@ class VoiceConfig:
         openai = _section(raw, "openai", path)
         tts = _section(raw, "tts", path)
         audio_raw = _section(raw, "audio", path)
-        speaker = tts.get("voice") or None  # one name chooses the voice
-        if speaker == "happybaby":
-            tts = {**tts, "provider": "elevenlabs"}
-        elif speaker in SUPPORTED_VOICES:
-            tts = {**tts, "provider": "openai_reader", "reader": {**(tts.get("reader") or {}), "voice": speaker}}
-        elif speaker is not None:
-            choices = ", ".join(["happybaby", *sorted(SUPPORTED_VOICES)])
-            raise VoiceConfigError(f"tts.voice={speaker!r} in {path} is unsupported; choose: {choices}")
+        # What a person changes is in giong_noi.conf and not in the tuning file. A tuning file that has such a key all the same (a lab,
+        # an older one) counts before the default, and giong_noi.conf before both.
+        sections = {"tts": tts, "audio": audio_raw, "input": _section(raw, "input", path), "conversation": _section(raw, "conversation", path)}
+        sections = _with_settings(sections, settings.DEFAULTS, keep=True)
+        tts, audio_raw = sections["tts"], sections["audio"]
+        raw = {**raw, **sections}
         tts_override_path = os.getenv("HB_TTS_CONFIG", "").strip()
         if tts_override_path:
             override_file = Path(tts_override_path)
@@ -167,6 +168,8 @@ class VoiceConfig:
                 if k in tts_cfg:
                     audio_raw = {**audio_raw, k: tts_cfg[k]}
             raw = {**raw, "audio": audio_raw}
+        raw = {**raw, **_with_settings({**{name: raw[name] for name in sections}, "tts": tts}, settings.given())}
+        tts = raw["tts"]
         input_config = _section(raw, "input", path)
         audio = _section(raw, "audio", path)
         logging = _section(raw, "logging", path)
@@ -271,7 +274,12 @@ class VoiceConfig:
         response_volume_percent = _integer(audio, "response_volume_percent", path)
         _range("audio.response_volume_percent", response_volume_percent, 0, 100)
         response_gain = _number(audio, "response_gain", path)
-        _range("audio.response_gain", response_gain, 0.0, 2.0)
+        _range("audio.response_gain", response_gain, 0.0, 3.0)
+        # One speed for every voice: ElevenLabs and Realtime speak so themselves, the sound of the OpenAI reader is stretched (stretch.py).
+        speaking_speed = float(audio.get("speaking_speed", 1.0))
+        _range("audio.speaking_speed", speaking_speed, 0.8, 1.25)
+        elevenlabs_speed = min(max(round(elevenlabs_speed * speaking_speed, 3), 0.7), 1.2)
+        speed = min(max(round(speed * speaking_speed, 3), 0.25), 1.5)
         echo_tail_external_s = _number(audio, "echo_tail_external_s", path)
         echo_tail_robot_s = _number(audio, "echo_tail_robot_s", path)
         _range("audio.echo_tail_external_s", echo_tail_external_s, 0.0, 3.0)
@@ -457,6 +465,7 @@ class VoiceConfig:
             elevenlabs_first_chunk=elevenlabs_first_chunk,
             response_volume_percent=response_volume_percent,
             response_gain=response_gain,
+            speaking_speed=speaking_speed,
             echo_tail_external_s=echo_tail_external_s,
             echo_tail_robot_s=echo_tail_robot_s,
             input_gain_db=input_gain_db,
@@ -584,6 +593,54 @@ class VoiceConfig:
             f"fallback_vad={self.conversation_fallback_vad_eagerness} "
             f"gesture_mode={self.gesture_mode}"
         )
+
+
+# Where a setting of giong_noi.conf goes: section, key, how the value is read.
+_SETTINGS = {
+    "mo_hinh_doc": ("tts", "reader.model", str),
+    "happybaby_on_dinh": ("tts", "stability", float),
+    "happybaby_giong_mau": ("tts", "similarity_boost", float),
+    "am_luong": ("audio", "response_volume_percent", int),
+    "toc_do": ("audio", "speaking_speed", float),
+    "am_bao_che_do": ("conversation", "mode_cue", lambda value: value == "1"),
+    "am_bao_micro": ("input", "mic_source_cue", lambda value: value == "1"),
+    "micro": ("input", "source", {"ngoai": "alsa_usb", "robot": "r1_multicast"}.get),
+    "micro_khuech_dai_db": ("input", "gain_db", float),
+    "nguong_nghe": ("input", "min_speech_peak", int),
+}
+
+
+def _with_settings(sections: dict[str, dict], values: dict[str, str], keep: bool = False) -> dict[str, dict]:
+    """The sections of the tuning file with these settings in them; `keep`: only where the file says nothing."""
+    out = {name: dict(section) for name, section in sections.items()}
+    reader = out["tts"].get("reader") or {}
+    if not isinstance(reader, dict):
+        raise VoiceConfigError("tts.reader must be a mapping")
+    reader = out["tts"]["reader"] = dict(reader)
+    for name in values.keys() & (_SETTINGS.keys() | {"giong_doc", "giong_du_phong"}):  # only the environment can be wrong
+        if not settings.fits(name, values[name]):
+            raise VoiceConfigError(f"{settings.SETTINGS[name].env}={values[name]!r} is unsupported; choose: {settings.allowed(name)}")
+    for name, (section, key, convert) in _SETTINGS.items():
+        target = reader if key.startswith("reader.") else out[section]
+        key = key.split(".")[-1]
+        if name in values and not (keep and key in target):
+            target[key] = convert(values[name])
+    backup, speaker = values.get("giong_du_phong"), values.get("giong_doc")
+    if backup == "khong":
+        reader["fallback"] = False
+    elif backup and not (keep and "voice" in reader):
+        reader["voice"] = backup
+        reader.setdefault("fallback", True)
+        if not keep:
+            reader["fallback"] = True
+    if speaker and not (keep and "provider" in out["tts"]):
+        out["tts"]["provider"] = {"happybaby": "elevenlabs", "realtime": "openai"}.get(speaker, "openai_reader")
+        if speaker in SUPPORTED_VOICES:
+            reader["voice"] = speaker
+    if not keep and values.get("micro") == "robot":  # the only microphone then: nothing to switch to, and the gain that was found for it
+        out["input"]["fallback_to_robot_mic"] = False
+        out["input"]["gain_db"] = out["input"].get("fallback_gain_db", 0.0)
+    return out
 
 
 def _section(raw: dict[str, Any], name: str, path: Path) -> dict[str, Any]:

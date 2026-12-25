@@ -20,8 +20,8 @@ from pathlib import Path
 
 from loguru import logger
 
-from . import social_gesture, talk_models
-from .camera_consent import clear_order, may_be_order
+from . import deeds, lines, movement, own_lines, social_gesture, talk_models
+from .camera_consent import clear_order, may_be_order, perhaps_to
 from .kb002 import arithmetic, gestures, knowledge as kb, router, stage2, v3
 from .kb002.dispatch import Dispatcher
 from .kb002.evidence import Ledger
@@ -152,10 +152,17 @@ class _Core(Dispatcher):
             raise HandOver(why)     # "I will remember that", but nothing was understood
         if why in ("chat", "riddle") and guessed:
             words = router.normal(text)
-            if _BLIND.search(words) or _CLAIMS.search(words):
+            if _BLIND.search(words) or _CLAIMS.search(words) or deeds.denies(text):
                 logger.info("KB002 drops an answer that claims an act")
+                if deeds.denies(text):
+                    return await super()._say(reply, own_lines.pick(own_lines.CAN), told)
                 text = v3.safe_chat_fallback("chat", self.v3_state, turn=self.ledger.turn)
         return await super()._say(reply, text, told)
+
+    def _chat_messages(self, question):
+        """What the body can do, for whichever model talks: on 2026-12-24 one said "mình không thể đi đâu vì mình là robot"."""
+        first, *rest = super()._chat_messages(question)
+        return [{**first, "content": f"{first['content']}\n{deeds.ABILITIES}\n{lines.style()}".rstrip()}, *rest]
 
     async def _missing_fact(self, reply):
         """Without a running event "what is on here?" is talk; the setting in prompt.txt may answer it."""
@@ -201,6 +208,13 @@ def setting() -> str:
                  if part.startswith("Thông tin bối cảnh")), "") + (
         "\nBạn không có thông tin nào khác về sự kiện. Hỏi về khuyến mãi, quà, giá, giờ giấc hay sản phẩm thì nói chưa có "
         "thông tin đó và mời khách hỏi nhân viên. Không đoán.")
+
+
+def _moves(text: str) -> bool:
+    """A greeting with an order for the body behind it."""
+    rest = re.split(r"[,.!;:]\s*", text.strip(), maxsplit=1)[-1]
+    return any(movement.turn_side(part) or movement.walk_order(part) or movement.cannot(part) or perhaps_to(part) or clear_order(part)
+               for part in (text, rest))
 
 
 class LocalTalk:
@@ -260,6 +274,8 @@ class LocalTalk:
             gesture_id, alone, instead = call[1]["gesture_id"], True, None
         elif social and self._at_once(text) in (None, "answer to a question", "sounds like an order") and (found := social_gesture.read(text)):
             (gesture_id, alone), instead = found, social_gesture.INSTEAD[found[0]]
+            if not alone and _moves(text):
+                return None     # "Chào bạn, quay sang trái đi": the arm stays down while it turns or walks
         else:
             return None
         return gesture_id, gestures.AFTER_SAY[gesture_id] if alone else (), instead
@@ -267,6 +283,11 @@ class LocalTalk:
     def did(self, gesture_id: str) -> None:
         """This gesture ran without KB002: "làm lại đi" means it."""
         self._core.v3_state.last_action = {"kind": "gesture", "id": gesture_id}
+
+    @staticmethod
+    def only_talk(text: str) -> bool:
+        """"Alo, nghe rõ không?" wants an answer. The Realtime model has waved a second time to it (2026-12-24)."""
+        return v3.fast_social_act(text) == "check_in"
 
     def needs_look(self, text: str) -> bool:
         """Only a picture answers it."""
@@ -394,7 +415,7 @@ class LocalTalk:
 
 
 def from_env() -> LocalTalk | None:
-    """HB_DIALOGUE=kb002 comes from assistant/config/model_routing.json; HB_DIALOGUE=openai in stack.env switches it off."""
+    """HB_DIALOGUE is tro_chuyen in giong_noi.conf; openai switches KB002 off."""
     if os.environ.get("HB_DIALOGUE", "openai") != "kb002":
         return None
     try:

@@ -6,9 +6,9 @@
 **Project:** Happy Baby R1 — `develop` branch.
 
 **Branch role:** the single canonical runtime for the Unitree R1. It holds only
-what runs on the robot. The repository lives on a workstation only; `./hb field`
-(or `./hb deploy`) syncs it over SSH/Tailscale to the robot, builds ARM64 there and
-installs the runnable stack. The robot copy is a deploy target, never edited in place. Capability branches (`loco`, `teleop`, `vla`, dance/GMR
+what runs on the robot. The repository lives on a workstation only; `./hb_new.sh`
+and `./hb_new_full.sh` copy it over SSH to the new version on the robot (`/home/unitree/HB_new`), build ARM64 there and
+restart what changed. The robot copy is a deploy target, never edited in place. Capability branches (`loco`, `teleop`, `vla`, dance/GMR
 training) deliver **results** here — ONNX/NPZ policies, configuration, and the
 robot-side teleop runtime. Training, simulation, and experiment code stay in
 those branches; do not add them here.
@@ -44,7 +44,7 @@ snapshot (teleop experiments, controller captures/plans) kept for later use. No 
 
 **Authoritative files:**
 
-- `README.md` — scope, layout; `./hb` — the single entry point for build/deploy/service control (`Makefile` only aliases it); `docs/deploy.md` — command table.
+- `README.md` — scope, layout; `./hb` — the entry point for build/test/service control (`Makefile` only aliases it); `./hb_new.sh`, `./hb_new_full.sh` — the only deploy commands; `docs/deploy.md` — command table.
 - `docs/safety.md`, `docs/controls.md`, `docs/operation.md`, `docs/teleop.md`,
   `docs/policies.md`, `docs/deploy.md`, `docs/voice.md` — operation and rules.
 - `controller/config/` (`tuning.yaml` entry), `controller/policies/`,
@@ -56,7 +56,8 @@ snapshot (teleop experiments, controller captures/plans) kept for later use. No 
 
 ```bash
 ./hb build && ./hb test             # workstation: run_r1 + ctest + pytest; no motor output
-./hb deploy [controller|voice|teleop|all]  # deploys only what changed; controller only when DISARMED (docs/deploy.md)
+./hb_new.sh                         # everything except the motor controller to HB_new; the robot may stand (docs/deploy.md)
+./hb_new_full.sh                    # everything, only when DISARMED and held; add --dry-run to either to look first
 ./hb status | logs | ssh            # robot state, logs, shell over SSH
 ./hb restart|stop|start <target>    # over SSH; high/all refuse unless DISARMED
 ```

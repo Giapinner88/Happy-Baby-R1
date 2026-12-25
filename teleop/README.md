@@ -3,7 +3,7 @@
 Vận hành và giới hạn: [../docs/teleop.md](../docs/teleop.md). **Chỉ dùng khi robot treo trên giá, có người giữ E-stop.**
 
 ```text
-config/teleop.yaml          cấu hình duy nhất (robot_runtime.*); đổi xong (máy trạm): ./hb deploy teleop
+config/teleop.yaml          cấu hình duy nhất (robot_runtime.*); đổi xong (máy trạm): ./hb_new_full.sh
 config/*.json               hợp đồng vendor R1-A5 (hash solver, URDF, bộ lọc) — test kiểm tra
 scripts/run_robot_teleop.sh pipeline của service hb_teleop_runtime
 scripts/teleop/             quest_bridge.py -> run_r1_vendor_ik_stream.py -> run_r1_vendor_targets.py

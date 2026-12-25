@@ -35,7 +35,7 @@ class VoiceIdentityTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(folder.cleanup)
         self.tuning = Path(folder.name) / "tuning.yaml"
         self.tuning.write_text((ROOT / "voice/config/tuning.yaml").read_text(encoding="utf-8").replace(
-            'provider: "openai_reader"', 'provider: "elevenlabs"', 1), encoding="utf-8")
+            "\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1), encoding="utf-8")
 
     def test_missing_or_placeholder_credentials_never_select_another_voice(self):
         for keys in ({}, {"ELEVENLABS_API_KEY": "k"}, {"ELEVENLABS_VOICE_ID": "v"},

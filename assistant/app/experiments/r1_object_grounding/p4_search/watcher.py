@@ -25,6 +25,7 @@ import urllib.request
 SOCKET = Path("/run/hb-approach/seen.sock")
 OWNER_STATUS = Path("/run/hb/status.env")
 AGENT = ("127.0.0.1", 5572)
+APP = Path(__file__).resolve().parents[3]
 CAPTURE = re.compile(r"/tmp/r1_p4_capture_[a-f0-9]+")
 HFOV_DEG = 110.            # the direction of a box orders views of 120 deg and aims a stop of the scan, not the arm
 SAME_OBJECT_DEG = 12.
@@ -153,19 +154,27 @@ class Watcher:
         self.doing, self.follow_until, self.wake = None, 0., threading.Event()
         self.turn, self.learning, self.said = 0, [], None
         self.counts = {"pictures": 0, "work_s": 0.}
+        self.front, self.front_lock = None, threading.Lock()   # arm_room.Front: what stands before the robot, for the gestures
 
     # ---- from the assistant and the searches ----
     def note(self, line):
         """A line of hb_assistant: the action that runs now, or an empty line when it is over."""
         before, self.doing = self.doing, line.strip() or None
-        if before == "approach":        # it walked: no direction holds any more, not even that of its own pictures
+        if before in ("approach", "walk"):   # it walked: no direction holds any more, not even that of its own pictures
             self.memory.forget(time.monotonic())
+            with self.front_lock:
+                if self.front:
+                    self.front.forget()
 
     def answer(self, request):
         now = time.monotonic()
         if request.get("op") == "recall":
             wanted = {str(word): float(floor) for word, floor in request["words"].items()}
             return {"entries": self.memory.recall(wanted, now), "paused": self.paused(), **self.counts}
+        if request.get("op") == "front":
+            with self.front_lock:
+                things = self.front.things(now) if self.front else None
+            return {} if things is None else {"things": things}   # an empty list says that it is free
         if request.get("op") == "follow":
             self.follow_until = now + min(FOLLOW_MAX_S, float(request["seconds"]))
             self.wake.set()
@@ -200,7 +209,7 @@ class Watcher:
             print("watcher: " + text, file=sys.stderr, flush=True)
             self.said = text
 
-    def look(self, jpeg, view, still=True, all_tiles=False):
+    def look(self, jpeg, view, still=True, all_tiles=False, record=None):
         import cv2
         import numpy as np
         from front_gate import TILES, assess_image_quality
@@ -212,6 +221,12 @@ class Watcher:
         self.turn += 1
         height, width = image.shape[:2]
         found = self.detector.everything(image, self.floors, tiles, stop=self.paused)
+        if record is not None and self.front and still:
+            try:
+                with self.front_lock:
+                    self.front.see(record, view["body_deg"], found, (width, height), self.memory.moved_s)
+            except Exception as error:   # the memory of the search goes on without it
+                self.say("no view of the room for the arms: %r" % error)
         self.memory.add(view, [(score, (x0 / width, y0 / height, x1 / width, y1 / height), word)
                                for score, (x0, y0, x1, y1), word in found], sharp)
 
@@ -234,7 +249,7 @@ class Watcher:
         view, speed = view_of(glance["record"], glance["body_heading_deg"])
         still = speed <= MOVING_DEG_S
         if still or following:
-            self.look(base64.b64decode(glance["jpeg"]), view, still)
+            self.look(base64.b64decode(glance["jpeg"]), view, still, record=glance["record"])
         return True
 
     def run(self):
@@ -293,6 +308,12 @@ def start(session, model_path, config_path, clients, path=None):
         detector = front_gate.Yolo26Detector(model_path)
         front_gate._SESSION_CACHE[(detector.model_path, "gpu")] = session
         watcher = Watcher(detector, config, clients)
+        try:
+            sys.path.append(str(APP))
+            from ai_modules.navigation.arm_room import Front
+            watcher.front = Front.load(Path(config_path).with_name("approach.json"))
+        except Exception as error:      # gestures then know of nothing in front, as before; the searches lose nothing
+            print("no view of the room for the arms: %r" % error, file=sys.stderr, flush=True)
         watcher.serve(path or SOCKET)
         return watcher
     except Exception as error:
@@ -325,3 +346,8 @@ def follow(seconds, path=None):
 
 def learn(folders, path=None):
     return _call({"op": "learn", "captures": [str(folder) for folder in folders]}, path).get("queued", 0) if folders else 0
+
+
+def front(path=None):
+    """What stands right before the robot, see arm_room.Front.things. None: nobody knows, also when the watcher does not run."""
+    return _call({"op": "front"}, path, .2).get("things")

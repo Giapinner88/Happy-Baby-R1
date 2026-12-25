@@ -74,13 +74,9 @@ def _make_dispatcher(tmpdir: Path, *, models=None, front_gate=None, model_mode="
 class SystemProfileTests(unittest.TestCase):
     def test_checked_in_configs_default_to_openai_with_qwen_behind_it_and_shadow_mode(self):
         routing = profile.load_model_routing()
-        self.assertEqual(routing["mode"], "qwen_fallback")     # OpenAI answers, Qwen when OpenAI fails
-        self.assertEqual(routing["resolved_order"], ("cloud", "local"))
-        self.assertEqual(routing["openai"]["dialogue_model"], "gpt-6-luna")
-        self.assertEqual(routing["resolved_front_gate_backend"], "qwen")
+        self.assertEqual(routing["front_gate_backend"], "qwen")
         self.assertEqual(routing["qwen"]["model"], "Qwen3VL-4B-Instruct-Q4_K_M.gguf")
         self.assertEqual(routing["turn_taking"]["structure"], "s3")
-        self.assertTrue(routing["turn_taking"]["barge_in"])
 
         tts = profile.load_tts_voice()
         self.assertEqual(tts["language"], "vi")
@@ -93,43 +89,29 @@ class SystemProfileTests(unittest.TestCase):
         self.assertTrue(Path(robot["model_routing_config"]).is_absolute())
         self.assertTrue(Path(robot["tts_voice_config"]).is_absolute())
 
-    def test_all_four_model_routing_modes(self):
-        expected = {
-            "qwen_only": (("local",), "qwen"),
-            "openai_only": (("cloud",), "openai"),
-            "qwen_fallback": (("cloud", "local"), "openai"),
-            "openai_fallback": (("local", "cloud"), "qwen"),
-        }
+    def test_what_moved_to_the_voice_settings_is_refused_here(self):
         base = json.loads((ROOT / "assistant/config/model_routing.json").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "routing.json"
-            for mode, (order, fg) in expected.items():
-                p.write_text(json.dumps({**base, "mode": mode, "front_gate_backend": "auto"}), encoding="utf-8")
-                loaded = profile.load_model_routing(p)
-                self.assertEqual(loaded["resolved_order"], order)
-                self.assertEqual(loaded["resolved_front_gate_backend"], fg)
-                for named in ("qwen", "openai"):    # a named model looks at the pictures, whatever answers the talk
-                    p.write_text(json.dumps({**base, "mode": mode, "front_gate_backend": named}), encoding="utf-8")
-                    self.assertEqual(profile.load_model_routing(p)["resolved_front_gate_backend"], named)
-            p.write_text(json.dumps({**base, "mode": "invalid"}), encoding="utf-8")
-            with self.assertRaises(ValueError):
-                profile.load_model_routing(p)
+            for change in ({"mode": "qwen_only"}, {"dialogue": "openai"}, {"openai": {**base["openai"], "dialogue_model": "x"}},
+                           {"turn_taking": {**base["turn_taking"], "barge_in": False}}, {"front_gate_backend": "invalid"}):
+                p.write_text(json.dumps({**base, **change}), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    profile.load_model_routing(p)
 
     def test_build_runtime_env_exports_both_configs(self):
         env = profile.build_runtime_env()
-        self.assertEqual(env["HB_MODEL_MODE"], "qwen_fallback")
         self.assertEqual(env["HB_QWEN_MODEL"], "Qwen3VL-4B-Instruct-Q4_K_M.gguf")
         self.assertEqual(env["HB_TTS_NORMALIZE_VI"], "0")
         self.assertEqual(env["HB_TURN_STRUCTURE"], "s3")
-        self.assertEqual(env["HB_BARGE_IN"], "1")
         self.assertEqual(env["HB_TURN_MODEL"], str(ROOT / "assistant/models/duplexturn-nano/duplexturn_nano_eou_int8.onnx"))
 
     def test_run_voice_switches_hands_free_on_and_stack_env_wins(self):
         script = (ROOT / "integration/scripts/run_voice.sh").read_text(encoding="utf-8")
         body = script[script.index('    TURN_ENV='):script.index('    export PYTHONPATH="$ASSISTANT_DIR/overlay')]
-        for extra, want in (({}, "s3 1"), ({"HB_TURN_STRUCTURE": "s0", "HB_BARGE_IN": "0"}, "s0 0")):
+        for extra, want in (({}, "s3"), ({"HB_TURN_STRUCTURE": "s0"}, "s0")):
             env = {k: v for k, v in os.environ.items() if not k.startswith("HB_")}
-            done = subprocess.run(["bash", "-euo", "pipefail", "-c", body + 'echo "$HB_TURN_STRUCTURE $HB_BARGE_IN $HB_TURN_MODEL"'],
+            done = subprocess.run(["bash", "-euo", "pipefail", "-c", body + 'echo "$HB_TURN_STRUCTURE $HB_TURN_MODEL"'],
                                   env={**env, "PYTHON": sys.executable, "ASSISTANT_DIR": str(ROOT / "assistant"), **extra}, capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(done.stdout.strip(), f"{want} {ROOT}/assistant/models/duplexturn-nano/duplexturn_nano_eou_int8.onnx")

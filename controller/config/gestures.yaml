@@ -9,7 +9,8 @@ gesture_history_stand_dwell_s: 0.5
 gesture_history_move_threshold: 0.05
 gesture_folder: policies/gestures
 
-gesture_slot_1: vaytay_2
+# vaytay_2_ngan = vaytay_2 with frames 170..691 (four whole swings) taken out. Raise, last swing and lowering keep their speed.
+gesture_slot_1: vaytay_2_ngan
 gesture_slot_2: battay
 gesture_slot_speed_2: 0.6
 gesture_slot_retract_2: 3.5

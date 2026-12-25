@@ -216,20 +216,78 @@ class Session:
         return {"stop_acknowledged": True, "release_acknowledged": True}
 
 
+class Way:
+    """runtime.WayWatch: `says` are its answers one after the other, the last one stays."""
+    made = []
+
+    def __init__(self, config, length_m, cancel):
+        self.closed, self.asked = False, 0
+        Way.made.append(self)
+
+    def ready(self, timeout_s):
+        return self.works
+
+    def check(self, now, speed):
+        self.asked += 1
+        return self.says[min(self.asked, len(self.says)) - 1]
+
+    def close(self):
+        self.closed = True
+
+
+def forward(monkeypatch, tmp_path, session, permits=lambda: None, says=(None,), works=True):
+    Way.made, Way.says, Way.works = [], says, works
+    (tmp_path / "approach.json").write_text("{}")
+    monkeypatch.setitem(sys.modules, "runtime", types.SimpleNamespace(APV=lambda **k: session, owner_permits=permits, WayWatch=Way))
+    monkeypatch.syspath_prepend(str(ROOT / "assistant/app"))
+    robot = Robot()
+    robot.config["approach_config"] = str(tmp_path / "approach.json")
+    return robot
+
+
+DESK = {"reason": "obstacle_ahead", "obstacle": {"word": "desk", "score": .9, "distance_m": .5}}
+UNSEEN = {"reason": "watch_off", "obstacle": None}
+
+
+@pytest.mark.parametrize("says,works,opened,words", [
+    ((DESK,), True, False, "cái bàn"), ((None, None, None, DESK), True, True, "cái bàn"),
+    ((None,), False, False, "chưa nhìn được"), ((None, None, None, UNSEEN), True, True, "chưa nhìn được")])
+def test_a_walk_ahead_looks_at_the_way(monkeypatch, tmp_path, says, works, opened, words):
+    session = Session(None)
+    robot = forward(monkeypatch, tmp_path, session, says=says, works=works)
+    result = robot.run({"action": "walk", "query": "forward 0.50"}, threading.Event(), lambda *_: None)
+    assert result["status"] == "failed" and words in result["answer"] and not result["complete"]
+    assert ("stop" in result) is opened and result["commanded_m"] < .05 and Way.made[0].closed
+
+
+def test_the_length_of_a_walk_ahead_does_not_change_when_the_way_is_free():
+    asked, sent = [], []
+    for look in (None, lambda now, speed: asked.append(speed)):
+        owner = Owner()
+        assert straight_walk.walk(owner, "forward", .5, owner, clock=lambda: owner.now, look=look)["complete"]
+        sent.append(owner.sent)
+    assert sent[0] == sent[1] and max(asked) > .2
+
+
+def test_a_walk_back_opens_no_camera(monkeypatch, tmp_path):
+    robot = forward(monkeypatch, tmp_path, Session(None))
+    assert robot.run({"action": "walk", "query": "backward 0.20"}, threading.Event(), lambda *_: None)["status"] == "completed"
+    assert not Way.made
+
+
 @pytest.mark.parametrize("error,permits,status,revoked", [
     (None, True, "completed", None), ("owner ACK rejected: status=11", True, "failed", True), (None, False, "failed", None)])
-def test_the_backend_walks_and_always_closes(monkeypatch, error, permits, status, revoked):
+def test_the_backend_walks_and_always_closes(monkeypatch, tmp_path, error, permits, status, revoked):
     def owner_permits():
         if not permits:
             raise ValueError("teleop active")
-    monkeypatch.setitem(sys.modules, "runtime", types.SimpleNamespace(APV=lambda **k: Session(error), owner_permits=owner_permits))
-    monkeypatch.syspath_prepend(str(ROOT / "assistant/app"))
-    robot = Robot()
+    robot = forward(monkeypatch, tmp_path, Session(error), owner_permits)
     robot.known = ("ghế", {}, time.monotonic())
     result = robot.run({"action": "walk", "query": "forward 0.20"}, threading.Event(), lambda *_: None)
     assert (result["status"], result.get("owner_revoked")) == (status, revoked)
     assert robot.calls[0][0] == "release" and robot.known is None
     assert ("stop" in result) is permits and result["answer"]
+    assert all(way.closed for way in Way.made)
 
 
 def test_a_controller_without_backwards_says_so(monkeypatch):

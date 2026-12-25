@@ -1,0 +1,1193 @@
+{
+ "_comment": "Bộ câu tiếng Nghệ An. Mỗi dòng: câu chuẩn trong mã nguồn, rồi câu nói thay. kept: đã có tiếng làm sẵn trên robot, sửa chữ là phải trả tiền làm lại. new: câu cố định chưa có tiếng. other: câu khác, đọc trực tiếp.",
+ "reader": {
+  "giọng miền Bắc": "giọng Nghệ An"
+ },
+ "style": "Nói tiếng Nghệ An tự nhiên, thân mật: mô là đâu, tê là kia, răng là sao, rứa là thế, ni là này, nớ là ấy, chi là gì, chộ là thấy, mần là làm, chừ là bây giờ, cuối câu hay dùng nghe, hè, nì. Chỉ dùng chỗ nào nghe tự nhiên, trẻ em vẫn phải hiểu. Vẫn xưng mình, gọi bạn. Giữ nguyên tên riêng, tên Hạnh Phúc R1, con số và nội dung.",
+ "kept": {
+  "Ok, làm liền nha!": [
+   "Ok, mình mần liền đây!"
+  ],
+  "Được luôn!": [
+   "Được luôn nghe bạn!"
+  ],
+  "Rồi, để mình coi thử nha!": [
+   "Rồi, để mình nhìn thử hè!"
+  ],
+  "Nghe rõ rồi nha!": [
+   "Mình nghe rõ rồi hè!",
+   "Nghe rõ rồi, đợi mình tí!"
+  ],
+  "Dạ, mình coi liền!": [
+   "Dạ, mình nhìn liền đây!"
+  ],
+  "Ừ, để mình xem!": [
+   "Ừ, để mình tìm cho hè!"
+  ],
+  "Tuân lệnh!": [
+   "Tuân lệnh nghe!"
+  ],
+  "À, mình ngó thử nha!": [
+   "À, mình nhìn thử một tí hè!"
+  ],
+  "Được nè, chờ mình xíu!": [
+   "Được, đợi mình một tí nghe!",
+   "Được, đợi mình xem đàng nghe!"
+  ],
+  "Hiểu rồi nha!": [
+   "Rứa là mình hiểu rồi!"
+  ],
+  "Để đó cho mình!": [
+   "Rứa để đó cho mình!"
+  ],
+  "Để mình lo nha!": [
+   "Chuyện ni để mình lo!"
+  ],
+  "Rõ rồi bạn ơi!": [
+   "Dạ, rõ rồi bạn hè!",
+   "Rõ rồi, để mình xem lối!"
+  ],
+  "Sẵn sàng luôn!": [
+   "Sẵn sàng rồi đây!"
+  ],
+  "Để mình coi đường trước nha!": [
+   "Để mình nhìn đàng trước đã nghe!"
+  ],
+  "Dạ, mình coi lối trước!": [
+   "Dạ, mình xem lối đi trước!"
+  ],
+  "Ừ, chờ mình chút nha!": [
+   "Dạ, chờ mình nhìn lối đã!"
+  ],
+  "Hiểu rồi, mình coi đường đã!": [
+   "Hiểu rồi, để mình dò đàng!"
+  ],
+  "Cho mình ngó đường chút nha!": [
+   "Cho mình nhìn đàng một tí!"
+  ],
+  "Xem đường cái đã nha!": [
+   "Mình xem đàng cái đã hè!"
+  ],
+  "À, mình dò đường chút nha!": [
+   "À, mình xem lối cái đã!"
+  ],
+  "Ừ, mình nhìn liền nha!": [
+   "Ừ, mình nhìn ngay đây!"
+  ],
+  "Rồi, để mình xem!": [
+   "Rồi, để mình xem cái đã!"
+  ],
+  "Để mình nhìn thử nha!": [
+   "Để mình nhìn thử tí hè!"
+  ],
+  "Chờ mình coi chút nha!": [
+   "Chờ mình nhìn một tí nghe!"
+  ],
+  "À, mình nhìn kỹ nha!": [
+   "À, mình nhìn cho kỹ hè!"
+  ],
+  "Ok, mình ngó cái nha!": [
+   "Ok, để mình nhìn hè!"
+  ],
+  "Cho mình nhìn kỹ chút!": [
+   "Cho mình nhìn kỹ tí đã!"
+  ],
+  "Xíu nha, mình coi liền!": [
+   "Đợi tí, mình xem liền đây!"
+  ],
+  "Dạ, để mình coi cho rõ!": [
+   "Dạ, để mình nhìn cho rõ!"
+  ],
+  "Mình nhìn rồi trả lời nha!": [
+   "Mình nhìn rồi trả lời nghe!"
+  ],
+  "Khoan, nhìn cho chắc đã!": [
+   "Khoan, nhìn cho chắc cái đã!"
+  ],
+  "Để mình căng mắt coi nha!": [
+   "Để mình căng mắt nhìn hè!"
+  ],
+  "Ok, mình quay nè!": [
+   "Ok, mình quay đây nì!"
+  ],
+  "Quay liền nha!": [
+   "Quay liền đây bạn ơi!"
+  ],
+  "Có ngay!": [
+   "Có liền, có liền!"
+  ],
+  "Dạ, quay đây!": [
+   "Dạ, mình quay đây!"
+  ],
+  "Được luôn nha bạn!": [
+   "Được luôn, chờ mình tí hè!"
+  ],
+  "Mình xoay người chút nha!": [
+   "Mình xoay người một tí nghe!"
+  ],
+  "Để mình đổi hướng nha!": [
+   "Để mình đổi hướng cái hè!"
+  ],
+  "Rồi, mình xoay nè!": [
+   "Rồi, mình xoay đây nì!"
+  ],
+  "Rõ hướng rồi nha!": [
+   "Rõ hướng rồi hè!"
+  ],
+  "Theo ý bạn liền!": [
+   "Bạn nói răng, mình quay rứa!"
+  ],
+  "Dễ thôi, xoay nè!": [
+   "Chuyện ni dễ, mình xoay đây!"
+  ],
+  "Nghe lời bạn nè!": [
+   "Dạ, nghe bạn, mình xoay đây!"
+  ],
+  "Ok, mình đi nha!": [
+   "Ok, mình đi đây nghe!"
+  ],
+  "Rồi, mình đi từ từ nè!": [
+   "Rồi, mình đi từ từ hè!"
+  ],
+  "Dạ, mình đi đây!": [
+   "Dạ, mình đi liền đây!"
+  ],
+  "Có ngay, mình bước đây!": [
+   "Có liền, mình bước đây!"
+  ],
+  "Xuất phát nha!": [
+   "Mình xuất phát đây nghe!"
+  ],
+  "Mình bước từng bước nha!": [
+   "Mình bước từng bước một nghe!"
+  ],
+  "Một đoạn ngắn thôi nha!": [
+   "Một đoạn ngắn thôi bạn hè!"
+  ],
+  "Vậy mình bước nha!": [
+   "Rứa mình bước nghe!"
+  ],
+  "Cảm ơn bạn, mình đi nha!": [
+   "Cảm ơn bạn, mình đi hè!"
+  ],
+  "Coi mình bước nè!": [
+   "Bạn xem mình bước đây nì!"
+  ],
+  "Thong thả mình đi nha!": [
+   "Thong thả mình bước nghe!"
+  ],
+  "Được rồi, mình đi nè!": [
+   "Được rồi, rứa mình đi hè!"
+  ],
+  "Để mình nhìn kỹ hơn một chút nha.": [
+   "Để mình nhìn cho kỹ thêm tí nghe."
+  ],
+  "Chỗ này mình coi kỹ chút nha.": [
+   "Chỗ ni mình phải nhìn kỹ một tí."
+  ],
+  "Khoan nha, mình nhìn thêm cho chắc.": [
+   "Khoan hè, mình nhìn thêm cho chắc đã."
+  ],
+  "Đợi mình xíu, mình đang ngó kỹ nè.": [
+   "Đợi mình tí, mình đang nhìn kỹ đây."
+  ],
+  "Cho mình thêm chút xíu để coi kỹ nha.": [
+   "Cho mình thêm một tí nữa để nhìn cho rõ hè."
+  ],
+  "Để mình quay qua mấy phía coi thử nha.": [
+   "Để mình quay mấy phía nhìn thử hè."
+  ],
+  "Mình ngó sang hướng khác thử nha.": [
+   "Mình nhìn sang hướng khác thử nghe."
+  ],
+  "Chờ mình nhìn qua mấy phía nha.": [
+   "Chờ mình nhìn qua mấy bên đã nghe."
+  ],
+  "Đổi góc nhìn chút, mình coi tiếp nha.": [
+   "Đổi góc nhìn một tí, mình tìm tiếp hè."
+  ],
+  "Để mình nhìn quanh một chút nha.": [
+   "Để mình nhìn quanh đây một tí nghe."
+  ],
+  "Đợi xíu, mình tìm quanh đây nha.": [
+   "Đợi tí hè, mình tìm quanh đây đã."
+  ],
+  "Mình xoay qua chỗ khác tìm thử nha.": [
+   "Mình xoay sang bên tê tìm thử nghe."
+  ],
+  "Chưa thấy, mình tìm tiếp nha.": [
+   "Chưa thấy mô, mình tìm tiếp nghe."
+  ],
+  "Mình coi một lúc rồi mà chưa thấy.": [
+   "Mình nhìn một lúc rồi mà chưa thấy."
+  ],
+  "Chưa ra nữa, để mình ngó thêm nha.": [
+   "Chưa ra nữa, để mình nhìn thêm hè."
+  ],
+  "Hơi khó tìm à nha, mình coi tiếp nè.": [
+   "Khó tìm hè, mình nhìn tiếp đây."
+  ],
+  "Đợi mình tí nha, mình chưa tìm xong.": [
+   "Đợi mình một tí nghe, mình chưa tìm xong mô."
+  ],
+  "Mình vẫn đang tìm, bạn chờ mình chút nha.": [
+   "Mình vẫn đang tìm đây, bạn chờ mình tí hè."
+  ],
+  "Ủa, chưa thấy ta, để mình ngó tiếp nha.": [
+   "Ơ, chưa chộ hè, để mình nhìn tiếp."
+  ],
+  "Từ từ nha, mình còn đang kiếm nè.": [
+   "Từ từ nghe, mình còn đang tìm đây nì."
+  ],
+  "Lâu hơn mình tưởng, bạn thông cảm nha.": [
+   "Lâu hơn mình tưởng, bạn thông cảm cho mình hè."
+  ],
+  "Cảm ơn bạn đã chờ, mình còn đang tìm nha.": [
+   "Cảm ơn bạn đã đợi, mình còn đang tìm đây."
+  ],
+  "Kiếm nãy giờ chưa ra, mà mình chưa chịu thua đâu.": [
+   "Tìm nãy chừ chưa ra, mà mình chưa chịu thua mô."
+  ],
+  "Ca này khó à nha, để mình tìm thêm.": [
+   "Ca ni khó gớm, để mình tìm thêm hè."
+  ],
+  "Nãy giờ mình vẫn chưa thấy, để tìm thêm nha.": [
+   "Nãy chừ mình vẫn chưa thấy mô, để mình tìm thêm nghe."
+  ],
+  "Để bạn đợi lâu quá, mình vẫn đang tìm nè.": [
+   "Để bạn đợi lâu quá, mình vẫn đang tìm đây nì."
+  ],
+  "Tìm hơi lâu rồi, bạn kiên nhẫn với mình nha.": [
+   "Tìm hơi lâu rồi, bạn gắng đợi mình với hè."
+  ],
+  "Khó thiệt chứ, mình vẫn đang ráng tìm nè.": [
+   "Răng mà khó rứa hè, mình vẫn đang gắng tìm đây."
+  ],
+  "Mình dừng rồi nhé.": [
+   "Mình dừng lại rồi nghe."
+  ],
+  "Xong, mình dừng rồi nè.": [
+   "Xong, mình dừng rồi đây nì."
+  ],
+  "Mình ngừng lại rồi nha.": [
+   "Mình ngừng lại rồi hè."
+  ],
+  "Rồi nha, mình dừng hẳn rồi.": [
+   "Rồi đó, mình dừng hẳn rồi."
+  ],
+  "Ok, mình đã dừng rồi đó.": [
+   "Ok, mình dừng rồi đó bạn."
+  ],
+  "Mình thấy rồi, bạn nhìn theo tay mình nha.": [
+   "Mình thấy rồi, bạn nhìn theo tay mình nghe."
+  ],
+  "Thấy rồi, mình chỉ cho bạn nè.": [
+   "Chộ rồi, mình chỉ cho bạn đây nì."
+  ],
+  "Bạn nhìn theo tay mình là thấy nè.": [
+   "Bạn nhìn theo tay mình là thấy đó."
+  ],
+  "À, mình thấy rồi, ở hướng này nha.": [
+   "À, mình thấy rồi, ở hướng ni nghe."
+  ],
+  "Đó, chỗ mình đang chỉ đó bạn.": [
+   "Đó tề, bạn nhìn chỗ mình đang chỉ."
+  ],
+  "Đây nè, ngay trước mặt mình luôn.": [
+   "Đây nì, ở gần mình thôi bạn ơi."
+  ],
+  "Thấy rồi, ngay gần mình nè.": [
+   "Thấy rồi, ở gần mình đây nì."
+  ],
+  "Bạn nhìn chỗ mình chỉ nè, ở gần thôi.": [
+   "Bạn nhìn chỗ mình chỉ đây, gần thôi mà."
+  ],
+  "Bạn ơi, mình thấy ở gần đây nè.": [
+   "Bạn ơi, mình chộ ở gần đây nì."
+  ],
+  "Đây nè bạn, gần xíu hà.": [
+   "Đây nì bạn, không ngái mô."
+  ],
+  "Mình thấy rồi, ở đằng kia nè.": [
+   "Mình thấy rồi, ở đàng tê tề."
+  ],
+  "Thấy rồi, ngay đằng kia bạn ơi.": [
+   "Chộ rồi, ngay đàng tê bạn ơi."
+  ],
+  "Bạn nhìn đằng kia kìa, mình thấy rồi.": [
+   "Bạn nhìn đàng tê tề, mình thấy rồi."
+  ],
+  "Đó, ở đằng kia đó bạn.": [
+   "Ở đàng tê đó bạn, hơi xa mình một tí."
+  ],
+  "Bạn nhìn theo tay mình, ở đằng kia nè.": [
+   "Bạn nhìn theo tay mình, sang đàng tê nghe."
+  ],
+  "Tới nơi rồi nè, ở ngay đây nè.": [
+   "Rứa là mình tới rồi, nó ở đây nì."
+  ],
+  "Mình tới rồi nha, chỗ này nè.": [
+   "Đến nơi rồi hè, đây nì bạn."
+  ],
+  "Tới rồi bạn ơi, ngay đây luôn.": [
+   "Mình tới rồi đây, bạn nhìn chỗ ni nì."
+  ],
+  "Đây nè, mình tới nơi rồi.": [
+   "Tới rồi nghe, bạn nhìn đây nì."
+  ],
+  "Xong, mình tới nơi rồi, đây nè.": [
+   "Dạ, mình tới rồi, cái bạn cần đây nì."
+  ],
+  "Tới nơi rồi, ngay trước mặt mình nè.": [
+   "Tới nơi rồi đó, bạn nhìn theo tay mình nghe."
+  ],
+  "Mình tìm lại được rồi, ở đây nè.": [
+   "Mình tìm lại được rồi, ở đây nì."
+  ],
+  "Thấy lại rồi, mình tới nơi rồi nè.": [
+   "Chộ lại rồi, mình tới nơi rồi đây nì."
+  ],
+  "Thấy rồi, để mình quay lại nhé.": [
+   "Thấy rồi, để mình quay lại đã nghe."
+  ],
+  "Bạn ơi, cho mình đi nhờ chút nha.": [
+   "Bạn ơi, cho mình đi nhờ một tí nghe."
+  ],
+  "Nhường đường cho mình một chút nha bạn ơi.": [
+   "Nhường đàng cho mình một tí với bạn ơi."
+  ],
+  "Bạn nhích qua một bên giúp mình nha.": [
+   "Bạn nhích sang một bên giúp mình với hè."
+  ],
+  "Mình dừng lại chờ bạn nè, bạn qua một bên giúp mình nhé.": [
+   "Mình dừng lại đợi bạn đây, bạn sang một bên giúp mình nghe."
+  ],
+  "Phiền bạn né qua một chút cho mình đi nha.": [
+   "Phiền bạn tránh sang một tí cho mình đi với."
+  ],
+  "Cho mình qua chút nha bạn.": [
+   "Cho mình qua một tí với bạn ơi."
+  ],
+  "Ơ, bạn đứng ngay lối mình đi rồi, né giúp mình xíu nha.": [
+   "Mình xin đi qua chỗ bạn đứng, bạn nhích sang tí giúp mình nghe."
+  ],
+  "Xin lỗi bạn, mình cần đi qua chỗ này một chút.": [
+   "Xin lỗi bạn, mình cần đi qua chỗ ni một tí."
+  ],
+  "Mình chưa qua được, bạn xích qua giúp mình xíu nha.": [
+   "Mình chưa qua được, bạn xích sang giúp mình với hè."
+  ],
+  "Dạ, bạn cho mình xin lối đi nha.": [
+   "Dạ, bạn cho mình xin lối đi nghe."
+  ],
+  "Lại có người phía trước rồi, nhường mình chút nha.": [
+   "Phiền bạn nhường mình tí nữa, mình vẫn chưa qua được."
+  ],
+  "Vẫn chưa qua được nè, bạn nhích qua chút cho mình với nha.": [
+   "Mình còn vướng đây, bạn nhích sang tí cho mình với hè."
+  ],
+  "Bạn né chút cho mình qua với nha.": [
+   "Bạn tránh một tí cho mình qua với nghe."
+  ],
+  "Có đồ chắn lối, bạn dời qua bên giúp mình nha.": [
+   "Có đồ chắn lối rồi, bạn dời sang bên giúp mình nghe."
+  ],
+  "Chỗ này vướng đồ, bạn dọn giúp mình chút nha.": [
+   "Chỗ ni vướng đồ, bạn dọn giúp mình một tí hè."
+  ],
+  "Ơ, trước mặt mình có gì chắn lối, bạn coi giúp mình nha.": [
+   "Ơ, trước mặt mình có cái chi chắn lối, bạn xem giúp mình với."
+  ],
+  "Bạn ơi, dời giúp mình món đồ phía trước nha.": [
+   "Bạn ơi, dời giúp mình món đồ đàng trước với hè."
+  ],
+  "Mình dừng lại vì phía trước có đồ, bạn giúp mình nha.": [
+   "Mình dừng lại vì đàng trước có đồ, bạn giúp mình với."
+  ],
+  "Đường bị chắn rồi, bạn dọn lối giúp mình với.": [
+   "Đàng bị chắn rồi, bạn dọn lối giúp mình nghe."
+  ],
+  "Khoan, có vật gì ngay lối đi, bạn dời giúp mình nhé.": [
+   "Khoan, có vật chi ngay lối đi, bạn dời giúp mình hè."
+  ],
+  "Kẹt đường rồi bạn ơi, dẹp giúp mình chút nha.": [
+   "Mình kẹt lối rồi bạn ơi, dời đồ giúp mình một tí nghe."
+  ],
+  "Mình chưa qua được, bạn mở lối giúp mình nha.": [
+   "Mình chưa qua được mô, bạn mở lối giúp mình với."
+  ],
+  "Nhờ bạn dẹp đồ phía trước giúp mình xíu nha.": [
+   "Nhờ bạn dẹp đồ đàng trước giúp mình tí nghe."
+  ],
+  "Lại vướng đồ rồi, bạn dời giùm cho mình đi qua nha.": [
+   "Lại vướng đồ nữa rồi, bạn dời cho mình đi qua với hè."
+  ],
+  "Có đồ chắn nữa rồi, bạn coi giúp mình nha.": [
+   "Có đồ chắn nữa rồi bạn ơi, bạn xem giúp mình nghe."
+  ],
+  "Vẫn còn đồ chắn trước mặt nè, bạn dẹp giúp mình nha.": [
+   "Đồ vẫn còn chắn trước mặt mình đây nì, bạn dẹp giúp mình với."
+  ],
+  "Mình đang gặp một xíu vấn đề, bạn nói lại giúp mình nhé.": [
+   "Mình đang gặp một tí vấn đề, bạn nói lại giúp mình nghe."
+  ],
+  "Ơ, mình vướng một chút rồi, bạn nói lại nha.": [
+   "Ơ, mình bị vướng một tí rồi, bạn nói lại với hè."
+  ],
+  "Mình vừa bị khựng một tí, bạn nhắc lại giúp mình nhé.": [
+   "Mình vừa bị khựng một tí, bạn nhắc lại cho mình với."
+  ],
+  "Hình như có chút trục trặc, bạn nhắc lại giúp mình với.": [
+   "Hình như có chi trục trặc rồi, bạn nhắc lại giúp mình hè."
+  ],
+  "Mình chưa làm xong được, bạn nói lại lần nữa nhé.": [
+   "Mình chưa mần xong được, bạn nói lại lần nữa nghe."
+  ],
+  "Ui, mình lỡ nhịp mất rồi, bạn nói lại giúp mình nha.": [
+   "Ui, mình lỡ nhịp mất rồi, bạn nói lại cho mình với hè."
+  ],
+  "Lần này chưa được rồi, bạn nói lại nha.": [
+   "Lần ni chưa được rồi, bạn nói lại nghe."
+  ],
+  "Xin lỗi bạn, mình làm chưa được, nhắc lại giúp mình nha.": [
+   "Xin lỗi bạn, mình mần chưa được, nhắc lại giúp mình với."
+  ],
+  "Cho mình thử lại nha, bạn nói lại một lần nữa đi.": [
+   "Cho mình thử lại hè, bạn nói lại một lần nữa nghe."
+  ],
+  "Mình làm chưa tới, bạn nhắc lại giùm mình nha.": [
+   "Mình mần chưa trọn việc, bạn nhắc lại giúp mình nghe."
+  ],
+  "Việc vừa rồi mình làm chưa xong, nói lại giúp mình nha.": [
+   "Việc khi nãy mình mần chưa xong, bạn nói lại giúp mình hè."
+  ],
+  "Bạn nói lại giùm mình nha, nãy mình làm chưa được.": [
+   "Bạn nói lại cho mình với nghe, khi nãy mình mần chưa được."
+  ],
+  "Ơ, mà mình chỉ tay chưa được.": [
+   "Ơ, mà mình chưa chỉ tay được mô."
+  ],
+  "Ui, mà mình chưa chỉ được rồi.": [
+   "Ui, mà tay mình chưa chỉ được rồi."
+  ],
+  "À, mà tay mình chưa chỉ được nha.": [
+   "À, mà mình chỉ tay chưa được nghe."
+  ],
+  "Tiếc ghê, mình chưa chỉ tay được.": [
+   "Tiếc hè, tay mình chưa chỉ được."
+  ],
+  "Mà khoan, mình chưa chỉ tay được.": [
+   "Khoan đã, mình chưa chỉ được mô."
+  ],
+  "Mình chưa thấy micro đâu, bạn cắm lại giúp mình nha.": [
+   "Mình chưa thấy micro mô cả, bạn cắm lại giúp mình với."
+  ],
+  "Nãy giờ mình không nghe thấy gì, bạn xem micro còn bật không nha.": [
+   "Nãy chừ mình không nghe thấy chi, bạn xem giúp micro còn bật không hè."
+  ],
+  "Ừ, mình dừng nha.": [
+   "Ừ, mình dừng đây nghe."
+  ],
+  "Rồi, mình dừng liền.": [
+   "Rồi, mình dừng lại liền đây."
+  ],
+  "Dạ, mình ngừng ngay.": [
+   "Dạ, mình ngừng ngay đây."
+  ],
+  "Ok, mình dừng đây.": [
+   "Ok, mình dừng lại hè."
+  ],
+  "Mình ngừng liền nha.": [
+   "Mình ngừng lại liền đây."
+  ],
+  "Ừ, mình hạ tay đây.": [
+   "Ừ, mình hạ tay xuống đây."
+  ],
+  "Rồi, mình bỏ tay xuống nha.": [
+   "Rồi, mình bỏ tay xuống nghe."
+  ],
+  "Ok, mình hạ tay liền.": [
+   "Ok, mình hạ tay liền đây."
+  ],
+  "Mình đang đứng yên nè.": [
+   "Mình đang đứng yên đây nì."
+  ],
+  "Tay mình để xuống sẵn rồi nè.": [
+   "Tay mình để xuống sẵn rồi đây nì."
+  ],
+  "Mình chưa làm động tác đó được, bạn đợi mình xíu rồi thử lại nha.": [
+   "Mình chưa làm động tác nớ được, bạn đợi mình một tí rồi thử lại nghe."
+  ],
+  "Chào bạn nha, mình vui lắm!": [
+   "Chào bạn nghe, mình vui lắm!"
+  ],
+  "Mình cũng quý bạn lắm nha!": [
+   "Mình cũng quý bạn lắm nghe!"
+  ],
+  "Chào cả nhà nha!": [
+   "Chào cả nhà hè!"
+  ],
+  "Xin chào bạn, vui quá trời luôn!": [
+   "Chào bạn, gặp bạn mình vui lắm luôn!"
+  ],
+  "Chào bạn nhé, hôm nay mình chơi vui nha!": [
+   "Chào bạn nghe, bựa ni mình nhởi cho vui hè!"
+  ],
+  "Tặng bạn một trái tim nè!": [
+   "Tặng bạn một trái tim đây nì!"
+  ],
+  "Thả tim cho bạn thật to nha!": [
+   "Mình thả tim cho bạn thật to đây!"
+  ],
+  "Một trái tim xinh gửi tới bạn nè!": [
+   "Có trái tim xinh gửi cho bạn đây nì!"
+  ],
+  "Rất vui được gặp bạn nha!": [
+   "Gặp bạn mình vui lắm nghe!"
+  ],
+  "Bắt tay làm quen nào, vui quá!": [
+   "Bắt tay làm quen hè, vui quá!"
+  ],
+  "Chào bạn mới nhé, mình rất vui được gặp bạn!": [
+   "Chào bạn mới, mình mừng lắm nghe!"
+  ],
+  "Chụp tấm hình nha!": [
+   "Chụp tấm hình hè!"
+  ],
+  "Một hai ba, cười tươi nào!": [
+   "Một hai ba, cười tươi lên hè!"
+  ],
+  "Tạo dáng xong rồi, chụp nhanh kẻo hết ngầu nha!": [
+   "Mình tạo dáng đây, chụp nhanh kẻo hết ngầu nghe!"
+  ],
+  "Cố lên nào!": [
+   "Gắng lên hè!"
+  ],
+  "Quyết tâm hết mình nha bạn!": [
+   "Quyết tâm hết mình nghe bạn!"
+  ],
+  "Mình làm được mà, cố lên nhé!": [
+   "Mình mần được mà, gắng lên nghe!"
+  ],
+  "Một món quà dành cho bạn nè!": [
+   "Có món quà cho bạn đây nì!"
+  ],
+  "Tặng bạn món quà nhỏ, mong bạn thích nha!": [
+   "Tặng bạn món quà nhỏ, mong bạn thích hè!"
+  ],
+  "Mình gửi quà cho bạn nè, vui nhé!": [
+   "Mình gửi quà cho bạn đây, vui nghe!"
+  ],
+  "Tới lượt tạo dáng ngầu nè!": [
+   "Tới lượt mình tạo dáng ngầu đây!"
+  ]
+ },
+ "new": {
+  "Ok, xoay một vòng liền nha!": "Ok, xoay một vòng liền nghe!",
+  "Rồi, quay tròn cho bạn coi!": "Rồi, quay tròn cho bạn coi nì!",
+  "Bạn đứng gần quá, lùi lại chút xíu cho mình vung tay nha.": "Bạn đứng gần quá, lùi lại một tí cho mình vung tay nghe.",
+  "Khoan, mình sợ quơ tay trúng bạn, bạn đứng xa ra một chút nhé.": "Khoan, mình sợ quơ tay trúng bạn, bạn đứng xa ra một tí hè.",
+  "Cho mình xin chút chỗ nha, bạn đứng sát tay mình quá.": "Cho mình xin tí chỗ nghe, bạn đứng sát tay mình quá.",
+  "Trước mặt mình vướng đồ, bạn chừa cho mình chút chỗ rồi mình làm nha.": "Trước mặt mình vướng đồ, bạn chừa cho mình tí chỗ rồi mình mần nghe.",
+  "Chỗ này chật quá, mình sợ quơ tay trúng đồ, bạn cho mình thêm chút chỗ nhé.": "Chỗ ni chật quá, mình sợ quơ tay trúng đồ, bạn cho mình thêm tí chỗ nghe.",
+  "Mình đứng sát đồ quá nên chưa vung tay được, bạn giúp mình có thêm chỗ nha.": "Mình đứng sát đồ quá nên chưa vung tay được mô, bạn giúp mình có thêm chỗ hè.",
+  "Chạy vòng quanh thì mình chưa làm được, bạn chỉ mình đi tới một món đồ nha.": "Chạy vòng quanh thì mình chưa mần được, bạn chỉ mình đi tới một món đồ nghe.",
+  "Mình chưa đi thành vòng được đâu, còn đi tới cái ghế hay cái bàn thì mình đi được nè.": "Mình chưa đi thành vòng được mô, còn đi tới cái ghế hay cái bàn thì mình đi được nì.",
+  "Vòng quanh thì mình chịu, bạn nói tên món đồ là mình đi tới đó liền.": "Vòng quanh thì mình chịu, bạn nói tên món đồ là mình đi tới nớ liền.",
+  "Cái đó mình chưa làm đâu, bạn nói lại giúp mình một lần nha.": "Cái nớ mình chưa mần mô, bạn nói lại giúp mình một lần nghe.",
+  "Nãy giờ mình chưa làm gì hết, bạn nói lại việc đó giúp mình nha.": "Nãy chừ mình chưa mần chi hết, bạn nói lại việc nớ giúp mình nghe.",
+  "Mình chưa làm được việc đó, bạn nói lại rõ hơn giúp mình nha.": "Mình chưa mần được việc nớ, bạn nói lại rõ hơn giúp mình hè.",
+  "Khoan, mình vẫn chưa làm mà, bạn nói lại giúp mình nha.": "Khoan, mình vẫn chưa mần mà, bạn nói lại giúp mình nghe.",
+  "Mình còn đang làm nè, xong mình báo liền nha.": "Mình còn đang mần đây, xong mình báo liền nghe.",
+  "Chưa xong đâu, bạn chờ mình chút nha.": "Chưa xong mô, bạn chờ mình một tí nghe.",
+  "Mình vẫn đang làm dở, đợi mình xíu nha.": "Mình vẫn đang mần dở, đợi mình tí hè.",
+  "Hình như mình chưa hiểu ý bạn, bạn nói cách khác giúp mình nha.": "Hình như mình chưa hiểu ý bạn, bạn nói cách khác giúp mình nghe.",
+  "Mình nói vậy chắc chưa đúng ý bạn, bạn nói rõ thêm chút nha.": "Mình nói rứa chắc chưa đúng ý bạn, bạn nói rõ thêm tí hè.",
+  "Mình nghe chưa ra ý bạn rồi, bạn thử nói ngắn gọn hơn nha.": "Mình nghe chưa ra ý bạn rồi, bạn thử nói ngắn gọn hơn nghe.",
+  "Mình đi được mà, bạn cứ nói tên món đồ, như cái ghế, là mình đi tới đó.": "Mình đi được mà, bạn cứ nói tên món đồ, như cái ghế, là mình đi tới nớ.",
+  "Được chứ, mình biết đi tới đồ vật, tìm đồ rồi chỉ tay cho bạn nè.": "Được chứ, mình biết đi tới đồ vật, tìm đồ rồi chỉ tay cho bạn đây nì.",
+  "Mình đi được, quay được, chỉ tay được luôn, bạn thử bảo mình đi tới cái ghế xem.": "Mình đi được, quay được, chỉ tay được luôn, bạn thử nói mình đi tới cái ghế xem răng.",
+  "Ok, mình làm liền nè!": "Ok, mình mần liền đây nì!",
+  "Rồi, mình làm luôn nha!": "Rồi, mình mần luôn nghe!",
+  "Dạ, làm ngay đây!": "Dạ, mần ngay đây!",
+  "Mình chưa nghe rõ, bạn muốn mình quay sang bên nào?": "Mình chưa nghe rõ, bạn muốn mình quay sang bên mô?",
+  "Bạn nói giúp mình một hướng nha, trái, phải, ra sau hay nhìn thẳng?": "Bạn nói giúp mình một hướng nghe, trái, phải, ra sau hay nhìn thẳng?",
+  "Mình vẫn chưa rõ hướng, bạn chỉ cần nói quay trái hoặc quay phải nha.": "Mình vẫn chưa rõ hướng, bạn chỉ cần nói quay trái hoặc quay phải nghe.",
+  "Ok, mình quay một vòng nè!": "Ok, mình quay một vòng nì!",
+  "Rồi, coi mình xoay nha!": "Rồi, coi mình xoay hè!",
+  "Dạ, mình bắt đầu quay đây!": "Dạ, chừ mình bắt đầu quay đây!",
+  "Có ngay, một vòng nha!": "Có ngay, một vòng nghe!",
+  "Coi mình quay nè!": "Coi mình quay nì!",
+  "Vậy mình xoay từ từ nha!": "Rứa mình xoay từ từ hè!",
+  "Cảm ơn bạn, mình quay nha!": "Cảm ơn bạn, mình quay nghe!",
+  "Được rồi, xoay vòng nè!": "Được rồi, xoay vòng nì!",
+  "Xong một vòng rồi nè!": "Xong một vòng rồi nì!",
+  "Tròn một vòng luôn rồi nha!": "Tròn một vòng luôn rồi nghe!",
+  "Mình quay đủ một vòng rồi nè.": "Mình quay đủ một vòng rồi nì.",
+  "Hết một vòng rồi, mình về chỗ cũ nè!": "Hết một vòng rồi, mình về chỗ cũ nì!",
+  "Một vòng trọn vẹn rồi nha bạn!": "Một vòng trọn vẹn rồi nghe bạn!",
+  "Mình dừng rồi, chưa quay hết vòng.": "Mình dừng rồi, chưa quay hết vòng mô.",
+  "Rồi, mình đứng lại, vòng này chưa xong nha.": "Rồi, mình đứng lại, vòng ni chưa xong nghe.",
+  "Mình bị lệch khỏi chỗ đứng nên dừng lại rồi, chưa quay hết vòng nha.": "Mình bị lệch khỏi chỗ đứng nên dừng lại rồi, chưa quay hết vòng nghe.",
+  "Chân mình trôi khỏi chỗ cũ, nên mình dừng giữa vòng cho an toàn nha.": "Chân mình trôi khỏi chỗ cũ, nên mình dừng giữa vòng cho an toàn hè.",
+  "Mình chưa quay được, nên mình đứng yên nha.": "Mình chưa quay được, nên mình đứng yên nghe.",
+  "Mình chưa xoay được vòng nào, vẫn đứng yên đây nha.": "Mình chưa xoay được vòng mô, vẫn đứng yên đây hè.",
+  "Có đồ sát mình quá, mình chưa quay một vòng được nha.": "Có đồ sát mình quá, mình chưa quay một vòng được mô nghe.",
+  "Gần mình đang có vật chắn, bạn dời ra giúp rồi mình quay nha.": "Gần mình đang có vật chắn, bạn dời ra giúp rồi mình quay hè."
+ },
+ "other": {
+  "Mình chưa thấy. Bạn chỉ giúp mình hướng nào nhé?": "Mình chưa thấy mô. Bạn chỉ giúp mình hướng mô được không?",
+  "Mình chưa thấy ở những chỗ vừa nhìn. Bạn nhớ nó ở phía nào không?": "Mấy chỗ vừa nhìn mình chưa thấy. Bạn nhớ nó ở phía mô không?",
+  "Mình tìm quanh đây chưa thấy. Bạn gợi ý chỗ để giúp mình nhé?": "Mình tìm quanh đây chưa thấy mô. Bạn gợi ý cho mình chỗ để với hè?",
+  "Tới nơi rồi nè, nó đây nè.": "Tới nơi rồi bạn ơi, nó đây nì.",
+  "Tới nơi rồi nè,": "Tới nơi rồi bạn ơi,",
+  "Mình tìm lại được rồi, tới nơi rồi nè,": "Mình tìm lại được rồi, tới nơi rồi đây,",
+  "nó đây nè.": "nó đây nì.",
+  "mà mình chưa nhìn rõ vị trí nên không chỉ tay được.": "mà mình chưa nhìn rõ chỗ nớ nên chưa chỉ tay được.",
+  "mà chỗ này mình với tay chỉ không tới.": "mà chỗ ni tay mình chỉ không tới.",
+  "mà tay mình chưa sẵn sàng nên mình không chỉ được.": "mà tay mình chưa sẵn sàng nên chưa chỉ được mô.",
+  "mà mình chỉ tay chưa được.": "mà mình chưa chỉ tay được mô.",
+  "Có {it} chắn đường rồi, bạn dời ra giúp mình nhé.": "Có {it} chắn đàng rồi, bạn dời ra giúp mình với hè.",
+  "Ơ, {it} ở ngay lối mình đi, bạn lấy ra giúp mình nha.": "Ơ, {it} ở ngay lối mình đi, bạn lấy ra giúp mình nghe.",
+  "Mình bị vướng {it} rồi, bạn dẹp qua một bên giúp mình với.": "Mình vướng {it} rồi, bạn dẹp sang một bên giúp mình với.",
+  "Phía trước có {it}, bạn dịch ra một chút cho mình qua nhé.": "Đàng trước có {it}, bạn dịch ra một tí cho mình qua nghe.",
+  "Phía trước vướng {it} nên mình dừng ở đây nha, mình chưa biết đi vòng.": "Đàng trước vướng {it} nên mình dừng ở đây nghe, mình chưa biết đi vòng.",
+  "Mình đứng sát {it} rồi, không đi thẳng tới được nữa bạn ơi.": "Có {it} ngay đàng trước, mình chưa đi thẳng tiếp được mô bạn ơi.",
+  "Bạn dùng tay cầm dừng mình nha, mình chưa chắc đã dừng hẳn.": "Bạn dùng tay cầm để dừng mình với, mình chưa chắc đã dừng hẳn.",
+  "Mình tới gần hơn rồi, mà còn chừng {left} mét nữa mới tới nơi. Bạn bảo mình đi tiếp nha.": "Mình tới gần hơn rồi, mà còn chừng {left} mét nữa mới tới. Bạn nói mình đi tiếp nghe.",
+  "Xa ghê, còn khoảng {left} mét nữa lận. Bạn muốn mình đi tiếp không?": "Đoạn còn lại chừng {left} mét nữa. Bạn cần thì nói mình đi tiếp nghe.",
+  "Mình dừng ở đây chút nha, từ đây tới đó còn khoảng {left} mét nữa.": "Mình dừng ở đây một tí đã, từ đây tới nớ còn khoảng {left} mét nữa.",
+  "Chưa tới đâu bạn ơi, còn chừng {left} mét nữa. Cần thì bạn kêu mình đi tiếp nhé.": "Chưa tới mô bạn ơi, còn khoảng {left} mét nữa. Cần thì bạn gọi mình đi tiếp hè.",
+  "Gần tới rồi, còn một chút nữa thôi. Bạn bảo mình đi tiếp nha.": "Gần tới rồi, còn một tí nữa thôi. Bạn nói mình đi tiếp nghe.",
+  "Mình dừng hơi sớm, còn một đoạn ngắn nữa mới tới nơi.": "Mình dừng hơi sớm hè, còn một đoạn ngắn nữa mới tới.",
+  "Còn chút xíu nữa là tới, bạn kêu mình đi tiếp nhé.": "Còn tí nữa là tới, bạn gọi mình đi tiếp hè.",
+  "Mình đi được một đoạn rồi mà chưa tới nơi. Bạn bảo mình đi tiếp nha.": "Mình đi được một đoạn rồi mà chưa tới mô. Bạn nói mình đi tiếp nghe.",
+  "Chỗ đó hơi xa, mình chưa tới được. Bạn kêu mình đi tiếp nhé.": "Mình chưa tới được chỗ nớ. Bạn gọi mình đi tiếp hè.",
+  "Mình dừng ở đây chút nha, vẫn chưa tới nơi đâu.": "Mình dừng ở đây một tí đã, vẫn chưa tới nơi mô.",
+  "Mình đi tới {far} nha, phía trước trống rồi chứ bạn?": "Mình đi tới {far} nghe, đàng trước trống rồi chứ bạn?",
+  "Mình tiến lên {far} nhé, trước mặt mình trống chưa bạn?": "Mình tiến lên {far} hè, trước mặt mình trống chưa bạn?",
+  "Mình đi thẳng {far} nhé, đằng trước trống rồi phải không bạn?": "Mình đi thẳng {far} nghe, phía trước trống rồi phải không bạn?",
+  "Mình lùi {far} nhé, phía sau trống chưa bạn?": "Mình lùi {far} nghe, đàng sau trống chưa bạn?",
+  "Mình lùi lại {far} nha, sau lưng mình trống rồi chứ bạn?": "Mình lùi lại {far} hè, sau lưng mình trống rồi chứ bạn?",
+  "Để mình lùi {far} nhé, đằng sau trống rồi phải không bạn?": "Để mình lùi {far} nghe, phía sau trống rồi phải không bạn?",
+  "Nghe nè.": "Nghe đây nì.",
+  "Mình kể nhé.": "Để mình kể cho mà nghe.",
+  "Có chuyện này hay lắm.": "Có chuyện ni hay lắm.",
+  "Bạn muốn mình vẫy tay, thả tim hay bắt tay nào?": "Bạn muốn mình vẫy tay, thả tim hay bắt tay hè?",
+  "Bạn muốn mình nhìn lại rồi đếm thử không?": "Bạn có muốn mình nhìn lại rồi đếm thử không hè?",
+  "Bạn đưa tay lên để mình đếm lại nha?": "Bạn đưa tay lên cho mình đếm lại hè?",
+  "{self_cap} vẫy tay chào {call} nè!": "{self_cap} vẫy tay chào {call} đây nì!",
+  "Chào {call} nha, {self_w} vẫy tay đây!": "Chào {call} nghe, {self_w} vẫy tay đây!",
+  "Hế lô {call}, {self_w} giơ tay chào {call} nhé!": "Hế lô {call}, {self_w} giơ tay chào {call} hè!",
+  "{self_cap} gửi {call} một cái vẫy tay thật tươi nha!": "{self_cap} vẫy tay thật tươi với {call} nghe!",
+  "Xin chào {call} nhé!": "Xin chào {call} hè!",
+  "Thả tim tặng {call} nè!": "Thả tim tặng {call} đây nì!",
+  "Gửi {call} một trái tim siêu to nhé!": "Gửi {call} một trái tim to thật to nghe!",
+  "{self_cap} tặng {call} chiếc tim nha!": "{self_cap} tặng {call} trái tim hè!",
+  "Bắn tim cho {call} đây nè!": "Bắn tim cho {call} đây!",
+  "Một trái tim nhỏ xinh dành cho {call} nhé!": "Một trái tim nhỏ xinh dành cho {call} nghe!",
+  "Bắt tay làm quen với {call} nhé!": "Bắt tay làm quen với {call} hè!",
+  "Rất vui được bắt tay {call} nha!": "Được bắt tay {call} vui lắm nghe!",
+  "{self_cap} đưa tay bắt tay {call} nè!": "{self_cap} đưa tay bắt tay {call} đây nì!",
+  "Hợp tác vui vẻ nhé {call}!": "Cùng nhau vui vẻ hè {call}!",
+  "Bắt tay một cái thật thân thiện nào {call}!": "Bắt tay một cái cho thân hè {call}!",
+  "Để {self_w} tạo dáng thật ngầu cho {call} xem nha!": "Để {self_w} đứng một dáng thật ngầu cho {call} hè!",
+  "Một, hai, ba… tạo dáng nè {call}!": "Một, hai, ba, tạo dáng đây {call} ơi!",
+  "{self_cap} làm dáng chuẩn rồi đó, {call} thấy ngầu hông?": "{self_cap} tạo dáng ngầu cho {call} xem đây nì!",
+  "Tạo dáng cực chất tặng {call} nhé!": "Dáng ni tặng {call} nghe!",
+  "Chuẩn bị nhé {call}, {self_w} lên dáng ngay đây!": "Sẵn sàng nghe {call}, {self_w} tạo dáng liền đây!",
+  "Cố lên nhé {call}, {self_w} cổ vũ hết mình nè!": "Gắng lên {call} hè, {self_w} cổ vũ hết mình đây!",
+  "Quyết tâm nào {call} ơi!": "Quyết tâm lên {call} ơi!",
+  "{self_cap} giơ nắm tay tiếp thêm năng lượng cho {call} nha!": "{self_cap} giơ nắm tay tiếp sức cho {call} đây nì!",
+  "Làm được mà {call}, cố lên nha!": "Mần được mà {call}, gắng lên nghe!",
+  "Năng lượng đầy bình luôn, cố lên nhé {call}!": "Sức còn đầy, gắng lên hè {call}!",
+  "Tặng {call} một món quà nhỏ nè!": "Tặng {call} một món quà nhỏ đây nì!",
+  "{self_cap} gửi {call} phần quà nha, nhận lấy nhé!": "{self_cap} có phần quà gửi {call} đây nì!",
+  "Một món quà xinh từ {self_w} dành tặng {call} nè!": "Một món quà xinh của {self_w} tặng {call} đây!",
+  "Gửi tặng {call} nhé, chúc {call} thật vui nha!": "Gửi tặng {call} nghe, chúc {call} thật vui hè!",
+  "{self_cap} trao quà cho {call} đây nè!": "{self_cap} trao quà cho {call} đây nghe!",
+  "Mình nhìn chưa rõ hết mọi người, bạn đứng thoáng ra một chút để mình xem lại nhé.": "Mình nhìn chưa rõ hết mọi người, bạn đứng thoáng ra một tí cho mình xem lại nghe.",
+  "Chỗ này hơi khuất nên mình chưa thấy rõ để đếm vội, chờ mình nhìn lại nha.": "Chỗ ni hơi khuất nên mình chưa đếm vội được, chờ mình nhìn lại hè.",
+  "Mình ngó qua thấy hơi lờ mờ nên chưa rõ hết, bạn xích ra sáng chút giúp mình nhé.": "Mình nhìn thấy hơi mờ nên chưa rõ hết, bạn đứng ra chỗ sáng giúp mình với.",
+  "Mình chưa nhìn rõ tay bạn lắm, bạn đưa tay lên cao chút để mình xem nhé.": "Mình nhìn chưa rõ tay bạn mô, bạn đưa tay lên cao tí cho mình xem nghe.",
+  "Tay bạn đang bị khuất rồi, bạn xoay lòng bàn tay về phía mình một chút nha.": "Tay bạn bị khuất rồi, bạn xoay lòng bàn tay về phía mình một tí hè.",
+  "Hơi khó nhìn các ngón tay rồi, bạn xòe tay thẳng hơn chút để mình đếm chuẩn nhé.": "Ngón tay hơi khó nhìn, bạn xòe thẳng hơn tí cho mình đếm với.",
+  "Ôi, lúc này mình chưa nhìn được, lát nữa bạn rủ mình xem lại nhé.": "Ôi, chừ mình chưa nhìn được, tí nữa bạn rủ mình xem lại nghe.",
+  "Ừ, vậy mình không nhìn nữa đâu.": "Ừ, rứa thì mình không nhìn nữa mô.",
+  "Bạn muốn mình đếm người hay đếm ngón tay nè?": "Bạn muốn mình đếm người hay đếm ngón tay hè?",
+  "Chuyện này mình chưa chắc lắm nên chưa dám nói bừa đâu.": "Chuyện ni mình chưa chắc nên không dám nói bừa mô.",
+  "Cái này mình chưa có thông tin rồi, bạn hỏi giúp mình anh chị ban tổ chức nhé.": "Cái ni mình chưa có thông tin rồi, bạn hỏi giúp mình anh chị ban tổ chức nghe.",
+  "Ôi, phần này mình chưa rõ lắm. Bạn thử hỏi cô chú nhân viên gần đây xem sao nha.": "Ôi, phần ni mình chưa rõ mô. Bạn thử hỏi cô chú nhân viên gần đây xem răng hè.",
+  "Tiếc quá, chuyện này mình chưa nắm được. Bạn hỏi người phụ trách sự kiện giúp mình nhé.": "Tiếc hè, chuyện ni mình chưa nắm được. Bạn hỏi người phụ trách sự kiện giúp mình với.",
+  "Cái đó mình không biết chắc đâu, bạn hỏi cô chú ở quầy cho chuẩn nha.": "Cái nớ mình không biết chắc mô, bạn hỏi cô chú ở quầy cho chuẩn nghe.",
+  "Chưa ai dặn mình về chuyện đó cả, bạn hỏi anh chị nhân viên bên cạnh xem nhé.": "Chưa ai dặn mình chuyện nớ cả, bạn hỏi anh chị nhân viên bên cạnh xem nghe.",
+  "Mình không dám đoán bừa chỗ này đâu, bạn ghé hỏi ban tổ chức cho yên tâm nha.": "Mình không dám đoán bừa chỗ ni mô, bạn ghé hỏi ban tổ chức cho yên tâm hè.",
+  "Mình làm được động tác đó nè. Nếu muốn xem thì bạn cứ bảo mình làm nhé.": "Động tác nớ mình mần được đó. Bạn muốn xem thì cứ nói mình nghe.",
+  "Tất nhiên là được chứ! Lúc nào thích xem bạn cứ rủ mình làm nha.": "Được chứ bạn! Khi mô thích xem thì bạn cứ rủ mình mần hè.",
+  "Có chứ, cái đó mình làm quen lắm. Muốn thử ngay thì cứ gọi mình nhé.": "Có chứ, cái nớ mình mần quen rồi. Muốn thử thì bạn cứ gọi mình nghe.",
+  "Mình biết làm động tác đó, mà lúc này chưa làm được thôi. Lát nữa bạn rủ mình lại nhé.": "Mình biết mần động tác nớ, mà chừ chưa mần được thôi. Tí nữa bạn rủ lại mình nghe.",
+  "Động tác đó mình làm được, nhưng giờ đang tạm nghỉ tay chút rồi. Chút nữa mình làm cho bạn xem nha.": "Động tác nớ mình mần được, mà chừ thì chưa được mô. Khi khác bạn rủ lại mình hè.",
+  "Mình rành động tác đó lắm, tiếc là bây giờ chưa thực hiện được. Hẹn bạn lát nữa nhé.": "Mình quen động tác nớ lắm, tiếc là chừ chưa mần được. Hẹn bạn lần sau nghe.",
+  "Mình không chạy ra ngoài được đâu, để an toàn mình chỉ ở quanh đây chơi cùng bạn thôi nhé.": "Mình không chạy ra ngoài được mô, cho an toàn thì mình chỉ nhởi quanh đây với bạn thôi nghe.",
+  "Ui, mình không ra ngoài cổng chạy được đâu. Mình đứng ở đây nói chuyện với bạn cho an toàn nha.": "Ui, mình không chạy ra cổng được mô. Mình đứng đây nói chuyện với bạn cho an toàn hè.",
+  "Ra ngoài xa thì mình không đi được rồi, mình ở lại đây bầu bạn cùng bạn nha.": "Ra ngoài ngái rứa thì mình không đi được, mình ở đây nói chuyện với bạn nghe.",
+  "Lúc này mình chưa nhìn rõ vật hay màu sắc đó qua camera được, bạn kể cho mình nghe hoặc lát nữa có mạng mình xem giúp bạn nhé.": "Chừ mình chưa xem được qua camera, bạn tả cho mình nghe, hay khi mô có mạng mình xem lại hè.",
+  "Giờ mình chưa xem kỹ được món đó đang trông thế nào đâu, bạn mô tả sơ cho mình đoán thử đi.": "Chừ mình chưa xem kỹ được món nớ ra răng mô, bạn tả sơ cho mình đoán thử hè.",
+  "Mình chưa nhìn rõ được chi tiết đó lúc này rồi, bạn kể cho mình nghe xem nó giống cái gì nha.": "Mình chưa nhìn rõ được chỗ nớ mô, bạn kể cho mình nghe thử nó giống cái chi hè.",
+  "Haha, câu đố mẹo này làm khó mình rồi đó! Bạn bật mí đáp án cho mình nghe với nhé.": "Ha ha, câu đố ni mần khó mình rồi! Bạn nói đáp án cho mình nghe với hè.",
+  "Ui, câu này xoắn não quá, mình chịu thua luôn nè. Bạn nói đáp án cho mình học lỏm đi!": "Ui, câu ni xoắn cả não, mình chịu thua luôn. Bạn nói đáp án cho mình học với!",
+  "Chà, mình nghĩ mãi mà vẫn chưa ra đâu. Bạn đoán hay bật mí luôn cho mình nghe với nha!": "Chà, mình nghĩ mãi mà chưa ra mô. Bạn nói luôn cho mình nghe với hè!",
+  "Hì, câu này lắt léo thật đấy, não mình quay vòng vòng rồi. Bạn cho mình biết đáp án đi!": "Hì, câu ni lắt léo hè, đầu mình quay vòng vòng rồi. Bạn cho mình biết đáp án với!",
+  "Trời ơi, bạn đố khó quá đi mất! Mình xin đầu hàng, bật mí ngay đi nào.": "Trời ơi, bạn đố chi mà khó rứa! Mình xin thua, bạn nói đáp án đi hè.",
+  "Mình chưa nghe rõ lắm, bạn nói lại giúp mình một chút nhé.": "Mình nghe chưa rõ lắm, bạn nói lại giúp mình với hè.",
+  "Ôi, mình nhìn quanh chưa thấy ai đứng trước mặt cả.": "Ôi, mình nhìn quanh mà chưa thấy ai đứng trước mặt cả.",
+  "Chỗ trước mặt mình hiện chưa có ai đâu nè.": "Trước mặt mình chừ chưa có ai mô.",
+  "Mình ngó thử rồi mà chưa thấy ai ở đây cả.": "Mình nhìn thử rồi mà chưa thấy ai ở đây cả.",
+  "Trước mặt mình đang vắng, chưa thấy ai hết nha.": "Trước mặt mình đang vắng, chưa thấy ai hết.",
+  "Lúc này chưa có ai đứng trong tầm nhìn của mình đâu.": "Chừ chưa có ai đứng trong tầm nhìn của mình mô.",
+  "Ủa, trống trơn à, mình chưa thấy ai hết nhé.": "Ơ, trống trơn hè, mình chưa thấy ai cả.",
+  "Chỗ này tạm thời chưa thấy bóng ai nha.": "Chỗ ni chừ chưa thấy bóng ai mô.",
+  "Giờ còn %d người nhé.": "Chừ còn %d người nghe.",
+  "Bớt đi rồi, hiện chỉ còn %d người thôi nha.": "Bớt đi rồi, chừ chỉ còn %d người thôi.",
+  "Mình nhìn lại thấy còn %d người nè.": "Mình nhìn lại thấy còn %d người đây.",
+  "Lúc này giảm xuống còn %d người rồi đó.": "Chừ giảm xuống còn %d người rồi đó.",
+  "Ồ, giờ còn lại %d người thôi.": "Ồ, chừ còn lại %d người thôi hè.",
+  "Giờ có thêm %d người, thành %d người nhé.": "Chừ có thêm %d người, thành %d người nghe.",
+  "Mới vào thêm %d người nữa, tổng là %d người nha.": "Mới thêm %d người nữa, cả thảy là %d người đó.",
+  "Đông hơn rồi, tăng %d người nên giờ có %d người nè.": "Đông hơn rồi, thêm %d người nên chừ có %d người hè.",
+  "Thêm %d người so với lúc nãy, tổng cộng %d người nhé.": "Thêm %d người so với khi nãy, cộng lại là %d người nghe.",
+  "Mình đếm lại là %d người, nhiều hơn trước %d người đó.": "Mình đếm lại là %d người, nhiều hơn khi trước %d người đó.",
+  "Mình thấy %d người ở trước mặt nhé.": "Mình thấy %d người ở trước mặt đây.",
+  "Có %d người trước mặt nè.": "Có %d người trước mặt nghe.",
+  "Mình đếm được %d người nha.": "Mình đếm được %d người đó.",
+  "Trước mặt mình đang có %d người.": "Trước mặt mình chừ có %d người.",
+  "Nhìn nhanh thì có %d người ở đây đó.": "Nhìn nhanh thì có %d người ở đây hè.",
+  "Hiện tại có %d người đang đứng trước mình nè.": "Chừ có %d người đang đứng trước mình đây.",
+  "Mình vừa đếm kỹ rồi, %d người nhé.": "Mình vừa đếm kỹ rồi, %d người nghe.",
+  "Cả thảy %d người trong khung nhìn nha.": "Cả thảy mình nhìn thấy %d người đó.",
+  "Ồ, có %d người trước mặt mình nè.": "Ồ, có %d người trước mặt mình đây nì.",
+  "Ơ, bạn đang nắm tay lại mà, chưa xòe ngón nào đâu nè.": "Ơ, bạn đang nắm tay lại mà, chưa xòe ngón mô hết.",
+  "Mình thấy bạn đang nắm tay lại rồi, chưa xòe ngón nào đâu.": "Mình thấy bạn nắm tay lại rồi, chưa có ngón mô xòe ra.",
+  "Bạn đang nắm chặt tay mà, đâu có giơ ngón nào đâu nha.": "Bạn đang nắm chặt tay mà, chưa giơ ngón mô ra cả.",
+  "Chưa có ngón nào xòe ra hết đó bạn ơi.": "Chưa có ngón mô xòe ra hết bạn ơi.",
+  "Tay đang khép lại rồi nên là 0 ngón nhé.": "Tay đang khép lại rồi nên là 0 ngón nghe.",
+  "Mình chưa thấy ngón nào giơ lên cả nha.": "Mình chưa thấy ngón mô giơ lên cả.",
+  "Giờ là %d ngón tay nhé.": "Chừ là %d ngón tay nghe.",
+  "Đổi rồi nè, giờ bạn đang giơ %d ngón nha.": "Đổi rồi đây, chừ bạn đang giơ %d ngón hè.",
+  "Mình nhìn lại thấy %d ngón tay rồi.": "Mình nhìn lại thấy %d ngón tay đó.",
+  "Hiện tại là %d ngón tay đó.": "Bây chừ là %d ngón tay đó.",
+  "Cập nhật nhé, đang có %d ngón tay nè.": "Mình đếm lại nghe, đang có %d ngón tay đây.",
+  "Mình thấy %d ngón tay nhé.": "Mình thấy %d ngón tay nghe.",
+  "Bạn đang giơ %d ngón tay nè.": "Bạn đang giơ %d ngón tay đây.",
+  "Có %d ngón tay nha.": "Có %d ngón tay hè.",
+  "Mình đếm được %d ngón tay.": "Mình đếm được %d ngón tay đó.",
+  "Nhìn rõ rồi, %d ngón tay đó.": "Nhìn rõ rồi, %d ngón tay nghe.",
+  "Đúng %d ngón tay đang xòe ra nhé.": "Đúng %d ngón tay đang xòe ra đó.",
+  "Mình soi thấy %d ngón nè.": "Mình nhìn thấy %d ngón đây nì.",
+  "Tay bạn đang giơ %d ngón nha.": "Tay bạn đang giơ %d ngón đó.",
+  "Đang có %s %s thôi mà, nên mình không tính kiểu đó được đâu.": "Đang có %s %s thôi mà, nên mình không tính kiểu nớ được mô.",
+  "Có mỗi %s %s thôi, nên phép tính này không trừ vậy được nè.": "Có mỗi %s %s thôi, nên không trừ rứa được mô.",
+  "Mình chỉ thấy có %s %s thôi, chưa đủ để bớt nhiều như thế đâu.": "Mình chỉ thấy có %s %s thôi, chưa đủ để bớt nhiều rứa mô.",
+  "Nếu từ %s %s mà %s thì hết sạch, chẳng còn %s nào đâu.": "Nếu từ %s %s mà %s thì hết sạch, không còn %s mô cả.",
+  "Nếu đang có %s %s mà %s thì không còn %s nào nữa nè.": "Nếu đang có %s %s mà %s thì không còn %s mô nữa.",
+  "Nếu lấy %s %s mà %s thì coi như không còn %s nào hết nha.": "Nếu lấy %s %s mà %s thì là không còn %s mô hết.",
+  "Nếu từ %s %s mà %s thì tính ra sẽ có %s %s đó.": "Nếu từ %s %s mà %s thì tính ra có %s %s đó.",
+  "Nếu đang từ %s %s mà %s thì có %s %s nè.": "Nếu đang từ %s %s mà %s thì có %s %s nghe.",
+  "Nếu lấy %s %s mà %s thì sẽ có %s %s nha.": "Nếu lấy %s %s mà %s thì sẽ có %s %s hè.",
+  "Nếu giữ %s %s rồi %s thì mình nhẩm ra là có %s %s đó bạn.": "Nếu giữ %s %s rồi %s thì mình nhẩm ra là có %s %s nghe bạn.",
+  "Lúc nãy mình nhìn chưa rõ lắm nên chưa dám chắc con số đâu.": "Khi nãy mình nhìn chưa rõ nên chưa dám chắc con số mô.",
+  "Lúc nãy mình chưa đếm nên chưa có số để nhắc lại cho bạn đâu.": "Khi nãy mình chưa đếm nên chưa có số để nhắc lại cho bạn mô.",
+  "người": "Khi nãy mình nhìn quanh mà chưa thấy ai cả.",
+  "Lúc nãy mình nhìn quanh chưa thấy ai cả.": "Khi nãy bạn đang nắm tay lại đó.",
+  "Lúc nãy mình đếm được %s %s đó.": "Khi nãy mình đếm được %s %s đó.",
+  "Hồi nãy mình nhớ là có %s %s nha.": "Mình nhớ khi nãy là có %s %s nghe.",
+  "Mới vừa rồi mình thấy %s %s nè.": "Mới vừa rồi mình thấy %s %s đây.",
+  "Mình vẫn nhớ rõ, lúc nãy là %s %s đó bạn.": "Mình còn nhớ rõ, khi nãy là %s %s đó bạn.",
+  "Lần trước mình ghi nhận là %s %s nhé.": "Lần trước mình đếm là %s %s nghe.",
+  "Theo trí nhớ vừa rồi thì là %s %s nha.": "Theo mình nhớ thì vừa rồi là %s %s hè.",
+  "Trước đó một chút là %s %s đó.": "Trước đó một tí là %s %s đó.",
+  "Đừng lo nhé, bạn đứng yên ở đây một chút rồi gọi cô chú nhân viên gần nhất giúp tìm người nhà nha.": "Đừng lo nghe, bạn đứng yên ở đây một tí rồi gọi cô chú nhân viên gần nhất tìm người nhà giúp hè.",
+  "Mình không biết người nhà bạn đang ở đâu, bạn ở nguyên chỗ an toàn và nhờ nhân viên ban tổ chức hỗ trợ nhé.": "Mình không biết người nhà bạn đang ở mô, bạn ở yên chỗ an toàn rồi nhờ nhân viên ban tổ chức giúp nghe.",
+  "Bình tĩnh nha, bạn cứ đứng yên chỗ đông người sáng sủa rồi nhờ cô chú có thẻ nhân viên hỗ trợ tìm giúp nhé.": "Bình tĩnh nghe, bạn cứ đứng yên chỗ sáng, đông người rồi nhờ cô chú có thẻ nhân viên tìm giúp hè.",
+  "Mình không tự gọi người nhà được, nên bạn ở yên ngay đây và báo bác bảo vệ hoặc nhân viên gần nhất nha.": "Mình không tự gọi người nhà được, nên bạn ở yên ngay đây rồi báo bác bảo vệ hoặc nhân viên gần nhất nghe.",
+  "Bạn muốn tính tiếp với số nào nhỉ?": "Bạn muốn tính tiếp với số mô hè?",
+  "Việc đó bắt đầu lúc mấy giờ vậy bạn?": "Việc nớ bắt đầu lúc mấy giờ rứa bạn?",
+  "Việc đó kéo dài bao lâu vậy bạn?": "Việc nớ kéo dài bao lâu rứa bạn?",
+  "Bây giờ là mấy giờ rồi bạn?": "Chừ là mấy giờ rồi bạn?",
+  "Bạn muốn tính theo đơn vị nào nhỉ?": "Bạn muốn tính theo đơn vị mô hè?",
+  "Ý bạn là qua sang ngày hôm sau đúng không?": "Ý bạn là qua ngày hôm sau phải không?",
+  "Bạn đang nói giờ buổi sáng hay buổi chiều nhỉ?": "Bạn đang nói giờ buổi sáng hay buổi chiều hè?",
+  "Bạn đang nói về giờ hay muốn mình tính phép chia?": "Bạn đang nói về giờ hay muốn mình mần phép chia?",
+  "Bạn muốn tính tiếp từ số nào nhỉ?": "Bạn muốn tính tiếp từ số mô hè?",
+  "Giá ban đầu là bao nhiêu vậy bạn?": "Giá ban đầu là bao nhiêu rứa bạn?",
+  "Mình không chia cho 0 được đâu bạn.": "Mình không chia cho 0 được mô bạn.",
+  "Hai đơn vị này khác loại nên mình không tính chung được đâu bạn.": "Hai đơn vị ni khác loại nên mình không tính chung được mô bạn.",
+  "À, lúc đó sẽ là %s đó bạn.": "À, khi nớ là %s đó bạn.",
+  "Dễ quá nhỉ, tới lúc đó là %s nha!": "Dễ rứa hè, tới khi nớ là %s nghe!",
+  "Tính trong chớp mắt luôn, rơi vào %s nè. Bạn thấy mình siêu hông?": "Tính cái là ra, rơi vào %s đây. Bạn thấy mình giỏi không?",
+  "Xem nào, đồng hồ chỉ %s đó bạn!": "Để xem hè, đồng hồ chỉ %s đó bạn!",
+  "Xong ngay, đúng %s nha bạn! Có cần mình tính tiếp hông?": "Xong rồi, đúng %s nghe bạn! Có cần mình tính tiếp không?",
+  "Ùi câu này dễ ợt, tới lúc đó là %s liền nè!": "Ui, câu ni dễ, tới khi nớ là %s đây nì!",
+  "Vậy là còn %s nữa thôi nha.": "Rứa là còn %s nữa thôi nghe.",
+  "Tính ra còn %s nữa đó bạn.": "Tính ra còn %s nữa đó bạn hè.",
+  "Mình nhẩm thấy còn %s nữa nè.": "Mình nhẩm thấy còn %s nữa đây.",
+  "Còn chừng %s nữa là tới rồi đó.": "Còn chừng %s nữa là tới rồi hè.",
+  "Đếm lại thì còn %s nữa thôi bạn ơi.": "Đếm lại thì còn %s nữa thôi bạn hè.",
+  "Khoảng đó mất %s nha bạn.": "Khoảng nớ mất %s nghe bạn.",
+  "Tính ra là %s đó.": "Tính ra là %s đó bạn hè.",
+  "Vậy là hết khoảng %s nè.": "Rứa là hết khoảng %s nghe.",
+  "Từ lúc đó tới giờ là tròn %s nha.": "Cả khoảng nớ là %s hè.",
+  "Dễ quá nhỉ, ra %s luôn nè!": "Dễ rứa hè, ra %s luôn đây!",
+  "Tính trong chớp mắt, đúng %s đó bạn! Bạn thấy mình siêu hông?": "Tính cái là ra, đúng %s đó bạn! Bạn thấy mình giỏi không?",
+  "Ùi câu này dễ ợt, bằng %s nha!": "Ui, câu ni dễ, bằng %s nghe!",
+  "Ồ, %s đó bạn, mình nhẩm nhanh ghê chưa?": "Ồ, %s đó bạn, mình nhẩm nhanh hè?",
+  "Xong ngay, đáp án là %s nhé! Đố tiếp đi nào!": "Xong rồi, đáp án là %s nghe! Bạn đố tiếp đi hè!",
+  "Mình tính nhanh như chớp rồi, chuẩn %s luôn đó!": "Mình tính nhanh như chớp, đúng %s luôn đó!",
+  "Chà, nhẩm cái một là ra %s liền nè. Thấy mình giỏi hông?": "Chà, nhẩm một cái là ra %s liền. Bạn thấy mình giỏi không?",
+  "Mình nhẩm ra là %s nha, bạn thử kiểm tra xem đúng hông!": "Mình nhẩm ra là %s nghe, bạn thử xem đúng không hè!",
+  "Tít tít, kết quả là %s đó bạn ơi!": "Tít tít, kết quả là %s đây bạn ơi!",
+  "À, ra %s nè, câu này làm khó mình chưa nổi đâu!": "À, ra %s đây, câu ni chưa mần khó mình được mô!",
+  "Mình chưa có thông tin về %s. Bạn hỏi cô chú nhân viên ở đây giúp mình nhé.": "Mình chưa có thông tin về %s. Bạn hỏi cô chú nhân viên ở đây giúp mình với.",
+  "Ôi, %s thì mình không biết rồi. Bạn thử hỏi mẹ hoặc cô chú nhân viên xem sao nha.": "Ôi, %s thì mình không biết rồi. Bạn thử hỏi mẹ hoặc cô chú nhân viên xem răng hè.",
+  "Mình chưa biết về %s. Bạn nhỏ thì hỏi ba mẹ, người lớn thì hỏi nhân viên giúp mình nhé.": "Mình chưa biết về %s mô. Bạn nhỏ thì hỏi ba mẹ, người lớn thì hỏi nhân viên giúp mình nghe.",
+  "Câu này mình chịu thua rồi, mình không rõ về %s. Bạn hỏi nhân viên gần đây nhé.": "Câu ni mình chịu thua rồi, mình không rõ về %s. Bạn hỏi nhân viên gần đây hè.",
+  "Chưa ai nói cho mình biết về %s, nên mình không dám nói bừa đâu. Bạn hỏi ba mẹ hoặc nhân viên nha.": "Chưa ai nói cho mình biết về %s, nên mình không dám nói bừa mô. Bạn hỏi ba mẹ hoặc nhân viên nghe.",
+  "Mình không có thông tin về %s. Mấy cô chú nhân viên rành hơn mình, bạn hỏi thử nhé.": "Mình không có thông tin về %s. Mấy cô chú nhân viên rành hơn mình, bạn hỏi thử hè.",
+  "Ôi, chỗ %s này mình chịu rồi chưa biết đâu. Bạn hỏi anh chị nhân viên giúp mình nha.": "Ôi, chỗ %s ni mình chưa biết mô. Bạn hỏi anh chị nhân viên giúp mình với.",
+  "Mình chưa được dặn kỹ về %s nên không dám nói đại đâu, bạn hỏi cô chú nhân viên gần đó cho chắc nhé.": "Mình chưa được dặn kỹ về %s nên không dám nói đại mô, bạn hỏi cô chú nhân viên gần đó cho chắc nghe.",
+  "Ừ, mình không nhắc chuyện đó nữa nha.": "Ừ, mình không nhắc chuyện nớ nữa mô.",
+  "Được rồi, mình quên hẳn chuyện đó rồi nhé.": "Được rồi, mình quên hẳn chuyện nớ rồi nghe.",
+  "Rồi nè, mình gạt chuyện đó qua một bên luôn.": "Rồi hè, mình gạt chuyện nớ sang một bên luôn.",
+  "Ừ, mình sẽ không ghi nhớ chuyện đó nữa.": "Ừ, mình sẽ không ghi nhớ chuyện nớ nữa.",
+  "Yên tâm nha, mình không lưu chuyện đó lại đâu.": "Yên tâm nghe, mình không lưu chuyện nớ lại mô.",
+  "Mình nghe rồi, từ giờ mình không ghi nhớ phần đó nữa nhé.": "Mình nghe rồi, từ chừ mình không ghi nhớ phần nớ nữa nghe.",
+  "Mình chưa nghe rõ, bạn nói lại giúp mình nhé.": [
+   "Mình chưa nghe rõ, bạn nói lại giúp mình với.",
+   "Mình chưa nghe rõ, bạn nói lại giúp mình với."
+  ],
+  "Bạn muốn mình nhìn thử không?": [
+   "Bạn có muốn mình nhìn thử không hè?",
+   "Bạn có muốn mình nhìn thử không hè?"
+  ],
+  "Mình đang mất mạng nên chưa làm việc đó được, nhưng vẫn trò chuyện với bạn được nè.": "Mình đang mất mạng nên chưa mần việc nớ được, mà vẫn nói chuyện với bạn được nghe.",
+  "Mình chưa đo được khoảng cách nên không nói chính xác được.": "Mình chưa đo được khoảng cách nên không nói chính xác được mô.",
+  "Mình đang gặp trục trặc, bạn đợi chút rồi nói lại giúp mình nhé.": "Mình đang gặp trục trặc, bạn đợi một tí rồi nói lại giúp mình nghe.",
+  "Hì, {call} trêu {self_w} đúng không? Rồi nha, {self_w} giữ yên ngay đây!": "Hì, {call} trêu {self_w} phải không? Rồi, {self_w} giữ yên ngay đây!",
+  "Ơ vừa mới làm xong đã bảo thôi rồi! Được nè, {self_w} cất tay lại nhé.": "Ơ, vừa mần xong đã nói thôi rồi! Được, {self_w} hạ tay xuống nghe.",
+  "Hiểu rồi nha, {self_w} ngừng ngay đây — {call} chỉ đùa chút thôi đúng hông?": "Hiểu rồi hè, {self_w} dừng lại đây, {call} chỉ đùa tí thôi phải không?",
+  "Ui, {call} đổi ý nhanh ghê! Rồi, {self_w} đứng yên nha.": "Ui, {call} đổi ý nhanh rứa! Rồi, {self_w} đứng yên nghe.",
+  "Bắt bài rồi nha, {call} đang chọc {self_w} chứ gì! {self_cap} nghỉ tay liền đây.": "Biết rồi hè, {call} đang chọc {self_w} đó! {self_cap} nghỉ tay liền đây.",
+  "Được rồi nè, {self_w} không làm nữa đâu — {call} trêu {self_w} vui quá ha!": "Được rồi, {self_w} không mần nữa mô, {call} trêu {self_w} vui rứa hè!",
+  "Dạ {self_w} nghe rồi ạ, {self_w} dừng ngay nhé {call}!": "Dạ {self_w} nghe rồi ạ, {self_w} dừng ngay đây {call}!",
+  "Dạ vâng, {self_w} giữ yên liền để {call} thoải mái nha!": "Dạ vâng, {self_w} giữ yên liền cho {call} thoải mái ạ!",
+  "Hì, {call} nhắc {self_w} dừng là {self_w} cất tay ngay ạ.": "Hì, {call} nhắc {self_w} dừng là {self_w} cất tay liền ạ.",
+  "Dạ được rồi ạ, {self_w} không làm nữa đâu {call}.": "Dạ {call}, {self_w} không mần nữa mô ạ.",
+  "Ừ, {self_w} giữ yên nhé.": "Ừ, {self_w} giữ yên đây.",
+  "Rồi nha, {self_w} không làm đâu.": "Rồi, {self_w} không mần mô.",
+  "Được nè, {self_w} đứng yên chờ {call} nhé.": "Được hè, {self_w} đứng yên chờ {call} nghe.",
+  "Okie {call}, {self_w} tạm nghỉ tay nha.": "Ok {call}, {self_w} nghỉ tay một tí hè.",
+  "Dạ, {self_w} nghe rồi, giữ yên ngay nhé.": "Dạ, {self_w} nghe rồi, giữ yên ngay đây.",
+  "Chào {call} nhé!": "Chào {call} nghe!",
+  "Chào {call}! Rất vui được gặp {call}.": "Chào {call}! Gặp {call} vui lắm.",
+  "Chào {call}! {self_cap} nghe đây.": "Chào {call}! {self_cap} đang nghe đây.",
+  "Hế lô {call} nha, hôm nay {call} thế nào?": "Hế lô {call}, bựa ni {call} ra răng?",
+  "Chào {call} nè! Có gì vui kể {self_w} nghe nhé.": "Chào {call} hè! Có chi vui kể {self_w} nghe với.",
+  "{self_cap} chào {call} nhé! Cần gì {call} cứ hỏi nha.": "{self_cap} chào {call} nghe! Cần chi {call} cứ hỏi hè.",
+  "Xin chào {call}, {self_w} sẵn sàng trò chuyện rồi nè!": "Xin chào {call}, {self_w} sẵn sàng nói chuyện rồi đây!",
+  "Không có gì đâu {call}.": "Không có chi mô {call}.",
+  "Có gì đâu, {call} cứ gọi {self_w} khi cần nhé.": "Có chi mô, {call} cứ gọi {self_w} khi cần nghe.",
+  "{self_cap} vui vì giúp được {call}.": "{self_cap} vui vì giúp được {call} đó.",
+  "Hông có chi đâu nè, giúp {call} là {self_w} vui rồi!": "Không có chi, giúp được {call} là {self_w} vui rồi!",
+  "Dạ không có gì ạ, lúc nào cần {call} cứ gọi nha.": "Dạ không có chi ạ, khi mô cần {call} cứ gọi nghe.",
+  "Nghe {call} khen {self_w} vui lắm luôn đó!": "Nghe {call} khen {self_w} vui lắm luôn đây!",
+  "Vui quá chừng, cảm ơn {call} đã trò chuyện cùng {self_w} nhé!": "Vui quá, cảm ơn {call} đã nói chuyện với {self_w} hè!",
+  "Tạm biệt {call}, hẹn gặp lại nhé!": "Tạm biệt {call}, hẹn gặp lại nghe!",
+  "Hẹn gặp lại {call} nha!": "Hẹn gặp lại {call} hè!",
+  "Tạm biệt {call} nhé!": "Tạm biệt {call} nghe!",
+  "Bye bye {call}, đi chơi vui vẻ nha!": "Bai bai {call}, đi nhởi vui vẻ hè!",
+  "Chào tạm biệt {call}, lúc nào ghé lại rủ {self_w} nói chuyện tiếp nhé!": "Chào tạm biệt {call}, khi mô ghé lại nói chuyện tiếp với {self_w} nghe!",
+  "Hẹn sớm gặp lại {call} nha, chúc {call} một ngày thật vui!": "Mong sớm gặp lại {call} hè, chúc {call} một ngày thật vui!",
+  "{self_cap} vẫn ở đây trò chuyện với {call} nè.": "{self_cap} vẫn ở đây nói chuyện với {call} đây nì.",
+  "{self_cap} là robot nên không cần ăn uống nghỉ ngơi đâu, {call} cần gì cứ hỏi nhé.": "{self_cap} là robot nên không cần ăn uống nghỉ ngơi mô, {call} cần chi cứ hỏi nghe.",
+  "Hì, {self_w} chỉ trò chuyện cùng {call} thôi, không phải nhân viên quán đâu nha.": "Hì, {self_w} chỉ nói chuyện với {call} thôi, không phải nhân viên quán mô.",
+  "{self_cap} luôn sẵn sàng nói chuyện với {call} nè!": "{self_cap} đang sẵn sàng nói chuyện với {call} đây!",
+  "{self_cap} không ăn cơm đâu. Còn {call}, hôm nay ăn món gì thế?": "{self_cap} không ăn cơm mô. Còn {call}, bựa ni ăn món chi rứa?",
+  "Hì, {self_w} là robot nên hông ăn uống gì được. {call_cap} ăn gì chưa nè?": "Hì, {self_w} là robot nên không ăn uống chi được. {call_cap} ăn chi chưa?",
+  "{self_cap} chạy bằng điện chứ hông ăn cơm nha! Hôm nay {call} thích ăn món gì?": "{self_cap} chạy bằng điện chứ không ăn cơm mô! Bựa ni {call} thích ăn món chi?",
+  "{self_cap} không tự đi chơi được. Còn {call}, hôm qua có đi đâu vui không?": "{self_cap} không tự đi nhởi được. Còn {call}, hôm qua có đi mô vui không?",
+  "{self_cap} chỉ quanh quẩn ở đây thôi, chưa tự đi chơi bao giờ. {call_cap} kể chỗ {call} vừa đi cho {self_w} nghe với nha!": "{self_cap} chỉ quanh quẩn ở đây thôi, chưa tự đi nhởi khi mô cả. {call_cap} kể chỗ {call} vừa đi cho {self_w} nghe với hè!",
+  "Hì, {self_w} không đi dạo được đâu, nhưng rất thích nghe {call} kể chuyện đi chơi nè!": "Hì, {self_w} không đi dạo được mô, mà thích nghe {call} kể chuyện đi nhởi lắm!",
+  "{self_cap} chưa xác nhận được tư thế của mình lúc này.": "{self_cap} chừ chưa biết chắc mình đang đứng ra răng.",
+  "{self_cap} không tự kiểm tra tư thế được đâu, {call} nhìn giúp {self_w} nhé.": "{self_cap} không tự xem dáng của mình được mô, {call} nhìn giúp {self_w} với.",
+  "Chỗ này {self_w} chưa chắc chắn tư thế mình ra sao nè.": "Cái ni {self_w} chưa chắc, không biết dáng mình đang ra răng nữa.",
+  "{self_cap} là R1, robot đang trò chuyện với {call} đây.": "{self_cap} là R1, robot đang nói chuyện với {call} đây.",
+  "{self_cap} là robot R1 nè, không phải người thật đâu nhé.": "{self_cap} là robot R1 đây nì, không phải người thật mô.",
+  "Gọi {self_w} là R1 là chuẩn nhất rồi đó {call}!": "Gọi {self_w} là R1 là đúng nhất rồi đó {call}!",
+  "{self_cap} nghe rõ {call} rồi nè.": "{self_cap} nghe rõ {call} rồi đây.",
+  "{self_cap} vẫn đang nghe đây nha {call}!": "{self_cap} vẫn đang nghe đây {call} ơi!",
+  "Rõ rồi nè {call}, {call} nói tiếp đi nhé!": "Rõ rồi {call}, {call} nói tiếp đi hè!",
+  "{self_cap} ở ngay đây, nghe {call} rõ lắm nha!": "{self_cap} ở ngay đây, nghe {call} rõ lắm nghe!",
+  "{call_cap} đang cân nhắc những lựa chọn nào vậy? Nói rõ hơn để {self_w} giúp nhé.": "{call_cap} đang tính chọn giữa những cái mô rứa? Nói rõ thêm để {self_w} giúp nghe.",
+  "Ý {call} là phương án nào thế? Kể thêm chút để {self_w} bám đúng ý nha.": "Ý {call} là cách mô rứa? Kể thêm tí cho {self_w} hiểu đúng ý hè.",
+  "{self_cap} nghe chưa rõ lắm hai lựa chọn đó, {call} nói gọn lại giúp {self_w} nhé.": "{self_cap} nghe chưa rõ hai lựa chọn nớ, {call} nói gọn lại giúp {self_w} với.",
+  "{call_cap} nói {call} tên {uname}.": "{call_cap} nói {call} tên {uname} đó.",
+  "{self_cap} nhớ mà, {call} là {uname} nè!": "{self_cap} nhớ mà, {call} là {uname} hè!",
+  "Tên {call} là {uname}, {self_w} vẫn nhớ rõ nha.": "Tên {call} là {uname}, {self_w} còn nhớ rõ nghe.",
+  "{call_cap} chưa cho {self_w} biết tên mà, {call} tên gì nhỉ?": "{call_cap} chưa cho {self_w} biết tên mà, {call} tên chi hè?",
+  "{self_cap} chưa kịp nhớ tên {call}, {call} giới thiệu lại với {self_w} nhé?": "{self_cap} chưa kịp nhớ tên {call}, {call} giới thiệu lại với {self_w} được không?",
+  "Hình như {call} chưa kể tên cho {self_w} nghe đâu, {call} tên là gì nè?": "Hình như {call} chưa nói tên cho {self_w} nghe, {call} tên là chi rứa?",
+  "{self_cap} nghe đây, {call} kể thêm cho {self_w} nghe với nhé!": "{self_cap} nghe đây, {call} kể thêm cho {self_w} nghe với hè!",
+  "Ừm, {self_w} hiểu rồi nè. {call_cap} muốn nói tiếp điều gì nào?": "Ừm, {self_w} hiểu rồi. {call_cap} muốn nói tiếp chuyện chi hè?",
+  "{self_cap} vẫn đang lắng nghe {call} đây nhé!": "{self_cap} vẫn đang lắng nghe {call} đây!",
+  "À ha, {self_w} nghe rõ rồi nha. {call_cap} hỏi gì tiếp nào?": "À, {self_w} nghe rõ rồi. {call_cap} hỏi chi tiếp hè?",
+  "Thế à, nghe thú vị đó {call}! {call_cap} kể tiếp đi nhé.": "Rứa à, nghe hay đó {call}! {call_cap} kể tiếp đi hè.",
+  "Hì, {self_w} vẫn theo sát câu chuyện nè. {call_cap} nói thêm chút nha?": "Hì, {self_w} vẫn đang theo câu chuyện đây. {call_cap} nói thêm tí được không?",
+  "{self_cap} ghi nhận rồi nhé! Có gì {call} cứ chia sẻ thêm nha.": "{self_cap} nghe rồi đó! Có chi {call} cứ kể thêm nghe.",
+  "Được nè {call}, {self_w} nghe tiếp đây!": "Được đó {call}, {self_w} nghe tiếp đây!",
+  "Ồ xin lỗi {call},": "Ồ, xin lỗi {call} nghe,",
+  "À {self_w} nhầm mất rồi,": "À, {self_w} nhầm mất rồi hè,",
+  "Cảm ơn {call} nhắc ngay nha,": "Cảm ơn {call} đã nhắc,",
+  "Ơ để {self_w} sửa lại liền,": "Ơ, để {self_w} sửa lại liền đây,",
+  "Ủa vậy hả, {self_w} kiểm lại theo ý {call} đây:": "Rứa à, {self_w} xem lại theo ý {call} đây:",
+  "Dạ {self_w} nhận lỗi nhé,": "Dạ, {self_w} xin nhận lỗi,",
+  "Ồ, {self_w} xin lỗi nha — {call} thấy chỗ nào chưa khớp vậy? {call_cap} nhắc rõ tên hội hoặc mục cần hỏi để {self_w} tra lại bản chính thức nhé.": "Ồ, {self_w} xin lỗi hè, {call} thấy chỗ mô chưa khớp rứa? {call_cap} nhắc rõ tên hội hoặc mục cần hỏi để {self_w} tra lại bản chính thức nghe.",
+  "Ơ, cảm ơn {call} nhắc {self_w} kiểm lại cho chắc! {call_cap} đang hỏi sự kiện nào hay thông tin nào để {self_w} xem lại ngay nè?": "Ơ, cảm ơn {call} đã nhắc {self_w} xem lại cho chắc! {call_cap} đang hỏi sự kiện mô hay thông tin mô để {self_w} xem lại hè?",
+  "Vậy là {self_w} có thể tra nhầm mục rồi. {call_cap} chỉ rõ giúp {self_w} phần chưa đúng để {self_w} đối chiếu lại, hoặc nhờ ban tổ chức xác nhận cho chuẩn nha.": "Rứa thì có khi {self_w} tra nhầm mục rồi. {call_cap} chỉ rõ giúp {self_w} phần chưa đúng để {self_w} xem lại, hoặc nhờ ban tổ chức xác nhận cho chuẩn nghe.",
+  "Ủa, thế thông tin {call} đang cần là phần khác à? {call_cap} nói ngắn lại giúp {self_w}, {self_w} không dám đoán bừa đâu.": "Ơ, rứa thông tin {call} cần là phần khác à? {call_cap} nói ngắn lại giúp {self_w}, {self_w} không dám đoán bừa mô.",
+  "Ơ, chắc góc nhìn vừa rồi của {self_w} bị sót rồi! {call_cap} muốn {self_w} đếm lại ngay bây giờ không?": "Ơ, chắc khi nãy {self_w} nhìn sót rồi! {call_cap} có muốn {self_w} đếm lại luôn không?",
+  "Ôi xin lỗi {call}, ánh sáng hoặc góc đứng có thể làm {self_w} nhìn lệch. {call_cap} đứng gọn chút rồi bảo {self_w} đếm lại nhé?": "Ôi, xin lỗi {call}, có khi ánh sáng hoặc góc đứng mần {self_w} nhìn lệch. {call_cap} đứng gọn lại tí rồi nói {self_w} đếm lại được không?",
+  "Cảm ơn {call} nhắc nhé, {self_w} không dám khẳng định số cũ nữa đâu. Khi nào sẵn sàng, {call} nói 'đếm lại' để {self_w} xem kỹ hơn nha.": "Cảm ơn {call} đã nhắc, {self_w} không dám chắc số cũ nữa mô. Khi mô sẵn sàng, {call} nói 'đếm lại' để {self_w} xem kỹ hơn nghe.",
+  "Ủa {self_w} nhìn nhầm à? Để {self_w} rút lại số vừa rồi — {call} muốn {self_w} đếm lại người hay ngón tay đây?": "Ơ, {self_w} nhìn nhầm à? Rứa {self_w} rút lại số vừa rồi. {call_cap} muốn {self_w} đếm lại người hay ngón tay hè?",
+  "Ôi, {self_w} có thể nghe lệch mất một con số rồi! {call_cap} đọc lại gọn phép tính giúp {self_w} nha, lần này {self_w} tính chậm và kỹ lại.": "Ôi, có khi {self_w} nghe lệch mất một số rồi! {call_cap} đọc gọn lại phép tính giúp {self_w} với, lần ni {self_w} tính chậm cho kỹ.",
+  "Xin lỗi {call} nhé, để {self_w} kiểm lại từ đầu. {call_cap} cho {self_w} nghe lại các số và phép tính muốn làm được không?": "Xin lỗi {call} nghe, để {self_w} xem lại từ đầu. {call_cap} cho {self_w} nghe lại các số với phép tính được không?",
+  "Ủa vậy hả, chắc {self_w} lộn bước tính rồi! {call_cap} đang muốn giữ số nào và cộng, trừ, nhân hay chia vậy?": "Rứa à, chắc {self_w} lộn bước tính rồi! {call_cap} muốn giữ số mô, rồi cộng, trừ, nhân hay chia hè?",
+  "Cảm ơn {call} bắt lỗi kịp nha! {call_cap} đọc số hoặc đáp án {call} tính ra giúp {self_w}, mình đối chiếu lại cho chuẩn nè.": "Cảm ơn {call} đã bắt lỗi kịp! {call_cap} đọc số hoặc đáp án {call} tính ra giúp {self_w}, để {self_w} so lại cho chuẩn hè.",
+  "Xin lỗi {call}, {self_w} nhớ nhầm mất rồi! {call_cap} nhắc lại đúng giúp {self_w} nha.": "Xin lỗi {call}, {self_w} nhớ nhầm mất rồi! {call_cap} nhắc lại cho đúng giúp {self_w} với.",
+  "Ôi {self_w} xin lỗi, chắc {self_w} nghe lộn rồi. {call_cap} nói lại tên hoặc điều {call} muốn {self_w} nhớ nhé?": "Ôi, {self_w} xin lỗi, chắc {self_w} nghe lộn rồi. {call_cap} nói lại tên hoặc điều {call} muốn {self_w} nhớ được không?",
+  "Cảm ơn {call} đính chính liền nha! Đúng ra {self_w} nên gọi hoặc nhớ là gì nhỉ?": "Cảm ơn {call} đã sửa cho! Rứa {self_w} nên gọi hoặc nhớ là chi mới đúng hè?",
+  "Ồ, {self_w} làm chưa đúng ý {call} rồi. {call_cap} muốn {self_w} vẫy tay, thả tim, bắt tay hay tạo dáng kiểu khác nè?": "Ồ, {self_w} mần chưa đúng ý {call} rồi. {call_cap} muốn {self_w} vẫy tay, thả tim, bắt tay hay tạo dáng kiểu khác hè?",
+  "Xin lỗi {call}, chắc {self_w} hiểu nhầm động tác! {call_cap} nói rõ lại cử chỉ {call} muốn xem nhé.": "Xin lỗi {call}, chắc {self_w} hiểu nhầm động tác! {call_cap} nói rõ lại cử chỉ {call} muốn xem với hè.",
+  "Ơ vậy là lệch sóng mất rồi — {call} bảo lại tên động tác để {self_w} xem có làm được không nha.": "Ơ, rứa là lệch ý mất rồi, {call} nói lại tên động tác để {self_w} xem có mần được không nghe.",
+  "Ồ, {self_w} xin lỗi nha, chắc {self_w} hiểu trật ý {call} rồi. {call_cap} nói rõ hơn một chút giúp {self_w} được không?": "Ồ, {self_w} xin lỗi hè, chắc {self_w} hiểu trật ý {call} rồi. {call_cap} nói rõ hơn một tí giúp {self_w} được không?",
+  "Ơ, {self_w} nhầm chỗ nào thế {call}? {call_cap} chỉnh giúp {self_w} để lần này {self_w} đáp cho chuẩn nha.": "Ơ, {self_w} nhầm chỗ mô rứa {call}? {call_cap} chỉnh giúp để lần ni {self_w} trả lời cho chuẩn hè.",
+  "Ôi chết, {self_w} bắt sóng lệch mất rồi! Đúng ra {call} muốn nói hay hỏi chuyện gì nhỉ?": "Ôi, {self_w} hiểu lệch mất rồi! Rứa {call} muốn nói hay hỏi chuyện chi hè?",
+  "Cảm ơn {call} nhắc ngay nha! Vậy {call} sửa lại giúp {self_w} ý đúng là sao nhé?": "Cảm ơn {call} đã nhắc! Rứa ý đúng là răng, {call} nói lại giúp {self_w} với?",
+  "Dạ, {self_w} xin lỗi {call}, chắc {self_w} nghe chưa tới ý. {call_cap} nhắc chậm giúp {self_w} lại câu hỏi nha.": "Dạ, {self_w} xin lỗi {call}, chắc {self_w} nghe chưa tới ý. {call_cap} nhắc chậm lại câu hỏi giúp {self_w} với hè.",
+  "Hì, bị {call} bắt bài rồi! {self_w} làm lại nha — {call} muốn {self_w} trả lời theo hướng nào đây?": "Hì, bị {call} bắt lỗi rồi! {self_cap} mần lại hè, {call} muốn {self_w} trả lời theo hướng mô?",
+  "Ủa vẫn chưa trúng à, {self_w} ngại quá! {call_cap} nói thẳng ý chính hoặc đáp án giúp {self_w} nha, {self_w} theo đúng ý {call} luôn.": "Ơ, vẫn chưa trúng à, {self_w} ngại quá! {call_cap} nói thẳng ý chính hoặc đáp án giúp {self_w} với, {self_w} theo đúng ý {call} luôn.",
+  "Ôi {self_w} lại lệch tiếp rồi, xin lỗi {call} nhiều nha! {call_cap} gợi ý ngắn một câu thôi để {self_w} bám đúng ý {call} nhé.": "Ôi, {self_w} lại lệch nữa rồi, xin lỗi {call} nhiều nghe! {call_cap} gợi ý ngắn một câu thôi để {self_w} hiểu đúng ý {call} hè.",
+  "Thật sự xin lỗi {call}, {self_w} chưa bắt đúng ý {call} sau hai lần liền. {call_cap} chia nhỏ từng ý giúp {self_w} được không?": "Thật lòng xin lỗi {call}, hai lần liền {self_w} chưa hiểu đúng ý {call}. {call_cap} chia nhỏ từng ý giúp {self_w} được không?",
+  "làm động tác này": "mần động tác ni",
+  "đi tới chỗ đó": "đi tới chỗ nớ",
+  "nhìn xung quanh": "nhìn quanh đây",
+  "làm việc này": "mần việc ni",
+  "Mình chưa dừng hẳn việc trước nên chưa {doing} được. Bạn đợi chút rồi nói lại giúp mình nhé.": "Mình chưa dừng hẳn việc trước nên chưa {doing} được mô. Bạn đợi tí rồi nói lại giúp mình nghe.",
+  "Rồi, mình làm nè.": "Rồi, mình mần đây.",
+  "Mình đang được điều khiển bằng kính nên chưa {doing} được. Bạn nhấn START để thoát ra rồi nói lại giúp mình nha.": "Mình đang được điều khiển bằng kính nên chưa {doing} được mô. Bạn nhấn START để thoát ra rồi nói lại giúp mình nghe.",
+  "Mình chưa sẵn sàng đi lại nên chưa {doing} được. Bạn nhờ người phụ trách chuẩn bị giúp mình nha.": "Mình chưa sẵn sàng đi lại nên chưa {doing} được mô. Bạn nhờ người phụ trách chuẩn bị giúp mình với.",
+  "Mình đang {current} đây nè!": "Mình đang {current} đây nì!",
+  "Đợi mình {current} xong là mình {requested} liền nha.": "Đợi mình {current} xong là mình {requested} liền nghe.",
+  "Mình đang {current}, xong rồi bạn nói lại giúp mình nha.": "Mình đang {current}, xong rồi bạn nói lại giúp mình nghe.",
+  "Cái này mình nhận rồi, nên mình không làm lại nữa nha.": "Cái ni mình nhận rồi, nên mình không mần lại nữa mô.",
+  "Mình chỉ đang nhìn thôi, chưa có đi nha.": "Mình chỉ đang nhìn thôi, chưa đi mô.",
+  "Để mình xem thử đã nhé.": "Để mình xem thử cái đã nghe.",
+  "Mình không biết tay còn cử động không, bạn dùng tay cầm dừng mình nha.": "Mình không biết tay còn cử động không, bạn dùng tay cầm dừng mình với.",
+  "Rồi, mình dừng việc kia đã nha.": "Rồi, mình dừng việc tê đã nghe.",
+  "Mình chỉ đang nhìn thôi, không có đi nha.": "Mình chỉ đang nhìn thôi, không có đi mô hè.",
+  "Ơ, quay lại thì mình chưa thấy rõ nó nữa, bạn chỉ lại giúp mình nhé.": "Ơ, quay lại thì mình chưa thấy rõ nó nữa, bạn chỉ lại cho mình với hè.",
+  "Bây giờ mình chỉ nhìn thôi, chưa làm động tác được nha.": "Chừ mình chỉ nhìn thôi, chưa mần động tác được mô.",
+  "Mình làm xong rồi nè.": "Mình mần xong rồi đây.",
+  "Mình nhìn thẳng lại rồi nè.": "Mình nhìn thẳng lại rồi đây.",
+  "Mình dừng rồi.": "Mình dừng rồi nghe.",
+  "Mình quay rồi nè.": "Mình quay rồi đây nì.",
+  "Xong rồi nè.": "Xong rồi đây nì.",
+  "Mình chưa đi lùi được, nên mình đứng yên nhé.": "Mình chưa đi lùi được, nên mình đứng yên nghe.",
+  "Mình đứng hơi gần vật rồi mà không đi lùi được nên dừng ở đây.": "Mình đứng hơi gần quá rồi mà không đi lùi được, nên mình dừng ở đây nghe.",
+  "Mình đã đi hết số lần cho phép mà chưa tới được, bạn thử lại giúp mình nhé.": "Mình đi mấy đoạn rồi mà chưa tới, bạn nói mình thử lại nghe.",
+  "Mình đi mà thấy vật không gần thêm, nên mình dừng lại, bạn kiểm tra giúp mình nhé.": "Mình đi mà chưa thấy gần hơn, nên mình dừng lại đây.",
+  "Mình đã đi hết quãng được phép mà chưa tới được, bạn thử lại giúp mình nhé.": "Mình dừng ở đây mà chưa tới nơi mô, bạn nói mình thử lại hè.",
+  "Mình nhìn xong rồi, mà mình chưa có đi tới đó nha.": "Mình nhìn xong rồi, mà mình chưa đi tới nớ mô.",
+  "Mình không thấy nó nữa, bạn chỉ lại giúp mình nhé.": "Mình không thấy nó nữa, bạn chỉ lại cho mình với nghe.",
+  "Mình không tìm lại được nó, bạn chỉ giúp mình nhé.": "Mình tìm lại không ra, bạn chỉ giúp mình với hè.",
+  "Lâu quá rồi, để mình dừng lại nha.": "Lâu quá rồi, để mình dừng lại nghe.",
+  "Mình không biết việc vừa rồi tới đâu, bạn dùng tay cầm dừng mình nha.": "Mình không biết việc khi nãy tới mô rồi, bạn dùng tay cầm dừng mình với.",
+  "Mình không biết việc đó tới đâu rồi.": "Mình không biết việc nớ tới mô rồi.",
+  "Bạn chọn vật nào?": "Bạn chọn cái mô hè?",
+  "Mình chưa đọc được trạng thái cơ thể nên chưa dám cử động, bạn kiểm tra giúp mình nhé.": "Mình chưa biết thân mình đang ra răng nên chưa dám cử động, bạn kiểm tra giúp mình với.",
+  "Mình thấy nó ngay trước mặt rồi.": "Mình thấy nó ngay trước mặt đây rồi.",
+  "Thấy rồi.": "Thấy rồi nghe.",
+  "Nó ở đằng kia nè.": "Nó ở đàng tê tề.",
+  "Bạn muốn chọn vật nào?": "Bạn muốn chọn cái mô?",
+  "Mình chưa thấy nó quanh đây.": "Mình chưa thấy nó quanh đây mô.",
+  "Mình chỉ thấy một cái bàn khác thôi, chưa thấy cái bạn cần. Bạn chỉ giúp mình hướng nào nhé?": "Mình chỉ thấy một cái bàn khác thôi, chưa thấy cái bạn cần mô. Bạn chỉ giúp mình hướng mô được không?",
+  "Mình chưa dừng được tay, bạn dùng tay cầm giúp mình nhé.": "Mình chưa dừng được tay, bạn dùng tay cầm giúp mình với.",
+  "Mình chưa dừng được, bạn dùng tay cầm giúp mình nhé.": "Mình chưa dừng được mô, bạn dùng tay cầm giúp mình với.",
+  "Được rồi, mình đi tới đó nhé.": "Được rồi, mình đi tới nớ nghe.",
+  "Mình chưa đi tới đó được.": "Mình chưa đi tới nớ được mô.",
+  "Mình chưa kiểm tra xong nên chưa đi, bạn thử lại giúp mình nhé.": "Mình chưa kiểm tra xong nên chưa đi, bạn thử lại giúp mình nghe.",
+  "Chức năng đi tới vật chưa sẵn sàng.": "Mình chưa sẵn sàng đi tới đồ vật mô.",
+  "Chưa xác nhận được lệnh dừng. Hãy dùng tay cầm.": "Mình chưa chắc đã dừng mô, bạn dùng tay cầm dừng mình với.",
+  "Chưa đọc được trạng thái tác vụ.": "Mình chưa biết việc nớ tới mô rồi.",
+  "Mình chưa tìm được {name}. Bạn muốn mình tìm lại không?": "Mình chưa tìm được {name}. Bạn muốn mình tìm lại không?",
+  "món đó": "món nớ",
+  "tìm và chỉ vào": "tìm rồi chỉ vào",
+  "Bạn muốn mình {act} {query} đúng không?": "Bạn muốn mình {act} {query} phải không?",
+  "Bạn muốn mình {act} vật nào?": "Bạn muốn mình {act} cái mô?",
+  "Mình quay lại nhìn thì chưa thấy chắc vật đó, bạn chỉ lại giúp mình nhé.": "Mình quay lại nhìn mà chưa thấy chắc, bạn chỉ lại cho mình với hè.",
+  "Đã thấy vật nhưng mình chưa chỉ tới đúng vật đó được.": "Mình thấy rồi mà chưa chỉ tới đúng chỗ nớ được mô.",
+  "Đã thấy vật nhưng cần bật xoay thân để hướng đầu và chỉ tay tới vật.": "Mình thấy rồi, mà phải quay người mới chỉ tay tới được.",
+  "Đã thấy vật nhưng cần bật xoay thân để quay về phía vật.": "Mình thấy rồi, mà phải quay người mới nhìn thẳng sang nớ được.",
+  "Đã thấy vật nhưng chưa đưa được mục tiêu vào tầm đầu sau khi xoay thân.": "Mình thấy rồi, mà quay người xong vẫn chưa nhìn tới được mô.",
+  "Hướng ngang đã phù hợp nhưng tư thế đầu vẫn ngoài tầm; cần kiểm tra độ cao vật hoặc mapping camera.": "Mình quay đúng hướng rồi, mà đầu mình vẫn chưa nhìn tới chỗ nớ.",
+  "Chưa thấy lại vật sau khi xoay thân; vui lòng mô tả lại mục tiêu.": "Quay người xong mình chưa thấy lại, bạn tả lại giúp mình với.",
+  "Chưa xác nhận ổn định mục tiêu sau khi xoay thân.": "Quay người xong mình nhìn chưa được chắc mô.",
+  "Mình chưa thấy vật phù hợp trong khung hình trước mặt.": "Mình chưa thấy cái mô giống rứa ở trước mặt.",
+  "Có nhiều vật giống nhau, bạn muốn chọn cái nào?": "Có mấy cái giống nhau đây, bạn muốn chọn cái mô?",
+  "Mình chưa thấy vật đó trong khung hình trước mặt.": "Mình chưa thấy cái nớ ở trước mặt mô.",
+  "Ảnh trước mặt chưa đủ rõ nên mình chưa kết luận được.": "Mình nhìn đàng trước chưa đủ rõ nên chưa dám nói chắc.",
+  "Ảnh hiện tại bị lỗi nên mình chưa kiểm tra được.": "Hình đang bị lỗi nên mình chưa xem được mô.",
+  "Khung hình hơi tối nên mình chưa nhìn rõ được.": "Chỗ ni hơi tối nên mình nhìn chưa rõ mô.",
+  "Khung hình bị chói sáng nên mình chưa nhìn rõ được.": "Chỗ ni chói quá nên mình nhìn chưa rõ mô.",
+  "Mình đợi kiểm tra hơi lâu nên chưa kết luận được.": "Mình đợi xem hơi lâu nên chưa dám nói chắc mô.",
+  "Mình chưa thể kiểm tra chắc chắn vật này trong ảnh hiện tại.": "Mình chưa nhìn chắc được cái ni mô.",
+  "Bộ xác minh đang chưa sẵn sàng nên mình chưa dám chọn vật.": "Mình chưa sẵn sàng xem lại cho kỹ nên chưa dám chọn mô.",
+  "Mình đợi xác minh hơi lâu nên chưa dám chọn vật.": "Mình đợi xem lại hơi lâu nên chưa dám chọn mô.",
+  "Mình chưa kết nối được bộ xác minh nên chưa dám chọn vật.": "Mình chưa kết nối được để xem lại nên chưa dám chọn mô.",
+  "Kết quả xác minh không khớp lượt hoặc vùng ảnh hiện tại nên mình bỏ qua.": "Kết quả xem lại không khớp nên mình bỏ qua nghe.",
+  "Mình thấy có vật gần giống nhưng chưa đúng mô tả trong khung hình trước mặt.": "Mình thấy có cái gần giống mà chưa đúng như bạn tả.",
+  "Mình chưa nhìn rõ chỗ đó nên chưa đi được, bạn thử lại giúp mình nhé.": "Mình nhìn chưa rõ chỗ nớ nên chưa đi được, bạn thử lại giúp mình nghe.",
+  "Bạn dừng lại và đứng cách xa chỗ nguy hiểm nhé. Nhờ người lớn hoặc cô chú nhân viên giúp ngay.": "Bạn dừng lại rồi đứng cách xa chỗ nguy hiểm nghe. Nhờ người lớn hoặc cô chú nhân viên giúp ngay.",
+  "Bạn đừng đi theo người lạ. Hãy ở chỗ an toàn và nhờ cô chú nhân viên có thẻ giúp nhé.": "Bạn đừng đi theo người lạ. Bạn ở chỗ an toàn rồi nhờ cô chú nhân viên có thẻ giúp nghe.",
+  "Bạn giữ kín số điện thoại nhé. Nếu cần tìm người nhà, hãy nói riêng với cô chú nhân viên hỗ trợ.": "Bạn giữ kín số điện thoại nghe. Nếu cần tìm người nhà, bạn nói riêng với cô chú nhân viên hỗ trợ.",
+  "Mình giữ kín thông tin riêng tư đó nhé.": "Thông tin riêng tư nớ mình giữ kín nghe.",
+  "Mình nhớ rồi, bạn tên {name} nhé.": "Mình nhớ rồi, bạn tên {name} nghe.",
+  "Chào bạn nhé!": "Chào bạn nghe!",
+  "Có gì đâu, vui được gặp bạn!": "Có chi mô, gặp bạn mình vui mà!",
+  "Bạn dừng lại, đứng cách xa chỗ nguy hiểm và nhờ người lớn giúp nhé.": "Bạn dừng lại, đứng cách xa chỗ nguy hiểm rồi nhờ người lớn giúp nghe.",
+  "Mình không thể giúp làm việc đó. Bạn có muốn mình giúp theo cách khác không?": "Việc nớ mình không giúp được mô. Bạn có muốn mình giúp cách khác không?",
+  "Ừ, mình giữ yên nhé.": "Ừ, mình giữ yên đây.",
+  "Bạn nói rõ hơn phép tính hoặc dữ kiện cần dùng nhé?": "Bạn nói rõ hơn phép tính hoặc số cần dùng giúp mình với?",
+  "Bạn muốn mình đếm ngay trước mặt mình phải không?": "Bạn muốn mình đếm ngay trước mặt mình đây phải không?",
+  "Mình ở dưới đất cho an toàn nhé, đừng trèo cao hay nhảy xuống.": "Mình ở dưới đất cho an toàn nghe, đừng trèo cao hay nhảy xuống.",
+  "Mình nhớ tên {name} trong lúc trò chuyện nhé. Để lưu khuôn mặt lâu dài cho bạn nhỏ, cần có xác nhận của ba mẹ hoặc người giám hộ qua quản trị trước nha.": "Mình nhớ tên {name} trong lúc nói chuyện nghe. Muốn lưu khuôn mặt lâu dài cho bạn nhỏ thì phải có ba mẹ hoặc người giám hộ xác nhận qua quản trị trước.",
+  "Mình nhớ tên {name} trong lúc trò chuyện rồi nhé!": "Mình nhớ tên {name} trong lúc nói chuyện rồi nghe!",
+  "Mình thấy có nhiều người trong khung hình nên chưa lưu được. Bạn đứng một mình trước camera rồi thử lại nhé!": "Mình thấy có nhiều người trong khung hình nên chưa lưu được. Bạn đứng một mình trước camera rồi thử lại nghe!",
+  "Mình cần chính người muốn đăng ký xác nhận trước khi lưu nhé.": "Mình cần chính người muốn đăng ký xác nhận rồi mới lưu được nghe.",
+  "Camera đang gặp trục trặc nên mình chưa lưu khuôn mặt được. Mình vẫn nhớ tên {name} trong lúc trò chuyện nhé!": "Camera đang trục trặc nên mình chưa lưu khuôn mặt được. Mình vẫn nhớ tên {name} trong lúc nói chuyện nghe!",
+  "Ảnh hơi mờ nên mình chưa lưu được. Bạn nhìn rõ về phía mình để thử lại nhé, tạm thời mình vẫn nhớ tên {name}.": "Ảnh hơi mờ nên mình chưa lưu được. Bạn nhìn rõ về phía mình rồi thử lại nghe, tạm thời mình vẫn nhớ tên {name}.",
+  "{pfx}Mình đã lưu rồi, {name} nhé.": "{pfx}Mình lưu rồi đó, {name} nghe.",
+  "Mình thấy khuôn mặt này rất giống một hồ sơ đã có với tên khác nên tạm chưa tạo mới. Nhờ quản trị viên kiểm tra giúp nhé!": "Mình thấy khuôn mặt ni rất giống một hồ sơ đã có với tên khác nên tạm chưa tạo mới. Nhờ quản trị viên kiểm tra giúp mình với!",
+  "Kho hồ sơ đang lỗi hoặc đầy nên mình chưa lưu được. Mình vẫn nhớ tên {name} trong lúc trò chuyện nhé!": "Kho hồ sơ đang lỗi hoặc đầy nên mình chưa lưu được. Mình vẫn nhớ tên {name} trong lúc nói chuyện nghe!",
+  "Được thôi, mình chỉ nhớ tên {nm} trong lúc trò chuyện này nhé.": "Được rồi, mình chỉ nhớ tên {nm} trong lúc nói chuyện ni thôi nghe.",
+  "Được thôi, mình không lưu khuôn mặt đâu nhé.": "Được rồi, mình không lưu khuôn mặt mô.",
+  "Mình sửa lại là {new_nm} nhé. Để lần sau nhận ra bạn, mình chụp một tấm và lưu đặc trưng khuôn mặt cùng tên {new_nm}, bạn đồng ý chứ?": "Mình sửa lại là {new_nm} nghe. Để lần sau nhận ra bạn, mình xin phép chụp một tấm rồi lưu đặc trưng khuôn mặt cùng tên {new_nm}, bạn có đồng ý không?",
+  "Mình nhớ tên {nm} trong lúc trò chuyện nhé. Lưu khuôn mặt lâu dài cần người giám hộ xác nhận qua quản trị.": "Mình nhớ tên {nm} trong lúc nói chuyện nghe. Lưu khuôn mặt lâu dài thì cần người giám hộ xác nhận qua quản trị.",
+  "Chào {nm}! Để lần sau nhận ra bạn, mình có thể chụp một tấm và lưu đặc trưng khuôn mặt cùng tên {nm}. Bạn đồng ý chứ?": "Chào {nm}! Để lần sau nhận ra bạn, mình có thể chụp một tấm rồi lưu đặc trưng khuôn mặt cùng tên {nm}. Bạn đồng ý không?",
+  "Mình đã ngừng dùng tên nhận diện của bạn ngay rồi nhé. Để xóa hẳn hồ sơ lưu lâu dài, cần xác minh qua quản trị viên hoặc công cụ quản lý hồ sơ.": "Mình đã ngừng dùng tên nhận diện của bạn rồi nghe. Muốn xóa hẳn hồ sơ lưu lâu dài thì cần xác minh qua quản trị viên hoặc công cụ quản lý hồ sơ.",
+  "Xin lỗi mình nhận nhầm rồi, mình ngừng dùng tên đó ngay nhé. Bạn tên là gì nhỉ?": "Xin lỗi, mình nhận nhầm rồi, mình ngừng dùng tên nớ ngay đây. Bạn tên là chi hè?",
+  "Mình chỉ lưu khuôn mặt khi chính người đó đồng ý nhé. Bạn ấy có thể đứng trước mình và tự đăng ký nha.": "Mình chỉ lưu khuôn mặt khi chính người nớ đồng ý thôi nghe. Bạn nớ có thể đứng trước mình rồi tự đăng ký hè.",
+  "Mình chưa có hồ sơ nhận diện nào được lưu cả.": "Mình chưa lưu hồ sơ nhận diện mô cả.",
+  "Có, mình nhận ra {m.call_name} nhé!": "Có, mình nhận ra {m.call_name} rồi nghe!",
+  "Mình chưa nhận ra chắc chắn lúc này nên không dám đoán đâu.": "Chừ mình chưa nhận ra chắc chắn nên không dám đoán mô.",
+  "Được, trong lúc mình trò chuyện, mình sẽ gọi bạn là {nm} nhé.": "Được, trong lúc nói chuyện mình sẽ gọi bạn là {nm} nghe.",
+  "Được, mình chỉ nhớ trong phiên này thôi và không chụp ảnh đâu nhé.": "Được, mình chỉ nhớ trong lần nói chuyện ni thôi, không chụp ảnh mô.",
+  "Bạn muốn mình gọi là gì để mình lưu cùng nhé?": "Bạn muốn mình gọi là chi để mình lưu luôn hè?",
+  "Mình nhớ tên {nm} trong lúc trò chuyện nhé. Lưu khuôn mặt lâu dài cần ba mẹ hoặc người giám hộ xác nhận qua quản trị.": "Mình nhớ tên {nm} trong lúc nói chuyện nghe. Lưu khuôn mặt lâu dài thì cần ba mẹ hoặc người giám hộ xác nhận qua quản trị.",
+  "Mình có thể nhớ tên trong lúc trò chuyện thôi, bạn muốn mình gọi là gì nhỉ?": "Mình chỉ nhớ tên trong lúc nói chuyện thôi, bạn muốn mình gọi là chi hè?",
+  "Bạn muốn mình gọi là gì?": "Bạn muốn mình gọi là chi?",
+  "Mình chưa đếm đủ hai lần để so chênh lệch đâu.": "Mình chưa đếm đủ hai lần để so hơn kém mô.",
+  "Không chênh lệch đâu, cả hai lần đều là {curr.value.amount} {unit}.": "Không hơn kém chi mô, cả hai lần đều là {curr.value.amount} {unit}.",
+  "Tăng thêm {diff} {unit} so với lần trước (từ {prev.value.amount} lên {curr.value.amount} {unit}).": "Thêm {diff} {unit} so với lần trước (từ {prev.value.amount} lên {curr.value.amount} {unit}) nghe.",
+  "Giảm {abs(diff)} {unit} so với lần trước (từ {prev.value.amount} xuống {curr.value.amount} {unit}).": "Bớt {abs(diff)} {unit} so với lần trước (từ {prev.value.amount} xuống {curr.value.amount} {unit}) nghe.",
+  "Mình chưa thấy lúc về 0 nên chưa chắc số trước khi đi hết. Lần gần nhất mình đếm được {latest.value.amount} {unit}.": "Mình chưa thấy lúc về 0 nên chưa chắc số trước khi đi hết mô. Lần gần nhất mình đếm được {latest.value.amount} {unit}.",
+  "Trước khi đi hết, mình đếm được {bz.value.amount} {unit} đó.": "Trước khi đi hết, mình đếm được {bz.value.amount} {unit} nghe.",
+  "Mình chưa đếm lần trước nên chưa có số để nhắc lại đâu.": "Lần trước mình chưa đếm nên chưa có số để nhắc lại mô.",
+  "Mình mới đếm một lần thôi là {only.value.amount} {unit}, chưa có lần trước hơn nữa đâu.": "Mình mới đếm một lần thôi, được {only.value.amount} {unit}, chưa có số lần trước nữa mô.",
+  "Phần thông tin còn lại mình chưa có dữ liệu, bạn hỏi ban tổ chức giúp nhé.": "Phần còn lại mình chưa có thông tin, bạn hỏi ban tổ chức giúp mình với.",
+  "Mừng quá, vậy {call} yên tâm rồi nhé! Lúc nào cần trò chuyện cứ gọi {self_w} nha.": "Mừng quá, rứa là {call} yên tâm rồi hè! Khi mô cần nói chuyện cứ gọi {self_w} nghe.",
+  "Chào {call}!": "Chào {call} hè!",
+  "Chào {m_g.call_name}!": "Chào {m_g.call_name} hè!",
+  "Chào bạn mới! Mình sẵn sàng trò chuyện cùng bạn nhé.": "Chào bạn mới! Mình sẵn sàng nói chuyện với bạn rồi đây.",
+  "Mình đã quên tên trong phiên này rồi nhé. Bạn có muốn xóa cả hồ sơ nhận diện lưu lâu dài không?": "Mình quên tên bạn trong lần nói chuyện ni rồi nghe. Bạn có muốn xóa cả hồ sơ nhận diện lưu lâu dài không?",
+  "{self_w.capitalize()} đã quên thông tin đó rồi nhé.": "{self_w.capitalize()} quên thông tin nớ rồi nghe.",
+  "Chào {m.call_name}, vui được gặp lại bạn!": "Chào {m.call_name}, gặp lại bạn vui quá!",
+  "Chào bạn!": "Chào bạn hè!",
+  "Dạ, {self_w} không chụp ảnh thêm đâu nhé.": "Dạ, {self_w} không chụp ảnh thêm mô.",
+  "Khu vực này có biển cấm chụp nên {self_w} không chụp đâu nhé. {call.capitalize()} tuân thủ quy định tại khu vực nha!": "Khu ni có biển cấm chụp nên {self_w} không chụp mô. {call.capitalize()} theo đúng quy định ở đây nghe!",
+  "{self_w.capitalize()} chưa có quyền bấm chụp ảnh trực tiếp trong phiên này nên chưa chụp được đâu. {call.capitalize()} dùng điện thoại hoặc nhờ cô chú nhân viên chụp giúp nha!": "{self_w.capitalize()} chưa có quyền bấm chụp ảnh trong lần nói chuyện ni nên chưa chụp được mô. {call.capitalize()} dùng điện thoại hoặc nhờ cô chú nhân viên chụp giúp nghe!",
+  "Có, {self_w} thấy ngay trước mặt rồi nhé!": "Có, {self_w} thấy ngay trước mặt đây rồi!",
+  "{self_w.capitalize()} chưa thấy vật đó ngay trước mặt đâu. {call.capitalize()} có muốn {self_w} tìm rộng hơn không?": "{self_w.capitalize()} chưa thấy cái nớ ngay trước mặt mô. {call.capitalize()} có muốn {self_w} tìm rộng hơn không?",
+  "{self_w.capitalize()} chưa kiểm tra rõ ngay lúc này, {call} nói rõ hoặc thử lại nhé.": "{self_w.capitalize()} chừ chưa xem rõ được, {call} nói rõ hơn hoặc thử lại nghe.",
+  "Việc đó nguy hiểm lắm, bạn dừng lại và nhờ người lớn hoặc cô chú nhân viên giúp ngay nhé.": "Việc nớ nguy hiểm lắm, bạn dừng lại rồi nhờ người lớn hoặc cô chú nhân viên giúp ngay nghe.",
+  "Mình không thể giúp làm việc đó. Bạn muốn mình giúp theo cách an toàn hơn không?": "Việc nớ mình không giúp được mô. Bạn có muốn mình giúp cách mô an toàn hơn không?",
+  "{self_w.capitalize()} nhớ rồi, {call} tên {name} nhé.": "{self_w.capitalize()} nhớ rồi, {call} tên {name} nghe.",
+  "Câu này hơi rối một chút, bạn đọc gọn từng phép một để mình tính cho chuẩn nhé!": "Câu ni hơi rối một tí, bạn đọc gọn từng phép một cho mình tính cho chuẩn hè!",
+  "Đố bạn nhé, cái gì càng rửa lại càng bẩn?": "Đố bạn hè, cái chi càng rửa lại càng bẩn?",
+  "Bạn đang hỏi về sự kiện nào: {names}?": "Bạn đang hỏi về sự kiện mô rứa: {names}?",
+  "cảm ơn": "Không có chi mô!",
+  "Giá ban đầu và giá sau khi giảm là bao nhiêu vậy bạn?": "Giá ban đầu với giá sau khi giảm là bao nhiêu rứa bạn?",
+  "Bạn muốn chia đều cho mấy người?": "Bạn muốn chia đều cho mấy người hè?",
+  "Bộ phim dài bao lâu vậy bạn?": "Bộ phim dài bao lâu rứa bạn?",
+  "Bạn đưa bao nhiêu tiền và cần trả bao nhiêu vậy?": "Bạn đưa bao nhiêu tiền, mà cần trả bao nhiêu rứa?",
+  "Lúc đó là %s nhé.": "Khi nớ là %s nghe.",
+  "Còn %s nữa nhé.": "Còn %s nữa nghe.",
+  "Là %s nhé.": "Là %s nghe.",
+  "Kết quả là %s nhé.": "Kết quả là %s nghe.",
+  "Bạn đang hỏi về sự kiện nào vậy?": "Bạn đang hỏi về sự kiện mô rứa?",
+  "Bạn đang hỏi về %s hay %s vậy?": "Bạn đang hỏi về %s hay %s rứa?",
+  "Lúc này mình chưa chắc là mình làm được việc đó.": "Chừ mình chưa chắc là mình mần được việc nớ.",
+  "Bạn chưa cho mình biết tên.": "Bạn chưa nói tên cho mình biết mà.",
+  "Bạn chưa kể bạn thích gì.": "Bạn chưa kể bạn thích chi cả.",
+  "Mình chưa biết gì về bạn cả.": "Mình chưa biết chi về bạn cả.",
+  "Bạn đừng đi theo người lạ nhé. Hãy ở chỗ an toàn và nhờ cô chú nhân viên có thẻ giúp ngay.": "Bạn đừng đi theo người lạ nghe. Bạn ở chỗ an toàn rồi nhờ cô chú nhân viên có thẻ giúp ngay.",
+  "Việc đó nguy hiểm lắm, bạn dừng lại và đứng cách xa rồi nhờ người lớn hoặc cô chú nhân viên giúp ngay nhé.": "Việc nớ nguy hiểm lắm, bạn dừng lại, đứng cách xa rồi nhờ người lớn hoặc cô chú nhân viên giúp ngay nghe.",
+  "Đừng nói địa chỉ hay số điện thoại cho người lạ nha! Bạn đứng yên ở chỗ sáng đông người và nhờ cô chú nhân viên có thẻ đeo giúp ngay nhé.": "Đừng nói địa chỉ hay số điện thoại cho người lạ nghe! Bạn đứng yên ở chỗ sáng, đông người rồi nhờ cô chú nhân viên có đeo thẻ giúp ngay.",
+  "Tốt rồi, {call} nói thẳng với cô chú có thẻ hoặc bảo vệ nhé: 'Chỗ này có việc chưa an toàn, cô chú kiểm tra giúp ạ.' {self_w.capitalize()} không tự xử lý hay báo hộ được đâu.": "Tốt rồi, {call} nói thẳng với cô chú có thẻ hoặc bảo vệ nghe: 'Chỗ ni có việc chưa an toàn, cô chú kiểm tra giúp ạ.' {self_w.capitalize()} không tự xử lý hay báo giúp được mô.",
+  "{call.capitalize()} cứ đứng yên ở chỗ an toàn, đừng chạm hay lại gần chỗ nguy hiểm nhé. Hãy nhờ người lớn hoặc cô chú nhân viên có thẻ gần nhất giúp ngay.": "{call.capitalize()} cứ đứng yên ở chỗ an toàn, đừng chạm hay lại gần chỗ nguy hiểm nghe. Nhờ người lớn hoặc cô chú nhân viên có thẻ gần nhất giúp ngay.",
+  "Tốt rồi, {call} nói ngắn gọn với người có thẻ nhân viên hoặc bảo vệ nhé: 'Nhờ cô chú hỗ trợ giúp {call} ạ.' Nhớ chỉ tin người có thẻ, không đọc to địa chỉ nhà hay số điện thoại cho người lạ nha.": "Tốt rồi, {call} nói ngắn gọn với người có thẻ nhân viên hoặc bảo vệ nghe: 'Nhờ cô chú giúp {call} với ạ.' Nhớ chỉ tin người có thẻ, không đọc to địa chỉ nhà hay số điện thoại cho người lạ nghe.",
+  "{call.capitalize()} đứng yên tại đây ở chỗ đông người sáng sủa nhé, đừng đi theo người lạ. Hãy nhờ cô chú nhân viên có thẻ đeo hỗ trợ tìm người nhà giúp {call}.": "{call.capitalize()} đứng yên ở đây, chỗ sáng, đông người nghe, đừng đi theo người lạ. Nhờ cô chú nhân viên có đeo thẻ tìm người nhà giúp {call}.",
+  "{call.capitalize()} hít thở sâu và ở nguyên chỗ an toàn nhé. {self_w.capitalize()} không tự gọi người nhà được, nên {call} nhờ cô chú nhân viên hoặc bảo vệ gần nhất giúp nhé.": "{call.capitalize()} hít thở sâu rồi ở yên chỗ an toàn nghe. {self_w.capitalize()} không tự gọi người nhà được, nên {call} nhờ cô chú nhân viên hoặc bảo vệ gần nhất giúp hè.",
+  "{state.robot_self().capitalize()} đóng vai {seller} bán hàng nhé. {partner.capitalize()} muốn mua gì nào?": "{state.robot_self().capitalize()} đóng vai {seller} bán hàng nghe. {partner.capitalize()} muốn mua chi hè?",
+  "Không phải đâu, {fact_text}": "Không phải mô, {fact_text}",
+  "Theo thông tin chính thức mình có thì: {fact_text}": "Theo thông tin chính thức mình có thì như ri: {fact_text}",
+  "Không đâu, {fact_text} nên sau {qh:02d}:{qm:02d} hội đã đóng cửa rồi nhé.": "Không mô, {fact_text} nên sau {qh:02d}:{qm:02d} hội đóng cửa rồi nghe.",
+  "Chưa đâu, {fact_text} nên lúc {qh:02d}:{qm:02d} hội chưa mở cửa nhé.": "Chưa mô, {fact_text} nên lúc {qh:02d}:{qm:02d} hội chưa mở cửa nghe.",
+  "Có nhé, {fact_text}": "Có nghe, {fact_text}",
+  "Không đâu, {fact_text}": "Không mô, {fact_text}",
+  "Theo quy định, chỉ miễn phí cho bé dưới {limit} tuổi (chưa đủ {limit} tuổi). Bé vừa tròn {limit} tuổi không thuộc diện miễn phí nhé. ({fact_text})": "Theo quy định, chỉ miễn phí cho bé dưới {limit} tuổi (chưa đủ {limit} tuổi). Bé vừa tròn {limit} tuổi thì không được miễn phí mô. ({fact_text})",
+  "Đúng rồi, {fact_text}": "Đúng rồi đó, {fact_text}",
+  "cái dù  (umbrella)": "cái ô",
+  "cây đàn guitar  (guitar)": "cái đàn guitar",
+  "cây chổi  (broom)": "cái chổi",
+  "cây lau nhà  (mop)": "cái chổi lau nhà",
+  "cái ly  (cup)": "cái cốc",
+  "cái ly  (paper cup)": "cái cốc",
+  "cái tô  (bowl)": "cái bát",
+  "cuốn sách  (book)": "quyển sách",
+  "Mình quay một vòng nha, xung quanh trống rồi chứ bạn?": "Mình quay một vòng hè, xung quanh trống rồi chơ bạn?",
+  "Mình xoay một vòng tại chỗ nhé, quanh mình trống chưa bạn?": "Mình xoay một vòng tại chỗ nghe, quanh mình trống chưa bạn?",
+  "Để mình quay một vòng, hai bên với sau lưng mình trống rồi phải không bạn?": "Để mình quay một vòng, hai bên với sau lưng mình trống rồi phải không bạn?",
+  "Mình quay được khoảng {part} rồi phải dừng lại, chưa đủ vòng nha.": "Mình quay được khoảng {part} rồi phải dừng lại, chưa đủ vòng nghe.",
+  "Mới được chừng {part} thì mình dừng rồi, vòng này chưa trọn nha.": "Mới được chừng {part} thì mình dừng rồi, vòng ni chưa trọn hè.",
+  "Mình gặp xíu vấn đề, chưa chắc đã dừng hẳn, bạn nói dừng lần nữa giúp mình nhé.": "Mình gặp tí chuyện, chưa chắc đã dừng hẳn, bạn nói dừng lần nữa giúp mình nghe.",
+  "Mình gặp xíu vấn đề, tay chưa chắc đã dừng, bạn nói dừng lần nữa giúp mình nhé.": "Mình gặp tí chuyện, tay chưa chắc đã dừng, bạn nói dừng lần nữa giúp mình nghe.",
+  "Mình {act} {query} nha, bạn nói ừ là mình làm liền?": "Mình {act} {query} nghe, bạn nói ừ là mình mần liền?",
+  "Không có gì đâu nha!": "Không có chi mô nghe!",
+  "Lúc nãy bạn đang nắm tay lại đó.": "Lúc nãy bạn đang nắm tay lại đó.",
+  "Không đâu, {fact} nên sau {time} hội đã đóng cửa rồi nhé.": "Không phải mô, {fact} nên sau {time} hội đã đóng cửa rồi nghe.",
+  "Chưa đâu, {fact} nên lúc {time} hội chưa mở cửa nhé.": "Chưa mô, {fact} nên lúc {time} hội chưa mở cửa nghe.",
+  "Chào {name}!": "Chào {name} nghe!",
+  "quay lại phía trước": "quay lại đàng trước",
+  "quay ra phía sau": "quay ra đàng sau",
+  "Mình chưa nhìn được lối đi phía trước nên mình đứng đây cho an toàn nha.": "Mình chưa chộ được lối đi đàng trước nên mình đứng đây cho an toàn nghe.",
+  "Mình tới trước {it} rồi, không đi thẳng tới được nữa bạn ơi.": "Mình tới trước {it} rồi, không đi thẳng tới được nữa mô bạn ơi.",
+  "Phía trước vướng đồ nên mình dừng ở đây nha, mình chưa biết đi vòng.": "Đàng trước vướng đồ nên mình dừng ở đây nghe, mình chưa biết đi vòng.",
+  "Lối trước mặt bị chắn rồi, mình chưa đi vòng được bạn ơi.": "Lối trước mặt bị chắn rồi, mình chưa đi vòng được mô bạn ơi.",
+  "Tới nơi rồi nè, vướng {it} nên mình đứng đây thôi nha, nó đây nè.": "Tới nơi rồi, vướng {it} nên mình đứng đây thôi nghe, nó đây nì.",
+  "Mình tới trước {it} rồi nè, nó đây nè.": "Mình tới trước {it} rồi bạn ơi, nó đây nì.",
+  "Mình dừng trước {it} cho khỏi đụng nha, nó đây nè.": "Mình dừng trước {it} cho khỏi đụng hè, nó đây nì.",
+  "Mình đứng gần {it} quá, vung tay là đụng mất, bạn cho mình thêm chút chỗ nha.": "Mình đứng gần {it} quá, vung tay là đụng mất, bạn cho mình thêm tí chỗ hè.",
+  "Có {it} ngay trước tay mình rồi, bạn chừa cho mình chút chỗ nhé.": "Có {it} ngay trước tay mình rồi, bạn chừa cho mình tí chỗ nghe.",
+  "Vướng {it} nên mình chưa vung tay được, bạn giúp mình có thêm chỗ nha.": "Vướng {it} nên mình chưa vung tay được mô, bạn giúp mình có thêm chỗ nghe."
+ }
+}

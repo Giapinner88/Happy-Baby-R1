@@ -58,8 +58,8 @@ case "$sub" in
         done < <(dance_unreferenced)
         if (( ! apply )); then
             echo "$count folder(s). Chạy lại với --apply để chuyển sang _archive/dance/."
-            echo "Lưu ý: lần ./hb deploy kế tiếp mirror policies/dance với --delete (trừ backup/),"
-            echo "nên các folder này cũng bị xoá khỏi robot. Tarball ~/HB_backups KHÔNG chứa dance."
+            echo "Lưu ý: lần ./hb_new_full.sh kế tiếp cũng xoá các folder này trong HB_new trên robot"
+            echo "(bản lưu nằm trong ~/HB_new_backups trên robot)."
         fi
         ;;
     restore)

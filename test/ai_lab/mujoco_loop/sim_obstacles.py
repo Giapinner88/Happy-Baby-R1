@@ -1,11 +1,12 @@
 """Things in the way of a simulated walk: solid in the physics, and seen by the real YOLO in true pictures of the robot's camera.
 
 The pictures use the product's own fisheye calibration, camera angle and joint chain (as test/ai_lab/live_sim/eye.py does), so the floor
-is seen from 0.60 m in front of the pelvis on, as on the robot. YOLO runs on the CPU here, a picture takes 0.15 to 0.4 s; the robot's GPU
-is faster. Textured models: HB_SIM_MODELS, a folder of <name>.json (parts, size). A person is made of simple shapes, which YOLO does not
+is seen from 0.60 m in front of the pelvis on, as on the robot. YOLO runs on the CPU here, a picture takes 0.15 to 0.8 s; the robot's GPU
+is faster. With HB_SIM_ORT, a folder with onnxruntime-gpu, it runs on a GPU at the pace of the robot (GPU_S). Textured models: HB_SIM_MODELS, a folder of <name>.json (parts, size). A person is made of simple shapes, which YOLO does not
 take for one, so that box alone comes from the true outline in the same picture, cut off where the picture ends.
 
-A thing is KIND:AHEAD:LEFT[:AFTER], in metres from the start; AFTER: it is in the pictures only after this much progress of the robot.
+A thing is KIND:AHEAD:LEFT[:AFTER[:TURN]], in metres from the start; AFTER: it is in the pictures only after this much progress of the robot;
+TURN: degrees counter-clockwise. The target (TARGETS) stands on the floor, or with its middle at the height of the trial, on a desk for example.
 """
 import json
 import math
@@ -19,7 +20,10 @@ APP = REPO / "assistant/app"
 POINTING = APP / "experiments/r1_target_control"
 W, H, SIDES_DEG, SIDE_PX = 1280, 720, (-55, 0, 55), 1024   # three flat pictures of 90 deg cover the fisheye
 MODELS = {"box": ("cardboard_box_01", 90), "chair": ("SchoolChair_01", 0), "low": ("plastic_bottle_gallon", 90), "toolbox": ("metal_toolbox", 90),
-          "extinguisher": ("korean_fire_extinguisher_01", -90), "backpack": ("backpack", -90)}
+          "extinguisher": ("korean_fire_extinguisher_01", -90), "backpack": ("backpack", -90),
+          "desk": ("metal_office_desk", 0), "table": ("modern_coffee_table_01", 0), "cabinet": ("modern_wooden_cabinet", -90), "sofa": ("sofa_02", 0)}
+TARGETS = {"extinguisher": ("korean_fire_extinguisher_01", 1.), "laptop": ("classic_laptop", .6), "mug": ("mug", 1.2), "bottle": ("multi_cleaner_bottle", 1.2), "chair": ("SchoolChair_01", 1.),
+           "tv": ("Television_01", 1.2)}
 PERSON = ((("capsule", "-.02 .10 .05 .05 .10 .05", ".045"), ".9 .9 .9 1"), (("capsule", "-.02 -.10 .05 .05 -.10 .05", ".045"), ".9 .9 .9 1"),
           (("capsule", "0 .10 .12 0 .09 .85", ".07"), ".12 .14 .22 1"), (("capsule", "0 -.10 .12 0 -.09 .85", ".07"), ".12 .14 .22 1"),
           (("capsule", "0 0 .95 0 0 1.30", ".15"), "{shirt}"), (("capsule", "0 .20 1.36 .02 .26 .95", ".05"), "{shirt}"),
@@ -28,6 +32,7 @@ PERSON = ((("capsule", "-.02 .10 .05 .05 .10 .05", ".045"), ".9 .9 .9 1"), (("ca
           (("ellipsoid", "0 0 1.64", ".10 .08 .13"), ".80 .60 .48 1"), (("ellipsoid", "-.015 0 1.69", ".105 .09 .11"), ".08 .06 .05 1"))
 
 
+GPU_S = .06   # one picture on the robot
 START, TURNED = (.42, -.265), math.radians(-6.7)   # where the robot stands when the walk begins, after 14 s of settling (2 cm and 0.6 deg of spread)
 
 
@@ -37,7 +42,8 @@ def parse(text):
         raise ValueError("unknown thing " + kind)
     ahead, left = float(ahead), float(left)
     return {"kind": kind, "x": START[0] + ahead * math.cos(TURNED) - left * math.sin(TURNED),
-            "y": START[1] + ahead * math.sin(TURNED) + left * math.cos(TURNED), "after_m": float(after[0]) if after else 0.}
+            "y": START[1] + ahead * math.sin(TURNED) + left * math.cos(TURNED), "after_m": float(after[0]) if after else 0.,
+            "turn": float(after[1]) + math.degrees(TURNED) if len(after) > 1 else 0.}
 
 
 def model(name):
@@ -57,29 +63,33 @@ def physics_xml(things):
     out = []
     for i, t in enumerate(things):
         sx, sy, sz = size(t["kind"])
-        out.append('<body name="hb_way%d" pos="%g %g %g"><geom name="hb_way%d" type="box" size="%g %g %g"/></body>' % (i, t["x"], t["y"], sz / 2, i, sx / 2, sy / 2, sz / 2))
+        turn = math.radians(t.get("turn", 0.)) / 2
+        out.append('<body name="hb_way%d" pos="%g %g %g" quat="%g 0 0 %g"><geom name="hb_way%d" type="box" size="%g %g %g"/></body>' % (
+            i, t["x"], t["y"], sz / 2, math.cos(turn), math.sin(turn), i, sx / 2, sy / 2, sz / 2))
     return "".join(out)
 
 
-def picture_xml(things, target, dark):
+def picture_xml(things, target, dark, look="extinguisher", height=.3):
     assets, bodies, folder = [], [], Path(os.environ["HB_SIM_MODELS"])
-    for name, kind, x, y in [("way%d" % i, t["kind"], t["x"], t["y"]) for i, t in enumerate(things)] + [("target", "extinguisher", *target)]:
+    for name, kind, x, y, own in [("way%d" % i, t["kind"], t["x"], t["y"], t.get("turn", 0.)) for i, t in enumerate(things)] + [("target", None, *target, 0.)]:
+        scale, z = 1., 0.
         if kind == "person":
             shirt = ".05 .05 .06 1" if dark else ".25 .42 .62 1"
             parts = "".join('<geom type="%s" %s rgba="%s"/>' % (shape, 'fromto="%s" size="%s"' % (at, r) if shape == "capsule" else 'pos="%s" size="%s"' % (at, r), color.format(shirt=shirt))
                             for (shape, at, r), color in PERSON)
             turn = 180
         else:
-            mesh, turn = MODELS[kind]
+            (mesh, turn), scale = (MODELS[kind], 1.) if kind else ((TARGETS[look][0], -90), TARGETS[look][1])
+            z = 0. if kind or height <= .3 else height - model(mesh)["size"][2] * scale / 2
             parts = ""
             for k, part in enumerate(model(mesh)["parts"]):
                 key = "%s_%d" % (name, k)
-                assets.append('<mesh name="%s" file="%s" inertia="shell"/>' % (key, folder / part["mesh"]))
+                assets.append('<mesh name="%s" file="%s" scale="%g %g %g" inertia="shell"/>' % (key, folder / part["mesh"], scale, scale, scale))
                 assets.append('<texture name="%s" type="2d" file="%s"/><material name="%s" texture="%s"/>' % (key, folder / part["texture"], key, key) if "texture" in part
                               else '<material name="%s" rgba="%s"/>' % (key, " ".join("%g" % v for v in part["rgba"])))
-                parts += '<geom type="mesh" mesh="%s" material="%s"/>' % (key, key)
-        a = math.radians(turn) / 2
-        bodies.append('<body name="%s" mocap="true" pos="%g %g 0" quat="%g 0 0 %g">%s</body>' % (name, x, y, math.cos(a), math.sin(a), parts))
+                parts += '<geom type="mesh" contype="0" conaffinity="0" mesh="%s" material="%s"/>' % (key, key)
+        a = math.radians(turn + own) / 2
+        bodies.append('<body name="%s" mocap="true" pos="%g %g %g" quat="%g 0 0 %g">%s</body>' % (name, x, y, z, math.cos(a), math.sin(a), parts))
     # dark: the room of the evening of 2026-12-24, black mats on the floor and along the wall, little light
     floor, wall, light = (".11 .11 .12 1", ".10 .10 .11 1", .35) if dark else (".50 .40 .30 1", ".80 .80 .76 1", .62)
     end = max(4.5, target[0] + 1.5)   # the wall ahead stands behind the target, also for a long walk
@@ -101,7 +111,7 @@ def rotation(q):
 class Eye:
     """The robot's camera in the room."""
 
-    def __init__(self, things, target, dark=False):
+    def __init__(self, things, target, dark=False, look="extinguisher", height=.3):
         os.environ["MUJOCO_GL"] = "egl"
         import cv2
         import mujoco
@@ -112,7 +122,7 @@ class Eye:
         calibration = np.load(APP / "data/calibration/r1_camera.npz")
         self.K, self.D = calibration["camera_matrix"], calibration["dist_coeffs"].reshape(-1)
         self.config, self.urdf = json.loads((POINTING / "vision_config.json").read_text()), APP / "assets/R1.urdf"
-        self.model = mujoco.MjModel.from_xml_string(picture_xml(things, target, dark))
+        self.model = mujoco.MjModel.from_xml_string(picture_xml(things, target, dark, look, height))
         self.data = mujoco.MjData(self.model)
         self.gl = mujoco.GLContext(W, SIDE_PX)
         self.gl.make_current()
@@ -179,16 +189,34 @@ class Eye:
         return np.clip(out + self.noise.normal(0, 1.5, out.shape), 0, 255).astype(np.uint8)
 
 
+class GpuSession:
+    def __init__(self, path):
+        sys.path.insert(0, os.environ["HB_SIM_ORT"])
+        import torch  # noqa: F401  its CUDA libraries
+        import onnxruntime
+        self.session = onnxruntime.InferenceSession(path, providers=["CUDAExecutionProvider"])
+        self.get_inputs, self.get_outputs = self.session.get_inputs, self.session.get_outputs
+
+    def run(self, *args):
+        import time
+        began = time.monotonic()
+        out = self.session.run(*args)
+        time.sleep(max(0., GPU_S - (time.monotonic() - began)))
+        return out
+
+
 class SimCamera:
     """Takes the place of obstacle_stop.Camera: the picture is drawn from the pose that travels with the frame."""
 
     def __init__(self, config):
         scenario = json.loads(os.environ["HB_SIM_SCENARIO"])
         self.start, self.way, self.shown = scenario["start"], scenario["way"], 0
-        self.eye = Eye(self.way["things"], scenario["object"][:2], self.way["dark"])
+        self.eye = Eye(self.way["things"], scenario["object"][:2], self.way["dark"], self.way.get("look", "extinguisher"), self.way.get("height", .3))
         sys.path[:0] = [str(APP / "experiments/r1_object_grounding/p4_search")]
         import front_gate
         self.detector = front_gate.Yolo26Detector(os.environ["HB_SIM_YOLO"], threads=6)
+        if os.environ.get("HB_SIM_ORT"):
+            front_gate._SESSION_CACHE[(self.detector.model_path, "gpu")] = GpuSession(self.detector.model_path)
         self.detector.everything(self.eye.np.zeros((H, W, 3), self.eye.np.uint8), [.35] * len(self.detector.names))   # the first run is slow
 
     def look(self, header, _jpeg, _poses):
@@ -206,20 +234,53 @@ class SimCamera:
         progress = math.dist(q[:2], self.start)
         people = [self.eye.outline(q, t) for t in self.way["things"] if t["kind"] == "person" and progress >= t["after_m"]]
         found = [f for f in self.detector.everything(image, [MIN_SCORE] * len(self.detector.names)) if not any(self._inside(f[1], p) for p in people)]
-        return found + [(.6, p, "person") for p in people if p[2] - p[0] > 8], (W, H), floor
+        from ai_modules.navigation.obstacle_stop import strip_of
+        return found + [(.6, p, "person") for p in people if p[2] - p[0] > 8], (W, H), floor, strip_of(self.detector, image)
 
     @staticmethod
     def _inside(box, person):
         return person[0] - 20 < (box[0] + box[2]) / 2 < person[2] + 20 and box[2] - box[0] < 1.3 * (person[2] - person[0])
 
 
+class NothingSeen:
+    """A watch that works and knows nothing in the picture: trials without things in the way, and with --blind a thing that YOLO has no word for."""
+
+    def __init__(self, config):
+        self.start = json.loads(os.environ["HB_SIM_SCENARIO"]).get("start")
+
+    def look(self, header, _jpeg, _poses):
+        return [], (W, H), None
+
+
 def watch(config, frames, poses, seen, cancel):
+    """--watch-fault: the process ends, hangs, or has an error that goes away, once the robot has made --watch-fault-after-m."""
+    import time
     from ai_modules.navigation import obstacle_stop
-    obstacle_stop.watch(config, frames, poses, seen, cancel, camera=SimCamera)
+    scenario = json.loads(os.environ["HB_SIM_SCENARIO"])
+    base = SimCamera if "way" in scenario and not scenario.get("blind") else NothingSeen
+    fault, after, done = scenario.get("watch_fault", "none"), scenario.get("watch_fault_after_m", 0.), []
+
+    class Camera(base):
+        def look(self, header, jpeg, poses):
+            if fault != "none" and not done and math.dist(header["sim_snapshot"]["qpos"][:2], scenario["start"]) >= after:
+                done.append(1)
+                if fault == "dies":
+                    os._exit(1)
+                if fault == "hangs":
+                    time.sleep(60)
+                raise ConnectionError("simulated: the YOLO process restarts")
+            return super().look(header, jpeg, poses)
+    eyes = []   # an error costs the robot a new connection, not a new room
+
+    def camera(config):
+        eyes[:] = eyes or [Camera(config)]
+        return eyes[0]
+    obstacle_stop.watch(config, frames, poses, seen, cancel, camera=camera)
 
 
-def clearance(scene, trace, count):
-    """For every thing in the way: the smallest distance to the robot in metres (0 = touched), and the distance at the end."""
+def clearance(scene, trace, count, walked_s=math.inf):
+    """For every thing in the way: the smallest distance to the robot in metres (0 = touched) until `walked_s`, the distance then, and the smallest afterwards,
+    while the arm points."""
     import mujoco
     import numpy as np
     model = mujoco.MjModel.from_xml_path(str(scene))
@@ -232,6 +293,6 @@ def clearance(scene, trace, count):
         return min(mujoco.mj_geomDistance(model, data, g, thing, 3., np.zeros(6)) for g in robot)
     for i in range(count):
         thing = model.geom("hb_way%d" % i).id
-        gaps = [gap(row, thing) for row in trace[::10]]
-        out.append({"nearest_m": round(max(0., min(gaps)), 3), "end_m": round(gap(trace[-1], thing), 3)})
+        walk, rest = [gap(r, thing) for r in trace[::10] if r[0] <= walked_s], [gap(r, thing) for r in trace[::10] if r[0] > walked_s]
+        out.append({"nearest_m": round(max(0., min(walk)), 3), "end_m": round(walk[-1], 3), "pointing_m": round(max(0., min(rest)), 3) if rest else None})
     return out

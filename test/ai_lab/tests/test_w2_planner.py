@@ -175,7 +175,7 @@ CONTRACT_KEYS = {"state", "reason", "phase", "proposal", "hardware_authority", "
 
 def test_checked_in_block_is_the_walk_at_its_limits():
     limit = CONFIG["rolling"]["max_total_commanded_m"]
-    assert limit in (3., 8.)   # the robot's file has 3 m, the repo and the simulation 8 m; nothing else was agreed
+    assert ra.NEAR_TOTAL_M <= limit <= ra.MAX_TOTAL_M   # the user sets it in approach.json, the same for the robot and the simulation
     assert CONFIG["rolling"] == {"max_v_mps": .40, "max_accel_mps2": .30, "max_total_commanded_m": limit, "max_duration_s": 95.}
     make()
 
@@ -490,14 +490,56 @@ def test_fifth_leg_is_forbidden_and_the_leg_limit_is_not_success():
     assert status["proposal"]["vx_mps"] == 0.
 
 
-def test_depth_that_does_not_move_aborts_after_two_legs_without_progress():
+def test_depth_that_does_not_move_aborts_after_one_leg_without_progress():
+    """2026-12-24: the robot pushed against a desk for three legs."""
     rig = Rig(auto=False)
+    rig.look([3.] * 5)
+    rig.walk()
+    assert rig.status["segment_commanded_m"] >= .15
     status = rig.look([3.] * 5)
-    for _ in range(2):
-        rig.walk()
-        assert rig.status["segment_commanded_m"] >= .15
-        status = rig.look([3.] * 5)
     assert status["state"] == "ABORTED" and status["reason"] == "depth_no_progress"
+
+
+@pytest.mark.parametrize("scale", [0., .1])
+def test_a_range_that_does_not_shrink_ends_the_leg_long_before_its_end(scale):
+    rig, n = start(2.5), 0
+    while rig.status["phase"] == "ADVANCE" and n < 600:
+        rig.step(rig.frame(2.5 - scale * rig.p.leg_m) if n % 3 == 0 else None)
+        n += 1
+    assert rig.status["stop_reason"] == "no_motion" and rig.status["segment_commanded_m"] < .85   # of 1.5 m: .25 m, and what is commanded in the .8 s of lag
+    assert rig.look([2.5 - scale * .8] * 5)["reason"] == "depth_no_progress"   # although it may have come a little nearer before it was held
+
+
+def test_noise_of_a_far_range_is_no_standstill():
+    """Half a degree of tilt in every picture is 0.4 m at 7.45 m. The rule of 0.25 m stopped 9 of 30 such walks for nothing."""
+    import random
+    for seed in range(30):
+        chance, rig, n = random.Random(seed), start(7.45, max_total_commanded_m=8.), 0
+        rig.p.watched = True
+        while rig.status["phase"] == "ADVANCE" and n < 900:
+            true = 7.45 - rig.p.total_m
+            rig.step(rig.frame(1.15 / math.tan(math.atan2(1.15, true) + math.radians(chance.gauss(0., .5)))) if n % 3 == 0 else None)
+            n += 1
+        assert rig.status["stop_reason"] != "no_motion", seed
+
+
+def test_a_robot_that_was_held_does_not_arrive_although_the_object_is_near():
+    """It touches something that the obstacle watch does not know, so the arm stays down."""
+    rig, n = start(1.7), 0
+    while rig.status["phase"] == "ADVANCE" and n < 600:
+        rig.step(rig.frame(1.7) if n % 3 == 0 else None)
+        n += 1
+    assert rig.status["stop_reason"] == "no_motion"
+    assert rig.look([1.05] * 5)["reason"] == "depth_no_progress"
+
+
+def test_a_robot_that_follows_late_or_a_range_that_reads_short_is_no_standstill():
+    for distance in (lambda p: 3. - max(0., p.leg_m - .30), lambda p: 1.6 - .2 * p.leg_m):   # .74 s behind; the compressed depth of 3 m
+        rig, n = start(distance(make())), 0
+        while rig.status["phase"] == "ADVANCE" and n < 600:
+            rig.step(rig.frame(distance(rig.p)) if n % 3 == 0 else None)
+            n += 1
+        assert rig.status["stop_reason"] != "no_motion"
 
 
 def test_leg_time_limit_stops_a_leg_that_makes_no_progress():
@@ -1074,11 +1116,9 @@ def test_the_old_command_is_integrated_up_to_the_reply_and_the_new_one_after_it(
 
 def test_a_turn_in_place_is_not_counted_as_a_leg_without_progress():
     rig = Rig(auto=False)
-    rig.look([3.] * 5)
-    rig.walk()
-    assert rig.look([3.] * 5, bearing=.5)["phase"] == "ALIGN" and rig.p.no_progress == 1
+    rig.look([3.] * 5, bearing=.5)
     align_to_the_end(rig)
-    assert rig.look([3.] * 5)["phase"] == "ADVANCE" and rig.p.no_progress == 1
+    assert rig.look([3.] * 5)["phase"] == "ADVANCE" and not rig.p.stuck
     rig.walk()
     assert rig.look([3.] * 5)["reason"] == "depth_no_progress"
 
@@ -1585,3 +1625,22 @@ def test_quick_pictures_start_before_the_first_one_counts_and_never_while_walkin
                                   {"state_near_rpc_midpoint_proxy": {"imu_quaternion_wxyz": [math.nan, 0., 0., 1.]}}])
 def test_a_missing_or_broken_pose_only_means_no_yaw(pose):
     assert ra.body_yaw({"capture": {"ok": True, "pose_sync": pose}}) is None and ra.body_yaw({}) is None
+
+
+@pytest.mark.parametrize("factor,spread", [(1.5, .35), (.7, .35), (1.25, .2)])
+def test_a_range_that_is_wrong_by_one_factor_does_not_end_the_leg(factor, spread):
+    """A TV on a cabinet: every range is too long by the same factor, so it shrinks faster than the robot walks. Each leg ended with
+    stale_metric (simulation, 2026-12-24 15:42). With the spread of the range known, the planner follows it."""
+    rig = Rig(3.4 / max(factor, 1.), bias=factor)
+    plain = rig.captured_event
+    rig.captured_event = lambda stamp, distance: (lambda e: e["body_frame_proposal"].update(range_spread=spread) or e)(plain(stamp, distance))
+    end = rig.run(lambda s: False)
+    assert "stale_metric" not in {s["stop_reason"] for s in rig.log} and end["reason"] == "estimated_visual_goal"
+    assert rig.d0 - rig.walked >= ra.MIN_RANGE_M / max(factor, 1.) - .02
+
+
+def test_the_wider_gate_is_only_for_a_range_of_unsure_height():
+    planner = make()
+    assert planner._innovation_max(3.) == ra.INNOVATION_MAX_M and planner._innovation_max(6.) == ra.innovation_max(6.)
+    planner.range_spread = .2
+    assert planner._innovation_max(1.) == ra.INNOVATION_MAX_M and planner._innovation_max(4.) == pytest.approx(.8)

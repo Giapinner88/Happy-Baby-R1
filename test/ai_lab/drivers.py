@@ -341,14 +341,16 @@ class VoiceWorld(AssistantMixin, Driver):
 
 
 class ConfigWorld(Driver):
-    """Which voice the runtime would speak with when ElevenLabs credentials are absent."""
+    """Which voice the runtime would speak with when ElevenLabs is selected and its credentials are absent."""
 
     async def on_load_config(self, event):
         env = {"OPENAI_API_KEY": "sk-offline", "ALSA_DEVICE": "plughw:CARD=Audio,DEV=0", **event.get("env", {})}
         with open(os.devnull, "w") as quiet, patch.dict(os.environ, env, clear=True), \
                 contextlib.redirect_stderr(quiet):
+            import live_voice
             try:
-                config = voice_config.VoiceConfig.load()
+                with live_voice.tuning_file(live_voice.elevenlabs_tuning()) as path:
+                    config = voice_config.VoiceConfig.load(path)
             except voice_config.VoiceConfigError as error:
                 if "ELEVENLABS_" not in str(error):
                     raise

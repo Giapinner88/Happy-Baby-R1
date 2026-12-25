@@ -30,6 +30,7 @@ constexpr int kMaxAudioChunkBytes = 96000;  // Unitree example uses 3 seconds at
 // The writer paces the PCM (output.py), so it goes on at once: what waits here cannot be paused.
 constexpr size_t kSpeakerChunkBytes = 3200;  // 0.1 s
 constexpr int kSpeakerFlushMs = 20;
+constexpr int kVolumeAgainMs = 1000;
 
 std::atomic<bool> g_running{true};
 std::atomic<bool> g_stop_playback{false};
@@ -111,13 +112,17 @@ int SpeakerMode(const std::string& network_interface, const std::string& app_nam
   client.Init();
   client.SetTimeout(10.0f);
 
-  if (volume >= 0) {
+  // The robot has one volume for everybody: the controller's messages and the button clips set their own. So it is set again
+  // whenever sound begins after a silence, otherwise the voice stays as quiet as whoever spoke last.
+  auto set_volume = [&]() {
+    if (volume < 0) return;
     volume = std::clamp(volume, 0, 100);
     int32_t volume_ret = client.SetVolume(static_cast<uint8_t>(volume));
     if (volume_ret != 0) {
       std::cerr << "SetVolume(" << volume << ") ret=" << volume_ret << std::endl;
     }
-  }
+  };
+  set_volume();
 
   std::string stream_id =
       std::to_string(unitree::common::GetCurrentTimeMillisecond());
@@ -176,6 +181,9 @@ int SpeakerMode(const std::string& network_interface, const std::string& app_nam
     if (poll_ret > 0 && (pfd.revents & POLLIN)) {
       ssize_t got = read(STDIN_FILENO, read_buffer.data(), read_buffer.size());
       if (got > 0) {
+        if (std::chrono::steady_clock::now() - last_audio_at > std::chrono::milliseconds(kVolumeAgainMs)) {
+          set_volume();
+        }
         pending.insert(pending.end(), read_buffer.begin(), read_buffer.begin() + got);
         last_audio_at = std::chrono::steady_clock::now();
 

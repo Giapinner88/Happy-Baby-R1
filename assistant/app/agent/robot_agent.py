@@ -29,7 +29,7 @@ HERE=Path(__file__).resolve().parent
 POINTING=HERE.parent/'experiments/r1_target_control'
 sys.path.insert(0,str(HERE.parent));sys.path.insert(0,str(HERE/'target_control'));sys.path.append(str(POINTING))
 from control import (JOINTS,HEAD_JOINTS,ARM_JOINTS,IDL,packet,limits,validate_target,
-                     runtime_info,ramp_duration,interpolate)
+                     runtime_info,ramp_duration,interpolate,load_chain,chain_fk)
 from feedback import unwrap,yaw_rate
 
 ARRIVE_S=.4        # from the end of the ramp until the arm counts as on the target
@@ -52,6 +52,33 @@ WAIST_MAX_DEG=95.;WAIST_ENVELOPE_DEG=10.   # without a commanded turn the waist 
 WAIST_POINT_START_DEG=5.   # a pointing may start this far outside: after a walk the waist rested near 10 deg and swayed to 10.46 (simulation, 2026-12-24)
 # The owner starts only once the gait is quiet, so the waist may move late. The measured waist may stop a few degrees short under the policy; a picture is planned from the measured angle anyway.
 WAIST_TOLERANCE_DEG=8.;WAIST_DRIFT_DEG=5.;WAIST_TURN_S=8.;WAIST_STUCK_S=3.
+
+# "Quay một vòng": the body turn of the search with a goal 360 deg away. The measured heading ends it, never the time.
+CIRCLE_STOP_DEG=2.       # the yaw is taken back this far before the end; with 4.5 the circles to the right ended 7 to 11 deg short
+CIRCLE_TOLERANCE_DEG=10. # a full circle ends within this of 360 deg, measured at rest
+CIRCLE_S=30.             # longest circle; at 45 deg/s it takes 8 s
+CIRCLE_STUCK_S=3.        # and this long without 5 deg of progress
+CIRCLE_DRIFT_M=.25       # farther than this from its place, measured by the legs: stop
+CIRCLE_REST_S=1.         # from the end of the yaw to the measurement
+LEG_IDL=tuple(range(12)) # left then right: hip pitch, roll, yaw, knee, ankle pitch, roll
+LEG_JOINTS=[['%s_%s_joint'%(side,part) for part in ('hip_pitch','hip_roll','hip_yaw','knee','ankle_pitch','ankle_roll')] for side in ('left','right')]
+
+
+class Feet:
+    """Where the pelvis is on the floor, by the legs alone: the lower foot stands still and the body moves over it. LowState has no position.
+    A foot that slips is not seen."""
+    def __init__(self,urdf):
+        self.chains=[load_chain(urdf,names) for names in LEG_JOINTS];self.x=self.y=0.;self.old=None;self.farthest=0.
+    def add(self,q,quaternion):
+        w,x,y,z=quaternion;n=math.sqrt(w*w+x*x+y*y+z*z);w,x,y,z=w/n,x/n,y/n,z/n
+        rows=((1-2*(y*y+z*z),2*(x*y-w*z),2*(x*z+w*y)),(2*(x*y+w*z),1-2*(x*x+z*z),2*(y*z-w*x)),(2*(x*z-w*y),2*(y*z+w*x),1-2*(x*x+y*y)))
+        feet=[]
+        for chain,joints in zip(self.chains,(q[:6],q[6:])):
+            p=chain_fk(chain,joints)[:3,3];feet.append([sum(r*v for r,v in zip(row,p)) for row in rows])
+        if self.old:
+            stands=min((0,1),key=lambda i:feet[i][2]+self.old[i][2])
+            self.x-=feet[stands][0]-self.old[stands][0];self.y-=feet[stands][1]-self.old[stands][1]
+        self.old=feet;self.farthest=max(self.farthest,math.hypot(self.x,self.y))
 
 
 def quaternion_yaw(q):
@@ -282,6 +309,7 @@ class RobotState:
                     speed=(heading-old['body_heading_deg'])/dt if dt>1e-4 else 0
                     self.motion.add(now,heading,stick_moved(msg.wireless_remote))
                     self.item={'time_s':now,'tick':int(msg.tick),'q':q,'dq':dq,
+                        'legs':[float(msg.motor_state[i].q) for i in LEG_IDL],'quaternion':[float(v) for v in msg.imu_state.quaternion],
                         'head_yaw_deg':math.degrees(q[10]),'head_speed_deg_s':math.degrees(dq[10]),
                         'body_heading_deg':heading,'body_speed_deg_s':speed,
                         'waist_roll_rad':float(msg.motor_state[12].q),
@@ -449,11 +477,53 @@ class Agent:
     def yaw(self,rate):
         p=struct.pack('<IIfI',0x31593450,self.seq&0xffffffff,math.radians(rate),1)
         self.sock.sendto(p,('127.0.0.1',self.a.yaw_port));self.seq+=1
+    circle=None   # the full circle that runs or ran last
+    def start_circle(self,side):
+        """All the way round to `side`. Returns at once; circle_state() has to be asked at least every 0.75 s, or the turn ends."""
+        if side not in ('left','right'):raise ValueError('a circle goes left or right')
+        require_walk_search_mode();self.center_waist();state=self.reader.latest();feet=Feet(self.info['urdf']);feet.add(state['legs'],state['quaternion'])
+        now=time.monotonic();self.last_error=None
+        with self.lock:
+            if self.goal is not None:raise RuntimeError('the arms are still commanded')
+            target=state['body_heading_deg']+(360. if side=='left' else -360.)
+            self.circle={'phase':'turning','from':state['body_heading_deg'],'heading':state['body_heading_deg'],'target':target,'began':now,'progress':(now,0.),'feet':feet,'ended':None,'reason':None}
+            self.last_rpc=now;self.body_goal=(target,now)
+        return self.circle_state()
+    def end_circle(self,reason=None):
+        """Under the lock. No more yaw; how far it came is measured once it stands. reason: why it is no full circle."""
+        circle=self.circle
+        if circle and circle['phase']=='turning':circle.update(phase='resting',reason=reason,ended=time.monotonic())
+        self.body_goal=None
+    def watch_circle(self,state,now):
+        """Under the lock, with every new state while a circle runs."""
+        circle=self.circle
+        if not circle or circle['phase'] not in ('turning','resting'):return
+        circle['heading']=state['body_heading_deg'];circle['feet'].add(state['legs'],state['quaternion'])
+        if circle['phase']=='resting':
+            if now-circle['ended']>=CIRCLE_REST_S:circle['phase']='ended'
+            return
+        if self.reader.motion.stick_s>=circle['began']:raise RuntimeError('the operator moved the stick')
+        if circle['feet'].farthest>CIRCLE_DRIFT_M:raise RuntimeError('the robot left its place by %.2fm'%circle['feet'].farthest)
+        if now-circle['began']>CIRCLE_S:raise TimeoutError('circle timeout')
+        turned=abs(circle['heading']-circle['from']);since,before=circle['progress']
+        if turned-before>=5:circle['progress']=(now,turned)
+        elif now-since>CIRCLE_STUCK_S:raise TimeoutError('the body does not turn')
+        if abs(circle['target']-circle['heading'])<=CIRCLE_STOP_DEG:
+            self.yaw(0);self.end_circle()
+    def circle_state(self):
+        with self.lock:
+            circle=self.circle
+            if circle is None:raise ValueError('no circle')
+            if circle['phase']=='resting' and time.monotonic()-circle['ended']>2*CIRCLE_REST_S:circle.update(phase='ended',reason=circle['reason'] or 'no state after the turn')
+            way=1 if circle['target']>circle['from'] else -1;turned=way*(circle['heading']-circle['from']);feet=circle['feet']
+            return {'phase':circle['phase'],'reason':circle['reason'],'turned_deg':round(turned,1),'drift_m':round(math.hypot(feet.x,feet.y),3),
+                    'farthest_m':round(feet.farthest,3),'seconds':round((circle['ended'] or time.monotonic())-circle['began'],2),
+                    'complete':circle['phase']=='ended' and circle['reason'] is None and abs(turned-360.)<=CIRCLE_TOLERANCE_DEG}
     def stop(self):
-        with self.lock:self.body_goal=None;self.yaw(0)
+        with self.lock:self.end_circle('stopped');self.yaw(0)
     def release(self):
         with self.lock:  # held for the 50 ms, so that no new goal can start in between and be lost
-            self.body_goal=None;self.goal=None;self.enabled_at=None;self.yaw(0);self.drop_waist()
+            self.end_circle('stopped');self.goal=None;self.enabled_at=None;self.yaw(0);self.drop_waist()
             for _ in range(5):
                 self.sock.sendto(packet(self.seq,[0.]*12,False),('127.0.0.1',self.cfg['udp_port']));self.seq+=1;time.sleep(.01)
     def loop(self):
@@ -468,6 +538,7 @@ class Agent:
                         raise RuntimeError('the operator moved the stick')
                     if self.pointing and self.reader.motion.stick_s>=self.pointing['since_s']:
                         raise RuntimeError('the operator moved the stick')
+                    self.watch_circle(state,now)
                     if self.body_goal is not None:
                         target,began=self.body_goal
                         if now-self.last_rpc>.75 or now-began>45:raise TimeoutError('body turn lease/timeout')
@@ -481,7 +552,7 @@ class Agent:
                         self.sock.sendto(packet(self.seq,values,now>=self.enabled_at),('127.0.0.1',self.cfg['udp_port']));self.seq+=1
             except Exception as exc:
                 with self.lock:
-                    self.last_error=str(exc);self.body_goal=None;self.drop_waist()
+                    self.last_error=str(exc);self.end_circle(str(exc));self.drop_waist()
                     try:
                         self.yaw(0)
                         self.sock.sendto(packet(self.seq,[0.]*12,False),('127.0.0.1',self.cfg['udp_port']));self.seq+=1
@@ -585,7 +656,8 @@ class Agent:
             self.release();self.last_error=None   # a fault seen while nothing was commanded (an expired lease during a walk) must not block the next motion
             self.center_waist(1.9)   # inside the 2 s that the assistant waits for this answer
             return {'status':'released'}
-        if self.last_error and method not in ['rest_arms','state']:raise RuntimeError(self.last_error)
+        if self.last_error and method not in ['rest_arms','state','circle','circle_state']:raise RuntimeError(self.last_error)
+        if method=='circle_state':return self.circle_state()   # also after a fault: it tells how far the robot came
         if method=='state':
             # A previous motion/lease/state fault must not hide fresh telemetry.
             # latest() still enforces freshness and the waist envelope. Motion
@@ -610,6 +682,7 @@ class Agent:
         if method=='move_waist':return self.move_waist(float(params['waist_deg']),float(params['head_yaw_deg']))
         if method=='move_head':
             self.set_joints({'head_yaw_joint':math.radians(params['yaw_deg'])},head_scan=True);return None
+        if method=='circle':return self.start_circle(params['side'])
         if method=='move_body':
             require_walk_search_mode();self.center_waist()   # never a step with a turned waist
             target=float(params['heading_deg']);s=self.reader.latest()

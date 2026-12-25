@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
 from pathlib import Path
 
 TELEOP_DIR = Path(__file__).resolve().parents[1]
@@ -108,23 +109,14 @@ def test_no_real_secret_is_committed() -> None:
         raise AssertionError(f"real env file must not be committed: {path}")
 
 
-def _sync_teleop_function() -> str:
-    """Teleop reaches the robot from the dev machine only through deploy_stack.sh."""
-    script = (REPO_DIR / "integration/scripts/deploy_stack.sh").read_text(encoding="utf-8")
-    start = script.index("sync_teleop() {")
-    return script[start : script.index("\n}\n", start)]
-
-
-def test_deploy_excludes_env_files_and_never_deletes_remote_artifacts() -> None:
-    sync = _sync_teleop_function()
-    assert "--exclude '*.env'" in sync
-    assert "--delete" not in sync
-
-
-def test_deploy_sync_does_not_start_anything() -> None:
-    sync = _sync_teleop_function()
-    for forbidden in ("systemctl", "install_robot_runtime", "run_robot_teleop"):
-        assert forbidden not in sync, forbidden
+def test_deploy_never_sends_or_deletes_private_teleop_files() -> None:
+    """Teleop reaches the robot only through integration/scripts/hb_deploy.py."""
+    sys.path.insert(0, str(REPO_DIR / "integration/scripts"))
+    import hb_deploy
+    for name in ("teleop/.env", "teleop/config/runtime.env", "teleop/cert.pem", "teleop/key.pem", "teleop/logs/run.txt", "teleop/tests/test_x.py"):
+        assert hb_deploy.Folder.skipped(name), name
+    assert not hb_deploy.Folder.skipped("teleop/config/teleop.yaml")
+    assert hb_deploy.R.group("teleop/config/teleop.yaml") == "quest"      # only with ./hb_new_full.sh
 
 
 def test_teleop_r1_has_no_dds_or_hardware_import() -> None:

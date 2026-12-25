@@ -113,7 +113,7 @@ class VisionToolController:
         overlay = getattr(type(self), "_r1_assistant_installed", False)  # an overlay without a version leaves True here
         if overlay is not False and overlay != ASSISTANT_INTERFACE:
             raise RuntimeError(f"hb_voice interface {ASSISTANT_INTERFACE} but assistant interface {overlay}: "
-                               "deploy both, ./hb deploy assistant then ./hb deploy voice")
+                               "install both from the same folder with ./hb_new.sh (docs/deploy.md)")
         if (
             camera_timeout_s <= 0
             or camera_attempts < 1

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Load teleop/config/teleop.yaml and emit safe shell assignments.
 
-install_robot_runtime.sh and deploy_stack.sh are shell scripts; parsing the YAML
+install_robot_runtime.sh is a shell script; parsing the YAML
 here keeps one operator-editable config without a YAML dependency in shell.
 """
 from __future__ import annotations

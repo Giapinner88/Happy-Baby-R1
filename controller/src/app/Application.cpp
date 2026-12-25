@@ -618,7 +618,7 @@ void Application::UpdateSafeStop(InputCommand& cmd) {
         std::cout << "\n[Application] CONTROL_LOST source=all_input remote_state="
                   << input_.gamepad().LinkStateName()
                   << " action=ZERO_VELOCITY state=" << StateName() << "\n";
-        music_.Say(tuning_.voice_safe_stop, tuning_.voice_volume, tuning_.voice_speaker_id);
+        music_.Warn(tuning_.voice_safe_stop, tuning_.voice_speaker_id);
         input_.ZeroVelocity();
     } else if (!lost && input_lost_) {
         std::cout << "[Application] CONTROL_RECOVERED remote_state="
@@ -679,7 +679,7 @@ void Application::UpdateBattery() {
         std::cout << "[Application] 🔴 PIN CẠN " << soc << "% -> hành động: "
                   << tuning_.battery_critical_action << "\n";
         if (!tuning_.voice_battery_critical.empty())
-            music_.Say(tuning_.voice_battery_critical, tuning_.voice_volume, tuning_.voice_speaker_id);
+            music_.Warn(tuning_.voice_battery_critical, tuning_.voice_speaker_id);
         if (tuning_.battery_critical_action == "sit") {
             // Ngồi xuống không dùng ghế khi pin cạn.
             if (state_ == AppState::kLocomotion || state_ == AppState::kMimic)
@@ -696,7 +696,7 @@ void Application::UpdateBattery() {
     if (soc <= tuning_.battery_warn_pct && battery_warn_timer_ <= 0.0f) {
         std::cout << "[Application] ⚠ Pin yếu: " << soc << "%\n";
         if (!tuning_.voice_battery_low.empty())
-            music_.Say(tuning_.voice_battery_low, tuning_.voice_volume, tuning_.voice_speaker_id);
+            music_.Warn(tuning_.voice_battery_low, tuning_.voice_speaker_id);
         battery_warn_timer_ = tuning_.battery_announce_period_s;
     }
 }
@@ -736,7 +736,7 @@ void Application::EnterIdle(const std::string& reason) {
     if (state_ == AppState::kIdle) return;
     std::cout << "\n[Application] " << reason << " -> Damping (IDLE).\n";
     music_.Stop();
-    music_.Say(tuning_.voice_safe_stop, tuning_.voice_volume, tuning_.voice_speaker_id);
+    music_.Warn(tuning_.voice_safe_stop, tuning_.voice_speaker_id);
     state_ = AppState::kIdle;
     waist_.Drop();
     ClearVoiceCommandGesture();
@@ -760,7 +760,7 @@ void Application::EnterZeroTorque(const std::string& reason) {
     std::cout << "\n[Application] " << reason << " -> ZERO TORQUE (limp).\n";
     music_.Stop();
     if (!tuning_.voice_zero_torque.empty())
-        music_.Say(tuning_.voice_zero_torque, tuning_.voice_volume, tuning_.voice_speaker_id);
+        music_.Warn(tuning_.voice_zero_torque, tuning_.voice_speaker_id);
     state_ = AppState::kZeroTorque;
     waist_.Drop();
     ClearVoiceCommandGesture();

@@ -13,16 +13,18 @@ Dịch vụ mới nhìn thấy `HB_new` ở đường dẫn `/home/unitree/HB` v
 cố định trong mã vẫn đúng. Khởi động lại robot luôn vào bản gốc trước; muốn tự
 chuyển sang bản mới thì bật mục 5.
 
-**Không dùng `./hb deploy` cho bản mới.** Lệnh đó ghi vào bản gốc và khởi động lại dịch vụ của bản gốc.
+Cập nhật bản mới bằng `./hb_new.sh` hoặc `./hb_new_full.sh` từ thư mục dự án ([deploy.md](deploy.md)). Mục 1 đến 3 chỉ dành cho robot chưa có `HB_new`.
 
-## 1. Chép mã (trên `train`, cần đủ repo)
+## 1. Chép mã lần đầu (từ thư mục dự án)
 
 ```bash
-ROBOT=unitree@<ip> bash integration/scripts/copy_hb_new.sh --dry-run
-ROBOT=unitree@<ip> MODELS=<thư mục 4 mô hình> bash integration/scripts/copy_hb_new.sh
+ssh unitree@<ip> mkdir -p HB_new/assistant/models
+ROBOT=unitree@<ip> ./hb_new_full.sh          # robot DISARMED và được đỡ; chép, cài dịch vụ, build C++; không khởi động gì
+scp -r <thư mục 4 mô hình>/* unitree@<ip>:HB_new/assistant/models/
+ssh unitree@<ip> 'cd HB_new/assistant/models && sha256sum -c ../config/models.sha256'
 ```
 
-Thư mục `MODELS` xếp đúng như `assistant/config/models.sha256`. Script chỉ chép mã đã commit.
+Thư mục mô hình xếp đúng như `assistant/config/models.sha256`. Lệnh cài không chép và không xóa mô hình.
 
 ## 2. Build và chuẩn bị (trên robot, user `unitree`, robot DISARMED)
 
@@ -31,7 +33,7 @@ chung thư viện đó.
 
 ```bash
 N=~/HB_new
-bash $N/integration/scripts/build_on_robot.sh all
+bash $N/integration/scripts/build_on_robot.sh all      # mục 1 đã build rồi thì lệnh này xong ngay
 bash $N/integration/scripts/install_object_search.sh
 bash $N/integration/scripts/install_assistant.sh prepare
 bash $N/integration/scripts/install_assistant.sh pin
@@ -62,15 +64,15 @@ sudo python3 ~/HB_new/integration/scripts/hb_switch.py install --operator-ready 
 sudo hb-switch check                                                               # bản đang chạy không đổi
 ```
 
-`install` chép `stack.env` của bản gốc sang `/etc/hb_new` ở lần đầu và không in nội dung. Sau mỗi lần chép mã mới, chạy
-lại mục 2 cho phần đã đổi, rồi `install` và `check`.
+`install` chép `stack.env` của bản gốc sang `/etc/hb_new` ở lần đầu và không in nội dung. Từ đó về sau
+`./hb_new_full.sh` tự build, cài dịch vụ và kiểm tra phần đã đổi.
 
 ## Teleop Quest ở bản mới
 
 `install` cài thêm `hbnew_teleop_cert` và `hbnew_teleop_runtime` khi bản gốc đã cài Quest (`/etc/hb/teleop/runtime.env`)
 và `HB_new` có `teleop/`. Nếu không, lệnh in `Quest is NOT installed` kèm lý do và bản mới chạy không có Quest.
 
-- Mã teleop lấy từ `~/HB_new/teleop` (khoảng 12 MB, chép ở mục 1). Không cần build.
+- Mã teleop lấy từ `~/HB_new/teleop` (khoảng 12 MB, chép bằng `./hb_new_full.sh`). Không cần build.
 - Python dùng chung env `hb_teleop` của bản gốc (`~/.local/share/hb/teleop`). Dịch vụ mới chỉ đọc được env này.
 - `runtime.env`, chứng chỉ và khóa được chép một lần sang `/etc/hb_new/teleop`, nên Quest không phải chấp nhận lại
   chứng chỉ. File đã có thì giữ nguyên. Đổi cấu hình Quest của bản mới thì sửa `/etc/hb_new/teleop/runtime.env`.
@@ -78,7 +80,7 @@ và `HB_new` có `teleop/`. Nếu không, lệnh in `Quest is NOT installed` kè
 - `check` dừng lại, không chuyển bản, nếu thiếu Python của Quest, `wlan0` chưa có IPv4 hoặc import lỗi.
 - Nếu dịch vụ Quest không chạy ổn định lúc chuyển, lệnh tự quay về bản gốc như mọi dịch vụ khác. Camera lỗi thì vẫn
   chạy, chỉ mất hình camera.
-- **`HB_new` không sửa được bản gốc bằng các lệnh cài đặt cũ.** `./hb install`, `deploy`, `field`, `start`, `stop`, `restart`
+- **`HB_new` không sửa được bản gốc bằng các lệnh cài đặt cũ.** `./hb install`, `start`, `stop`, `restart`
   và các script phía sau (`install_services.sh`, `bootstrap_robot_runtime.sh`, ...) tự từ chối khi chạy từ `~/HB_new`, vì
   chúng sửa env Python, `/etc/hb` và dịch vụ của bản gốc. Chỉ dùng `hb-switch`.
 

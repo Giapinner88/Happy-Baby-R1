@@ -387,7 +387,7 @@ class Search:
     @staticmethod
     def look_of(o,seen):
         return {'image':seen.get('capture_dir') and seen['capture_dir']+'/frame.jpg','image_sha256':o['image_sha256'],'bbox':o['bbox'],
-                'captured_at_s':o['captured_at_s'],'target_heading_deg':o['target_heading_deg']}
+                'captured_at_s':o['captured_at_s'],'target_heading_deg':o['target_heading_deg'],'support':o.get('support')}   # how high it stands: the range of the walk needs it
 
     def go_to_known(self,query):
         """The robot pointed at this object a moment ago: turn to it and see it again, without a search. When it is not

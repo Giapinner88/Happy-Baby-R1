@@ -21,6 +21,8 @@
 
 #include <unitree/robot/a2/audio/audio_client.hpp>
 
+#include "SharedVolume.hpp"
+
 // Quản lý loa phát nhạc và giọng nói thông báo
 class MusicPlayer {
 public:
@@ -72,13 +74,19 @@ public:
         Enqueue(kVoice, ResolvePath(text_or_path), vol01, speaker_id);
     }
 
+    // Cảnh báo (pin, dừng an toàn, nhả lực, xung đột): âm lượng riêng am_luong_canh_bao, không theo am_luong
+    void Warn(const std::string& text_or_path, int speaker_id) {
+        if (text_or_path.empty()) return;
+        Enqueue(kWarning, ResolvePath(text_or_path), 1.0f, speaker_id);
+    }
+
     // Dừng phát âm thanh
     void Stop() {
         Enqueue(kStop, "", 0.0f, 0);
     }
 
 private:
-    enum JobType { kMusic, kVoice, kStop };
+    enum JobType { kMusic, kVoice, kWarning, kStop };
 
     static constexpr const char* kApp = "hb_audio";
     static constexpr size_t kChunkBytes = 16000;
@@ -121,10 +129,10 @@ private:
             if (type == kStop) {
                 if (ready_) client_->PlayStop(kApp);
                 NotifyBusy(false);
-            } else if (type == kVoice) {
-                PlayVoice(arg, vol, speaker, mygen);
+            } else if (type == kVoice || type == kWarning) {
+                PlayVoice(arg, SharedVolumePercent(vol, type == kWarning), speaker, mygen);
             } else if (type == kMusic) {
-                if (!arg.empty()) StreamFile(arg, vol, mygen);
+                if (!arg.empty()) StreamFile(arg, SharedVolumePercent(vol), mygen);
             }
         }
     }
@@ -153,14 +161,13 @@ private:
         client_->PlayStop(kVoiceApp);
     }
 
-    void PlayVoice(const std::string& text_or_path, float vol, int speaker, uint64_t mygen) {
+    void PlayVoice(const std::string& text_or_path, int percent, int speaker, uint64_t mygen) {
         if (!ready_) return;
         if (FileExists(text_or_path)) {
-            StreamFile(text_or_path, vol, mygen);
+            StreamFile(text_or_path, percent, mygen);
         } else {
             BeginHighAudio();
-            float vc = vol < 0.0f ? 0.0f : (vol > 1.0f ? 1.0f : vol);
-            client_->SetVolume(static_cast<uint8_t>(vc * 100.0f + 0.5f));
+            client_->SetVolume(static_cast<uint8_t>(percent));
             client_->TtsMaker(text_or_path, speaker);
             const int estimated_ms = std::max(1200, static_cast<int>(text_or_path.size()) * 70);
             SleepAbortable(estimated_ms, mygen);
@@ -168,14 +175,13 @@ private:
         }
     }
 
-    void StreamFile(const std::string& path, float vol, uint64_t mygen) {
+    void StreamFile(const std::string& path, int percent, uint64_t mygen) {
         if (!std::ifstream(path).good()) {
             fprintf(stderr, "[MusicPlayer] Audio file not found: %s\n", path.c_str());
             return;
         }
         BeginHighAudio();
-        float vc = vol < 0.0f ? 0.0f : (vol > 1.0f ? 1.0f : vol);
-        client_->SetVolume(static_cast<uint8_t>(vc * 100.0f + 0.5f));
+        client_->SetVolume(static_cast<uint8_t>(percent));
 
         int fds[2];
         if (pipe(fds) != 0) { NotifyBusy(false); return; }

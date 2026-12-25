@@ -1,6 +1,5 @@
 """KB002 between the microphone and the Realtime model: what it answers, what it hands over, and that nobody answers twice."""
 import asyncio
-import json
 import sys
 import time
 from pathlib import Path
@@ -10,7 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_turn_taking import ACT, LONG, MERGING, Judge, rig_for, run, users  # noqa: E402
 from test_v3 import _fake_hier_llm  # noqa: E402
-from hb_voice import local_talk, talk_models, turn_wire  # noqa: E402
+from hb_voice import local_talk, settings, talk_models, turn_wire  # noqa: E402
 
 SUM, NAME, ASK_NAME = "12 cộng 30 bằng mấy", "mình tên là Nam", "bạn nhớ tên mình không"
 
@@ -414,5 +413,4 @@ def test_the_setting(monkeypatch):
 
 def test_the_repository_has_the_event_folder_and_switches_kb002_on():
     assert local_talk.EVENTS.is_dir() and any(local_talk.EVENTS.iterdir())  # git does not keep an empty folder
-    routing = json.loads((local_talk.EVENTS.parents[2] / "assistant/config/model_routing.json").read_text())
-    assert routing["dialogue"] == "kb002"
+    assert settings.DEFAULTS["tro_chuyen"] == "kb002"

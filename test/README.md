@@ -1,8 +1,7 @@
 # test/ — thí nghiệm, không deploy
 
 Thư mục này giữ phần thí nghiệm/mô phỏng gộp từ workspace HB (2026-10-09) để dùng sau.
-Nó **không** thuộc runtime robot: `integration/scripts/deploy_stack.sh` chỉ đồng bộ
-`controller/`, `integration/`, `voice/`, `voice_presets/`, `teleop/`, và `make test`
+Nó **không** thuộc runtime robot: `./hb_new.sh` và `./hb_new_full.sh` không chép nó, và `make test`
 không chạy test ở đây.
 
 | Đường dẫn | Nội dung |

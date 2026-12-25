@@ -24,7 +24,7 @@ if [[ -f "$ASSISTANT_DIR/overlay/sitecustomize.py" && -f /etc/hb/assistant_enabl
     # object_search overlay and hb_local_approach tools. See integration/scripts/install_assistant.sh.
     export R1_ASSISTANT_VOICE=1 R1_P5_VOICE_ENABLED=0 R1_ASSISTANT_PORT=5595
     export R1_ASSISTANT_CAMERA_LOCK=/run/hb-approach/camera.lock
-    # Hands-free turn taking from assistant/config/model_routing.json; a value in stack.env wins (HB_TURN_STRUCTURE=s0: the old way).
+    # Hands-free turn taking and Qwen from assistant/config/model_routing.json; a value in stack.env wins (HB_TURN_STRUCTURE=s0: the old way).
     TURN_ENV="$("$PYTHON" "$ASSISTANT_DIR/runtime/r1_assistant/profile.py" voice)"
     while IFS='=' read -r name value; do [[ -n "${!name:-}" ]] || export "$name=$value"; done <<<"$TURN_ENV"
     export PYTHONPATH="$ASSISTANT_DIR/overlay:$ASSISTANT_DIR/runtime:$VOICE_DIR${PYTHONPATH:+:$PYTHONPATH}"
@@ -32,5 +32,9 @@ elif [[ -f "$OBJECT_SEARCH_OVERLAY/sitecustomize.py" && -f /etc/hb/object_search
     export R1_P5_VOICE_ENABLED=1 R1_P5_PORT=5591
     export PYTHONPATH="$OBJECT_SEARCH_OVERLAY:$VOICE_DIR${PYTHONPATH:+:$PYTHONPATH}"
 fi
+# How the robot speaks and hears: /etc/hb/giong_noi.conf, a copy of voice/config/giong_noi.conf. The file wins; without it stack.env, then the defaults.
+while IFS='=' read -r name value; do [[ -z "$name" ]] || export "$name=$value"; done < <("$PYTHON" "$VOICE_DIR/hb_voice/settings.py" env || true)
+# KB002 and speaking over the robot need the assistant.
+[[ "${R1_ASSISTANT_VOICE:-}" == 1 ]] || export HB_DIALOGUE=openai HB_BARGE_IN=0
 cd "$VOICE_DIR"
 exec "$PYTHON" -m hb_voice

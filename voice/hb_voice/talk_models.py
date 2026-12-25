@@ -1,4 +1,4 @@
-"""The language model inside KB002: Qwen on the robot or an OpenAI model, chosen by `mode` in assistant/config/model_routing.json.
+"""The language model inside KB002: Qwen on the robot or an OpenAI model, chosen by mo_hinh in voice/config/giong_noi.conf.
 
 Both are called the same way, ask(messages, grammar=None, max_tokens=...) -> text, so KB002 does not know which one answers.
 """
@@ -185,7 +185,7 @@ class Models:
 
 
 def from_env() -> Models:
-    """HB_MODEL_MODE and the rest come from assistant/config/model_routing.json; a value in stack.env wins."""
+    """HB_MODEL_MODE and the rest come from giong_noi.conf by way of run_voice.sh, the address of Qwen from assistant/config/model_routing.json."""
     mode = os.environ.get("HB_MODEL_MODE", "openai_only")
     make = {
         "openai": lambda: openai(os.environ.get("HB_TALK_MODEL", "gpt-6-luna"), os.environ.get("OPENAI_API_KEY", ""),

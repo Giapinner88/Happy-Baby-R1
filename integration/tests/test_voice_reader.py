@@ -452,7 +452,7 @@ class ChangeOfVoiceTest(ReaderCase):
 
 class SwitchTest(unittest.TestCase):
     def load(self, old='provider: "elevenlabs"', new='provider: "openai_reader"', **env):
-        text = (HB_ROOT / "voice/config/tuning.yaml").read_text(encoding="utf-8").replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        text = (HB_ROOT / "voice/config/tuning.yaml").read_text(encoding="utf-8").replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         self.assertEqual(1, text.count(old))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tuning.yaml"
@@ -470,12 +470,13 @@ class SwitchTest(unittest.TestCase):
         self.assertNotIn(KEY, config.safe_summary())
 
     def test_elevenlabs_has_the_reader_behind_it_unless_switched_off(self):
-        self.assertIsNotNone(_create_external_tts(self.load("fallback: true", "fallback: true", **self.LABS))._hb_reader)
-        self.assertIsNone(_create_external_tts(self.load("fallback: true", "fallback: false", **self.LABS))._hb_reader)
+        for backup, voice in (("marin", "marin"), ("cedar", "cedar"), ("khong", None)):
+            reader = _create_external_tts(self.load(new='provider: "elevenlabs"', HB_TTS_BACKUP=backup, **self.LABS))._hb_reader
+            self.assertEqual(voice, reader and reader.voice)
 
     def test_voice_is_checked_and_the_assistant_file_wins(self):
         with self.assertRaises(VoiceConfigError):
-            self.load('voice: "marin"', 'voice: "nobody"', **self.LABS)
+            self.load(HB_TTS_VOICE="nobody", **self.LABS)
         sys.path.insert(0, str(HB_ROOT / "assistant/runtime"))
         from r1_assistant.profile import load_tts_voice
         source = HB_ROOT / "assistant/config/tts_voice.json"
@@ -494,13 +495,11 @@ class SwitchTest(unittest.TestCase):
                 load_tts_voice(path)
 
     def test_one_name_chooses_the_voice(self):
-        for name, provider, reader in (("", "elevenlabs", "marin"), ("happybaby", "elevenlabs", "marin"),
+        for name, provider, reader in (("", "elevenlabs", "marin"), ("happybaby", "elevenlabs", "marin"), ("realtime", "openai", "marin"),
                                        ("marin", "openai_reader", "marin"), ("cedar", "openai_reader", "cedar")):
             with self.subTest(name=name):
-                config = self.load('\n  voice: ""', f'\n  voice: "{name}"', **self.LABS)
+                config = self.load(new='provider: "elevenlabs"', HB_TTS_VOICE=name, **self.LABS)
                 self.assertEqual((provider, reader), (config.tts_provider, config.reader_voice))
-        with self.assertRaises(VoiceConfigError):
-            self.load('\n  voice: ""', '\n  voice: "nobody"', **self.LABS)
 
     def test_kb002_is_on_for_every_voice_that_reads_a_text(self):
         source = (HB_ROOT / "voice/hb_voice/app.py").read_text(encoding="utf-8")

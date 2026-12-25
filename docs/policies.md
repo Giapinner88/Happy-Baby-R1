@@ -18,7 +18,7 @@ Nhánh này chỉ nhận **kết quả** (ONNX/NPZ, cấu hình, motion) từ c�
 - Route cũ `flat_model` + `flat_policy_contract` vẫn chạy được để rollback/so sánh (đọc từ `policies/flat/` hoặc `policies/locomotion/_archive/flat_plus/`); không được khai cùng lúc với `walk_policy`.
 - Nhảy: `controller/config/dance.yaml` → `dance_1` … `dance_7` (slot ứng với nút trong [controls.md](controls.md)).
 - Gain eo theo bundle: `waist_kp` + `waist_kd` (đi cùng nhau; kp 10–400, kd 0–20) trong `policy.yaml` ghi đè gain metadata của `waist_roll`/`waist_yaw` trên robot, nhân `policy_kp_scale`/`policy_kd_scale`. Chỉ cho policy giữ eo bằng PD (eo không phải action); khớp là action của policy thì `run_r1` từ chối khởi động (eo của U10 vẫn là khớp giữ). Đây là lệch khỏi động lực học lúc train, ghi vào README của bundle. Đổi R2+A ↔ R2+X đổi gain eo ngay (target vẫn blend). Hiện không bundle nào dùng.
-- Toàn vẹn: `run_r1` kiểm `sha256` trong `policy.yaml` của cả hai bundle lúc khởi động; test `policy_artifact_manifest_test` kiểm mọi bundle và `_archive/flat_plus/SHA256SUMS`. `integration/config/model_manifest.conf` ghi SHA của walk policy; `./hb deploy` cập nhật file này.
+- Toàn vẹn: `run_r1` kiểm `sha256` trong `policy.yaml` của cả hai bundle lúc khởi động; test `policy_artifact_manifest_test` kiểm mọi bundle và `_archive/flat_plus/SHA256SUMS`. `integration/config/model_manifest.conf` ghi SHA của walk policy; `./hb policy use` cập nhật file này, `./hb_new_full.sh` chỉ chép nó.
 
 Tên bundle hỗ trợ `nhóm/tên`, ví dụ `walk_policy: armfree/nomirror_d20`; tên phẳng cũ vẫn dùng như trước. Bốn bản ArmFree checkpoint 14999 được gom trong [`controller/policies/locomotion/armfree/`](../controller/policies/locomotion/armfree/README.md): `nomirror_d20`, `nomirror_d25`, `speed20_oldaction_d20`, `speed20_nominal_d20`. `./hb policy list` liệt kê đường dẫn đầy đủ để chép vào config. Việc thêm nhóm này giữ nguyên lựa chọn active và các giá trị tuning.
 
@@ -101,7 +101,7 @@ Lệnh điều khiển (13/11/2026): lúc train FSM nhận lệnh thô dạng b�
    tại, sha256 khớp onnx, contract nhận ra được, `gait_period_s` có mặt,
    `locomotion.yaml` không khai chu kỳ), còn `t1_policy_period_test.sh` đọc kỳ
    vọng từ `policy.yaml` của bundle đang chọn.
-5. `./hb test` → `./hb deploy` từ máy trạm (code C++ và policy đi cùng một lệnh). Ghi nguồn: nhánh, run, checkpoint, SHA vào log buổi thử.
+5. `./hb policy use <tên>` (sinh lại manifest) → `./hb test` → `./hb_new_full.sh` từ máy trạm (code C++ và policy đi cùng một lệnh). Ghi nguồn: nhánh, run, checkpoint, SHA vào log buổi thử.
 
 **Đổi nóng giữa hai policy** (R2+A ↔ R2+X khi đang LOCOMOTION) chỉ xảy ra khi tay đã thu và gait ở STAND ổn định liên tục `policy_swap_dwell_s`; quá `policy_swap_timeout_s` thì huỷ. Policy mới được reset history và blend `blend_time_s` từ target vừa gửi. Đường chuyển policy→policy này **chưa có bằng chứng sim/robot**; lần đầu với hai model khác nhau phải chạy trên giá treo (xem [safety.md](safety.md)).
 
@@ -112,7 +112,7 @@ Mỗi file `locomotion_*.example.yaml` trong `controller/config/` là một bộ
 1. Tạo `controller/policies/dance/<tên>/` gồm `policy.onnx`, file `.npz` chuyển động (`joint_pos`/`joint_vel` `(frames, 24)`, `body_quat_w` `(frames, N, 4)` wxyz, 50 Hz) và nhạc nếu có. Policy thiếu 4 trường metadata (`default_joint_pos`, `action_scale`, `joint_stiffness`, `joint_damping`) thì chép từ policy cùng hợp đồng bằng `controller/scripts/backfill_onnx_metadata.py`.
 2. Gán vào slot trong `dance.yaml` (`dance_N`, `dance_speed_N`, `dance_volume_N`, `dance_trim_deg_N`). `dance_start_frame: -1` để tự chọn frame bắt đầu mượt nhất.
 3. `./hb build && ./hb preflight` trên máy trạm: phải thấy `Loaded Mimic N`. Cảnh báo `default_joint_pos LECH` nghĩa là điệu được train trên thế hệ policy đi bộ khác.
-4. Từ máy trạm: `./hb deploy`.
+4. Từ máy trạm: `./hb_new_full.sh`.
 
 MP3/audio là tùy chọn: thiếu nhạc vẫn nạp và chạy dance bằng ONNX + NPZ, log ghi `no audio; dance runs without music`. Khi có nhạc, runtime phát sau warmup như thường. Thiếu ONNX/NPZ hoặc model/motion không hợp lệ vẫn làm dance bị từ chối.
 

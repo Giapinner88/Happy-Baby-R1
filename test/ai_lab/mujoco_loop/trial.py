@@ -24,7 +24,7 @@ P6 = REPO / "assistant/app/experiments/r1_object_grounding/p6_robot_local"
 POINTING, URDF = REPO / "assistant/app/experiments/r1_target_control", REPO / "assistant/app/assets/R1.urdf"
 sys.path.insert(0, str(HERE))
 import sim_sensor
-START, R1_R2, L2_UP, R2_A, L2_B = 0x0004, 0x0011, 0x1020, 0x0110, 0x0220
+START, R1_R2, L2_UP, R2_A, L2_B, R2_X = 0x0004, 0x0011, 0x1020, 0x0110, 0x0220, 0x0410
 POINTING_FAULT_S = 4.
 SPEECH_DELAY_S, SPEECH_S, SPEECH_TAIL_S = 1.5, 2., .6  # stand-in for hb_voice: assumed times, the tail is its playback_tail_s
 
@@ -101,9 +101,12 @@ def parser():
     p.add_argument("--controller", type=Path, required=True, help="built run_r1")
     p.add_argument("--project", type=Path, required=True, help="controller project directory for the simulation")
     p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--task", default="approach", choices=["approach", "point", "walk", "arrived", "halt"],
+    p.add_argument("--task", default="approach", choices=["approach", "point", "walk", "arrived", "halt", "circle", "gesture"],
                    help="arrived: the pointing that follows an arrival, with the object at --bearing-deg instead of ahead")
     p.add_argument("--turn-deg", type=float, default=0., help="with --task arrived: the body turns by this much after the last look")
+    p.add_argument("--real-look", action="store_true", help="with --task circle: the near space comes from pictures and the detector, not from the scene")
+    p.add_argument("--side", default="left", choices=["left", "right"], help="with --task circle")
+    p.add_argument("--gesture", default="determined", help="with --task gesture: which one, as the voice asks the service; --blind: without a look at the room for the arms")
     p.add_argument("--walk", default="backward 0.50", help="with --task walk: direction and metres, as the voice asks the service")
     p.add_argument("--point-range", default="assumed", choices=["assumed", "oracle", "noisy"], help="with --task point: range given to the planner")
     p.add_argument("--pointing-fault", default="none", choices=["none", "cancel", "takeover", "stick", "estop"],
@@ -118,13 +121,15 @@ def parser():
     p.add_argument("--friction", type=float, default=.9)
     p.add_argument("--motor-delay-ms", type=int, default=0)
     p.add_argument("--seed", type=int, default=1)
-    p.add_argument("--fault", default="none", choices=["none", "cancel", "stick", "estop", "runtime_killed"])
+    p.add_argument("--fault", default="none", choices=["none", "cancel", "stick", "estop", "runtime_killed", "start"])
     p.add_argument("--fault-after-s", type=float, default=8., help="after the first motion command")
+    p.add_argument("--mode", default="walk", choices=["walk", "teleop"], help="R2+A or R2+X")
     p.add_argument("--loop", action="store_true", help="run the assistant's own approach loop (rounds, budgets, search again) instead of one round")
     p.add_argument("--rounds", type=int, default=2, help="with --loop: how many times it may search again")
     p.add_argument("--search-s", type=float, default=3., help="with --loop: how long the stand-in head scan takes")
     p.add_argument("--drop-frames", type=int, default=0, choices=[0, 1, 2], help="in every twelve captures, this many in a row give no verdict")
     p.add_argument("--total-m", type=float, help="distance setting (unset keeps the profile)")
+    p.add_argument("--as-floor", type=float, default=0., help="height of the desk whose target is measured with the floor range, as if it stood on the floor")
     p.add_argument("--floor-noise-deg", type=float, default=0., help="tilt error of single frames, which the floor range turns into metres")
     p.add_argument("--floor-bias-deg", type=float, default=0., help="constant tilt error of the camera, positive reads far")
     p.add_argument("--speed-mps", type=float, help="cruise speed limit (unset keeps the profile)")
@@ -140,8 +145,12 @@ def parser():
     p.add_argument("--worker-hang-s", type=float, default=30.)
     p.add_argument("--depth-map", default="linear", choices=sim_sensor.DEPTH_MAPS, help="compressed: far range reads short (1.5 m as 1.3, 2.0 m as 1.4)")
     p.add_argument("--control-jitter-ms", type=float, default=0., help="host jitter: one control send in five is late by up to this long")
-    p.add_argument("--way", action="append", default=[], help="a thing in the way, KIND:AHEAD:LEFT[:AFTER], see sim_obstacles.py; may be given several times")
+    p.add_argument("--way", action="append", default=[], help="a thing in the way, KIND:AHEAD:LEFT[:AFTER[:TURN]], see sim_obstacles.py; may be given several times")
+    p.add_argument("--target", default="extinguisher", help="with --way or --watch: what the target looks like, see sim_obstacles.TARGETS")
     p.add_argument("--watch", action="store_true", help="the obstacle watch looks at drawn pictures with YOLO, also when nothing is in the way")
+    p.add_argument("--blind", action="store_true", help="with --way: the obstacle watch works but knows nothing it sees")
+    p.add_argument("--watch-fault", default="none", choices=["none", "dies", "hangs", "restarts"], help="the obstacle watch fails after --watch-fault-after-m")
+    p.add_argument("--watch-fault-after-m", type=float, default=.3)
     p.add_argument("--dark", action="store_true", help="with --way or --watch: black floor and wall, little light")
     p.add_argument("--save-pictures", action="store_true", help="with --way or --watch: keep the pictures in --out")
     p.add_argument("--limit-s", type=float, help="stop waiting for the approach after this long (default 200 with --loop, 110 otherwise)")
@@ -156,13 +165,13 @@ def straight(a, truth, status):
 
     class Robot(RobotBackends):
         def __init__(self):
-            self.config = {"mode": "execute", "poll_s": .05}
+            self.config = {"mode": "execute", "poll_s": .05, "approach_config": str(a.out / "approach_profile.json")}
 
         def _agent(self, method, timeout_s=2, **params):
             return {"status": "released"}
     cancel, out = threading.Event(), {}
     before = truth.read()
-    thread = threading.Thread(target=lambda: out.update(Robot().run({"action": "walk", "query": a.walk}, cancel, lambda *_: None)))
+    thread = threading.Thread(target=lambda: out.update(Robot().run({"action": "walk", "query": a.walk.replace("_", " ")}, cancel, lambda *_: None)))
     began = time.monotonic()
     thread.start()
     fault_pose = stopped_s = None
@@ -196,6 +205,133 @@ def straight(a, truth, status):
     if fault_pose:
         result["after_fault_m"] = round(math.dist(fault_pose, after["qpos"][:2]), 3)
     return result
+
+
+def near_look(truth):
+    """What the watcher's own look at the near space says from where the robot stands: rendered pictures, the real detector, the real rule."""
+    import sim_obstacles
+    from ai_modules.navigation import arm_room, obstacle_stop
+    profile = json.loads((REPO / "assistant/config/approach.json").read_text())
+    front, eye = arm_room.Front(profile["body"], None, REPO / "assistant/app"), sim_obstacles.SimCamera(None)
+    for _ in range(3):
+        found, size, floor, *_ = eye.look({"sim_snapshot": {"qpos": truth.read()["qpos"]}}, None, None)
+        front.seen_s = time.monotonic()
+        front.corridor.move(front.seen_s, 0., 0.)
+        front.corridor.see(front.seen_s, obstacle_stop.things_on_floor(found, size, floor), front.seen_s)
+    return front.things(time.monotonic())
+
+
+def circle(a, truth, scene, trace, way):
+    """The assistant's own "circle" action with its own arm agent. The watcher is a stand-in: it reports a thing in front that is as near as in the scene."""
+    import sim_obstacles
+    import runtime  # noqa: F401  the backend imports it by this name
+    sys.path.insert(0, str(REPO / "assistant/runtime"))
+    arm = ArmAgent(truth, scene)
+    from r1_assistant.backends import RobotBackends
+    import types
+
+    class Robot(RobotBackends):
+        def __init__(self):
+            self.config = {"mode": "execute", "poll_s": .05, "app_root": str(REPO / "assistant/app")}
+    q = truth.read()["qpos"]
+
+    def front():
+        out = []
+        for t in way:
+            x, y, _ = sim_sensor.to_body(q, [t["x"], t["y"], q[2]])
+            if x > 0 and abs(math.atan2(y, x)) < math.radians(55):
+                out.append({"word": t["kind"], "score": .9, "distance_m": round(math.hypot(x, y) - sim_obstacles.size(t["kind"])[0] / 2, 3)})
+        return out
+    near = near_look(truth) if a.real_look else front()
+    sys.modules["watcher"] = types.SimpleNamespace(_call=lambda request, *_: {} if near is None else {"things": near})
+    robot, cancel, out, over = Robot(), threading.Event(), {}, threading.Event()
+    call = arm.call
+
+    def fragile(payload, port=5572, timeout_s=55):
+        if over.is_set():   # as if the assistant had died: nobody asks the agent any more
+            time.sleep(60)
+        return call(payload, port, timeout_s)
+    robot._agent = lambda method, timeout_s=2, **params: fragile({"method": method, "params": params})
+    thread = threading.Thread(target=lambda: out.update(robot.run({"action": "circle", "query": a.side}, cancel, lambda *_: None)), daemon=True)
+    began, fault_at, ended = time.monotonic(), None, None
+    thread.start()
+    while time.monotonic() - began < 45 and (ended is None or time.monotonic() - ended < 3):
+        now = time.monotonic()
+        if ended is None and (not thread.is_alive() or fault_at and a.fault == "runtime_killed" and now - fault_at > 3):
+            ended = now
+        if fault_at is None and a.fault != "none" and now - began > a.fault_after_s:
+            fault_at = now
+            if a.fault == "cancel":
+                cancel.set()
+                robot.cancel({"action": "circle"})
+            elif a.fault == "stick":
+                remote(ly=.3)
+            elif a.fault == "estop":
+                remote(L2_B)
+            elif a.fault == "start":    # the Quest takes over, which only R2+X allows
+                tap(START)
+            else:
+                over.set()
+        if fault_at and a.fault == "stick" and now - fault_at > .4:
+            remote()
+        time.sleep(.01)
+    import mujoco
+    import numpy as np
+    model = mujoco.MjModel.from_xml_path(str(scene))
+    data, rows = mujoco.MjData(model), np.array([r for r in trace if r[0] >= began])
+    feet = {model.body(s + "_ankle_roll_link").id for s in ("left", "right")}
+    touched, reach = set(), 0.
+    pelvis = model.body("pelvis").id
+    robot_geoms = [g for g in range(model.ngeom) if model.body_rootid[model.geom_bodyid[g]] == pelvis and model.geom_contype[g]]
+    for row in rows[::5]:
+        data.qpos[:] = row[2:33]
+        mujoco.mj_forward(model, data)
+        for c in data.contact[:data.ncon]:
+            bodies = [int(model.geom_bodyid[g]) for g in (c.geom1, c.geom2)]
+            if any(model.body_rootid[b] != pelvis and b not in feet for b in bodies) and not set(bodies) & feet and c.dist < 0:
+                touched.add(tuple(sorted(model.body(b).name for b in bodies)))
+        reach = max(reach, max(float(np.linalg.norm(data.geom_xpos[g][:2] - rows[0, 2:4])) + float(min(model.geom_rbound[g], .08)) for g in robot_geoms))
+    yaw = np.degrees(np.unwrap([yaw_of(r) for r in rows[:, 2:33]]))
+    moved = np.linalg.norm(rows[:, 2:4] - rows[0, 2:4], axis=1)
+    after = rows[rows[:, 0] >= fault_at] if fault_at else rows[:0]
+    result = dict(out, near=near, side=a.side, true_turned_deg=round(float(yaw[-1] - yaw[0]), 1), true_drift_m=round(float(moved[-1]), 3), true_farthest_m=round(float(moved.max()), 3),
+                  max_tilt_deg=pose_extrema(rows)[0], lowest_pelvis_m=pose_extrema(rows)[1], contacts=sorted(touched), reach_m=round(reach, 3),
+                  action_s=round((ended or time.monotonic()) - began, 2))
+    if fault_at:
+        at = np.degrees(np.unwrap([yaw_of(r) for r in after[:, 2:33]]))
+        speed = np.abs(np.gradient(at, after[:, 0]))
+        slow = np.convolve(speed, np.ones(20) / 20, "same") > 5
+        result.update(turned_after_fault_deg=round(float(at[-1] - at[0]), 1), still_after_fault_s=round(float(after[np.nonzero(slow)[0][-1], 0] - fault_at), 2) if slow.any() else 0.)
+    if way:
+        result["way"] = sim_obstacles.clearance(scene, rows.tolist(), len(way))
+    return result
+
+
+def gesture(a, truth, trace):
+    """The assistant's own start of a gesture, with what the camera sees from where the robot stands. The watcher itself is a stand-in."""
+    import numpy as np
+    import sim_obstacles
+    sys.path[:0] = [str(REPO / "assistant/runtime"), str(REPO / "assistant/app/experiments/r1_object_grounding/p4_search")]
+    from r1_assistant.backends import RobotBackends
+    robot = object.__new__(RobotBackends)
+    robot.config = {"mode": "execute", "poll_s": .05, "gesture_socket": "/run/hb/gesture_owner.sock", "app_root": str(REPO / "assistant/app")}
+    things = []
+    import watcher
+    if not a.blind:
+        things = near_look(truth)
+    watcher.front = lambda: things
+    before, began = truth.read()["qpos"], time.monotonic()
+    reply = robot.start_gesture({"request_id": "trial", "gesture_id": a.gesture})
+    asked = time.monotonic() - began
+    time.sleep(.5)
+    while reply.get("ok") and time.monotonic() - began < 40 and robot.owner("status")["status"] != "idle":
+        time.sleep(.05)
+    time.sleep(1.)
+    after = truth.read()["qpos"]
+    rows = [row for row in trace if row[0] >= began]
+    return {"reply": reply, "asked_s": round(asked, 3), "seconds": round(time.monotonic() - began, 1), "things": things,
+            "moved_m": round(math.dist(before[:2], after[:2]), 3), "farthest_m": round(max(math.dist(before[:2], row[2:4]) for row in rows), 3),
+            "turned_deg": round(math.degrees(math.remainder(yaw_of(after) - yaw_of(before), 2 * math.pi)), 1), "max_tilt_deg": pose_extrema(np.array(rows))[0]}
 
 
 def halt(a, truth, trace):
@@ -326,7 +462,7 @@ def main():
         HOIST[0] = 0
         remote()
         time.sleep(1)
-        tap(R2_A)
+        tap(R2_A if a.mode == "walk" else R2_X)
         status.wait("LOCOMOTION", 8)
         time.sleep(2)
         truth = Truth()
@@ -338,13 +474,13 @@ def main():
         place(*centre, a.height)
         scenario = {"object": [*centre, .5 if a.task == "approach" and a.height == .3 else a.height], "radius": radius, "range_noise": a.range_noise, "bearing_noise_deg": a.bearing_noise_deg, "range_bias": a.range_bias,
                     "delay_s": a.delay_s, "seed": a.seed, "marks": str(a.out / "marks.jsonl")}
-        if a.task == "approach":
+        if a.task in ("approach", "walk", "gesture") or a.real_look:
             if way or a.watch:
-                scenario["way"] = dict(things=way, dark=a.dark, save=str(a.out / "pictures") if a.save_pictures else None)
+                scenario["way"] = dict(things=way, dark=a.dark, look=a.target, height=a.height, save=str(a.out / "pictures") if a.save_pictures else None)
                 (a.out / "pictures").mkdir()
-            scenario.update(start=[x, y], w2=dict(drop_frames=a.drop_frames,
+            scenario.update(start=[x, y], blind=a.blind, watch_fault=a.watch_fault, watch_fault_after_m=a.watch_fault_after_m, w2=dict(drop_frames=a.drop_frames,
                 loss_mode=a.loss_mode, loss_after_m=a.loss_after_m, verdict_gap_s=a.verdict_gap_s, verdict_gap_after_m=a.verdict_gap_after_m,
-                camera_gap_s=a.camera_gap_s, camera_gap_after_m=a.camera_gap_after_m, depth_map=a.depth_map, floor_deg=[a.floor_noise_deg, a.floor_bias_deg],
+                camera_gap_s=a.camera_gap_s, camera_gap_after_m=a.camera_gap_after_m, depth_map=a.depth_map, floor_deg=[a.floor_noise_deg, a.floor_bias_deg], as_floor=a.as_floor,
                 worker_fault=a.worker_fault, worker_fault_after_m=a.worker_fault_after_m, worker_hang_s=a.worker_hang_s))
         os.environ["HB_SIM_SCENARIO"] = json.dumps(scenario)
         time.sleep(.2)
@@ -368,21 +504,39 @@ def main():
             stop.set()
             recorder.join()
             return
+        if a.task == "gesture":
+            result.update(gesture(a, truth, trace), final_state=status.values.get("state"))
+            stop.set()
+            recorder.join()
+            if way:
+                result["way"] = sim_obstacles.clearance(scene, trace, len(way))
+            return
         if a.task == "halt":
             result.update(halt(a, truth, trace), final_state=status.values.get("state"))
             stop.set()
             recorder.join()
             return
+        if a.task == "circle":
+            result.update(circle(a, truth, scene, trace, way), final_state=status.values.get("state"))
+            stop.set()
+            recorder.join()
+            return
         if a.task == "walk":
+            import runtime
+            import sim_sensor
+            runtime.Sensor, runtime.obstacle_stop.watch = sim_sensor.StampedSensor, sim_obstacles.watch
+            profile = dict(json.loads((REPO / "assistant/config/approach.json").read_text()), runs_dir=str(a.out / "approach"), camera_lock="/run/hb-approach/camera.lock")
+            (a.out / "approach_profile.json").write_text(json.dumps(profile))
             result.update(straight(a, truth, status))
             stop.set()
             recorder.join()
+            if way:
+                result["way"] = sim_obstacles.clearance(scene, trace, len(way))
             return
         import runtime
         import sim_sensor
         runtime.perception, runtime.Sensor = sim_sensor.perception_stamped, sim_sensor.StampedSensor
-        if "way" in scenario:
-            runtime.obstacle_stop.watch = sim_obstacles.watch
+        runtime.obstacle_stop.watch = sim_obstacles.watch   # without a thing in the way it sees nothing, but it works: no walk begins without it
         profile = json.loads((REPO / "assistant/config/approach.json").read_text())
         # Same four switches install_assistant.sh turns on for a run with an operator.
         profile["execute"] = profile["clear_corridor_confirmed"] = True
@@ -463,7 +617,7 @@ def main():
         result.update(measure(trace, scenario, scene, moving, fault_at, ended), **hold_stats(a.out / "controller.log"))
         result.update(arrival_check(result))
         if way:
-            result["way"] = sim_obstacles.clearance(scene, trace, len(way))
+            result["way"] = sim_obstacles.clearance(scene, trace, len(way), ended)
         if a.loop:
             result.update(arm.measure(scene, trace, [*centre, a.height], scenario["object"], (result.get("pointing") or {}).get("status") == "pointed"),
                           arm_still_owned=robot.pointing, pointing_fault=a.pointing_fault,
@@ -697,6 +851,7 @@ class ArmAgent:
                 q = truth.read()["qpos"]
                 self.motion.add(time.monotonic(), math.degrees(yaw_of(q)), robot_agent.stick_moved(Path("/run/hb/remote").read_bytes()[:40]))
                 waist = math.degrees(q[at["waist_yaw_joint"]])
+                self.heading = robot_agent.unwrap(getattr(self, "heading", None), math.degrees(yaw_of(q)))
                 now, old = time.monotonic(), getattr(self, "old", None)
                 if old is None or now - old[0] >= .02:
                     self.speed = 0. if old is None else (waist - old[1]) / (now - old[0])
@@ -705,7 +860,7 @@ class ArmAgent:
                 head = math.degrees(goal[1][-2]) if goal else 0.
                 return {"waist_yaw_deg": waist, "waist_speed_deg_s": self.speed, "head_yaw_deg": head, "head_speed_deg_s": 0.,
                         "time_s": now, "q": [q[at[name]] for name in robot_agent.ARM_JOINTS] + [0., 0.],
-                        "waist_roll_rad": q[at["waist_roll_joint"]], "waist_yaw_rad": q[at["waist_yaw_joint"]], "body_heading_deg": math.degrees(yaw_of(q))}
+                        "legs": list(q[7:19]), "quaternion": list(q[3:7]), "waist_roll_rad": q[at["waist_roll_joint"]], "waist_yaw_rad": q[at["waist_yaw_joint"]], "body_heading_deg": self.heading}
         robot_agent.RobotState = State
         robot_agent.open = lambda path, mode: open("/run/hb/arm_sender.lock", mode)  # /tmp is shared by parallel trials, /run is not
         self.goals, self.releases, self.began, self.target, self.said, self.quiet = [], [], None, None, None, None

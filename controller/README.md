@@ -28,7 +28,7 @@ thirdparty/             cnpy, onnxruntime (x86_64 + aarch64)
 ## Build và test
 
 ```bash
-./hb build               # từ gốc repo trên máy trạm: run_r1 + test (ARM64 do ./hb field build trên robot)
+./hb build               # từ gốc repo trên máy trạm: run_r1 + test (ARM64 do ./hb_new_full.sh build trên robot)
 ./hb test cpp            # build + ctest
 ./hb preflight           # máy trạm: run_r1 --preflight (không DDS, không động cơ)
 ```

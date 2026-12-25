@@ -193,6 +193,9 @@ if(BUILD_TESTING)
     target_link_libraries(integration_notifier_test pthread)
     add_test(NAME integration_notifier_test COMMAND integration_notifier_test)
 
+    add_executable(shared_volume_test tests/shared_volume_test.cpp)
+    add_test(NAME shared_volume_test COMMAND shared_volume_test)
+
     add_executable(remote_health_test tests/remote_health_test.cpp)
     target_link_libraries(remote_health_test unitree_sdk2 pthread)
     add_test(NAME remote_health_test COMMAND remote_health_test)

@@ -164,16 +164,6 @@ def doctor(root, config_path=None, robot=False):
     profile = json.loads(Path(config["approach_config"]).read_text())
     if profile["execute"] != (config["mode"] == "execute"):
         raise ValueError("assistant/approach mode mismatch")
-    model = Path(profile["model_dir"])
-    signature = json.loads((model / "signature.json").read_text())
-    for filename, key in (("dac.onnx", "onnx_sha256"), ("geometry.npz", "geometry_sha256")):
-        if sha(model / filename) != signature[key]:
-            raise ValueError("depth model hash mismatch: " + filename)
-    if signature["calibration_sha256"] != manifest["calibration_sha256"]:
-        raise ValueError("camera calibration differs from the depth engine geometry")
-    engine = json.loads((model / "engine.json").read_text())
-    if sha(model / "dac.engine") != engine["sha256"] or not (model / "reference_input.npy").is_file():
-        raise ValueError("depth engine/reference missing or changed")
     for executable, imports, pythonpath in (
             (config["search_python"], "import numpy,cv2,PIL", None),
             (config["approach_python"], "import numpy,cv2,tensorrt", None),

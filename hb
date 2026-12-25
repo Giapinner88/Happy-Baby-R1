@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# hb — một lệnh duy nhất để build, deploy và điều khiển service Happy Baby R1.
+# hb — build, kiểm tra và điều khiển service Happy Baby R1. Chép lên robot: ./hb_new.sh, ./hb_new_full.sh (docs/deploy.md).
 #
 # Lớp mỏng: logic và các guard an toàn (DISARMED, preflight, SHA, xác thực
 # sudo/SSH) nằm trong integration/scripts/* mà lệnh này gọi tới.
@@ -23,20 +23,11 @@ usage() {
     cat <<USAGE
 Usage: ./hb <lệnh> [đối tượng] [tùy chọn]        (đang chạy ở chế độ: $MODE)
 
-DEPLOY  (máy trạm -> robot; robot tự dò, hoặc ROBOT=unitree@<ip>). Bảng: docs/deploy.md
-  deploy                       tự thấy phần nào đổi, chỉ deploy phần đó (dùng hằng ngày)
-  deploy controller            code C++ + config + policy + dance; restart high-level, cần DISARMED
-  deploy voice                 voice + presets + integration; không đụng high-level
-  deploy teleop                runtime Quest; không cần DISARMED
-  deploy object-search         chỉ đồng bộ mã tìm vật, không restart service
-  deploy assistant             đồng bộ assistant/ (tìm, quay, đi tới bằng giọng nói); bật bằng install_assistant.sh
-  deploy all                   ép làm toàn bộ (lần đầu, sửa systemd, nghi robot lệch)
-    [--no-restart]             chép + build + preflight, chưa restart (./hb deploy sau để kích hoạt)
-    [--dry-run]                chỉ xem kế hoạch
-  diff                         = deploy --dry-run
-  rollback                     trả bản trước lần deploy gần nhất (không gồm dance, assistant)
-  pull [--dry-run]             kéo cấu hình đã sửa trên robot về máy trạm
-  field [đối tượng] [...]      như deploy nhưng đi qua Tailscale (HB_ROBOT_TAILSCALE=<ip>)
+CHÉP BẢN MỚI LÊN ROBOT  (từ thư mục dự án trên máy bất kỳ; xem docs/deploy.md)
+  ./hb_new.sh                  mọi thứ trừ bộ điều khiển động cơ; robot đang đứng vẫn chạy được
+  ./hb_new_full.sh             tất cả; robot phải DISARMED và được đỡ
+                               cả hai: thêm --dry-run để chỉ xem
+
   ssh [lệnh...]                mở shell (hoặc chạy lệnh) trên robot qua Tailscale
 
 SERVICE  (từ máy trạm: qua SSH; trên robot khi debug: tại chỗ)
@@ -46,7 +37,7 @@ SERVICE  (từ máy trạm: qua SSH; trên robot khi debug: tại chỗ)
 
 BUILD / KIỂM TRA
   build [all|high|voice|integration] [--clean]
-                               robot: build ARM64 như lúc deploy
+                               robot: build ARM64 như khi cài
                                máy trạm: build controller (run_r1 + test) cho preflight/test
   preflight                    kiểm tra model/config/asset, không xuất lệnh động cơ
   test [all|cpp|py]            ctest + pytest (HB_TELEOP_PYTHON=<python có aiohttp> cho test teleop)
@@ -138,7 +129,7 @@ cmd_build() {
         integration)
             [[ -z "$clean" ]] || rm -rf "$HB_ROOT/integration/build"
             bash "$OPS/build_on_robot.sh" integration ;;
-        voice) die "voice bridge cần SDK audio R1; build trên robot (./hb deploy voice)" ;;
+        voice) die "voice bridge cần SDK audio R1; build trên robot (./hb_new.sh tự build)" ;;
     esac
 }
 
@@ -184,58 +175,22 @@ cmd_preflight() {
         HB_PROJECT_DIR="$HIGH_DIR" exec "$HIGH_DIR/build/run_r1" --preflight
 }
 
-# ----------------------------------------------------------------- deploy ----
-
-# In "<đối tượng> [cờ...]" chuẩn hoá; tên cũ là bí danh của lệnh mới.
-deploy_args() {
-    local target=auto
-    case "${1:-}" in
-        ""|--*) ;;
-        *) target="$1"; shift ;;
-    esac
-    case "$target" in
-        auto|all|controller|voice|teleop) ;;
-        policy|dance|high)
-            echo "hb: 'deploy $target' nay là 'deploy controller' (code + config + policy + dance)" >&2
-            target=controller ;;
-        presets|integration)
-            echo "hb: 'deploy $target' nay là 'deploy voice' (voice + presets + integration)" >&2
-            target=voice ;;
-        *) die "không rõ đối tượng deploy '$target' (./hb help)" ;;
-    esac
-    for arg in "$@"; do
-        case "$arg" in
-            --no-restart|--dry-run) ;;
-            *) die "usage: ./hb deploy [auto|controller|voice|teleop|all] [--no-restart] [--dry-run]" ;;
-        esac
-    done
-    DEPLOY_ARGS=("$target" "$@")
-}
-
-cmd_deploy() {
-    need_dev deploy
-    if [[ "${1:-}" == object-search ]]; then
-        shift
-        [[ $# -eq 0 || ( $# -eq 1 && "$1" == --dry-run ) ]] || die "usage: ./hb deploy object-search [--dry-run]"
-        exec "$OPS/deploy_stack.sh" deploy-object-search "$@"
-    fi
-    if [[ "${1:-}" == assistant ]]; then
-        shift
-        [[ $# -eq 0 || ( $# -eq 1 && "$1" == --dry-run ) ]] || die "usage: ./hb deploy assistant [--dry-run]"
-        exec "$OPS/deploy_stack.sh" deploy-assistant "$@"
-    fi
-    deploy_args "$@"
-    exec "$OPS/deploy_stack.sh" deploy "${DEPLOY_ARGS[@]}"
-}
-
 # ---------------------------------------------------------------- service ----
 
-# Robot: stack_ctl.sh tại chỗ. Dev: cùng script qua SSH (deploy_stack.sh).
+# Robot: stack_ctl.sh tại chỗ. Dev: cùng script trên robot qua SSH, sudo hỏi mật khẩu ngay ở màn hình này. Đây là dịch vụ của bản gốc.
 run_ctl() {
     if [[ "$MODE" == robot ]]; then
         exec bash "$OPS/stack_ctl.sh" "$1"
     fi
-    exec "$OPS/deploy_stack.sh" "$1"
+    # shellcheck disable=SC1091
+    source "$OPS/find_robot.sh"
+    find_robot
+    local rc=0 terminal=() shared=()
+    [[ ! -t 0 ]] || terminal=(-t)
+    [[ -z "${HB_SSH_CONTROL_PATH:-}" ]] || shared=(-o "ControlPath=$HB_SSH_CONTROL_PATH")
+    ssh "${terminal[@]}" "${shared[@]}" -o ConnectTimeout=10 "$ROBOT" "bash /home/unitree/HB/integration/scripts/stack_ctl.sh $1" || rc=$?
+    [[ -z "${HB_SSH_CONTROL_PATH:-}" ]] || ssh "${shared[@]}" -O exit "$ROBOT" >/dev/null 2>&1 || true
+    exit "$rc"
 }
 
 cmd_service() {
@@ -282,16 +237,6 @@ tailscale_robot() {
     fi
     echo "✅ Robot online trên Tailscale: $host"
     TS_ROBOT="unitree@$host"
-}
-
-cmd_field() {
-    need_dev field
-    deploy_args "$@"
-    tailscale_robot
-    # ROBOT là ưu tiên cao nhất của find_robot.sh: deploy đi đúng đường Tailscale,
-    # không thử các IP LAN/hotspot cũ trong ~/.config/hb/robot.env.
-    export ROBOT="$TS_ROBOT"
-    exec "$OPS/deploy_stack.sh" deploy "${DEPLOY_ARGS[@]}"
 }
 
 cmd_ssh() {
@@ -380,15 +325,14 @@ COMMAND="${1:-help}"
 # HB_new runs beside the original version. These commands would change the original's units, Python env or files.
 if [[ "$HB_ROOT" == /home/unitree/HB_new ]]; then
     case "$COMMAND" in
-        deploy|rollback|pull|field|install|start|stop|restart)
+        install|start|stop|restart)
             die "'$COMMAND' sẽ tác động tới bản gốc; trong HB_new hãy dùng hb-switch (docs/side-by-side.md)" ;;
     esac
 fi
 
 case "$COMMAND" in
-    deploy)                  cmd_deploy "$@" ;;
-    diff|rollback)           need_dev "$COMMAND"; exec "$OPS/deploy_stack.sh" "$COMMAND" ;;
-    pull)                    need_dev pull; exec "$OPS/deploy_stack.sh" pull "$@" ;;
+    deploy|diff|rollback|pull|field)
+        die "'$COMMAND' đã bỏ. Bản mới: ./hb_new.sh hoặc ./hb_new_full.sh (docs/deploy.md). Bản gốc: dùng nhánh develop" ;;
     start|stop|restart)      cmd_service "$COMMAND" "$@" ;;
     status)                  run_ctl status ;;
     logs)                    cmd_logs "$@" ;;
@@ -404,7 +348,6 @@ case "$COMMAND" in
     policy)                  exec bash "$OPS/policy_bundles.sh" "$@" ;;
     record)                  cmd_record "$@" ;;
     find-robot)              cmd_find_robot ;;
-    field)                   cmd_field "$@" ;;
     ssh)                     cmd_ssh "$@" ;;
     help|-h|--help)          usage ;;
     *)                       usage >&2; exit 2 ;;

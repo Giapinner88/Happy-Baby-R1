@@ -14,9 +14,9 @@ import random
 import time
 from pathlib import Path
 
-import numpy as np
 from loguru import logger
 
+from . import lines as line_sets
 from .kb002.gestures import AFTER_SAY
 from .social_gesture import INSTEAD
 
@@ -24,7 +24,7 @@ LEAD_S, TAIL_S = 0.02, 0.15  # silence that stays before and behind the words
 LONGEST_S = 10.0  # a fixed sentence takes 1 to 3 s; what is longer went wrong
 QUIET = 0.02  # of the loudest sample: silence
 WORD_S = 0.08  # nobody says a word faster: a shorter sound lacks some of them
-FILL_MOST = 180  # paid calls in advance in one session, whatever goes wrong; there are about 170 sentences
+FILL_MOST = 300  # paid calls in advance in one session at the very most, whatever goes wrong; otherwise each sentence once
 FILL_FAILURES = 3
 FILL_QUIET_S = 4.0  # nobody spoke and nothing ran for this long
 FILL_LONGEST_S = 30.0  # for one sentence
@@ -41,15 +41,39 @@ STOPPING = ("Ừ, mình dừng nha.", "Rồi, mình dừng liền.", "Dạ, mìn
 LOWERING = ("Ừ, mình hạ tay đây.", "Rồi, mình bỏ tay xuống nha.", "Ok, mình hạ tay liền.")
 IDLE, ARM_DOWN = ("Mình đang đứng yên nè.",), ("Tay mình để xuống sẵn rồi nè.",)
 NO_GESTURE = "Mình chưa làm động tác đó được, bạn đợi mình xíu rồi thử lại nha."
-OURS = (*DEAF.values(), *STOPPING, *LOWERING, *IDLE, *ARM_DOWN, NO_GESTURE, *INSTEAD.values(), *(line for lines in AFTER_SAY.values() for line in lines))
+# Said by turn_wire.py and camera_consent.py instead of a model's sentence that is not true, see deeds.py.
+LAP = ("Chạy vòng quanh thì mình chưa làm được, bạn chỉ mình đi tới một món đồ nha.",
+       "Mình chưa đi thành vòng được đâu, còn đi tới cái ghế hay cái bàn thì mình đi được nè.",
+       "Vòng quanh thì mình chịu, bạn nói tên món đồ là mình đi tới đó liền.")
+NOT_DONE = ("Cái đó mình chưa làm đâu, bạn nói lại giúp mình một lần nha.", "Nãy giờ mình chưa làm gì hết, bạn nói lại việc đó giúp mình nha.",
+            "Mình chưa làm được việc đó, bạn nói lại rõ hơn giúp mình nha.", "Khoan, mình vẫn chưa làm mà, bạn nói lại giúp mình nha.")
+STILL = ("Mình còn đang làm nè, xong mình báo liền nha.", "Chưa xong đâu, bạn chờ mình chút nha.", "Mình vẫn đang làm dở, đợi mình xíu nha.")
+REPEATED = ("Hình như mình chưa hiểu ý bạn, bạn nói cách khác giúp mình nha.", "Mình nói vậy chắc chưa đúng ý bạn, bạn nói rõ thêm chút nha.",
+            "Mình nghe chưa ra ý bạn rồi, bạn thử nói ngắn gọn hơn nha.")
+CAN = ("Mình đi được mà, bạn cứ nói tên món đồ, như cái ghế, là mình đi tới đó.", "Được chứ, mình biết đi tới đồ vật, tìm đồ rồi chỉ tay cho bạn nè.",
+       "Mình đi được, quay được, chỉ tay được luôn, bạn thử bảo mình đi tới cái ghế xem.")
+HURRY = ("Ok, mình làm liền nè!", "Rồi, mình làm luôn nha!", "Dạ, làm ngay đây!")
+WHICH_SIDE = ("Mình chưa nghe rõ, bạn muốn mình quay sang bên nào?", "Bạn nói giúp mình một hướng nha, trái, phải, ra sau hay nhìn thẳng?",
+              "Mình vẫn chưa rõ hướng, bạn chỉ cần nói quay trái hoặc quay phải nha.")  # asked in this order
+OURS = (*DEAF.values(), *STOPPING, *LOWERING, *IDLE, *ARM_DOWN, *LAP, *NOT_DONE, *STILL, *REPEATED, *CAN, *HURRY, *WHICH_SIDE,
+        NO_GESTURE, *INSTEAD.values(), *(line for lines in AFTER_SAY.values() for line in lines))
 LINES: tuple[str, ...] = OURS
 order_line = None  # async (tool) -> the confirmation of an order, or None when the order would be refused at once
+hurry = None  # async () -> True when a gesture was ended so that the order that waits for it begins
+busy = None  # async () -> whether a walk, a search, pointing or a gesture runs
 
 
-def register(lines, confirm_order=None) -> None:
+def register(lines, confirm_order=None, begin_now=None, task_runs=None) -> None:
     """Called by the assistant's overlay before the voice starts: hb_voice does not know the assistant."""
-    global LINES, order_line
-    LINES, order_line = tuple(dict.fromkeys(line.strip() for line in (*lines, *OURS))), confirm_order
+    global LINES, order_line, hurry, busy
+    LINES = tuple(dict.fromkeys(line.strip() for line in (*lines, *OURS)))
+    order_line, hurry, busy = confirm_order, begin_now, task_runs
+
+
+def begins(clause: str) -> bool:
+    """Whether one of the robot's own sentences begins like this, in the standard set or in the one that is spoken."""
+    found = line_sets.current()
+    return any(line.startswith(clause) for line in (*LINES, *(found.lines(LINES) if found else ())))
 
 
 _said: list[str] = []
@@ -72,7 +96,15 @@ def _folder() -> Path:
     return Path(_state() or "/run/hb") / "own_lines"
 
 
+def folder_of(found: line_sets.LineSet | None) -> Path:
+    """Each set of sentences has a folder of its own."""
+    folder = _folder()
+    return folder if found is None else folder.with_name(f"{folder.name}_{found.name}")
+
+
 def trimmed(pcm: bytes, rate: int) -> bytes:
+    import numpy as np  # only here: the sentences alone must not need it
+
     samples = np.frombuffer(pcm, np.int16)
     loud = np.abs(samples.astype(np.int32))
     heard = np.flatnonzero(loud > max(100, QUIET * loud.max(initial=0)))
@@ -82,13 +114,22 @@ def trimmed(pcm: bytes, rate: int) -> bytes:
 
 
 class OwnLines:
-    """PCM16 mono by sentence, for one voice: `voice` names everything that changes the sound."""
+    """PCM16 mono by sentence, for one voice and one set of sentences: `voice` names everything that changes the sound."""
 
-    def __init__(self, voice: str, rate: int, folder: Path | None = None) -> None:
-        self._voice, self._rate, self._folder = voice, rate, folder or _folder()
+    def __init__(self, voice: str, rate: int, folder: Path | None = None, found: line_sets.LineSet | None = None) -> None:
+        self._voice, self._rate, self._folder = voice, rate, folder or folder_of(found)
+        self._set = found  # None: the standard one
         self._sounds: dict[str, bytes] = {}
         self._tries: dict[str, int] = {}
         self._on_disk = True
+
+    def _lines(self) -> tuple[str, ...]:
+        return LINES if self._set is None else self._set.lines(LINES)
+
+    def sound_missing(self) -> int:
+        """How many sentences lack the sound that has to be there before this set is spoken. Without a place to keep it there is none to miss."""
+        needed = self._set.sound_needed(LINES) if self._set is not None and _state() else ()
+        return sum(self.get(line) is None for line in needed)
 
     def _path(self, text: str) -> Path:
         return self._folder / (hashlib.sha256(f"{self._voice}\0{self._rate}\0{text}".encode()).hexdigest()[:32] + ".pcm")
@@ -98,7 +139,7 @@ class OwnLines:
 
     def get(self, text: str) -> bytes | None:
         text = text.strip()
-        if text not in LINES:
+        if text not in self._lines():
             return None
         if text not in self._sounds:
             try:
@@ -111,7 +152,7 @@ class OwnLines:
         return self._sounds[text]
 
     def wants(self, text: str) -> bool:
-        return text.strip() in LINES and self.get(text) is None
+        return text.strip() in self._lines() and self.get(text) is None
 
     def missing(self) -> list[str]:
         """What is to be made in advance: everything that is not there, as long as it can be kept, because each one is a paid call.
@@ -119,7 +160,7 @@ class OwnLines:
         choice = os.environ.get("HB_PREPARE_LINES", "").strip().lower()
         if choice == "none" or not self._on_disk or choice != "all" and not _state():
             return []
-        return [line for line in LINES if self.get(line) is None and self._asked(line) < TRIES]
+        return [line for line in self._lines() if self.get(line) is None and self._asked(line) < TRIES]
 
     def _asked(self, text: str) -> int:
         if text not in self._tries:
@@ -153,7 +194,7 @@ class OwnLines:
 
     def put(self, text: str, pcm: bytes) -> bool:
         text, pcm = text.strip(), trimmed(pcm, self._rate)
-        if text not in LINES or not self._fits(pcm) or len(pcm) < WORD_S * len(text.split()) * self._rate * 2:
+        if text not in self._lines() or not self._fits(pcm) or len(pcm) < WORD_S * len(text.split()) * self._rate * 2:
             return False
         self._sounds[text] = pcm
         if self._write(self._path(text), pcm):
@@ -172,7 +213,8 @@ class Refused(Unpaid):
 async def fill(lines: OwnLines, make, quiet) -> None:
     """Make what is missing, one sentence at a time and only while `quiet()`, which is False until this voice has spoken for somebody."""
     asked, failures, since = set(), 0, None
-    while len(asked) < FILL_MOST and failures < FILL_FAILURES:
+    most = min(len(await asyncio.to_thread(lines.missing)), FILL_MOST)  # each sentence is asked for once in a session, and TRIES times over all sessions
+    while len(asked) < most and failures < FILL_FAILURES:
         await asyncio.sleep(0.5)
         now = time.monotonic()
         if not quiet():

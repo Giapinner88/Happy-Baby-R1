@@ -1,11 +1,11 @@
 {
   "schema": "hb_tts_voice.v1",
-  "_comment": "Cau hinh rieng cho giong noi dau ra cua robot. Mac dinh GIU NGUYEN kien truc TTS tu nhien (normalize_vi=false). Bat normalize_vi=true neu dung Piper/espeak-ng.",
+  "_comment": "CHI DUNG TRONG PHONG LAB, khi dat HB_TTS_CONFIG. Dich vu tren robot khong doc file nay: giong noi cua robot o voice/config/giong_noi.conf. Mac dinh GIU NGUYEN kien truc TTS tu nhien (normalize_vi=false). Bat normalize_vi=true neu dung Piper/espeak-ng.",
   "provider": "elevenlabs",
   "language": "vi",
   "normalize_vi": false,
   "response_volume_percent": 100,
-  "response_gain": 1.0,
+  "response_gain": 2.5,
   "elevenlabs": {
     "model": "eleven_flash_v2_5",
     "voice_id_env": "ELEVENLABS_VOICE_ID",

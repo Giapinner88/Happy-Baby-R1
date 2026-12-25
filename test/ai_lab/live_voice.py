@@ -24,6 +24,7 @@ import re
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import wave
 from dataclasses import dataclass, field, replace
@@ -898,7 +899,28 @@ def dry_run_report(args, plans, warmup, items, replay) -> dict:
             "cost": None}
 
 
+def elevenlabs_tuning(tree: Path = ROOT) -> str:
+    """The checked-in settings with ElevenLabs as the speaker, whichever voice they select now: this lab measures that path."""
+    text = (Path(tree) / "voice/config/tuning.yaml").read_text(encoding="utf-8")
+    text = re.sub(r'(?m)^  provider: "\w+"\n', "", text, count=1)
+    text, found = re.subn(r"(?m)^tts:\n", 'tts:\n  provider: "elevenlabs"\n', text, count=1)
+    if not found:
+        raise RunnerError("CONFIG_INVALID", "no tts section in tuning.yaml")
+    return text
+
+
+@contextlib.contextmanager
+def tuning_file(text: str):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "tuning.yaml"
+        path.write_text(text, encoding="utf-8")
+        yield path
+
+
 def build_config(values: dict, tuning: Path | None):
+    if tuning is None:
+        with tuning_file(elevenlabs_tuning()) as path:
+            return build_config(values, path)
     from hb_voice.config import VoiceConfig, VoiceConfigError
     env = {"OPENAI_API_KEY": values.get("OPENAI_API_KEY", "offline-unused"),
            "ELEVENLABS_API_KEY": values["ELEVENLABS_API_KEY"], "ELEVENLABS_VOICE_ID": values["ELEVENLABS_VOICE_ID"]}

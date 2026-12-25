@@ -90,7 +90,7 @@ def resolve_point_range(ray,capture,vision,range_sample):
     if not isinstance(range_sample,dict):return assumed('missing_sample')
     s=range_sample
     if s.get('error'):return assumed(s['error'])
-    if s.get('source') not in ('local_depth','ground_plane','ground_plane_limit'):return assumed('unknown_source')
+    if s.get('source') not in ('local_depth','ground_plane','ground_plane_limit','support_plane'):return assumed('unknown_source')
     if s.get('kind') not in ('ray_norm','optical_z'):return assumed('unknown_depth_convention')
     if not s.get('frame_sha256') or s['frame_sha256']!=capture.get('image_sha256'):return assumed('frame_mismatch')
     stamp,taken=s.get('capture_monotonic_s'),capture['rpc_midpoint_proxy_monotonic_s']
@@ -102,7 +102,7 @@ def resolve_point_range(ray,capture,vision,range_sample):
     unit=np.asarray(ray,dtype=float);unit=unit/np.linalg.norm(unit)
     distance=float(s['value_m'] if s['kind']=='ray_norm' else s['value_m']/unit[2])
     if not vision['point_range_min_m']<=distance<=vision['point_range_max_m']:return assumed('out_of_range')
-    return distance,s['source'],'foot_not_seen_or_far' if s['source']=='ground_plane_limit' else None
+    return distance,s['source'],{'ground_plane_limit':'foot_not_seen_or_far','support_plane':'height_estimated'}.get(s['source'])
 
 
 def compensate_point(joints_rad,measured_rad,side,bounds,vision):
@@ -165,14 +165,16 @@ def combined_target(ray,capture,urdf,control,vision,*,range_sample=None):
         'range_used_m':distance,'range_is_measured':measured,'range_fallback_reason':fallback,
         'camera_pose_at_capture':T.tolist(),'camera_mount_verified':vision['camera_mount_verified'],
         'exposure_timestamp_verified':False,'state_rpc_proxy_gap_s':gap,
-        'limitations':['Nominal camera extrinsics and '+({'local_depth':'monocular depth','ground_plane':'floor range','ground_plane_limit':'floor range limit'}.get(range_source,'assumed range'))+': approximate direction only',
+        'limitations':['Nominal camera extrinsics and '+({'local_depth':'monocular depth','ground_plane':'floor range','ground_plane_limit':'floor range limit','support_plane':'estimated height of what carries it'}.get(range_source,'assumed range'))+': approximate direction only',
                       'No collision/balance validation; waist/body/scene assumed stationary after capture']}
     return {**planned,'details':{**details,**planned['details']}}
 
 
-def plan_point(point,q,urdf,control,vision,*,head_required=True):
+def plan_point(point,q,urdf,control,vision,*,head_required=True,tucked=False):
     """Head and arm joints that aim at a waist_yaw_link point, from the measured joints q.
-    head_required=False: a point below the head range still gets the arm, with the head at its limit."""
+    head_required=False: a point below the head range still gets the arm, with the head at its limit.
+    tucked: the elbow stays at the side and only the forearm points, so that the arm does not sweep into a desk right in front:
+    on its way it keeps 0.13 m from an edge that is 0.20 m before the body."""
     point=np.asarray(point,dtype=float)
     head=solve_head_point(urdf,point,[q['head_pitch_joint'],q['head_yaw_joint']],control,vision)
     details={'approximate_target_waist_xyz_m':point.tolist(),'head':head}
@@ -185,7 +187,8 @@ def plan_point(point,q,urdf,control,vision,*,head_required=True):
     for candidate in sides:
         measured=[q.get(f'{candidate}_{part}_joint') for part in ARM_NAMES]
         seeds=[('configured',None)]
-        if vision['try_measured_arm_seed'] and all(v is not None for v in measured):seeds.insert(0,('measured_at_capture',measured))
+        if tucked:seeds=[('tucked',[.5,.35 if candidate=='left' else -.35,0.,-.9,0.])]
+        elif vision['try_measured_arm_seed'] and all(v is not None for v in measured):seeds.insert(0,('measured_at_capture',measured))
         solved=[]
         for seed_name,seed in seeds:
             arm=point_arm(urdf,candidate,point,control,seed)

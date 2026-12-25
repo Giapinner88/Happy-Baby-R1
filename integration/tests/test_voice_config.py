@@ -88,7 +88,7 @@ class VoiceConfigTest(unittest.TestCase):
         self.assertIn("Gọi công cụ trước trong im lặng", prompt)
 
     def test_absurd_echo_tail_is_rejected(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         tuning = re.sub(
             r"echo_tail_external_s: [0-9.]+",
             "echo_tail_external_s: 9.0",
@@ -102,7 +102,7 @@ class VoiceConfigTest(unittest.TestCase):
                 self.load_path(path)
 
     def test_non_vietnamese_openai_language_is_rejected(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         tuning = tuning.replace('language: "vi"', 'language: "en"', 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tuning.yaml"
@@ -111,7 +111,7 @@ class VoiceConfigTest(unittest.TestCase):
                 self.load_path(path)
 
     def test_non_vietnamese_tts_language_is_rejected(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         first = tuning.index('language: "vi"')
         second = tuning.index('language: "vi"', first + 1)
         tuning = tuning[:second] + tuning[second:].replace(
@@ -124,7 +124,7 @@ class VoiceConfigTest(unittest.TestCase):
                 self.load_path(path)
 
     def test_camera_attempts_must_be_bounded(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         tuning = re.sub(r"attempts: [0-9]+", "attempts: 0", tuning, count=1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tuning.yaml"
@@ -133,7 +133,7 @@ class VoiceConfigTest(unittest.TestCase):
                 self.load_path(path)
 
     def test_camera_worker_limits_must_be_bounded(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         for key in ("worker_warm_timeout_ms", "worker_kill_grace_ms", "worker_frame_max_age_ms", "reply_timeout_ms"):
             changed, count = re.subn(key + r": [0-9]+", key + ": 60000", tuning, count=1)
             self.assertEqual(1, count)
@@ -155,8 +155,8 @@ class VoiceConfigTest(unittest.TestCase):
         )
 
     def test_fallback_is_rejected_for_the_multicast_primary(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
-        tuning = tuning.replace('source: "alsa_usb"', 'source: "r1_multicast"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
+        tuning = tuning.replace("\ninput:\n", '\ninput:\n  source: "r1_multicast"\n', 1)
         tuning = tuning.replace(
             "require_external_mic: true", "require_external_mic: false", 1
         )
@@ -181,7 +181,7 @@ class VoiceConfigTest(unittest.TestCase):
         self.assertTrue(config.mic_source_cue)
 
     def test_gesture_mode_must_be_supported(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         tuning = tuning.replace('mode: "off"', 'mode: "always"', 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tuning.yaml"
@@ -190,7 +190,7 @@ class VoiceConfigTest(unittest.TestCase):
                 self.load_path(path)
 
     def test_gesture_socket_must_be_absolute(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         tuning = tuning.replace(
             'socket: "/run/hb/gesture_owner.sock"',
             'socket: "gesture_owner.sock"',
@@ -203,7 +203,7 @@ class VoiceConfigTest(unittest.TestCase):
                 self.load_path(path)
 
     def test_manual_switching_needs_a_second_microphone(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         tuning = tuning.replace(
             "fallback_to_robot_mic: true", "fallback_to_robot_mic: false", 1
         )
@@ -214,7 +214,7 @@ class VoiceConfigTest(unittest.TestCase):
                 self.load_path(path)
 
     def test_invalid_mic_switch_mode_is_rejected(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         tuning = tuning.replace("mic_switch: manual", "mic_switch: sometimes", 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tuning.yaml"
@@ -223,7 +223,7 @@ class VoiceConfigTest(unittest.TestCase):
                 self.load_path(path)
 
     def test_invalid_fallback_vad_eagerness_is_rejected(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         tuning = tuning.replace(
             'fallback_vad_eagerness: "low"', 'fallback_vad_eagerness: "instant"', 1
         )
@@ -240,8 +240,8 @@ class VoiceConfigTest(unittest.TestCase):
         self.assertEqual("near_field", config.resolved_noise_reduction)
 
     def test_r1_multicast_auto_noise_reduction_uses_far_field(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
-        tuning = tuning.replace('source: "alsa_usb"', 'source: "r1_multicast"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
+        tuning = tuning.replace("\ninput:\n", '\ninput:\n  source: "r1_multicast"\n', 1)
         tuning = tuning.replace(
             "require_external_mic: true", "require_external_mic: false", 1
         )
@@ -265,8 +265,8 @@ class VoiceConfigTest(unittest.TestCase):
         self.assertEqual("far_field", config.resolved_noise_reduction)
 
     def test_hands_free_must_start_on_the_external_microphone(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
-        tuning = tuning.replace('source: "alsa_usb"', 'source: "r1_multicast"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
+        tuning = tuning.replace("\ninput:\n", '\ninput:\n  source: "r1_multicast"\n', 1)
         tuning = tuning.replace(
             "fallback_to_robot_mic: true", "fallback_to_robot_mic: false", 1
         ).replace("require_external_mic: false", "require_external_mic: true", 1)
@@ -312,7 +312,7 @@ class VoiceConfigTest(unittest.TestCase):
                 VoiceConfig.load()
 
     def test_elevenlabs_credentials_are_required_for_clone_provider(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         tuning = tuning.replace('provider: "openai"', 'provider: "elevenlabs"', 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tuning.yaml"
@@ -322,7 +322,7 @@ class VoiceConfigTest(unittest.TestCase):
                     VoiceConfig.load(path)
 
     def test_openai_provider_does_not_require_elevenlabs_credentials(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         tuning = tuning.replace('provider: "elevenlabs"', 'provider: "openai"', 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tuning.yaml"
@@ -341,7 +341,7 @@ class VoiceConfigTest(unittest.TestCase):
         self.assertIsNone(config.elevenlabs_voice_id)
 
     def test_invalid_activation_mode_is_rejected(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         tuning = tuning.replace('mode: "both"', 'mode: "always_open"', 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tuning.yaml"
@@ -359,7 +359,7 @@ class VoiceConfigTest(unittest.TestCase):
                     VoiceConfig.load(path)
 
     def test_invalid_tts_provider_is_rejected(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         tuning = tuning.replace(
             'provider: "elevenlabs"',
             'provider: "unsupported"',
@@ -377,7 +377,7 @@ class VoiceConfigTest(unittest.TestCase):
                     VoiceConfig.load(path)
 
     def test_invalid_conversation_vad_eagerness_is_rejected(self):
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         tuning = tuning.replace('vad_eagerness: "medium"', 'vad_eagerness: "fast"', 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tuning.yaml"

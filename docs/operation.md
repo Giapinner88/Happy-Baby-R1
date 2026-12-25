@@ -56,11 +56,11 @@ Robot không giữ repo; mọi thay đổi đi từ máy trạm qua SSH/Tailscal
 
 ```bash
 # Trên máy trạm, ở gốc repo; robot đã bật và DISARMED:
-./hb field          # đồng bộ -> build ARM64 trên robot -> preflight -> cài/refresh service -> restart an toàn
-./hb status
+./hb_new_full.sh    # chép -> build ARM64 trên robot -> kiểm tra -> cài dịch vụ hbnew -> restart an toàn
+./hb ssh hb-switch status
 ```
 
-Xong: dịch vụ **`hb_high_level`** đã cài + bật tự khởi động. Lần sau bật robot là stack tự chạy; chỉ chạy lại `./hb field` khi có thay đổi.
+Xong: bản mới nằm ở `~/HB_new`. Bật nó bằng `~/HB_new/hb_new_start` trên robot; tự chạy khi bật máy: [side-by-side.md](side-by-side.md) mục 5. Chỉ chạy lại lệnh khi có thay đổi.
 
 ---
 
@@ -163,13 +163,13 @@ cp ../motions/raw/capture_001_xxx.npz ../motions/getup.npz
 cp ../motions/raw/capture_002_xxx.npz ../motions/liedown.npz
 ```
 
-File ghi chỉ nằm trên robot: kéo về máy trạm (`./hb pull`) rồi commit, để chúng có trong repo và theo các lần đồng bộ sau. Đổi `.npz` chỉ cần **khởi động lại run_r1**, không cần build lại. Tham số phát lại: `getup_*` / `liedown_*` trong `config/postures.yaml`.
+File ghi chỉ nằm trên robot: chép về máy trạm bằng `scp` rồi commit, để chúng có trong repo và theo các lần đồng bộ sau. Đổi `.npz` chỉ cần **khởi động lại run_r1**, không cần build lại. Tham số phát lại: `getup_*` / `liedown_*` trong `config/postures.yaml`.
 
 ### 3.8 Log / dừng (từ máy trạm)
 ```bash
 ./hb logs high                     # log realtime của run_r1
 ./hb stop high                     # dừng (từ chối nếu chưa DISARMED)
-./hb field                         # sửa config trên máy trạm rồi đồng bộ + nạp lại (restart khi DISARMED)
+./hb_new_full.sh                   # sửa config trên máy trạm rồi chép + nạp lại (chỉ khi DISARMED và được đỡ)
 ```
 
 Ghi dữ liệu mọi motor + cảm biến ra CSV (chỉ nghe DDS, chạy song song `run_r1` được, không cần DISARMED):
@@ -187,11 +187,11 @@ Tool: `controller/tools/sensor_log.cpp`; robot build nó lần đầu gọi lệ
 
 ## 4. CÁCH B — Chạy tay có bàn phím (dev/test)
 
-Chỉ dùng khi có màn hình (NoMachine, hoặc `ssh -Y unitree@100.82.165.36` từ máy trạm). Sửa `runtime.yaml` trên máy trạm rồi `./hb field --no-restart` thay vì sửa tại chỗ.
+Chỉ dùng khi có màn hình (NoMachine, hoặc `ssh -Y unitree@100.82.165.36` từ máy trạm). Sửa `runtime.yaml` trên máy trạm rồi `./hb_new_full.sh` thay vì sửa tại chỗ.
 
 ```bash
 ./hb stop high                          # 1. TẮT Auto trước (bắt buộc, cần DISARMED)
-# 2. dev_no_keyboard: false trong config/runtime.yaml (sửa trên máy trạm, ./hb field --no-restart)
+# 2. dev_no_keyboard: false trong config/runtime.yaml (sửa trên máy trạm, ./hb_new_full.sh)
 cd ~/HB/controller/build && ./run_r1     # 3. chạy tay (cần $DISPLAY)
 ```
 

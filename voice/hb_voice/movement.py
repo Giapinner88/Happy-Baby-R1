@@ -1,7 +1,7 @@
 """Orders to move the robot itself: "quay trái", "nhìn thẳng", "đi tới nửa mét", "lùi lại".
 
-turn_view moves only the head and the waist, so clear words are enough. walk_straight takes steps with nothing to walk to, so
-the robot always asks first and only a yes to that very question starts it (see CameraConsent).
+turn_view moves only the head and the waist, so clear words are enough. walk_straight and turn_circle ("quay một vòng") take steps with
+nothing to walk to, so the robot always asks first and only a yes to that very question starts it (see CameraConsent).
 
 The words come from a transcriber that misses some, so an order is not a list of sentences: it has a word for the movement and
 one for the direction, by their sound too, and nothing else that means something. "Quay phim" and "lùi lịch lại" have more.
@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 from .hearing import sound
 
-MOVE_TOOLS = frozenset({"turn_view", "walk_straight"})
+MOVE_TOOLS = frozenset({"turn_view", "walk_straight", "turn_circle"})
 DEFAULT_M, STEP_M = 0.5, 0.3
 LIMITS_M = {"forward": (0.2, 1.0), "backward": (0.2, 0.5)}
 ANSWER_S = 20.0  # a yes later than this after the question is about something else
@@ -60,6 +60,9 @@ _ASK = {
     "backward": ("Mình lùi {far} nhé, phía sau trống chưa bạn?", "Mình lùi lại {far} nha, sau lưng mình trống rồi chứ bạn?",
                  "Để mình lùi {far} nhé, đằng sau trống rồi phải không bạn?")}  # a yes must always mean: go
 
+_ASK_CIRCLE = ("Mình quay một vòng nha, xung quanh trống rồi chứ bạn?", "Mình xoay một vòng tại chỗ nhé, quanh mình trống chưa bạn?",
+               "Để mình quay một vòng, hai bên với sau lưng mình trống rồi phải không bạn?")  # nothing looks beside and behind it
+
 
 def _normal(text: str) -> str:
     said = " ".join(unicodedata.normalize("NFC", text or "").lower().split())
@@ -84,10 +87,69 @@ def _no_order(said: str) -> bool:
     return bool(_NO_ORDER.search(said) or _SOMEBODY.search(said))
 
 
-def turn_side(text: str, *, clear: bool = True) -> str | None:
-    """"left", "right" or "front" when the robot is told to turn or look there. Not `clear`: other words may stand beside it."""
+_CIRCLE = re.compile(r"\b(?:quay|xoay|lượn|đảo)\b(?:\s+(?!tay\b)\w+){0,4}?\s+(?:vòng(?!\s+tay)|360)\b|^(?:\w+\s+)?vòng\s+tròn(?:\s+(?:đi|nha|nhé|nào|bạn|em|robot|ơi))*$")
+_LAP = re.compile(r"\b(?:đi|chạy|bước|dạo|lượn|di chuyển)\b(?:\s+(?!qua\b|lại\b)\w+){0,3}?\s+(?:vòng\s+(?:quanh|tròn)|(?:một|1|vài|hai|2|mấy)\s+vòng)\b")
+
+
+def cannot(text: str) -> str | None:
+    """"lap" when the robot is told to go in a circle: it has no way to do that."""
     said = _normal(text)
-    if _no_order(said):
+    return "lap" if _LAP.search(said) and not _no_order(said) else None
+
+
+# "Quay một vòng tìm cái ghế" is a search, "quay một vòng quanh cái bàn" a lap, "quay phim một vòng" is about something else.
+_OTHER_CIRCLE = re.compile(r"\b(?:phim|video|clip|tìm|kiếm|chỉ|quanh (?!đi|nha|nhé|nào|xem|đây|mình|chỗ|bạn)\w+|tay|đầu|số|xe|bánh|tiền|vốn|thưởng|thi|loại)\b")
+
+
+def circle_order(text: str) -> str | None:
+    """"left" or "right" when the robot is told to turn all the way round where it stands; left when no side is named."""
+    said = _normal(text)
+    if _no_order(said) or _LAP.search(said) or not _CIRCLE.search(said) or _OTHER_CIRCLE.search(said):
+        return None
+    return "right" if re.search(r"\b(?:bên|phía|sang|tay|hướng|chiều|qua|về)\s+(?:tay\s+)?phải\b|\b(?:quay|xoay|vòng)\s+phải\b", said) else "left"
+
+
+_ONE_AFTER = re.compile(r"\b(?:rồi|xong|sau đó|tiếp theo)\b")
+_NEXT_TURN = re.compile(rf"[,.!?;…]+|\s+(?=(?:{'|'.join(sorted(_TURNS))})\b)")
+
+
+def turn_side(text: str, *, clear: bool = True) -> str | None:
+    """"left", "right" or "front" when the robot is told to turn or look there. Not `clear`: other words may stand beside it.
+    "Quay trái, quay trái" is one order, and of "quay trái, nhìn thẳng" the last one counts."""
+    said = " ".join(unicodedata.normalize("NFC", text or "").lower().split())
+    if _CIRCLE.search(_normal(text)) or _LAP.search(_normal(text)):
+        return None
+    parts = [part for part in _NEXT_TURN.split(said) if part.strip()]
+    if len(parts) > 1 and not _no_order(_normal(text)) and not _ONE_AFTER.search(said):
+        sides = [_turn_side(part) for part in parts if not set(_words(part)) <= _FILL]
+        if len(sides) > 1 and all(sides):
+            return sides[-1]
+    return _turn_side(text, clear=clear)
+
+
+_LOOK_BACK = re.compile(r"\b(?:quay|xoay|ngoảnh|ngoái|nhìn|ngó)\s+(?:\w+\s+)?(?:lại|sau|lui)\b.*\b(?:nhìn|tìm|xem|coi|kiếm|ngó|dòm)\b|"
+                        r"\b(?:nhìn|tìm|xem|coi|kiếm|ngó|dòm)\b.*\b(?:đằng|phía|ra|bên)\s+sau\b")
+
+
+def looks_back(text: str) -> bool:
+    """"Quay lại mà nhìn" while a thing is looked for: it is behind the robot."""
+    said = _normal(text)
+    return bool(_LOOK_BACK.search(said)) and not _no_order(said) and not set(_words(said)) & _AHEAD
+
+
+_HURRY = re.compile(r"\b(?:quay|xoay|đi|làm|tìm|chỉ|bắt đầu|nhìn)\b(?:\s+\w+){0,3}?\s+(?:luôn|liền|ngay)\b")
+_NO_WAITING = re.compile(r"\b(?:không|khỏi|thôi)\s+(?:cần\s+)?(?:phải\s+)?(?:chờ|đợi|vậy|vẫy|chào|làm vậy|thế)\b")
+
+
+def hurries(text: str) -> bool:
+    """"Không cần vậy nữa, quay luôn": what was promised for later is wanted now."""
+    said = _normal(text)
+    return len(said.split()) <= 12 and bool(_HURRY.search(said) or _NO_WAITING.search(said) and not re.search(r"\b(?:quay|đi|tìm|chỉ)\s+nữa\b", said))
+
+
+def _turn_side(text: str, *, clear: bool = True) -> str | None:
+    said = _normal(text)
+    if _no_order(said) or _CIRCLE.search(said) or _LAP.search(said):
         return None
     raw = _words(_SOME.sub(" ", said))
     words = [_meant(word, _FILL | _TURNS | _WAY | _THINGS) for word in raw]
@@ -137,7 +199,7 @@ def clamped(direction: str, metres: object) -> float:
 def walk_order(text: str) -> tuple[str, float | None] | None:
     """(direction, metres or None) when the robot is told to walk forward or backward without a thing to walk to."""
     said = _normal(text)
-    if _no_order(said):
+    if _no_order(said) or _CIRCLE.search(said) or _LAP.search(said):
         return None
     metres = metres_in(said)
     raw = _words(_SOME.sub(" ", _AMOUNT.sub(" ", said)))
@@ -167,6 +229,8 @@ def to_it(text: str) -> bool:
 
 def order(text: str) -> tuple[str, dict] | None:
     """(tool, arguments) that these words order beyond doubt."""
+    if side := circle_order(text):
+        return "turn_circle", {"direction": side}
     if side := turn_side(text):
         return "turn_view", {"side": side}
     if walk := walk_order(text):
@@ -188,6 +252,7 @@ def far(metres: float) -> str:
 class Walk:
     """A walk that the robot has asked about."""
 
+    tool = "walk_straight"
     direction: str
     metres: float
     turn: int  # the turn of the person that wanted it
@@ -219,6 +284,28 @@ class Walk:
             return False
         way = _YES_WAY[self.direction]
         return bool(words & (_YES | (way - {"lại", "mặt", "lưng", "sau", "trước"}))) and words <= _YES_FILL | way
+
+
+class Circle(Walk):
+    """A full circle on the spot that the robot has asked about. `direction`: left or right."""
+
+    tool = "turn_circle"
+
+    def __post_init__(self) -> None:
+        self.question = self.question or random.choice(_ASK_CIRCLE)
+
+    @property
+    def arguments(self) -> dict:
+        return {"direction": self.direction}
+
+    def is_asked_in(self, said: str) -> bool:
+        return "vòng" in _words(_normal(said))
+
+    def agreed(self, text: str) -> bool:
+        said = _normal(_NOTHING_THERE.sub("trống", unicodedata.normalize("NFC", text or "").lower()))
+        words = set(_words(said))
+        way = {"quay", "xoay", "vòng", "tròn", "quanh", "xung", "tại", "chỗ", "một", "cả"}
+        return not _NO.search(said) and bool(words & (_YES | {"quay", "xoay"})) and words <= _YES_FILL | way
 
 
 def says_no(text: str) -> bool:

@@ -1,4 +1,4 @@
-"""Read-only bundle/model/dependency checks; no camera, voice or motor RPC."""
+"""Read-only bundle and dependency checks; no camera, voice or motor RPC."""
 import argparse
 import ast
 import hashlib
@@ -8,7 +8,7 @@ import sys
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--bundle',type=Path,required=True);p.add_argument('--model-dir',type=Path,required=True);p.add_argument('--require-engine',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--bundle',type=Path,required=True);p.add_argument('--require-imports',action='store_true');a=p.parse_args()
     manifest=json.loads((a.bundle/'manifest.json').read_text());root=a.bundle/'app'
     deployment=json.loads((a.bundle/'deployment_files.json').read_text())
     if 'services/hb_local_approach.service' not in deployment:raise ValueError('service manifest missing')
@@ -26,15 +26,10 @@ def main():
     if config['execute'] is not False or config['clear_corridor_confirmed'] is not False:raise ValueError('deployment must start shadow')
     if config.get('orientation',{}).get('execute_enabled',False) is not False:raise ValueError('deployment must keep angular execution disabled')
     if config.get('gait_approach',{}).get('execute_enabled',False) is not False:raise ValueError('deployment must keep gait approach execution disabled')
-    sig=json.loads((a.model_dir/'signature.json').read_text())
-    for name,key in [('dac.onnx','onnx_sha256'),('geometry.npz','geometry_sha256')]:
-        if hashlib.sha256((a.model_dir/name).read_bytes()).hexdigest()!=sig[key]:raise ValueError('model hash mismatch')
-    if a.require_engine:
-        engine=a.model_dir/'dac.engine';record=json.loads((a.model_dir/'engine.json').read_text())
-        if hashlib.sha256(engine.read_bytes()).hexdigest()!=record['sha256']:raise ValueError('engine mismatch')
+    if a.require_imports:
         import cv2,numpy,tensorrt
-        print(json.dumps({'bundle_verified':True,'model_verified':True,'execute':False,'numpy':numpy.__version__,'opencv':cv2.__version__,'tensorrt':tensorrt.__version__}))
-    else:print('Bundle and ONNX hashes verified; no motor output')
+        print(json.dumps({'bundle_verified':True,'execute':False,'numpy':numpy.__version__,'opencv':cv2.__version__,'tensorrt':tensorrt.__version__}))
+    else:print('Bundle hashes verified; no motor output')
 
 
 if __name__=='__main__':main()

@@ -15,10 +15,10 @@ Lớp điều phối an toàn giữa `controller` và `voice`.
   WebRTC hoặc runtime Python nằm chéo trong thư mục integration.
 - Quản lý sync, build ARM64, preflight, systemd, health-check và rollback.
 
-## Một lệnh deploy
+## Lệnh deploy
 
-Lệnh deploy: [docs/deploy.md](../docs/deploy.md). `./hb deploy` → `scripts/deploy_stack.sh` (máy trạm) +
-`scripts/robot_steps.sh` (đẩy qua SSH, chạy trên robot: guard DISARMED, backup, restore, restart).
+Lệnh deploy: [docs/deploy.md](../docs/deploy.md). `./hb_new.sh` và `./hb_new_full.sh` → `scripts/hb_deploy.sh`, `scripts/hb_deploy.py` (máy trạm) +
+`scripts/hb_deploy_robot.py` (gửi qua SSH, chạy trên robot: so sánh, kiểm tra trạng thái, lưu bản cũ, cài, khởi động lại, trả lại khi lỗi).
 Dừng/bật service: `./hb status | ./hb start|stop|restart <all|high|integration|voice|presets|teleop>` (từ máy trạm qua SSH, hoặc tại chỗ trên robot khi debug; cả hai đều qua `scripts/stack_ctl.sh`; lệnh dừng/restart controller từ chối khi chưa `DISARMED`).
 
 ## Sau khi bật robot
@@ -41,9 +41,9 @@ hb-stack.target         bật cả stack khi boot
 Runtime config/secret: `/etc/hb/stack.env`. Trạng thái không secret:
 `/run/hb/status.env`.
 
-Nguồn mic, model, voice, tốc độ, volume câu trả lời và noise reduction nằm tại
-`voice/config/tuning.yaml`; prompt sự kiện nằm tại
-`voice/config/prompt.txt`. Hai file này được đồng bộ từ máy trạm. API key và
+Giọng, âm lượng, micro, câu chờ và mô hình trò chuyện nằm tại `voice/config/giong_noi.conf`; phần kỹ thuật
+(tiếng vọng, micro dự phòng, kết nối, camera) tại `voice/config/tuning.yaml`; prompt sự kiện tại
+`voice/config/prompt.txt`. Các file này được đồng bộ từ máy trạm. API key và
 cấu hình phần cứng vẫn chỉ nằm trong `/etc/hb/stack.env` trên robot.
 Script deploy chỉ tạo file này khi chưa tồn tại và chỉnh quyền `root:600`; nội
 dung file hiện có không bị đồng bộ hoặc ghi lại khi cài/restart service.
@@ -64,7 +64,7 @@ decoder/bridge thì retry clip từ đầu. Sau PCM cuối, preset giữ bridge 
 `playback.end_tail_s` (mặc định 0,4 giây) để không cắt đuôi audio còn nằm trong
 bộ đệm loa.
 
-Deploy phần này bằng `./hb deploy voice` (không restart high-level).
+Deploy phần này bằng `./hb_new.sh` (không restart high-level).
 Chi tiết cấu hình: [voice_presets/README.md](../voice_presets/README.md).
 
 ## Đổi Wi-Fi

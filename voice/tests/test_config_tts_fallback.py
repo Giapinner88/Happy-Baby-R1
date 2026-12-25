@@ -10,7 +10,7 @@ from hb_voice.config import DEFAULT_TUNING_PATH, VoiceConfig, VoiceConfigError
 
 def tuning_with(provider):
     text = Path(DEFAULT_TUNING_PATH).read_text(encoding="utf-8")
-    lines = [('  provider: "%s"' % provider) if line.strip().startswith("provider:") else line for line in text.splitlines()]
+    lines = text.replace("\ntts:\n", '\ntts:\n  provider: "%s"\n' % provider, 1).splitlines()
     handle = tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False)
     handle.write("\n".join(lines) + "\n")
     handle.close()

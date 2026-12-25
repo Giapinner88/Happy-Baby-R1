@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""voice/ and assistant/ are deployed separately: enable, preflight and rollback must not leave a silent mix."""
+"""voice/ and assistant/ depend on each other: enable and preflight must not leave a silent mix."""
 
 import os
 import re
@@ -8,10 +8,35 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_robot_steps import FAKE_SYSTEMCTL
-
 HB_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = HB_ROOT / "integration" / "scripts"
+
+FAKE_SYSTEMCTL = r"""#!/usr/bin/env bash
+U="$SIM_UNITS"; quiet=0; cmd=""; units=(); prop=""
+for a in "$@"; do
+  case "$a" in
+    --quiet) quiet=1 ;; --value|--no-pager|--job-mode=*) ;;
+    -p) prop=next ;;
+    *) if [[ "$prop" == next ]]; then prop="$a"
+       elif [[ -z "$cmd" ]]; then cmd="$a"
+       else units+=("${a%.service}"); fi ;;
+  esac
+done
+echo "$*" >>"$U/calls.log"
+case "$cmd" in
+  is-active) rc=0; for u in "${units[@]}"; do [[ -f "$U/$u.active" ]] || rc=3; done; exit $rc ;;
+  is-enabled) exit 1 ;;
+  show) u="${units[0]}"
+    case "$prop" in
+      MainPID) if [[ -f "$U/$u.active" ]]; then cat "$U/$u.pid"; else echo 0; fi ;;
+      ActiveEnterTimestamp) cat "$U/$u.ts" 2>/dev/null || echo "" ;;
+    esac ;;
+  restart) for u in "${units[@]}"; do
+      echo $(( $(cat "$U/$u.pid" 2>/dev/null || echo 100) + 1 )) >"$U/$u.pid"
+      date '+%a %Y-%m-%d %H:%M:%S %Z' >"$U/$u.ts"; touch "$U/$u.active"; done ;;
+esac
+exit 0
+"""
 
 
 def function(script, name):
@@ -77,22 +102,8 @@ class AssistantDeployTest(unittest.TestCase):
                      (voice, "VOICE_INTERFACE = 99\n")):
             done = self.preflight(*pair)
             self.assertEqual(done.returncode, 1)
-            self.assertIn("deploy both, ./hb deploy assistant then ./hb deploy voice", done.stdout)
+            self.assertIn("install both from the same folder with ./hb_new.sh (docs/deploy.md)", done.stdout)
         self.assertEqual(self.preflight(voice, "# old\n", enabled=False).returncode, 0)
-
-    def test_rollback_says_that_the_assistant_stays_behind(self):
-        stubs = """
-hb_info() { :; }; report() { :; }; step() { shift; STEP_RC=0; STEP_TEXT="$("$@")"; }
-impact() { echo "impact $1 $2"; }; text_get() { sed -n "s/^$1=//p" <<<"$2" | head -n 1; }
-probe() { text_get "$1" "$PROBE"; }
-robot() { case "$1" in probe) echo high=disarmed; echo "assistant_enabled=$ENABLED" ;;
-  latest-backup) echo backup=b; echo "member=$MEMBER" ;; esac; }
-"""
-        code = stubs + function("deploy_stack.sh", "cmd_rollback") + "\ncmd_rollback"
-        warned = lambda enabled, member: "KHÔNG có assistant/" in bash(code, ENABLED=enabled, MEMBER=member).stdout
-        self.assertTrue(warned("1", "voice/hb_voice"))
-        self.assertFalse(warned("0", "voice/hb_voice"))
-        self.assertFalse(warned("1", "teleop/x"))
 
 
 if __name__ == "__main__":

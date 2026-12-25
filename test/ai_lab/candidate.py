@@ -19,7 +19,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-PAYLOAD = ("voice", "integration", "assistant", "object_search", "voice_presets", "teleop")  # what deploy_stack.sh copies
+PAYLOAD = ("voice", "integration", "assistant", "object_search", "voice_presets", "teleop")  # what hb_new.sh copies
 SECRET_FIELDS = ("api_key", "elevenlabs_api_key", "elevenlabs_voice_id")
 DEPENDENCY_FILES = ("voice/pyproject.toml", "voice/uv.lock")
 KEYS = {"OPENAI_API_KEY": "offline-unused", "ELEVENLABS_API_KEY": "offline-unused", "ELEVENLABS_VOICE_ID": "offline-unused"}
@@ -54,7 +54,11 @@ def settings(tree, tuning):
 
 
 def refusal(tree, **env):
-    """The error a start with bad settings gives, or None when it is accepted."""
+    """What a start with these keys gives: REFUSED and the reason, or the voice. ElevenLabs is selected unless the caller brings settings."""
+    if "VOICE_TUNING_PATH" not in env:
+        import live_voice as lv
+        with lv.tuning_file(lv.elevenlabs_tuning(tree)) as path:
+            return refusal(tree, VOICE_TUNING_PATH=str(path), **env)
     run = python(tree, "from hb_voice.config import VoiceConfig, VoiceConfigError\ntry:\n    print(VoiceConfig.load().tts_provider)\n"
                        "except VoiceConfigError as e:\n    print('REFUSED', e)", **env)
     return run.stdout.strip().splitlines()[-1]

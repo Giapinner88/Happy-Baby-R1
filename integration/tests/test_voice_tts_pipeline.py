@@ -29,7 +29,7 @@ class VoiceTtsPipelineTest(unittest.TestCase):
 
     def test_elevenlabs_uses_text_only_openai_session(self):
         """Route OpenAI text into the configured ElevenLabs cloned voice."""
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         tuning = tuning.replace('provider: "openai"', 'provider: "elevenlabs"', 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tuning.yaml"
@@ -58,7 +58,7 @@ class VoiceTtsPipelineTest(unittest.TestCase):
 
     def test_openai_provider_restores_native_audio(self):
         """Keep a configuration-only rollback path to OpenAI native audio."""
-        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace('provider: "openai_reader"', 'provider: "elevenlabs"', 1)
+        tuning = (HB_ROOT / "voice" / "config" / "tuning.yaml").read_text().replace("\ntts:\n", '\ntts:\n  provider: "elevenlabs"\n', 1)
         tuning = tuning.replace('provider: "elevenlabs"', 'provider: "openai"', 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tuning.yaml"

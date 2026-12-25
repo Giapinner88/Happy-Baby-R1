@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib.util
 import math
 import os
 import shutil
@@ -33,6 +34,20 @@ DEFAULT_REPLAY_FILE = Path("/run/hb/voice_presets_replay.env")
 
 def _flag(values: dict[str, str], name: str) -> bool:
     return values.get(name, "0") == "1"
+
+
+def common_volume(fallback: int) -> int:
+    """am_luong of giong_noi.conf, the one volume of everything that the robot plays. Read for every clip; `fallback` without that file."""
+    path = Path(os.environ.get("HB_VOICE_SETTINGS") or "/etc/hb/giong_noi.conf")
+    if not path.is_file():
+        return fallback
+    try:
+        spec = importlib.util.spec_from_file_location("hb_voice_settings", ROOT.parent / "voice/hb_voice/settings.py")
+        settings = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(settings)
+        return int(settings.number("am_luong"))
+    except Exception:  # a clip never fails because of its volume
+        return fallback
 
 
 def _integer(values: dict[str, str], name: str, default: int = 0) -> int:
@@ -489,6 +504,7 @@ class PresetPlayer:
             await self._stop_processes()
 
     async def _start_bridge(self, volume_percent: int) -> asyncio.subprocess.Process:
+        volume_percent = common_volume(volume_percent)
         return await asyncio.create_subprocess_exec(
             str(self._bridge_path), "speaker", self._network_interface, SPEAKER_APP_NAME,
             str(volume_percent), stdin=asyncio.subprocess.PIPE,

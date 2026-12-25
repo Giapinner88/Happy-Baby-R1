@@ -19,11 +19,12 @@ Sidecar không có DDS publisher; `run_r1` là nơi duy nhất ghi `rt/lowcmd`.
 ## 2. Cài đặt (từ máy trạm)
 
 ```bash
-./hb deploy teleop      # đồng bộ teleop/, tạo env conda hb_teleop, cert, /etc/hb/teleop/runtime.env, bật 2 service, in Quest URL
-./hb ssh ./HB/hb teleop-check   # đọc rt/lowstate, không tạo publisher: phải thấy mode_machine=1, motors=35
+./hb_new_full.sh        # chép cả teleop/ vào HB_new; cần DISARMED và đỡ robot
+./hb ssh ./HB_new/hb teleop-check   # đọc rt/lowstate, không tạo publisher: phải thấy mode_machine=1, motors=35
 ```
 
-`./hb field` cũng làm bước cài này.
+Env `hb_teleop`, chứng chỉ và `runtime.env` lấy từ lần cài Quest của bản gốc ([side-by-side.md](side-by-side.md), mục Teleop Quest). Cài Quest cho bản gốc
+(`./hb install teleop` trên robot) làm từ nhánh `develop`.
 
 **Chạy cùng trợ lý tìm vật.** Quest gửi vào `teleop_udp_port` (5560), agent tìm vật (`r1-p5-agent`) gửi vào cổng
 riêng `assist_udp_port` (5561, `config/gestures.yaml`); `run_r1` phân xử. Quest đã START và đang bóp cò luôn thắng:
@@ -35,12 +36,12 @@ teleop chạy nền không còn chặn tìm vật (khi START tắt `run_r1` bỏ
 vẫn chặn `run_r1_policy_rollout.py`/`run_r1_upstream_ik_stream.py`. Test `integration/tests/test_teleop_start_gate.py`,
 `integration_notifier_test`. Logic: `src/app/UpperBodyArbitration.hpp`, test
 `upper_body_streams_test`. Robot từng ở chế độ tìm vật kiểu cũ có drop-in chặn Quest; bước cài teleop tự gỡ nó khi
-agent trên robot đã dùng cổng 5561 (`./hb deploy assistant` trước). Chưa thử trên phần cứng.
+agent trên robot đã dùng cổng 5561 (cài assistant trước). Chưa thử trên phần cứng.
 
 Cấu hình duy nhất: [`teleop/config/teleop.yaml`](../teleop/config/teleop.yaml) (`robot_runtime.*`). Mặc định: chờ Quest và `rt/lowstate` vô hạn sau khi service khởi động (`first_input_timeout_s: 0`, `initial_state_timeout_s: 0`; sidecar chỉ phát STOP cho tới khi có target hợp lệ), `control_hz: 30`, `cpu_affinity: auto` (tách bridge / IK / mapper+sidecar khi có ≥ 4 lõi). Sidecar đọc giới hạn đầu thật của `run_r1` từ `controller/config/tuning.yaml` để không gửi gói bị receiver từ chối.
 `elbow_mode: vendor` (mặc định) là IK gốc của vendor: chỉ bám tư thế tay, khuỷu do solver tự đặt. `elbow_mode: swivel` thêm mục tiêu khuỷu ước lượng từ hướng tay cầm (Quest không đo khuỷu), giữ nguyên trọng số vendor và chỉ thêm term khuỷu; chưa thử trên phần cứng. Kiểm tra mode đang chạy: `journalctl -u hb_teleop_runtime | grep elbow_mode`.
 Bước cài cũng cấu hình mDNS (Avahi `hb-r1.local` trên `wlan0`) và, nếu UFW đang bật, mở cổng WebXR/mDNS/WebRTC cho subnet của Quest. Restart runtime không cần DISARMED: nếu đang ARMED, tay về tư thế nền như khi nhả deadman và phải bóp lại cò sau khi runtime lên.
-Sửa trên máy trạm rồi chạy lại `./hb deploy teleop`. Đặt `enabled: false` để tắt và gỡ hai service.
+Sửa trên máy trạm rồi chạy lại `./hb_new_full.sh`. Đặt `enabled: false` để tắt và gỡ hai service.
 Chỉ khởi động lại thì `./hb restart teleop` (dùng được cả khi robot đang ARMED).
 
 Phía `run_r1`: `config/gestures.yaml` phải có `teleop_enabled: true`; cổng UDP `teleop_udp_port: 5560`.

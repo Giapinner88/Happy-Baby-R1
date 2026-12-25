@@ -371,6 +371,8 @@ class TurnTaker:
         if not turn.confirmed:
             self._judge_pause()
             if not self._run and self._ended():
+                if self.wire.order_waits and self._cut is None and not await self._has_words(turn):
+                    return
                 if self._cut is None or await self._was_a_person(turn):
                     await self._end(turn)
             elif len(turn.audio) / 2 / SERVER_RATE >= self.rules.max_turn_s:
@@ -502,6 +504,7 @@ class TurnTaker:
         self._silence_s, self._verdict, self._judged = 0.0, None, False
         self.wire.hearing = True
         if self.wire.current is not None:
+            await self.wire.put_by(self.wire.current)
             await self.wire.withdraw(self.wire.current, question=False)
         self.wire.current = self._turn
         self._since_ask_s = 0.0
@@ -590,7 +593,7 @@ class TurnTaker:
         """The robot says "Ok, có liền nha!" while the call still waits for the person's silence. The detector hears nobody beside
         that sentence, so the silence goes on, or the sentence would delay the very thing that it announces."""
         turn = self._turn
-        if turn is not None and self._asked and turn.taken and turn.confirmed and not (turn.final or turn.refused or self._doubt):
+        if turn is not None and self._asked and (turn.taken or self.wire.over_older_answer(turn)) and turn.confirmed and not (turn.final or turn.refused or self._doubt):
             self._silence_s += seconds
             if self._silence_s >= self._action_silence_s() and not self.wire.speech_pending:
                 await self.wire.allow_actions(turn)
@@ -645,6 +648,28 @@ class TurnTaker:
         current = self.wire.current
         holds = current is not None and self.wire.may_act(current)
         await self.wire.listen_in(Turn(audio=bytearray(audio), holds=holds))
+
+    async def _has_words(self, turn: Turn) -> bool:
+        """An order waits since a sound came over the end of its silence. Without words in that sound the order begins now. On 2026-12-24
+        "đi đến cái ghế" was lost like this, without a word, in the last second of the walk before."""
+        if not self._asked:
+            self._asked, self.wire.hearing = True, False
+            await self.wire.ask(turn)
+        if turn.text is None:
+            return self._silence_s >= self._ended_at_s() + TRANSCRIPT_WAIT_S
+        if words(turn.text):
+            return True
+        self._note_loudness(turn)
+        self._turn, self._asked, self._beside = None, False, None
+        turn.confirmed = turn.refused = True
+        await self.wire.withdraw(turn, question=True)
+        self.wire.hearing = False
+        await self._person(False)
+        if await self._service.send_results():
+            self.wire.missed = True
+        await self.wire.run_kept(back=True)
+        await self.wire.answer_missed()
+        return False
 
     async def _was_a_person(self, turn: Turn) -> bool:
         """The interruption is over. Wait for its text; if nothing was said, the robot goes on where it was."""

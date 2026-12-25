@@ -113,9 +113,29 @@ def test_every_sentence_is_one_piece_and_all_of_them_are_ready():
         own_lines.LINES = before
 
 
+def test_the_paid_calls_have_a_limit(monkeypatch):
+    pytest.importorskip("pipecat")
+    from hb_voice import own_lines
+    class Broken:   # its sentences never come out right
+        def missing(self):
+            return list(own_lines.LINES)
+        def asks(self, text, count=1):
+            return True
+    monkeypatch.setattr(own_lines, "FILL_QUIET_S", 0)
+    monkeypatch.setattr(own_lines.asyncio, "sleep", lambda seconds, real=asyncio.sleep: real(0))
+    for count, most in ((40, 40), (own_lines.FILL_MOST + 50, own_lines.FILL_MOST)):
+        asked = []
+        async def make(text):
+            asked.append(text)
+        monkeypatch.setattr(own_lines, "LINES", tuple(map(str, range(count))))
+        asyncio.run(own_lines.fill(Broken(), make, lambda: True))
+        assert len(asked) == len(set(asked)) == most
+
+
 def test_the_rules_for_the_sentences():
+    from hb_voice import own_lines
     for line in everything():
-        assert not re.search(r"[–—;:]|\.\.\.", line) and line[-1] in ".!" and line == line.strip(), line
+        assert not re.search(r"[–—;:]|\.\.\.", line) and line[-1] in (".!?" if line in own_lines.WHICH_SIDE else ".!") and line == line.strip(), line
         assert not re.search(r"tác vụ|yêu cầu|xác nhận|trạng thái|hệ thống|tay cầm|quyền", line, re.I), line
     for lines in voice.TAKEN.values():
         assert len(set(lines)) == len(lines) >= 10

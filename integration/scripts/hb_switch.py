@@ -51,6 +51,8 @@ SYSTEMCTL = os.environ.get("HBSW_SYSTEMCTL", "systemctl").split()
 QWEN_HEALTH = os.environ.get("HBSW_QWEN_HEALTH", "http://127.0.0.1:23482/health")
 RUN_USER = os.environ.get("HBSW_USER", "unitree")
 TESTING = "HBSW_HOME" in os.environ
+COMMAND = Path(os.environ.get("HBSW_COMMAND", "/usr/local/bin/hb-switch"))
+SYSTEMD_RUN = os.environ.get("HBSW_SYSTEMD_RUN", "systemd-run").split()
 
 FLAG = RUN / "hb_new_active"
 SAVED = RUN / "hb_switch_old_units"
@@ -224,6 +226,18 @@ def set_env(text, key, value):
     return text if count else text.rstrip("\n") + "\n" + line + "\n"
 
 
+def live_settings(sources):
+    """{name: text} for /etc/hb_new/assistant from the texts of assistant/config: walking is switched on only here.
+    Same values as install_assistant.sh enable. hb_new.sh uses this too, so that the repository's walk limit reaches the robot."""
+    robot, profile = json.loads(sources["robot.json"]), json.loads(sources["approach.json"])
+    robot["mode"] = "execute"
+    profile["execute"] = profile["clear_corridor_confirmed"] = True
+    profile["planner"]["corridor"]["operator_confirmed"] = True
+    profile["gait_approach"]["execute_enabled"] = True
+    out = {name: json.dumps(value, indent=2, ensure_ascii=False) + "\n" for name, value in (("robot.json", robot), ("approach.json", profile))}
+    return dict(out, **{"adapter_argv.json": sources["adapter_argv.json"]})
+
+
 def install_etc():
     """Private config of the new version. An existing stack.env is kept; the secrets are never printed."""
     (NEW_ETC / "assistant").mkdir(parents=True, exist_ok=True)
@@ -236,17 +250,9 @@ def install_etc():
     port = OLD_ETC / "approach_owner.port"
     if port.exists():
         shutil.copyfile(str(port), str(NEW_ETC / port.name))
-    # Same values as install_assistant.sh enable.
-    source = NEW / "assistant/config"
-    robot = json.loads((source / "robot.json").read_text(encoding="utf-8"))
-    robot["mode"] = "execute"
-    profile = json.loads((source / "approach.json").read_text(encoding="utf-8"))
-    profile["execute"] = profile["clear_corridor_confirmed"] = True
-    profile["planner"]["corridor"]["operator_confirmed"] = True
-    profile["gait_approach"]["execute_enabled"] = True
-    for name, value in (("robot.json", robot), ("approach.json", profile)):
-        write(NEW_ETC / "assistant" / name, json.dumps(value, indent=2, ensure_ascii=False) + "\n")
-    write(NEW_ETC / "assistant/adapter_argv.json", (source / "adapter_argv.json").read_text())
+    names = ("robot.json", "approach.json", "adapter_argv.json")
+    for name, text in live_settings({name: (NEW / "assistant/config" / name).read_text(encoding="utf-8") for name in names}).items():
+        write(NEW_ETC / "assistant" / name, text)
     write(NEW_ETC / "assistant_enabled", "")
 
 
@@ -357,8 +363,9 @@ def check_teleop(base):
         raise SwitchError("Quest imports failed for the new version; the running version was not touched")
 
 
-def install():
-    if FLAG.exists():
+def install(refresh=False):
+    """refresh: called by hb_new_full.sh, which restarts the changed units itself, also while the new version is selected."""
+    if FLAG.exists() and not refresh:
         raise SwitchError("the new version is running; run 'hb-switch old' first")
     if not (NEW / "integration/systemd").is_dir():
         raise SwitchError("%s is missing; copy the code first" % NEW)
@@ -384,9 +391,10 @@ def install():
     install_power_log(iface)
     systemctl("daemon-reload")
     if not TESTING:     # a root-owned copy: sudo must not run a file that the robot user can edit
-        shutil.copyfile(str(Path(__file__).resolve()), "/usr/local/bin/hb-switch.tmp")
-        os.chmod("/usr/local/bin/hb-switch.tmp", 0o755)
-        os.replace("/usr/local/bin/hb-switch.tmp", "/usr/local/bin/hb-switch")
+        temporary = str(COMMAND) + ".tmp"
+        shutil.copyfile(str(Path(__file__).resolve()), temporary)
+        os.chmod(temporary, 0o755)
+        os.replace(temporary, str(COMMAND))
     say("installed; nothing was started. Next: hb-switch check")
 
 
@@ -404,16 +412,22 @@ def uninstall():
     say("units removed; %s and %s are kept" % (NEW, NEW_ETC))
 
 
+def runner(nice=0):
+    """Runs a command as the services of the new version see the robot."""
+    return SYSTEMD_RUN + (["-p", "Nice=%d" % nice] if nice else []) + [
+        "--wait", "--pipe", "--quiet", "--collect", "-p", "User=" + RUN_USER,
+        "-p", "SupplementaryGroups=audio", "-p", "BindPaths=%s:%s" % (NEW, OLD),
+        "-p", "BindReadOnlyPaths=%s:%s" % (NEW_ETC, OLD_ETC), "-p", "EnvironmentFile=%s/stack.env" % NEW_ETC,
+        "-E", "HB_HIGH_UNIT=%s.service" % UNITS["hb_high_level"], "-E", "HB_ROOT=" + str(OLD)]
+
+
 def check():
     """The new tree's own checks, seen through the same redirect as its services. Sends no motor command."""
     quest = any((UNIT_DIR / unit).exists() for unit in TELEOP_UNITS)
     for unit in NEW_UNITS:
         if (quest or unit not in TELEOP_UNITS) and not (UNIT_DIR / unit).exists():
             raise SwitchError("%s is not installed; run 'hb-switch install'" % unit)
-    base = ["systemd-run", "--wait", "--pipe", "--quiet", "--collect", "-p", "User=" + RUN_USER,
-            "-p", "SupplementaryGroups=audio", "-p", "BindPaths=%s:%s" % (NEW, OLD),
-            "-p", "BindReadOnlyPaths=%s:%s" % (NEW_ETC, OLD_ETC), "-p", "EnvironmentFile=%s/stack.env" % NEW_ETC,
-            "-E", "HB_HIGH_UNIT=%s.service" % UNITS["hb_high_level"], "-E", "HB_ROOT=" + str(OLD)]
+    base = runner()
     if quest:
         check_teleop(base)
     if TESTING:
@@ -585,7 +599,7 @@ TimeoutStopSec=120
 
 [Install]
 WantedBy=multi-user.target
-""" % (" ".join(OLD_UNITS), os.environ.get("HBSW_COMMAND", "/usr/local/bin/hb-switch")))
+""" % (" ".join(OLD_UNITS), COMMAND))
     systemctl("daemon-reload")
     systemctl("enable", BOOT_UNIT)
     say("every boot now ends in the NEW version. Keep the robot supported at every boot and do not arm it before the switch")

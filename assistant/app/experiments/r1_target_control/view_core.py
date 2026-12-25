@@ -18,7 +18,7 @@ import traceback
 from ai_modules.vision import openai_grounding as grounding
 from control import runtime_info,limits,validate_target
 from vision_geometry import combined_target,validate_config,camera_pose
-from point_depth import floor_range
+from point_depth import floor_range,range_of_thing,thing_range
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
@@ -126,8 +126,9 @@ def inline_bbox(out,stages,*,image,query,bbox_config,bbox_dir,query_fn=None):
     record['returncode']=0;save(out/'stages.json',stages)
 
 
-def plan_view(out,bbox,capture,image,query,bbox_run,vision,control,info):
-    """The bbox result checked against the capture, then geometry and target; returns the pipeline.json summary."""
+def plan_view(out,bbox,capture,image,query,bbox_run,vision,control,info,*,word=None,furniture=()):
+    """The bbox result checked against the capture, then geometry and target; returns the pipeline.json summary.
+    word: what the thing is for YOLO, furniture: [(score, pixel box, word)] that it may stand on. Without a word it is taken to stand on the floor."""
     result,observation,proposal=read_bbox(bbox,capture)
     source_note={'bbox_run':str(bbox_run.resolve()) if bbox_run else str(bbox),
                  'observation_id':observation['observation_id'],'source_image_sha256':capture['image_sha256'],
@@ -153,10 +154,15 @@ def plan_view(out,bbox,capture,image,query,bbox_run,vision,control,info):
     ray=grounding.optical_ray(pixel['center_uv'],wh,cal)
     save(out/'camera_ray.json',ray)
     # Without the floor the arm points with the assumed range, and the result says so.
-    range_sample=(floor_range(pixel['xyxy'],wh,capture,info['urdf'],vision,cal)
+    thing=thing_range(pixel['xyxy'],wh,capture,info['urdf'],vision,cal,word,furniture) if word else None
+    range_sample=(range_of_thing(thing,capture,vision) if thing else floor_range(pixel['xyxy'],wh,capture,info['urdf'],vision,cal)
                   or {'source':'ground_plane','value_m':None,'error':'floor_unavailable'})
-    save(out/'range_sample.json',range_sample)
     combined=combined_target(ray['unit_xyz'],capture,info['urdf'],control,vision,range_sample=range_sample)
+    if thing and combined['status']!='planned' and thing['far_m']>range_sample['value_m']:   # too near to point at: the far end of what is likely
+        further=range_of_thing(thing,capture,vision,thing['far_m'])
+        again=combined_target(ray['unit_xyz'],capture,info['urdf'],control,vision,range_sample=further)
+        if again['status']=='planned':range_sample,combined=further,again
+    save(out/'range_sample.json',range_sample)
     save(out/'geometry.json',combined)
     summary={**source_note,'status':combined['status'],'target':None,'motor_commands_sent':False}
     if combined['status']=='planned':

@@ -300,6 +300,25 @@ class UnitreeSpeakerBridge(FrameProcessor):
             if not self._deferred_audio:
                 self._deferred_audio_bytes = 0
 
+    async def set_loudness(self, volume_percent: int, gain: float) -> None:
+        """Another loudness while nobody speaks. The bridge takes the volume when it starts, so it is started again; a sentence that comes
+        meanwhile waits for it, at most HOLD_LIMIT_S."""
+        if gain != self._response_gain:
+            self._response_gain, self._limiter_table = gain, None
+        if volume_percent == self._response_volume_percent:
+            return
+        self._response_volume_percent = volume_percent
+        process = self._process
+        if process is None or process.returncode is not None:
+            return  # the next start takes it
+        await self.hold()
+        try:
+            await self._finish_process(process, graceful=True)
+            await self._ensure_process()
+        finally:
+            self._was_held = False
+            await self.resume()
+
     # ------------------------------------------------------------ interrupting the answer
     def set_played_callback(self, callback) -> None:
         """callback(pcm16k, at): PCM that was just written, and the estimated time.monotonic() at which it starts."""
