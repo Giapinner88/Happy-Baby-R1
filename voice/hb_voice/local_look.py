@@ -7,7 +7,6 @@ behind the consent and with the picture that was just taken. Only the log says w
 """
 from __future__ import annotations
 
-import asyncio
 import functools
 import os
 import time
@@ -20,7 +19,7 @@ from .kb002.eyes import Eyes
 from .local_talk import HandOver
 
 BUDGET_S = 1.8  # for one picture
-MODELS = Path(__file__).resolve().parents[1] / "models"  # sent by ./hb_new.sh, see voice/config/models.sha256
+MODELS = Path(__file__).resolve().parents[1] / "models"  # sent by ./hb_new.sh, checked with voice/config/models.sha256 as they are loaded
 FILES = ("hands/palm_detection_full.onnx", "hands/hand_landmark_full.onnx", "digits/PP-OCRv6_det_small.onnx", "digits/PP-OCRv6_rec_small.onnx")
 # The picture shows no fingers that could be shown better, so the model gets it.
 NOT_FINGERS = frozenset({"no_hand", "holds_something"})
@@ -61,9 +60,9 @@ class LocalLook:
 
     async def __call__(self, ledger, unit, grant):
         try:
-            # A process that is still loading, or that cannot load, costs no time: this question goes to the model.
+            # A process that is still loading, that cannot load, or that is still at a late picture costs no time: this question goes to the model.
             if not self._worker.warm(.01) or self.may_look is None or not await self.may_look():
-                logger.info("The robot does not look itself now, ready={}", self._worker.ready)
+                logger.info("The robot does not look itself now, free={}", self._worker.free)
                 raise HandOver("look")
             seen = await self._see(ledger, unit, grant)
             if seen is not None and seen.state == "unclear" and unit == "ngón" and seen.reason not in NOT_FINGERS:

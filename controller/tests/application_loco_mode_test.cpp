@@ -129,6 +129,7 @@ struct ApplicationTestAccess {
     uint16_t buttons = 0;
     float ly = 0;
     bool remote_off = false;   // all-zero wireless_remote, as when the remote is lost
+    float joint_dq = 0;        // measured speed of every joint
     float pitch_rad = 0;  // IMU pitch of the ideal plant (still, upright by default)
     std::array<float, spec::kNumMotorsIdl> sent_kp{}, sent_kd{};  // last LowCmd gains
     long tick = 0;
@@ -170,7 +171,7 @@ struct ApplicationTestAccess {
         low.imu_state().accelerometer({0, 0, -9.81f});
         for (int m = 0; m < spec::kNumMotorsIdl; ++m) {
             low.motor_state()[m].q(measured_q[m]);
-            low.motor_state()[m].dq(0.0f);
+            low.motor_state()[m].dq(joint_dq);
         }
         low.mode_machine(5);
         low.tick(static_cast<uint32_t>(tick));
@@ -742,6 +743,94 @@ struct ApplicationTestAccess {
         ::close(fd);
     }
 
+    // R2+A: a small talking motion excuses the missing stand dwell only while the robot has not
+    // stepped since. A wave right after a walk needs the full dwell, whoever steered the walk.
+    void ScriptWaveAfterManner() {
+        const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+        CHECK(fd >= 0);
+        uint32_t seq = 0;
+        auto turn = [&](int ticks) {   // the search turns the body: the stick stays at zero
+            for (int i = 0; i < ticks; ++i) {
+                if (i % 25 == 0) {
+                    const WaistYawReceiver::Packet p{0x31593450, ++seq, 0.3f, 1};
+                    sockaddr_in to{};
+                    to.sin_family = AF_INET;
+                    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                    to.sin_port = htons(static_cast<uint16_t>(std::atoi(std::getenv("P4_YAW_PORT"))));
+                    CHECK(::sendto(fd, &p, sizeof(p), 0, reinterpret_cast<sockaddr*>(&to), sizeof(to)) ==
+                          static_cast<ssize_t>(sizeof(p)));
+                }
+                Step();
+            }
+        };
+        const auto manner = [&](const std::string& word) { std::ofstream(a.tuning_.gesture_voice_marker) << word << "\n"; };
+        const auto start_manner = [&] {
+            manner("talk");
+            for (int i = 0; i < 20000 && !a.arm_gesture_.MannerActive(); ++i) Step();
+            Wait(100);
+            CHECK(a.arm_gesture_.MannerActive());
+        };
+        const auto wave = [&](const std::string& id) { return VoiceRequest(id, "wave"); };
+        const auto accepted = [](const std::string& reply) { return reply.find("\"status\":\"accepted\"") != std::string::npos; };
+        const auto too_early = [](const std::string& reply) { return reply.find("stand_dwell_incomplete") != std::string::npos; };
+
+        a.tuning_.gesture_voice_marker = a.proj_dir_ + "/voice_manner";
+        a.tuning_.gesture_voice_stale_s = 3600.0f;
+        // The ideal plant has no balance to keep, so the arms of the walk policy never come to rest there.
+        a.tuning_.gesture_handover_position_tol_rad =
+            a.tuning_.gesture_handover_measured_position_tol_rad = a.tuning_.gesture_handover_arm_dq_rms = 10.0f;
+        CHECK(a.voice_gesture_owner_.Init(a.proj_dir_ + "/gesture.sock"));
+        WaitFor(AppState::kIdle, 10); Wait(50);
+        Press(kL2 | kUp);
+        WaitFor(AppState::kStandLock, 5000); Wait(200);
+        Press(kR2 | kA); Wait(2000);
+        CHECK(a.loco_mode_ == LocoMode::kWalk && a.PolicyCaps().history_gesture);
+
+        // Walked away with the stick in the middle of a motion.
+        start_manner();
+        ly = 0.8f;
+        for (int i = 0; i < 15000 && !a.arm_gesture_.Idle(); ++i) Step();
+        Wait(200);   // the base may step only when the arms are back
+        CHECK(a.arm_gesture_.Idle() && std::fabs(a.cmd_vx_) > 1e-4f);
+        manner(""); Wait(100);
+        ly = 0.0f; Wait(200);   // the 0.3 s after a movement are over, the dwell is not
+        CHECK(!a.voice_gesture_movement_blocked_);
+        CHECK(too_early(wave("after_walk")));
+        for (int i = 0; i < 2000; ++i) { Step(); CHECK(a.arm_gesture_.Idle()); }   // "talk" was taken back during the walk
+        CHECK(accepted(wave("after_dwell")));
+        WaitForGestureIdle(); Wait(500);
+
+        // Turned by the search: during the turn and right after it.
+        start_manner();
+        manner("");
+        while (!a.arm_gesture_.Idle()) Step();
+        turn(200);
+        CHECK(std::fabs(a.cmd_yaw_) > 1e-4f);
+        CHECK(too_early(wave("in_turn")));
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));   // the search goes silent, real time
+        Wait(200);
+        CHECK(a.cmd_yaw_ == 0.0f);
+        CHECK(too_early(wave("after_turn")));
+        Wait(2000);
+
+        // Nobody steps: a wave while the arms go back, and right after, is still taken.
+        start_manner();
+        manner(""); Wait(60);
+        CHECK(a.arm_gesture_.MannerActive());
+        CHECK(accepted(wave("going_back")));
+        while (a.arm_gesture_.MannerActive()) Step();
+        CHECK(a.arm_gesture_.ActiveName() == a.gesture_slot_[1]);
+        WaitForGestureIdle(); Wait(500);
+        start_manner();
+        manner("");
+        while (!a.arm_gesture_.Idle()) Step();
+        joint_dq = 1.0f; Step(); joint_dq = 0.0f;   // the arms still swing out: the dwell starts again
+        CHECK(accepted(wave("just_back")));
+        WaitForGestureIdle();
+        a.voice_gesture_owner_.Close();
+        ::close(fd);
+    }
+
     // waist_kp/waist_kd of the teleop bundle (U4 holds the waist by PD) reach rt/lowcmd
     // only while R2+X drives; R2+A keeps the walk policy's metadata gains.
     void ScriptWaistGainOverride(float kp, float kd) {
@@ -828,6 +917,12 @@ int main() {
         ApplicationTestAccess r{app};
         r.Configure();
         r.ScriptAssistInTeleopMode();
+    }
+    {
+        Application app(assist.string(), "lo");
+        ApplicationTestAccess r{app};
+        r.Configure();
+        r.ScriptWaveAfterManner();
     }
     unsetenv("P4_YAW_PORT");
     unsetenv("P4_WAIST_PORT");

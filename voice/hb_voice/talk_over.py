@@ -19,11 +19,14 @@ from pipecat.audio.utils import create_stream_resampler
 from pipecat.frames.frames import OutputAudioRawFrame, TTSStartedFrame, TTSTextFrame
 from pipecat.processors.frame_processor import FrameProcessor
 
+from . import movement
+
 RATE, SERVER_RATE = 16000, 24000
 WORDS_PER_S = 3.0  # only when the TTS gives no word times; slow on purpose, so that too little counts as heard
 WORD_ENDS_S = 0.1  # word times start at the first word, the sound a little earlier
 
 # Sounds of a listener. "dừng", "thôi" and "khoan" are just as short and must never be in here.
+# One such word is enough here, whatever the sentence means: it only shows that a person has spoken. movement.stops says what is to stop.
 _STOP_WORDS = frozenset("dừng ngừng ngưng khoan đừng thôi hủy huỷ".split())
 _LISTENING_PHRASES = frozenset({"ừ hử", "ừ hừ", "ừ đúng rồi", "dạ đúng rồi", "đúng rồi"})
 _LISTENING = frozenset("ừ ừm ừa ờ ờm à ạ ồ ô dạ vâng ok oke okay uh um hm hmm mm".split())
@@ -49,7 +52,7 @@ def nothing_said(text: str, robot: str, heard: str) -> bool:
     said = words(text)
     if not said:
         return True
-    if set(said) & _STOP_WORDS:
+    if set(said) & _STOP_WORDS or movement.stops(text):
         return False
     a_question = heard.rstrip().endswith("?")
     if is_listening(text):

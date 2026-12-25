@@ -9,6 +9,7 @@ opset 17 with a fixed batch of one. An engine only runs on the kind of device th
 
 Loading takes about 3 s and every search is a new process, so hb_assistant keeps one process with the engine:
   python3 yolo_engine.py serve yolo.onnx [front_gate.json]     answers on SOCKET until its standard input closes
+Next to the socket, yolo.beat holds the monotonic time at which the engine last worked; hb_assistant ends a process that lives without it.
 With front_gate.json the same process also watches the open camera between the searches (watcher.py)."""
 import ctypes
 import hashlib
@@ -19,10 +20,12 @@ from pathlib import Path
 import socket
 import sys
 import threading
+import time
 
 SYSTEM_TENSORRT = Path("/usr/lib/python3.8/dist-packages/tensorrt/__init__.py")  # JetPack package, not on PyPI
 SOCKET = Path("/run/hb-approach/yolo.sock")      # RuntimeDirectory of hb_assistant
 INPUT = (1, 3, 640, 640)
+BEAT_S = 5.
 
 
 def tensorrt():
@@ -147,7 +150,20 @@ def serve(model_path, path=None, config=None):
         while True:
             threading.Thread(target=client, args=(listener.accept()[0],), daemon=True).start()
 
-    threading.Thread(target=accept, daemon=True).start()
+    def beat():
+        """Only a picture that went through the engine counts: a process can live, and take connections, while the GPU never answers again."""
+        path_of_beat, part = path.with_suffix(".beat"), path.with_suffix(".beat.part")
+        while True:
+            try:
+                session.run(None, {"pixel_values": np.zeros(INPUT, np.float32)})
+                part.write_text(repr(time.monotonic()))
+                os.replace(part, path_of_beat)      # nobody reads half a number
+            except Exception as error:              # said by its silence too: the parent starts the process again
+                print("the YOLO engine fails: %r" % error, file=sys.stderr, flush=True)
+            time.sleep(BEAT_S)
+
+    for target in (accept, beat):
+        threading.Thread(target=target, daemon=True).start()
     print("YOLO is ready on the GPU", flush=True)
     watcher = None
     if config is not None:

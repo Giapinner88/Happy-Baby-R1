@@ -96,7 +96,6 @@ class Dispatcher:
         self.face_lookup_timeout_s = face_lookup_timeout_s
         self.turn_budget_s = turn_budget_s
         self._turn_deadline = None
-        self._seen_enroll_rids = set()
         self.v3_state = v3.DialogueState()
         self.tools, self.gate, self.prefer, self.voice = tuple(tools), router.Gate(tools), prefer, voice
         self.look_uses = ("capture", "process", "remember", *look_uses)
@@ -1431,7 +1430,6 @@ class Dispatcher:
         obs_q = v3.resolve_observation_query(question, self.v3_state.last_count_unit, self.v3_state.last_speech_act)
         if obs_q is not None and group.group != "refusal":
             op, u = obs_q["op"], obs_q["unit"]
-            subj = PEOPLE if u == "người" else FINGERS
             if op == "now":
                 self.v3_state.last_count_unit = u
                 self.v3_state.last_speech_act = "count_now"

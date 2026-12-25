@@ -172,7 +172,7 @@ class InterruptedOrderTest(unittest.IsolatedAsyncioTestCase):
         self.wire = self.taker.wire
         self.wire.on = True
         self.wire.local = types.SimpleNamespace(wiped=False, ready=lambda: None, note=lambda *_: None, heard=lambda *_: None, undo=lambda: None)
-        self.wire.consent = types.SimpleNamespace(in_doubt=False, asked_where=False, expects_move=False, stops_movement=lambda text: False, note_lost=lambda *a, **_: self.lost.append(a))
+        self.wire.consent = types.SimpleNamespace(in_doubt=False, asked_where=False, expects_move=False, stops_body=lambda text, goes_on=False: False, body_runs=False, note_lost=lambda *a, **_: self.lost.append(a))
 
     async def order(self, text, tool="find_and_point", refused=False, **heard):
         await self.taker.interrupted(bytes(SERVER_RATE), Heard(0.5, 1, **heard))

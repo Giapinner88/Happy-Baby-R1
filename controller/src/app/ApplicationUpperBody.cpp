@@ -274,7 +274,6 @@ void Application::PollVoiceManner() {
 // Chọn cử chỉ nhỏ theo trạng thái trò chuyện. Chỉ bắt đầu khi player rảnh; mỗi lần một clip,
 // không lặp liền nhau, nghỉ một chút giữa hai clip. Trạng thái đổi thì thu về ngay.
 void Application::HandleVoiceGesture(bool blocked) {
-    PollVoiceManner();
     std::string state;
     if (voice_gesture_auto_enabled_ && !blocked) state = voice_manner_;
     const bool head_only = state.size() > 5 && state.compare(state.size() - 5, 5, " head") == 0;
@@ -296,9 +295,7 @@ void Application::HandleVoiceGesture(bool blocked) {
         manner_state_ = state;
         manner_pause_s_ = pause(true);
     }
-    manner_ended_s_ += spec::kLoopDt;
     if (arm_gesture_.MannerActive()) {
-        manner_ended_s_ = 0.0f;
         if (arm_gesture_.PendingName().empty() &&
             (!fits(arm_gesture_.ActiveName()) || arm_gesture_.ActiveClipFinished())) {
             if (fits(arm_gesture_.ActiveName())) manner_pause_s_ = pause(false);
@@ -367,6 +364,7 @@ void Application::ProcessVoiceGestureOwnerRequest(
     }
     // Một cử chỉ trò chuyện chỉ bắt đầu khi robot đã đứng yên và làm khớp tay chuyển động: trong lúc
     // đó và ngay sau đó, "chưa đứng yên đủ lâu" chỉ là do chính nó. Lệnh xếp hàng sau khi nó thu về.
+    // Robot đã bước từ lúc đó thì phải đứng đủ lâu như thường (manner_ended_s_, UpdateHistoryGestureDwell).
     const bool manner = arm_gesture_.MannerActive();
     if (!history_ready && !manner && manner_ended_s_ > tuning_.gesture_history_stand_dwell_s + 0.1f) {
         reject("stand_dwell_incomplete");

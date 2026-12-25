@@ -8,8 +8,8 @@ browser hoặc nút Connect và không chứa API điều khiển motor.
 ```text
 R3-1 giữ Select (chế độ giữ nút) hoặc double-click F1 (chế độ auto)
 -> integration mở gate -> mic ngoài cắm vào PC2
--> OpenAI Realtime (nhận giọng + sinh text)
--> ElevenLabs streaming TTS (giọng clone) -> r1_bridge -> loa robot
+-> OpenAI Realtime (nhận giọng) -> KB002 trên robot hoặc Realtime (sinh text)
+-> giọng đọc theo giong_doc (mặc định đọc ngay trên robot) -> r1_bridge -> loa robot
 controller BUSY -> khóa mic + cắt loa/response voice ngay lập tức
 ```
 
@@ -49,7 +49,7 @@ F2 đang chọn cái nào.
 
 ```text
 hb_voice/__main__.py   supervisor và headless transport
-hb_voice/app.py        OpenAI Realtime + ElevenLabs TTS
+hb_voice/app.py        OpenAI Realtime, KB002 và giọng đọc
 hb_voice/settings.py   đọc giong_noi.conf
 hb_voice/config.py     đọc và kiểm tra tuning/env
 hb_voice/gate.py       PTT và ưu tiên âm thanh high-level
@@ -67,7 +67,9 @@ tools/test_mic.py      công cụ ghi thử mic
 
 OpenAI Realtime luôn được quảng bá tool read-only `inspect_camera`. Khi người
 dùng hỏi về cảnh hiện tại, tool chụp một JPEG mới từ camera đầu, gắn ảnh vào
-đúng lượt hội thoại rồi mới cho model trả lời. Không tái sử dụng ảnh của lượt
+đúng lượt hội thoại rồi mới cho model trả lời. Riêng câu hỏi về số ngón tay và số
+đang giơ lên thì robot tự chụp và tự đọc, ảnh không gửi đi đâu; chưa chắc thì mới
+chuyển cho model ([docs/voice.md](../docs/voice.md)). Không tái sử dụng ảnh của lượt
 trước và không dùng kết quả ảnh để cấp quyền chuyển động hoặc suy ra khoảng
 cách an toàn.
 
@@ -81,8 +83,8 @@ Camera không thay đổi gate của gesture:
 
 Ảnh được đọc bởi một tiến trình camera chạy sẵn (`hb_voice/camera_worker.py`), dùng
 Python hệ thống ở `camera.python` vì cần `unitree_sdk2py`. Tiến trình này khởi động
-cùng voice và dựng sẵn một `VideoClient`. Nó chỉ đọc ảnh khi model đã gọi tool, lượt
-nói cho phép và khóa camera đang được giữ. Không còn đường gọi probe theo từng ảnh.
+cùng voice và dựng sẵn một `VideoClient`. Nó chỉ đọc ảnh khi model đã gọi tool hoặc
+robot tự đếm ngón tay, lượt nói cho phép và khóa camera đang được giữ. Không còn đường gọi probe theo từng ảnh.
 
 Khi tiến trình camera lỗi:
 
@@ -116,7 +118,8 @@ Một yêu cầu mở đúng một lần dùng. Lời từ chối trả `decline
 `not_requested`, câu chưa rõ ý trả `needs_confirmation` để robot hỏi lại; sau câu hỏi
 đó thì "ừ" mới được tính là đồng ý. Luật nhận câu là regex, câu lạ sẽ bị hỏi lại.
 
-Camera chỉ mở khi model đã gọi tool và lời nói của lượt đó cho phép. Runtime không chụp
+Camera chỉ mở khi model đã gọi tool, hoặc khi robot tự đếm ngón tay hay đọc số, và lời
+nói của lượt đó cho phép. Runtime không chụp
 đón trước theo transcript: đón trước nhanh hơn, nhưng không luật chữ nào biết hết các cách
 từ chối. Khi bấm Select hai lần hoặc người
 dùng nói lượt mới, ảnh đang chờ không được chụp và ảnh đang chụp không được gửi. Ảnh đã
@@ -308,8 +311,9 @@ chỉ. Ngoài Dev locomotion, các câu này chỉ được đáp bằng lời v
 `controller/config/gestures.yaml`, rồi áp dụng các gate arm, locomotion,
 đứng ổn định, yêu cầu di chuyển và teleop hiện tại. Gesture voice bị từ chối
 nếu robot chưa arm/điều khiển bằng locomotion, teleop đang giữ thân trên, robot
-chưa đứng yên đủ dwell, asset không có hoặc asset lặp vô hạn. Clip một lần tự
-thu tay dựa trên frame/FPS và tốc độ slot đã cấu hình.
+chưa đứng yên đủ dwell, asset không có hoặc asset lặp vô hạn. Lệnh đến khi một cử
+chỉ nhỏ lúc trò chuyện đang chạy hoặc vừa thu về vẫn được nhận, miễn là robot chưa
+bước từ lúc đó. Clip một lần tự thu tay dựa trên frame/FPS và tốc độ slot đã cấu hình.
 
 Mặc định voice chỉ trò chuyện. Khi `hb_integration` xác nhận `run_r1` đã arm,
 remote còn sống và state là `LOCOMOTION`, voice tự quảng bá gesture tools cho
@@ -330,8 +334,9 @@ gesture_control:
 
 Giữ socket path giống nhau ở hai nơi: `gesture_control.socket` của voice và
 `gesture_voice_command_socket` trong `controller/config/gestures.yaml`.
-Không thay `gesture_voice_auto_start` hoặc thao tác double-click A: cơ chế
-gesture tự chạy khi loa đang phát vẫn là một tùy chọn độc lập, mặc định tắt.
+`gesture_control.mode` không liên quan tới cử chỉ nhỏ khi robot nghe, nghĩ và nói. Phần
+đó **mặc định bật** (`gesture_voice_auto_start: true`), tắt bằng `cu_chi_khi_noi = 0`
+trong `config/giong_noi.conf` hoặc double-click A, xem [docs/controls.md](../docs/controls.md).
 
 ### Nhận yêu cầu và lời thoại gesture
 
@@ -413,8 +418,8 @@ sudo journalctl -u hbnew_voice.service -n 100 --no-pager
 ```
 
 Log khởi động hợp lệ chứa
-`tts=elevenlabs/eleven_flash_v2_5 clone_configured=1` và
-`OpenAI Realtime session is ready`. Hướng dẫn đầy đủ nằm trong
+`tts=nano/truc_ly` (tên giọng theo `giong_doc`; với `happybaby` là
+`tts=elevenlabs/eleven_flash_v2_5 clone_configured=1`) và `OpenAI Realtime session is ready`. Hướng dẫn đầy đủ nằm trong
 [docs/voice.md](../docs/voice.md).
 
 Có thay đổi policy hoặc code high-level: đưa robot về `DISARMED`, tư thế an

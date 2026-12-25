@@ -9,7 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_local_talk import rig_with as plain_rig  # noqa: E402
 from test_turn_interrupt import robot_talks, talking  # noqa: E402
-from test_turn_taking import ACT, LONG, run  # noqa: E402
+from test_turn_taking import ACT, run  # noqa: E402
 from hb_voice import deeds, hearing, local_talk, movement, sayings  # noqa: E402
 from hb_voice.camera_consent import CameraConsent, clear_order, counted, destination, perhaps_to, sequel  # noqa: E402
 
@@ -467,7 +467,6 @@ def test_a_refused_circle_does_not_deny_the_circle():
     import sys
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "assistant/runtime"))
-    from r1_assistant import circle_lines
     for line in (*sayings.CIRCLE_NOT_BEGUN, *sayings.CIRCLE_NO_ROOM):
         assert not deeds.claimed(line) and not deeds.denies(line)
     did = deeds.Deeds()

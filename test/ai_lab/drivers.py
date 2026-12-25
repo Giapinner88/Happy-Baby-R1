@@ -20,9 +20,8 @@ from unittest.mock import AsyncMock, patch
 
 from loguru import logger
 from pipecat.clocks.system_clock import SystemClock
-from pipecat.frames.frames import (InputAudioRawFrame, InterimTranscriptionFrame, InterruptionFrame, LLMTextFrame,
-                                   TranscriptionFrame, TTSAudioRawFrame, UserStartedSpeakingFrame,
-                                   UserStoppedSpeakingFrame)
+from pipecat.frames.frames import (InputAudioRawFrame, InterruptionFrame, LLMTextFrame, TTSAudioRawFrame,
+                                   UserStartedSpeakingFrame, UserStoppedSpeakingFrame)
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSetup
 from pipecat.services.openai.realtime import events as rt
 from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService

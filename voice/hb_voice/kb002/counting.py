@@ -31,11 +31,13 @@ from pathlib import Path
 from .evidence import Evidence, Rejected, Value
 from .hand_model import Hand
 
+# "people" is only for the benches (test/ai_lab/hybrid/perception.py), the robot does not count them itself.
 UNITS = {"people": ("người", "người trong khung"), "fingers": ("ngón", "ngón đang duỗi"), "number": ("số", "số được giơ lên")}
 # Reasons that mean the work failed. Every other reason without a count means the picture does not say.
 FAILURES = ("bad_frame", "detector_error", "timeout", "not_ready", "worker_died", "worker_retired")
 BUDGET_S = 3.0
 LIFETIME_S = 3.0  # how long a count may support a statement about now; a room changes within seconds
+HUNG_S = 15.0  # a picture that takes this long has no end
 LARGEST = 4096  # longest side of a frame
 
 # Every threshold was chosen on dev pictures (vision_bench.py, hand_bench.py), none on the sealed ones.
@@ -520,24 +522,28 @@ class _Sent:
     link: object
     taken: float
     deadline: float  # of this process's monotonic clock, a margin before the ledger's
-    warm: bool = False  # the worker had said it was ready when the frame left
+    number: int  # its name for the worker. The next ledger gives the same names to its requests again
     cancelled: bool = False
 
 
 class Worker:
-    """Perception in a process of its own: started once and reused until it dies or misses a deadline.
+    """Perception in a process of its own: started once and reused until it dies or hangs.
 
+    A missed deadline ends the request and not the process: loading the models again would cost most when the computer is busy anyway. What the
+    worker still says about it is thrown away. It hangs when it has work and says nothing for `hung_s`.
     No frame is sent twice. A lost request ends in one "failed" evidence, the next request gets a new process.
     `submit` and `collect` never block on the models, so an event loop can keep them; `read` is the two together.
     One worker serves one ledger and is owned by the same thread.
     """
 
-    def __init__(self, command, *, env=None, margin_s=.05, start_limit_s=30.0):
+    def __init__(self, command, *, env=None, margin_s=.05, start_limit_s=30.0, hung_s=HUNG_S):
         self.command, self.env = list(command), env
-        self.margin_s, self.start_limit_s = margin_s, start_limit_s
+        self.margin_s, self.start_limit_s, self.hung_s = margin_s, start_limit_s, hung_s
         self.process, self.ready, self.starts = None, False, 0
-        self._sock, self._buffer, self._started = None, bytearray(), 0.0
-        self._pending, self._accepted = {}, []  # pending: request -> _Sent, in the order of the work
+        self._sock, self._buffer = None, bytearray()
+        self._heard = 0.0  # when the worker said something last, started, or got work after a rest
+        self._pending, self._accepted, self._sent = {}, [], 0  # pending: request -> _Sent
+        self._late = set()  # numbers of the requests that nobody waits for any more and that the worker has not answered
 
     def start(self):
         """Start the process if none is running. Call it at the start of a session, so that it is warm."""
@@ -551,33 +557,41 @@ class Worker:
         except OSError:
             ours.close()
             raise
-        self._sock, self._buffer, self.ready, self._started = ours, bytearray(), False, time.monotonic()
+        self._sock, self._buffer, self.ready, self._heard = ours, bytearray(), False, time.monotonic()
         self.starts += 1
 
+    @property
+    def free(self):
+        """The models are loaded and no late picture stands before the next one."""
+        return self.ready and not self._late
+
     def warm(self, timeout_s):
-        """Start and wait for the models to load. True when the worker is ready."""
+        """Start and wait for the models to load, or for a late picture to end. True when the worker is free."""
         self.start()
         end = time.monotonic() + timeout_s
-        while self.process and not self.ready and not self._pending and time.monotonic() < end:
-            self._drain(None, .02)  # nothing is pending before the first question, so there is nothing to post
-        return self.ready
+        while self.process and not self.free and not self._pending and time.monotonic() < end:
+            self._drain(None, .02)  # nothing is pending, so there is nothing to post
+            self._retire(None)
+        return self.free
 
     def submit(self, ledger, kind, grant, frame_id, frame, taken, *, budget_s=BUDGET_S):
         """Send one frame. Returns the link; the evidence comes out of `collect`."""
         self._drain(ledger, 0)  # notice a worker that died since the last question
         self._expire(ledger)  # and one that hangs, so that this request gets a new process
+        self._sent += 1
         asked = time.monotonic()
         link = _ask(ledger, kind, grant, frame_id, taken, budget_s)
-        sent = _Sent(link, taken, asked + budget_s - min(self.margin_s, budget_s / 4))
+        sent = _Sent(link, taken, asked + budget_s - min(self.margin_s, budget_s / 4), self._sent)
         if not _is_frame(frame):
             self._post(ledger, sent, Reading(None, "bad_frame"))
             return link
         try:
             self.start()
-            sent.warm = self.ready
+            if self.ready and not self._pending and not self._late:
+                self._heard = asked
             self._pending[link.request] = sent
             packed = isinstance(frame, (bytes, bytearray))  # a JPEG has its size inside
-            header = {"op": "run", "id": link.request, "kind": kind, "shape": None if packed else list(frame.shape),
+            header = {"op": "run", "id": sent.number, "kind": kind, "shape": None if packed else list(frame.shape),
                       "left_s": sent.deadline - time.monotonic()}
             self._send(_pack(header, bytes(frame) if packed else frame.tobytes()), sent.deadline)
         except OSError:  # also the send that a dead or stuck worker does not take in time
@@ -595,7 +609,7 @@ class Worker:
             return
         sent.cancelled = True
         try:
-            self._send(_pack({"op": "cancel", "id": request}), time.monotonic() + self.margin_s)
+            self._send(_pack({"op": "cancel", "id": sent.number}), time.monotonic() + self.margin_s)
         except OSError:
             pass  # the next collect sees the dead worker
 
@@ -608,17 +622,24 @@ class Worker:
 
     def _expire(self, ledger):
         for request, sent in list(self._pending.items()):
-            if request not in self._pending or time.monotonic() < sent.deadline:
+            if time.monotonic() < sent.deadline:
                 continue
-            # the frame in work, on a warm worker, and no answer: it hangs
-            hung = sent.warm and self.ready and request == next(iter(self._pending))
-            self.cancel(request)
-            del self._pending[request]
+            self._drop(request)
             self._post(ledger, sent, Reading(None, "timeout" if self.ready else "not_ready"))
-            if hung:
-                self._lose(ledger, "worker_retired")
-        if self.process and not self.ready and time.monotonic() - self._started > self.start_limit_s:
+        self._retire(ledger)
+
+    def _drop(self, request):
+        """Nobody waits for it any more. The worker may still be at it."""
+        self.cancel(request)
+        self._late.add(self._pending.pop(request).number)
+
+    def _retire(self, ledger):
+        """The one rule for a process that has to go although it lives."""
+        silent = time.monotonic() - self._heard
+        if self.process and not self.ready and silent > self.start_limit_s:
             self._lose(ledger, "not_ready")
+        elif self.process and (self._pending or self._late) and silent > self.hung_s:
+            self._lose(ledger, "worker_retired")
 
     def read(self, ledger, kind, grant, frame_id, frame, taken, *, budget_s=BUDGET_S):
         """One Evidence in the ledger within the budget, or None when the ledger refused it or the turn moved on."""
@@ -638,8 +659,7 @@ class Worker:
     def forget(self):
         """The conversation is over, and its ledger with it. The process and its models stay for the next one."""
         for request in list(self._pending):
-            self.cancel(request)
-        self._pending.clear()
+            self._drop(request)
         self._accepted.clear()
 
     def close(self):
@@ -681,12 +701,15 @@ class Worker:
             self._lose(ledger, "worker_died")
 
     def _hear(self, ledger, message):
+        self._heard = time.monotonic()
         if message["op"] == "ready":
             self.ready = True
             return
-        sent = self._pending.pop(message["id"], None)
-        if sent is None:
+        self._late.discard(message["id"])
+        sent = next((sent for sent in self._pending.values() if sent.number == message["id"]), None)
+        if sent is None:  # too late, or of an earlier conversation
             return
+        del self._pending[sent.link.request]
         reason = message["reason"]
         if reason == "cancelled" and not sent.cancelled:
             reason = "timeout"  # the worker gave up because the time was over
@@ -708,6 +731,7 @@ class Worker:
 
     def _stop(self):
         process, self.process, self.ready = self.process, None, False
+        self._late.clear()
         if self._sock:
             self._sock.close()
             self._sock = None
@@ -729,7 +753,10 @@ def main(argv):
 
     def load():
         import numpy as np
+        from ..local_words import check
         from .people import Finder
+        for folder in ("hands", "digits"):
+            check(Path(models) / folder)
         counter = Counter(Path(models) / "hands", Path(models) / "digits", Finder(words=words) if words else None, int(threads))
         counter.load()
 

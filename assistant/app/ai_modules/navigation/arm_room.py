@@ -12,7 +12,8 @@ from ai_modules.navigation import obstacle_stop
 # How far the arms go to the front of the pelvis, in metres: the recorded motions on the MuJoCo model, 2026-12-24. All stay above 0.54 m.
 REACH_M = {"determined": .51, "give_gift": .50, "handshake": .42, "cool_pose": .40, "wave": .38, "heart": .22}
 MARGIN_M = .10
-BELOW_M = .30    # a thing whose foot was only ever below the picture is somewhere between the robot and 0.58 m: room for none of them
+BELOW_M = .30    # a thing whose foot was only ever below the picture, or a person whose foot has left it, is somewhere between the robot and 0.58 m:
+#                  room for none of them
 SIDE_M = .30      # nothing of an arm that is more than 0.2 m ahead is farther to the side, except the hands of the heart
 FRESH_S = 5.      # the watcher makes two pictures a second
 TURNED_DEG = 5.

@@ -333,7 +333,8 @@ private:
     std::map<std::string, std::vector<std::string>> manner_clips_;   // trạng thái -> tên clip
     std::string manner_state_, manner_last_;
     float manner_pause_s_ = 0.0f;
-    float manner_ended_s_ = 1e3f;   // từ lần cuối một manner còn chạy
+    static constexpr float kMannerLongAgoS = 1e3f;
+    float manner_ended_s_ = kMannerLongAgoS;   // từ lần cuối một manner còn chạy; robot bước thì coi như đã rất lâu
     std::minstd_rand manner_random_{std::random_device{}()};
     bool voice_gesture_auto_enabled_ = false;
     bool voice_gesture_movement_blocked_ = false;

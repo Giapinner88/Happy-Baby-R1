@@ -16,13 +16,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "voice"), str(ROOT / "integration/tests")]
 
 import numpy as np  # noqa: E402
-from pipecat.frames.frames import InterruptionFrame, TTSAudioRawFrame, TTSStoppedFrame  # noqa: E402
+from pipecat.frames.frames import TTSAudioRawFrame, InterruptionFrame, TTSStoppedFrame  # noqa: E402
 
 from hb_voice import line_switch, lines, own_lines, sayings, settings  # noqa: E402
 from hb_voice.app import _create_external_tts  # noqa: E402
 from hb_voice.config import VoiceConfig  # noqa: E402
 from hb_voice.nano_reader import LONGEST, SHORTEST, NanoReader, cut  # noqa: E402
-from hb_voice.nano_voice import FOLDER, RATE, READING, SUMS, NanoFailed, NanoProcess, Reading, levelled, trimmed  # noqa: E402
+from hb_voice.nano_voice import FOLDER, PAUSE_S, RATE, READING, STARTS, SUMS, NanoFailed, NanoProcess, Reading, levelled, trimmed  # noqa: E402
 from hb_voice.openai_reader import OpenAIReader, OpenAIReaderTTSService  # noqa: E402
 from test_voice_reader import KEY  # noqa: E402
 from test_voice_reader import ReaderCase as _ReaderCase  # noqa: E402
@@ -242,6 +242,56 @@ class NanoReaderTest(_ReaderCase):
         await ear.until(lambda: ear.of(TTSStoppedFrame))
         self.assertEqual(self.nano.asked[0][1] + " " + self.openai.asked[0], LONG)
 
+    async def both_fail(self, **openai):
+        """The local voice fails behind the first piece of LONG, and then something happens to the voice behind it."""
+        vars(self.openai).update(openai)
+        ear = await self.run_pipeline(OpenAIReaderTTSService(self.local(MadeUp(pace=.3, fails=1))))
+        await self.reply(LONG)
+        await ear.until(lambda: ear.of(TTSStoppedFrame))
+        begin = self.nano.asked[0][1]
+        return ear, begin, LONG.removeprefix(begin).strip()
+
+    async def test_the_rest_is_tried_again_when_the_second_voice_loses_its_connection(self):
+        ear, _, rest = await self.both_fail(hang_up_on={1, 2})
+        self.assertEqual([rest] * 3, self.openai.asked)
+        self.assertEqual((LONG, []), (ear.words, self.errors))
+        self.assertAlmostEqual(len(LONG.split()), ear.packets, places=2)     # each word sounds once
+
+    async def test_a_rest_that_is_lost_is_reported_once(self):
+        ear, begin, rest = await self.both_fail(hang_up_on={1, 2, 3})
+        await ear.until(lambda: self.errors)
+        self.assertEqual(([rest] * 3, 1), (self.openai.asked, len(self.errors)))
+        self.assertAlmostEqual(len(begin.split()), ear.packets, places=2)
+        self.assertEqual(LONG, ear.words)        # Pipecat completes the text of a reply at its end, whatever was heard
+
+    async def test_an_interruption_between_two_pieces_writes_down_what_was_spoken(self):
+        class Stuck(MadeUp):
+            async def make(self, *what):
+                self.work = 9. if self.asked else .01
+                return await super().make(*what)
+        ear = await self.run_pipeline(OpenAIReaderTTSService(self.local(Stuck(pace=.3))))
+        await self.reply(LONG)
+        await ear.until(lambda: len(self.nano.asked) == 2 and ear.of(TTSAudioRawFrame))
+        await asyncio.sleep(.1)
+        await self.worker.queue_frame(InterruptionFrame())
+        await ear.until(lambda: self.nano.stops)
+        await asyncio.sleep(.1)
+        self.assertEqual(self.nano.asked[0][1], ear.words)
+
+    async def test_a_rest_that_has_begun_is_not_begun_again(self):
+        ear, begin, rest = await self.both_fail(breaks_off=3)
+        self.assertEqual([rest], self.openai.asked)
+        self.assertAlmostEqual(len(begin.split()) + 3, ear.packets, places=2)
+        self.assertEqual(1, self.logged("lost the end of a sentence"))
+
+    async def test_without_a_backup_a_slow_computer_goes_on_speaking(self):
+        ear = await self.run_pipeline(OpenAIReaderTTSService(self.local(MadeUp(work=5.), backup=False)))
+        texts = ["Một hai.", "Ba bốn.", "Năm sáu.", "Bảy tám.", "Chín mười.", "Hết rồi.", "Thật mà."]
+        await self.reply(" ".join(texts))
+        await ear.until(lambda: ear.of(TTSStoppedFrame))
+        self.assertEqual((" ".join(texts), 0, [], []), (ear.words, self.nano.closed, self.errors, self.openai.asked))
+        self.assertEqual(2, self.logged("quá chậm"))
+
     async def test_too_slow_three_times_is_a_failure(self):
         ear = await self.run_pipeline(OpenAIReaderTTSService(self.local(MadeUp(work=5.))))
         await self.reply("Một hai. ", "Ba bốn. ", "Năm sáu. ", "Bảy tám.")
@@ -300,6 +350,22 @@ class ProcessTest(unittest.IsolatedAsyncioTestCase):
                 await nano.ready()
             nano.close()
 
+    async def test_a_voice_that_fails_again_and_again_is_not_loaded_without_an_end(self):
+        with tempfile.TemporaryDirectory() as folder:
+            nano = NanoProcess(Path(folder) / "nano-vi")
+            self.addCleanup(nano.close)
+            for _ in range(STARTS):
+                with self.assertRaisesRegex(NanoFailed, "FileNotFoundError"):
+                    await nano.make("Xin chào.", "truc_ly")
+                nano.close()
+            for _ in range(5):
+                with self.assertRaisesRegex(NanoFailed, f"failed {STARTS} times"):
+                    await nano.make("Xin chào.", "truc_ly")
+                self.assertIsNone(nano._process)
+            nano._began -= PAUSE_S       # later it is tried once more
+            with self.assertRaisesRegex(NanoFailed, "FileNotFoundError"):
+                await nano.make("Xin chào.", "truc_ly")
+
     @unittest.skipUnless((FOLDER / "vector_estimator.onnx").exists(), "the models are not on this computer")
     async def test_the_real_voice(self):
         nano = NanoProcess()
@@ -308,6 +374,7 @@ class ProcessTest(unittest.IsolatedAsyncioTestCase):
             sound, _ = await nano.make("Xin chào, mình là Hạnh Phúc R1 nha.", voice)
             self.assertTrue(1.2 < len(sound) / 2 / RATE < 4)
             self.assertEqual(sound, (await nano.make("Xin chào, mình là Hạnh Phúc R1 nha.", voice))[0])
+        self.assertEqual(nano._starts, 0)        # it has spoken: a later crash is the first one again
         self.assertEqual((await nano.make("🙂", "truc_ly"))[0], b"")
         long = asyncio.ensure_future(nano.make("một hai ba bốn " * 9, "truc_ly"))
         await asyncio.sleep(.03)

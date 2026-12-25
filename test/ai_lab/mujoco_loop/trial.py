@@ -243,7 +243,7 @@ def circle(a, truth, scene, trace, way):
                 out.append({"word": t["kind"], "score": .9, "distance_m": round(math.hypot(x, y) - sim_obstacles.size(t["kind"])[0] / 2, 3)})
         return out
     near = near_look(truth) if a.real_look else front()
-    sys.modules["watcher"] = types.SimpleNamespace(_call=lambda request, *_: {} if near is None else {"things": near})
+    sys.modules["watcher"] = types.SimpleNamespace(front=lambda **_: near)
     robot, cancel, out, over = Robot(), threading.Event(), {}, threading.Event()
     call = arm.call
 
@@ -319,7 +319,7 @@ def gesture(a, truth, trace):
     import watcher
     if not a.blind:
         things = near_look(truth)
-    watcher.front = lambda: things
+    watcher.front = lambda **_: things
     before, began = truth.read()["qpos"], time.monotonic()
     reply = robot.start_gesture({"request_id": "trial", "gesture_id": a.gesture})
     asked = time.monotonic() - began

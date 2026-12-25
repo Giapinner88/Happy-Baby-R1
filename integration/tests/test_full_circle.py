@@ -210,7 +210,7 @@ def assistant(monkeypatch):
             raise value
         return value
     robot._agent = agent
-    monkeypatch.setitem(sys.modules, "watcher", SimpleNamespace(_call=lambda request, *_: {} if robot.things is None else {"things": robot.things}))
+    monkeypatch.setitem(sys.modules, "watcher", SimpleNamespace(front=lambda **_: robot.things))
     monkeypatch.setitem(sys.modules, "runtime", SimpleNamespace(owner_permits=lambda: None))
     robot.go = lambda side="left", cancel=None: robot.run({"action": "circle", "query": side}, cancel or threading.Event(), lambda _: None)
     return robot
@@ -275,6 +275,8 @@ def test_what_the_real_near_look_says_decides(assistant, monkeypatch, tmp_path):
     server.run, server.front, server.front_lock = lambda: None, None, threading.Lock()
     server.serve(watcher.SOCKET)
     assistant.states = [state(357, "ended")]
+    go = assistant.go
+    assistant.go = lambda: setattr(assistant, "moved_s", None) or go()     # the pictures here are older than the circle before
 
     def look(found, times=2):
         server.front.forget()
@@ -329,7 +331,7 @@ def test_only_the_simulation_turns_when_nothing_looks_for_near_things(assistant,
             monkeypatch.setenv("HB_SIM_NETNS", value)
         result = assistant.go()
         assert result["status"] == "cannot_see" and result["answer"] in sayings.CIRCLE_NOT_BEGUN and assistant.asked == []
-    monkeypatch.setitem(sys.modules, "watcher", SimpleNamespace(_call=None))  # a fault is no look either
+    monkeypatch.setitem(sys.modules, "watcher", SimpleNamespace(front=None))  # a fault is no look either
     assert assistant.go()["status"] == "cannot_see" and assistant.asked == []
     monkeypatch.setenv("HB_SIM_NETNS", "1")
     assert assistant.go()["status"] == "completed"

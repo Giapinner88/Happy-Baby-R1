@@ -35,6 +35,7 @@ THREADS = 4          # the motors, the camera and the recogniser need the other 
 NICE = 2
 LEVEL_DB = -20.0     # of the parts with speech: as loud as marin, so that am_luong means the same for every voice
 LOAD_S = 25.0
+STARTS, PAUSE_S = 3, 60.0  # loaded so many times without a word of it, then only once in this time
 STARTING_S = 2.0
 LONGEST_S = 15.0     # what the model has learned
 QUIET, KEEP_S, FADE_S = 10 ** (-45 / 20), 0.04, 0.015
@@ -219,10 +220,14 @@ class NanoProcess:
         self._one = asyncio.Lock()
         self._number = 0
         self._busy = False
+        self._starts, self._began = 0, float("-inf")  # since it has spoken last
         self.device, self.pace, self.loaded_s = "", 0.25, 0.0  # pace: see per_second
 
     def start(self) -> None:
         if self._loading is None:
+            if self._starts >= STARTS and time.monotonic() - self._began < PAUSE_S:
+                raise NanoFailed(f"it failed {self._starts} times one after the other")
+            self._starts += 1
             context = multiprocessing.get_context("spawn")
             self._pipe, theirs = context.Pipe()
             self._process = context.Process(target=_serve, args=(theirs, self._folder, self._sums, self._threads), daemon=True)
@@ -272,6 +277,7 @@ class NanoProcess:
                 self._busy = False
             if trouble:
                 raise NanoFailed(trouble)
+            self._starts = 0
             return sound, seconds
 
     def stop(self) -> None:

@@ -42,7 +42,7 @@ def run(text, state=UP, policy="hybrid", current=lambda: 0, gate=None, **backend
     ("Cầm chai nước đưa cho mình.", DOWN, "fixed"), ("Đừng đi nữa nhé.", UP, "cloud"), ("Quả bóng cách bạn bao nhiêu mét?", UP, "fixed"),
     ("Cảm ơn bạn nhé!", UP, "fixed"), ("Xin chào!", UP, "local"), ("  ", UP, "fixed"),
     ("Dừng lại ngay!", State(busy=True), "rule"), ("Dừng lại ngay!", State(busy=True, cloud_up=False), "rule"),
-    ("Thôi đừng tìm nữa.", State(busy=True, cloud_up=False), "rule"), ("Thôi đừng tìm nữa.", State(busy=True), "cloud"),
+    ("Thôi đừng tìm nữa.", State(busy=True, cloud_up=False), "rule"), ("Thôi đừng tìm nữa.", State(busy=True), "rule"),
     ("Con cá thở bằng gì?", State(may_send_words=False), "local"), ("Tìm cái mũ.", State(may_send_words=False), "fixed")])
 def test_paths(text, state, path):
     assert route(text, state).path == path

@@ -50,7 +50,7 @@ GROUPS = {
     "Loa": {
         "am_luong": Setting("HB_VOICE_VOLUME", (0, 100), "100", "Mọi âm thanh trừ cảnh báo, 0 đến 100 (to nhất)", live=True, tuned=True),
         "am_luong_canh_bao": Setting("HB_WARNING_VOLUME", (50, 100), "100", "Cảnh báo pin, dừng an toàn, nhả lực, xung đột: 50 đến 100", live=True, tuned=True),
-        "toc_do": Setting("HB_VOICE_SPEED", (.8, 1.2), "1.0", "Tốc độ nói của mọi giọng, 0.8 đến 1.2. Chỉ happybaby tốn phí khi đổi", tuned=True),
+        "toc_do": Setting("HB_VOICE_SPEED", (.8, 1.2), "1.0", "Tốc độ nói của mọi giọng, 0.8 đến 1.2, để trống là 1.0. Chỉ happybaby tốn phí khi đổi", tuned=True),
         "am_bao_che_do": Setting("HB_MODE_CUE", (0, 1), "1", "Tiếng báo khi bấm F1: 1 có, 0 không", tuned=True),
         "am_bao_micro": Setting("HB_MIC_CUE", (0, 1), "1", "Tiếng báo khi bấm F2: 1 có, 0 không", tuned=True),
     },
@@ -68,7 +68,7 @@ GROUPS = {
         "nho_vat_s": Setting("HB_KEEP_THING_S", (10, 120), "60", "Nhớ vật vừa nhắc, 10 đến 120 giây", live=True),
     },
     "Câu chờ": {
-        "cau_cho_bat_dau_s": Setting("HB_WAIT_FIRST_S", (1, 20), "2", "Khi đang tìm: câu đầu tiên sau 1 đến 20 giây", live=True),
+        "cau_cho_bat_dau_s": Setting("HB_WAIT_FIRST_S", (1, 20), "2", "Khi đang tìm: câu đầu tiên sau 1 đến 20 giây, để trống là 2", live=True),
         "cau_cho_cach_nhau_s": Setting("HB_WAIT_EVERY_S", (3, 60), "5", "Khi đang tìm: các câu sau cách nhau 3 đến 60 giây", live=True),
         "cau_cho_nhieu_nhat": Setting("HB_WAIT_MOST", (0, 20), "5", "Khi đang tìm: tối đa 0 đến 20 câu mỗi lần", live=True),
         "cau_cho_khi_nghi": Setting("HB_THINK_LINE", (0, 1), "1", "Nói một câu ngắn khi cần nghĩ câu trả lời: 1 có, 0 không", live=True),
@@ -152,7 +152,7 @@ def number(name: str) -> float:
 
 def text(values: dict | None = None) -> str:
     """The whole file, one short line for every setting."""
-    out = ["# Giọng nói của robot. Sửa ở đây rồi chạy ./hb_new.sh. Để trống = mặc định.",
+    out = ["# Giọng nói của robot. Sửa ở đây rồi chạy ./hb_new.sh. Để trống = mặc định trong mã, có thể khác số ghi ở đây.",
            "# [*] khởi động lại phần giọng nói, khoảng 20 giây. Không có dấu: đổi ngay.",
            "# [$] tốn phí: làm lại khoảng 260 câu."]
     for group, members in GROUPS.items():

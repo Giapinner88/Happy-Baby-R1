@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "voice"), str(ROOT / "voice/tests"), str(ROOT / "test/ai_lab/tests")]
 
 from hb_voice import movement, sayings  # noqa: E402
-from hb_voice.camera_consent import CameraConsent, clear_order  # noqa: E402
+from hb_voice.camera_consent import CameraConsent, clear_order, is_withdrawal, lowers_arm  # noqa: E402
+from hb_voice.kb002 import router  # noqa: E402
 from hb_voice.turn_wire import Turn, TurnWire, order_event  # noqa: E402
 from test_hb_speech_night import Server  # noqa: E402
 
@@ -106,11 +107,62 @@ class WordsTest(unittest.TestCase):
                          "không được đâu", "không thấy gì", "đừng đi", "ừ thôi"):
                 self.assertFalse(walk.agreed(text), text)
 
-    def test_words_that_end_a_movement(self):
-        for text in ("dừng lại", "đứng yên", "không tiến lên nữa", "đừng đi nữa", "đừng lùi nữa", "thôi"):
+    # Without commas too: that is how the words are written down that the robot reads itself.
+    STOPS = ("dừng", "dừng lại", "Dừng lại!", "dừng dừng", "dừng ngay", "dừng lại ngay lập tức", "dừng lại đi bạn ơi", "dừng tay", "đứng im", "đứng yên",
+      "đứng yên đó", "đứng lại", "đứng lại đi", "đứng lại ngay", "stop", "stop robot", "Robot ơi dừng lại đi", "thôi dừng lại", "thôi dừng đi",
+      "à thôi dừng lại", "khoan dừng lại", "không không dừng lại", "dừng lại giúp mình với", "bạn dừng lại được không", "bạn có thể dừng lại không",
+      "dừng lại nghe không", "mình bảo dừng lại", "mình đã bảo dừng lại mà", "mẹ ơi bảo robot dừng lại đi", "mình muốn bạn dừng lại",
+      "bạn phải dừng lại ngay", "cho mình dừng lại", "dừng lại có người kìa", "dừng lại có em bé", "dừng lại kẻo ngã", "dừng lại nguy hiểm quá",
+      "dừng lại không ngã bây giờ", "dừng lại đừng đi nữa", "dừng lại, đừng đi nữa", "dừng lại gần tường quá rồi", "dừng ở đó", "dừng lại ở đây",
+      "dừng ngay chỗ đó", "đứng yên tại chỗ", "dừng lại ngay tại đó", "dừng lại trước đã", "dừng bước", "dừng tìm đi", "dừng đi tới đó",
+      "ngừng quay", "dừng lại rồi nói chuyện", "tới rồi dừng lại đi", "đủ rồi dừng lại", "đi xa quá rồi dừng lại",
+      "đi tới cái bàn à mà thôi dừng lại đi", "có mấy người? dừng lại", "Dừng lại. Có mấy người?", "được rồi dừng", "trời ơi dừng lại",
+      "đừng đi nữa", "đừng đi nữa mình sợ lắm", "đừng lùi nữa", "không tiến lên nữa", "không đi nữa", "không tìm nữa", "thôi không tìm nữa",
+      "không tìm nữa đâu", "đừng tìm cái ghế nữa", "không cần tìm nữa", "đừng đi tới cái bàn nữa", "đừng đi tới cái bàn", "đừng đi",
+      "đừng lại gần mình", "đừng tới đây", "đừng quay nữa", "đừng vẫy tay nữa", "đừng chỉ nữa", "khỏi tìm nữa", "không đi",
+      "mẹ ơi đừng cho nó lại nữa đừng đi nữa", "khỏi đi", "thôi", "thôi thôi", "thôi đi", "à thôi", "à thôi đừng", "thôi đừng", "thôi khỏi",
+      "thôi không cần nữa", "thôi được rồi", "đủ rồi", "khoan", "khoan đã", "khoan khoan", "khoan, có người", "khoan có người kìa", "đừng",
+      "đừng đừng", "hủy đi", "hủy lệnh đi", "thôi bỏ đi", "à mà thôi", "thôi đừng đi nữa", "khoan đi đã", "khoan để mình dọn cái này đã",
+      "khoan hãy đi", "robot ơi dừng", "dừng giùm cái", "thôi dừng ở đó đi", "dừng lại dùm con", "ê ê dừng lại", "dừng lại mau lên", "ngưng lại",
+      "ngừng lại đi", "đừng có đi nữa", "đừng có lại gần nữa", "dừng lại đi mà", "đứng lại coi", "quay trái quay trái thôi dừng",
+      "khoan vẫy tay đã em ơi", "cứ đứng yên đó", "dừng lại một chút rồi mình kể cho nghe", "gần tới cái bàn rồi dừng lại", "có người rồi dừng lại",
+      "vướng cái ghế rồi dừng lại", "sắp ngã rồi dừng lại", "dừng hè", "thôi hè", "dừng nhiệm vụ đi", "khoan chỉ đã",
+      "đừng đi tiếp nữa", "khoan, đừng đi vội", "đợi đã", "chờ đã", "từ từ đã", "đừng đi, nguy hiểm lắm",
+      "đừng đi tới đó, thôi", "dừng lại, vẫy tay thôi")
+    GOES_ON = ("đừng dừng", "đừng dừng lại", "đừng dừng lại, cứ đi tiếp đi", "không cần dừng", "không cần phải dừng lại", "chưa dừng lại đâu",
+      "khoan hãy dừng", "mình không bảo dừng", "đi tiếp đi", "cứ đi đi", "đi thôi", "thôi đi đi", "thôi đi tiếp đi", "chậm thôi", "đi chậm thôi",
+      "nhẹ thôi", "một chút thôi", "vậy thôi", "đi từ từ thôi", "dừng lại chưa", "bạn dừng lại chưa", "bạn đã dừng lại chưa?", "dừng lại xong chưa",
+      "khi nào thì bạn dừng", "bao giờ bạn dừng lại", "sao bạn dừng lại", "tại sao robot lại dừng", "dừng lại à", "bạn có dừng lại không",
+      "dừng lại là gì", "làm sao để dừng lại", "nói gì thì bạn dừng lại", "bạn dừng lại khi nào", "nút dừng ở đâu",
+      "hôm qua xe dừng lại giữa đường", "xe dừng lại rồi", "con mèo dừng lại rồi nhìn", "nó dừng lại", "chú gấu đứng im", "người ta dừng lại xem",
+      "mình đang dừng xe", "trời ngừng mưa rồi", "cô giáo bảo đứng yên", "kể chuyện con thỏ dừng lại ngủ", "nếu có người thì dừng lại",
+      "dừng lại khi có người", "bạn dừng lại rồi", "mình đã dừng lại", "đồng hồ dừng rồi", "đèn đỏ thì xe phải dừng", "dừng ở cái bàn",
+      "dừng lại ở cái ghế", "dừng trước cái tủ", "dừng lại trước mặt mình", "đứng yên ở chỗ cái bàn", "đi tới cái ghế rồi dừng lại",
+      "đi tới cái bàn thì dừng", "dừng cách cái ghế một mét", "đi tới cái ghế dừng lại cạnh nó rồi chỉ", "dừng xe", "dừng phim", "dừng nhạc",
+      "dừng kể chuyện", "ngừng nói đi", "đừng nói nữa", "đừng kể nữa", "đừng hát nữa", "thôi kể chuyện khác đi", "thôi, kể chuyện khác cho mình đi",
+      "thôi mình về đây tạm biệt", "thôi, tạm biệt nhé", "thôi thì", "khoan nha mình nghĩ đã", "bạn có thể dừng xe không",
+      "dừng lại một chút rồi đi tiếp thì sao", "thôi được để mình kể", "mình thích đứng yên", "em bé biết đứng yên chưa", "1+2 rồi dừng",
+      "2 nhân 9 rồi dừng lại", "mình đứng hơi gần vật nên dừng ở đây", "đừng đi nếu trời mưa", "kể chuyện chú bé dừng lại bên đường",
+      "trò chơi đứng yên là gì", "hôm nay mình không đi học", "mình không đi học nữa", "không sao đâu đi tiếp đi", "không biết đi đâu",
+      "mình không muốn đi chơi", "không đi học muộn được", "không có gì đâu đi đi", "đừng đi theo người lạ", "đừng khóc nữa", "đừng lo đi đi",
+      "không phải bên đó quay trái đi", "mình không tìm được cái ví", "trong phòng không có ai đi tới đi", "không quay phim", "quay trái",
+      "lùi lại", "tìm cái ghế", "chào bạn", "máy khoan tường", "khoan tường", "hạ tay xuống", "thu tay lại", "kể chuyện đi", "ừ", "không",
+      "được rồi", "đi tới cái ghế", "bạn thích đứng hay ngồi", "bạn hay dừng lại quá",
+      "bạn đứng yên được bao lâu", "ai bảo bạn dừng lại", "bài hát dừng lại giữa chừng", "không thôi mình đi", "Đừng vẫy, chào bằng lời thôi",
+      "đừng đi tới cái bàn, tới cái ghế thôi", "bạn dừng lại hay đi tiếp")
+
+    def test_words_that_end_what_the_body_does(self):
+        for text in self.STOPS:
             self.assertTrue(movement.stops(text), text)
-        for text in ("đi tiếp đi", "lùi lại", "đừng dừng", "quay trái"):
+            self.assertTrue(is_withdrawal(text) and router.stops(text), text)
+        for text in self.GOES_ON:
             self.assertFalse(movement.stops(text), text)
+
+    def test_the_talk_the_arm_and_the_body(self):
+        for text in ("ngưng nói đi", "được rồi ngưng nói đi", "đừng kể nữa", "im lặng nào"):
+            self.assertTrue(movement.stops_talk(text) and router.stops(text) and not movement.stops(text), text)
+        for text in ("thu tay lại", "hạ tay xuống"):
+            self.assertTrue(lowers_arm(text) and not movement.stops(text) and not movement.stops_talk(text), text)
 
     def test_words_for_going_to_the_thing_that_was_just_found(self):
         for text in ("đi tới đi", "tới đó đi", "Lại đó đi.", "ra đó đi", "bạn đi tới đó nha", "tới đi", "đến đó đi", "đi lại đó", "qua đó đi bạn"):

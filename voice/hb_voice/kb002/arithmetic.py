@@ -22,7 +22,7 @@ from .numbers_vi import exact, parse_at, tokens, unit_at
 MAX_CHARS, MAX_OPERANDS, MAX_DEPTH = 160, 6, 3
 MAX_VALUE, MAX_DENOMINATOR = 10**12, 10**6
 DAY = 24 * 60
-MAX_POWER, MAX_ROOT = 40, 5
+MAX_POWER = 40
 SUBJECT = "kết quả phép tính"
 ROUNDED = "kết quả đã làm tròn"  # may be told again, but nothing is worked out from it
 LIFETIME_S = 60.0  # the ledger drops it with the turn, long before this

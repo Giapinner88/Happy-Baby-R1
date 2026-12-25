@@ -5,6 +5,8 @@ nothing to walk to, so the robot always asks first and only a yes to that very q
 
 The words come from a transcriber that misses some, so an order is not a list of sentences: it has a word for the movement and
 one for the direction, by their sound too, and nothing else that means something. "Quay phim" and "lùi lịch lại" have more.
+
+stops() is the one rule for "stop what you are doing", whatever the body does and whoever wrote the words down.
 """
 
 from __future__ import annotations
@@ -51,8 +53,57 @@ _YES_FILL = _YES | frozenset("an sàng ý trí à ạ nhé nha nhá nào nè b�
 _YES_WAY = {"forward": frozenset("tới tiến lên thẳng trước mặt".split()), "backward": frozenset("lùi lại sau lưng".split())}
 _NO = re.compile(r"\b(?:không|chưa|thôi|khoan|đừng|chớ|dừng|ngừng|ngưng|đợi|chờ|từ từ|khỏi|hủy|huỷ|đâu|vướng|cẩn thận)\b")
 _NOTHING_THERE = re.compile(r"\b(?:không|chẳng|chả)\s+(?:có|còn|vướng|bị vướng)\s+(?:(?:vật|cái|thứ|người|vướng)\s+)?(?:gì|ai|người nào)(?:\s+(?:cả|hết|đâu|nữa|sau|trước))*\b(?!\s+(?:đó|đấy|ấy|kìa|kia|đang|đứng|ngồi|ở))")
-_STOP = re.compile(r"\b(?:đừng|không|khỏi|chớ)\s+(?:\w+\s+){0,2}?(?:đi|tiến|lùi|lui|bước|quay|xoay)\b|"
-                   r"(?<!đừng )(?<!không )\b(?:dừng|ngừng|ngưng|đứng\s+(?:lại|yên|im)|stop|khoan|thôi|đủ rồi)\b")
+
+# ---------------------------------------------------------------------- "stop what you are doing"
+# The one rule for it, for every task of the body. Four neighbours mean something else on purpose: camera_consent.lowers_arm (only the arm),
+# stops_talk (only the talk), camera_consent.is_withdrawal (takes back what has not begun, so it may be broader) and _NO (the answer to a question).
+_HALT = r"(?:dừng|ngừng|ngưng|stop|đứng(?=\s+(?:lại|yên|im|khựng)\b))"
+_HALTS = re.compile(rf"\b{_HALT}\b")
+# What may stand right behind "dừng": nothing, a soft ending, the body, or why. "Dừng xe", "ngừng mưa" and "dừng kể" are about something else.
+_AFTER_HALT = re.compile(rf"^(?:{_HALT}|lại|yên|im|khựng|ngay|liền|luôn|lập|mau|gấp|đi|nào|nhé|nha|nhá|nè|ạ|đã|thôi|đó|đấy|đây|hè|nghe|cái|hết|hẳn|bạn|em|robot|r1|ơi|cho|giúp|giùm|hộ|với|"
+                         r"ở|tại|trước|sau|cạnh|gần|bên|sát|chỗ|cách|tay|chân|bước|chạy|tiến|lùi|quay|xoay|di|tìm|kiếm|chỉ|vẫy|làm|mọi|tất|việc|nhiệm|lệnh|có|coi|kẻo|nguy|không|đừng|rồi|chưa|à|hả)\b")
+_HERE = r"(?:ngay\s+)?(?:(?:tại|ở)\s+)?(?:ngay\s+)?(?:(?:chỗ|cái)\s+)?(?:đó|đây|đấy|này|khi|đã|đi|nha|nhé|nào|ngay|quá|chỗ(?!\s+(?:cái|chiếc|con)))\b"
+# "Dừng ở cái bàn" says where to go.
+_HALT_THERE = re.compile(rf"^(?:(?:lại|yên|im|ngay)\s+)*(?:ở|tại|trước|sau|cạnh|gần|bên|sát|chỗ|cách)\s+(?!{_HERE})\w")
+_TOO_NEAR = re.compile(r"\b(?:quá|kìa|rồi)\b")
+_ASKED = re.compile(r"(?:^|\s)(?:chưa|không|hông|à|hả|hở|gì|lúc nào|khi nào|bao giờ|thế nào|đúng không|phải không)(?:\s+(?:vậy|thế|bạn|em|robot|nhỉ|ạ|ơi|ta|đó|đấy))*$|^(?:lại\s+)?là\b")
+_HAS_STOPPED = re.compile(r"^(?:(?:lại|yên|im)\s+)*rồi(?:\s+(?:nè|nha|nhé|đó|đấy|mà|ạ|kìa|bạn|em|robot))*$")
+_HEAR_ME = re.compile(r"\s+(?:có\s+)?nghe(?:\s+(?:rõ|thấy|lời))?\s+(?:không|chưa|hông)(?:\s+(?:bạn|em|robot|hả|vậy))*$")  # an order, and an angry one
+_WHENEVER = r"nếu|hễ|(?<!trước )khi|lúc(?! này)|mỗi lần"
+_TOLD_OF = re.compile(rf"\b(?:{_WHENEVER}|giả sử|hồi|hôm qua|hôm trước|hôm nọ|ngày xưa|kể|sao|làm thế nào|bao giờ|nghĩa là|gì)\b|\b(?:nó|họ|ấy|ta|giáo|ai)\s+(?:bảo|nói|kêu|dặn)\b")
+_ONLY_WHEN = re.compile(rf"\b(?:{_WHENEVER}|thì sao|là sao|bao lâu|hay\s+(?:là\s+)?(?:đi|chạy))\b")
+_KEEP_ON = re.compile(r"\b(?:đừng|chớ|chưa|chẳng|cấm|khỏi|khoan hãy|không\s+(?:cần|phải|được|bảo|nói|kêu|muốn|cho|nên|có|thể))\s+(?:\w+\s+){0,2}$|(?<=\w )(?<!không )không\s+(?:\w+\s+)?$")
+_FOR_ME = re.compile(r"\b(?:cho|giúp|giùm|hộ|với|dùm)\s+(?:mình|tôi|tớ|em|con|anh|chị|cô|chú)\b")
+_NEW_THOUGHT = re.compile(r".*\b(?:thôi|khoan|à|ừ|ơi|nha|nhé|nào|đi|rồi|ok|được|không|nữa|bảo|nói|kêu|muốn|cần|phải|nhưng|mà|giúp|nhờ|cho)\b")
+_SOMETHING_ELSE = re.compile(r"\b(?:con|chiếc|cái|chú|cô|anh|chị|ông|bà|bác|thầy|mẹ|bố|ba|má|bé|nó|họ|ai|xe|tàu|người|trời|đồng hồ|máy|nhạc|mình|tôi|tớ|tao|chúng|tụi|bọn|nên|vẫn|"
+                             r"đã|vừa|đang|sẽ|từng|để|cách|nút|đèn|biển|trạm|điểm|chữ|từ|tiếng|bài|bạn hay)\b")
+_THEN_HALT = re.compile(r"^(?!.*\b(?:gần|sắp|có người|đụng|vướng)\b).*(?:\d|\b(?:cộng|trừ|nhân|chia|thêm|đếm|đi|chạy|bước|tiến|lùi|quay|xoay|tìm|chỉ|tới|đến)\b).*(?<!quá )(?<!đủ )(?<!nơi )(?<!gần )(?<!lắm )(?<!được )(?<!xong )(?<!tới )(?<!đến )(?<!đây )"
+                        r"\b(?:rồi|xong|sau đó|và)\s+(?:\w+\s+)?$|(?<!thế )(?<!vậy )(?<!thôi )(?<=\w )thì\s+(?:\w+\s+){0,2}$")
+
+_DO = r"(?:đi|chạy|tiến|lùi|lui|bước|quay|xoay|di chuyển|nhúc nhích|cử động|lại|tới|đến|qua|sang|tìm|kiếm|chỉ|vẫy|giơ|nhảy|múa|làm)"
+_WAY_ON = r"(?:tiếp|tới|lại|đến|lên|xuống|ra|vào|qua|sang|gần|lùi|đi|về|sau|trước|phía|trái|phải|kiếm|tay|vòng|vậy|thế)"
+_A_THING = r"(?:(?:cái|chiếc|con|quả|chỗ)\s+\w+(?:\s+(?!nữa\b)\w+){0,3}|đó|đấy|đây|nó|mình|tôi|em)"
+_SOFT_END = r"(?:\s+(?:đi|nhé|nha|nhá|nào|nè|mà|bạn|em|robot|ơi|ạ|đâu|thôi|với|đó|đấy|vội))*"
+_DO_NOT = re.compile(
+    rf"\b(?:đừng|chớ|khỏi|không)\s+(?:(?:có|cần|phải|được)\s+)*{_DO}(?:\s+{_WAY_ON})*(?:\s+{_A_THING})?\s+nữa\b"  # "không đi học nữa" has a word more
+    rf"|\b(?:đừng|chớ)\s+(?:có\s+)?{_DO}(?:\s+{_WAY_ON})*(?:\s+{_A_THING})?{_SOFT_END}$"
+    rf"|^(?:(?:thôi|à|ừ|ê|bạn|em|robot|ơi)\s+)*(?:không|khỏi)\s+(?:cần\s+|phải\s+)?{_DO}(?:\s+{_WAY_ON})*{_SOFT_END}$")
+
+# "Đừng vẫy, chào bằng lời thôi" chooses between two things, and the second one is wanted.
+_NOT_THAT, _BUT_THIS = re.compile(r"\b(?:đừng|chớ)\b(?!.*\bnữa\b)"), re.compile(r"^(?!(?:đi|vậy|thế|được|đủ rồi) thôi$)\w+ .*\bthôi$")
+
+# Words that say it only when nothing else is said: "chậm thôi", "thôi kể chuyện khác đi" and "đi thôi" do not.
+_LEAVE_IT = re.compile(r"^(?:thôi|khoan|đừng|đủ rồi|hủy|huỷ|bỏ đi|dẹp|(?:từ từ|đợi|chờ)(?:\s+(?:chút|tí|xíu))?\s+đã)\b")
+_LEAVE_IT_FILL = frozenset("từ thôi khoan đừng đủ rồi hủy huỷ bỏ dẹp đi đã không khỏi cần nữa được làm lệnh tìm kiếm đó đấy vậy luôn đợi chờ chút tí xíu mà à ạ hè nghe ừ ờ nha nhé nhá nào nè đâu hết "
+                           "bạn em robot r1 ơi mình tôi giúp cho với ngay".split())
+_CALLS = re.compile(r"^(?:(?:à|ừ|ừm|ờ|ê|này|dạ|ok|bạn|em|robot|r1|ơi|mà|nhưng|được rồi|không)\s+)+(?=\w)")
+# "Khoan, có người!" says why. The robot begins sentences of its own with "khoan", and it must not stop itself with them.
+_WAIT = re.compile(rf"^khoan(?:\s+(?:khoan|đã|đi|nha|nhé))*\s+(?:có(?!\s+vật)|coi chừng|cẩn thận|nguy|chờ|đợi|vướng|đụng|kẻo|bạn|robot|để (?:mình|tôi)|{_DO}|hãy(?!\s+{_HALT}))\b")
+_GO_ON = re.compile(r"\bđi (?:đi|tiếp)\b|^thôi mình đi$")
+
+_TALK = r"(?:nói|kể|hát|đọc|trả lời|giải thích|cười|hỏi)"
+_STOP_TALK = re.compile(rf"\b(?:dừng|ngừng|ngưng|stop)\s+(?:lại\s+)?(?:việc\s+)?{_TALK}\b|\b(?:đừng|khỏi|không)\s+(?:có\s+|cần\s+)?{_TALK}\b.*\bnữa\b|^(?:bạn |robot |thôi )*im (?:đi|lặng|nào|ngay)\b")
+_BREAKS = re.compile(r"[!?…;:]+|[.,](?!\d)|\s+-\s+")
 
 _ASK = {
     "forward": ("Mình đi tới {far} nha, phía trước trống rồi chứ bạn?", "Mình tiến lên {far} nhé, trước mặt mình trống chưa bạn?",
@@ -239,9 +290,38 @@ def order(text: str) -> tuple[str, dict] | None:
     return None
 
 
+def _halts(said: str) -> bool:
+    """One part of a sentence tells the robot to stand still. Its words may come without a comma, so what stands around the word decides."""
+    said = _HEAR_ME.sub("", said)
+    for halt in _HALTS.finditer(said):
+        before, after = _FOR_ME.sub(" ", said[:halt.start()]), said[halt.end():].strip()
+        if _KEEP_ON.search(before) or _TOLD_OF.search(before) or _ONLY_WHEN.search(after) or _THEN_HALT.search(before) or _SOMETHING_ELSE.search(_NEW_THOUGHT.sub("", before)):
+            continue
+        if after and not _AFTER_HALT.search(after) or _ASKED.search(after) or _HAS_STOPPED.search(after) or _STOP_TALK.search(said[halt.start():]):
+            continue
+        if _HALT_THERE.search(after) and not _TOO_NEAR.search(after):
+            continue
+        return True
+    found = _DO_NOT.search(said)
+    return bool(found) and not (_TOLD_OF.search(said[:found.start()]) or _ONLY_WHEN.search(said[found.end():]) or _ASKED.search(said[found.end():])
+                                or not found[0].startswith(("đừng", "chớ")) and _SOMETHING_ELSE.search(_NEW_THOUGHT.sub("", _FOR_ME.sub(" ", said[:found.start()]))))
+
+
 def stops(text: str) -> bool:
-    """While the robot moves: stopping is always safe, so any word for it counts."""
-    return bool(_STOP.search(_normal(text)))
+    """The words tell the robot to stop what its body does. Whether it does anything is for the caller, see CameraConsent.stops_body.
+
+    By their meaning: a question whether it stops, a story about stopping, "đừng dừng" and a new place to stop at are no such order. A doubtful
+    sentence is left to the model."""
+    parts = [part for part in (_normal(clause) for clause in _BREAKS.split(text or "")) if part]
+    if any(_halts(part) and not (_NOT_THAT.search(part) and any(_BUT_THIS.search(rest) for rest in parts[number:])) for number, part in enumerate(parts, 1)):
+        return True
+    said = _CALLS.sub("", " ".join(parts))
+    return bool(_WAIT.search(said) or _LEAVE_IT.search(said) and not _GO_ON.search(said) and set(_words(said)) <= _LEAVE_IT_FILL)
+
+
+def stops_talk(text: str) -> bool:
+    """"Ngưng nói đi", "im lặng nào": the talk is to end, and the body may go on."""
+    return any(_STOP_TALK.search(_normal(clause)) for clause in _BREAKS.split(text or ""))
 
 
 def far(metres: float) -> str:

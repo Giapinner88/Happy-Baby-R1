@@ -1,4 +1,4 @@
-# Vận hành OpenAI + ElevenLabs trên Unitree R1
+# Vận hành giọng nói trên Unitree R1
 
 ## 1. Luồng âm thanh
 
@@ -9,12 +9,13 @@ Giữ Select
   -> mic ngoài cắm vào PC2, đọc qua ALSA
   -> OpenAI Realtime chép lời
   -> KB002 (trên robot) trả lời, hoặc chuyển câu đó cho OpenAI Realtime trả lời và gọi công cụ
-  -> ElevenLabs biến văn bản thành giọng clone
+  -> mô hình Nano trên robot đọc câu trả lời (giong_doc = truc_ly, mặc định), không cần mạng
   -> UnitreeSpeakerBridge
   -> loa robot
 ```
 
-Khi `giong_doc = happybaby` (`voice/config/giong_noi.conf`), OpenAI chỉ tạo giọng nếu ElevenLabs hỏng (xem mục "Giọng dự phòng"). Vì vậy giọng miền
+Dòng `giong_doc` trong `voice/config/giong_noi.conf` chọn ai đọc: Nano trên robot, OpenAI, hoặc ElevenLabs với giọng clone.
+Khi `giong_doc = happybaby`, ElevenLabs đọc và OpenAI chỉ tạo giọng nếu ElevenLabs hỏng (xem mục "Giọng dự phòng"). Vì vậy giọng miền
 Nam, âm sắc và độ ổn định phụ thuộc chủ yếu vào mẫu clone, `voice_id` và các
 cài đặt `happybaby_*`.
 
@@ -55,7 +56,8 @@ Mô hình bên trong KB002 chọn bằng `mo_hinh` trong `giong_noi.conf`:
 - Khi tác vụ có kết quả, câu đệm đang chờ hoặc đang phát bị cắt ngay để nói kết quả. Log: `the waiting sentence is cut`.
 - Lệnh tìm, chỉ hoặc đi rõ ràng thay việc tìm hoặc đi đang chạy: assistant hủy việc cũ, chờ việc cũ kết thúc và tay được thả
   (tối đa 12 giây) rồi mới bắt đầu. Quá hạn thì không bắt đầu và robot nói rõ. Cử chỉ và chụp ảnh vẫn phải chờ nhau như cũ.
-- "Thu tay lại", "hạ tay xuống" và câu tương tự gọi thẳng công cụ dừng, không qua mô hình. Log: `The words lower the arm`.
+- "Thu tay lại", "hạ tay xuống" và mọi lệnh dừng khi robot đang làm việc gọi thẳng công cụ dừng, không qua mô hình. Luật nằm ở
+  `movement.stops`. Log: `The words lower the arm` hoặc `The words stop the movement`.
 - Robot nói "Thấy rồi" ngay lúc tay bắt đầu đưa lên và giữ tay tới khi nói xong.
 - Trong 60 giây sau khi chưa tìm thấy vật, câu chỉ có vị trí như "bên phải bạn đấy" hoặc "ở sau lưng" là lệnh tìm lại vật đó ở
   phía đó. "Bên phải mình" là phía của người nói nên không được dùng làm hướng nhìn.
@@ -64,10 +66,12 @@ Mô hình bên trong KB002 chọn bằng `mo_hinh` trong `giong_noi.conf`:
 
 ### Câu nói trong lúc làm và lúc nghĩ
 
-Mọi câu soạn sẵn đi qua một hệ thống duy nhất:
+Câu nhận lời, câu chờ và câu báo kết quả đi qua một hệ thống duy nhất:
 
-- `voice/hb_voice/sayings.py`: toàn bộ câu, xếp theo tình huống, và một hàm chọn ngẫu nhiên có trí nhớ chung để không lặp. Muốn thêm câu thì
-  thêm vào nhóm ở đây, rồi thêm câu tiếng Nghệ tương ứng vào `voice/config/lines/nghe_an.json`.
+- `voice/hb_voice/sayings.py`: các câu robot tự nói khi làm việc, xếp theo tình huống, và một hàm chọn ngẫu nhiên có trí nhớ chung để không
+  lặp. Muốn thêm câu thì thêm vào nhóm ở đây, rồi thêm câu tiếng Nghệ tương ứng vào `voice/config/lines/nghe_an.json`.
+- Câu ở nơi khác: câu trả lời của KB002 trong `voice/hb_voice/kb002/`, câu hỏi trước khi đi hoặc quay vòng trong `voice/hb_voice/movement.py`.
+  Các câu này cũng cần câu tiếng Nghệ trong cùng file đó.
 - `voice/hb_voice/waiting.py`: khi nào nói câu đầu, bao lâu nói thêm, khi nào thôi. `Search` cho lúc tìm, `Thinking` cho lúc nghĩ.
 - Nơi khác chỉ báo việc đang diễn ra. Câu chờ chỉ ra loa qua `aside()` trong `turn_wire.py`.
 
@@ -77,15 +81,22 @@ và chuyện trò có nhóm câu riêng. Quá 5 giây tính từ lúc hết lư�
 - Không nói câu này cho phép tính đơn, lời chào, cảm ơn, tạm biệt, lệnh dừng, việc cần làm, cử chỉ và truyện có sẵn.
 - Không nói câu này khi `tro_chuyen = openai`, vì khi đó KB002 tắt.
 - Tắt bằng `cau_cho_khi_nghi = 0`. Đổi mốc 5 giây bằng `cau_cho_nghi_lau_s`.
+- Khi chữ OpenAI về muộn, câu lúc nghĩ dựa trên chữ robot tự nghe.
 - Câu chờ không được nhắc tới mô hình, máy chủ hay việc xử lý. `test/ai_lab/tests/test_thinking.py` kiểm tra điều này cho cả hai bộ câu.
 - Mỗi lượt có một dòng log `Turn times, ms after the speech`: lúc nhận được chữ và đã im lặng bao lâu, lúc chốt lượt, từng bước của mô hình
   kèm tên mô hình, lúc có câu chờ, lúc có tiếng và lúc có câu trả lời.
 
 ### Robot chờ bao lâu mới coi là nói xong
 
-- 0,85 giây im lặng sau một câu hỏi rõ ràng và đủ ý.
+Mô hình âm thanh DuplexTurn nghe đoạn vừa nói sau 0,5 giây im lặng và cho điểm từ 0 đến 1, ngưỡng nói xong là 0,52. Mốc nào tới trước thì dùng:
+
+- 0,6 giây im lặng khi mô hình âm thanh chắc chắn người nói đã xong (từ 0,72 điểm).
+- 0,85 giây sau một câu hỏi rõ ràng và đủ ý, hoặc khi chưa có điểm của mô hình âm thanh.
 - 1,1 giây sau một phép tính trơn hoặc một lệnh không có từ kết thúc, vì người nói có thể nói tiếp.
 - 1,3 giây trong các trường hợp còn lại.
+
+Khi trong cùng một lượt robot đã soạn câu trả lời từ ba lần trở lên vì người nói cứ dừng rồi nói tiếp, chữ không còn rút ngắn thời gian chờ:
+1,65 giây khi điểm từ 0,42 tới dưới 0,72, và 2,4 giây khi điểm dưới 0,42. Từ 0,72 điểm vẫn là 0,6 giây.
 
 Quy tắc nằm trong `voice/hb_voice/turn_taking.py` và `voice/hb_voice/request_end.py`.
 
@@ -97,8 +108,10 @@ tiên thấp. Chữ của OpenAI vẫn là chữ chính cho KB002, công cụ v�
 - Chữ tự nghe chỉ giúp biết câu đã đủ ý chưa, với đúng các mốc chờ ở trên. Khi chữ của OpenAI về và cho thấy câu còn có thể nói tiếp thì
   robot chờ tiếp, miễn là chưa nói gì.
 - Quá 2 giây mà OpenAI chưa trả chữ: KB002 trả lời câu trò chuyện bằng chữ tự nghe. Câu một từ, câu có số, lệnh và câu đáp cho câu hỏi của
-  robot thì không dùng chữ này, mà chuyển cho Realtime như trước. Lệnh dừng và "hạ tay xuống" thì được dùng ngay. Chữ tự nghe không bao giờ
-  làm robot đi, chỉ hay cử động tay, và không được tính là lời đồng ý. Chữ của OpenAI về sau đó không tạo thêm câu trả lời hay lệnh thứ hai.
+  robot thì không dùng chữ này, mà chuyển cho Realtime như trước. Khi robot đang làm việc, lệnh dừng và "hạ tay
+  xuống" đọc được trên robot có tác dụng ngay, không chờ 2 giây. Chữ tự nghe không bao giờ làm robot đi, chỉ hay cử động tay, và không được tính là lời đồng ý. Chữ của OpenAI về sau đó không tạo thêm câu trả lời hay lệnh thứ hai.
+- Tiếng rất nhỏ ngay sau một lệnh cử động hoặc trong lúc cử động chỉ được xem có phải lời dừng hay rút lệnh không, mọi lời khác bị bỏ.
+  Log: `A faint sound is a stop` hoặc `A faint sound counts for nothing`.
 - Mất hẳn kết nối OpenAI thì phiên giọng nói khởi động lại và micro đóng như trước, nên chữ tự nghe không giúp được lúc đó.
 - Bấm nút để nói thì không dùng chữ tự nghe.
 - Dòng `Turn times` có thêm `local` (lúc có chữ tự nghe) và số lần hai bên cùng ý (`local text agrees, 12 of 14`), không ghi thêm lời nói nào.
@@ -140,8 +153,12 @@ Mô hình là `zzasdf/viet_iter3_pseudo_label` trên Hugging Face, bản `e82796
 Tiến trình này chạy suốt thời gian dịch vụ giọng nói chạy, kể cả khi kết nối lại. YOLOE cũng luôn chạy sẵn. Vì vậy câu hỏi đầu tiên không phải
 chờ nạp mô hình. Trong vài giây đầu sau khi khởi động dịch vụ, câu hỏi được chuyển cho Realtime. RAM khoảng 260 MB, lúc nạp tới 390 MB.
 
+Quá 1,8 giây chưa đọc xong một ảnh thì câu hỏi được chuyển cho Realtime. Tiến trình vẫn chạy và giữ mô hình, kết quả tới muộn bị bỏ. Câu hỏi đến
+khi nó còn bận với ảnh cũ cũng được chuyển ngay, không phải chờ. Tiến trình chỉ được khởi động lại khi đã chết, hoặc khi còn việc mà im lặng quá
+15 giây (`HUNG_S`); việc này được kiểm tra ở câu hỏi về ngón tay hoặc số tiếp theo.
+
 Mô hình đặt trong `voice/models/` (khoảng 47 MB, git bỏ qua, mã SHA-256 trong `voice/config/models.sha256`). Không cần thêm gói Python.
-Thiếu mô hình thì robot làm như trước.
+Thiếu mô hình hoặc sai mã SHA-256 thì robot làm như trước. Mã được kiểm mỗi khi tiến trình nạp mô hình.
 
 | Tệp | Nguồn | Giấy phép |
 |---|---|---|
@@ -175,7 +192,7 @@ python3 voice/hb_voice/settings.py changed voice/config/giong_noi.conf voice/con
 ```
 
 - File được chép thành `/etc/hb_new/giong_noi.conf`. Dịch vụ giọng nói chỉ khởi động lại khi có cài đặt cần tới.
-- Có file thì file quyết định, dòng để trống là giá trị mặc định; các biến `HB_*` cùng nghĩa trong `stack.env` chỉ còn tác dụng khi
+- Có file thì file quyết định, dòng để trống là giá trị mặc định trong mã, có thể khác số đang ghi trong file; các biến `HB_*` cùng nghĩa trong `stack.env` chỉ còn tác dụng khi
   không có file. Giá trị sai được ghi vào log và robot dùng mặc định. File không chứa khóa API và không có giá trị an toàn.
 - Tính cách và lời dặn ở `voice/config/prompt.txt`, truyện ở `voice/config/stories.json`, phần kỹ thuật ở `voice/config/tuning.yaml`.
 
@@ -208,9 +225,11 @@ sudo python3 ~/HB_new/integration/scripts/giong_noi.py dat bo_cau nghe_an     # 
 - Từ nào đọc sai thì thêm cách đọc vào mục `doc` của `voice/config/doc_nano.json`. Câu hiển thị và câu robot nhớ không đổi. Mục `lan` ghi lần đọc
   rõ nhất của từng câu cố định, chọn bằng hai mô hình nhận dạng. Sửa file này thì robot làm lại tiếng các câu cố định, không tốn tiền.
 - Hỏng thì đổi sang `giong_du_phong` (OpenAI, tốn phí) tới hết phiên: không nạp được, một đoạn quá 8 giây chưa xong, hoặc ba đoạn liền chậm
-  hơn 3 giây và chậm hơn chính tiếng của nó. Khi đó bộ câu giữ nguyên và robot không
+  hơn 3 giây và chậm hơn chính tiếng của nó. Phần câu chưa đọc được đọc tiếp, không lặp lại từ đã nói. Khi đó bộ câu giữ nguyên và robot không
   tự trả tiền làm sẵn câu nào. Câu cố định chưa có tiếng của giọng dự phòng chỉ được đọc, và trả tiền, khi robot nói câu đó. Sau khi đã sang
   giọng dự phòng, đổi sang bộ còn thiếu tiếng của giọng này thì bị từ chối.
+- `giong_du_phong = khong`: chậm thì Nano vẫn đọc tiếp và chỉ ghi log. Hỏng thật thì phần còn lại của câu đó mất tiếng, câu
+  sau nạp lại mô hình. Nạp ba lần liền mà chưa đọc được đoạn nào thì mỗi phút chỉ thử một lần.
 - Xem giọng nào đang nói: tìm `GIỌNG ĐANG DÙNG` trong log của `hbnew_voice`.
 
 Mô hình là `pnnbao-ump/VieNeu-TTS-v3-Nano` bản `58743fbdfbc6675cfdbe7b6f6d75489660cb16d9`, phần đổi chữ sang âm là `sea-g2p` 0.13.0, đều theo
@@ -246,7 +265,7 @@ ngay, không phải chờ giọng đọc 0,8 đến 1,2 giây.
 
 - Chỗ giữ: `/var/lib/hbnew_voice/own_lines` của HB_new. Systemd tạo thư mục này từ `StateDirectory=hbnew_voice`. Bản HB gốc không
   có thư mục này. Gỡ hay quay lại bản cũ cũng không xóa nó, vì âm thanh đã trả tiền.
-- Mỗi giọng có một bộ riêng, tên theo giọng, mô hình đọc và `INSTRUCTIONS` trong `voice/hb_voice/openai_reader.py`. Đổi một trong các
+- Mỗi giọng có một bộ riêng, tên theo giọng, mô hình đọc và `INSTRUCTIONS` trong `voice/hb_voice/openai_reader.py`. Với giọng tốn phí, đổi một trong các
   thứ đó thì khoảng 260 câu phải trả tiền làm lại; đổi về giá trị cũ thì dùng lại tiếng cũ. Bộ của ElevenLabs chỉ được làm sau khi ElevenLabs đã nói trong phiên đó.
 - Với giọng tốn phí, các câu còn thiếu được làm lúc yên tĩnh, từng câu một, sau khi robot đã nói câu đầu tiên. Mỗi phiên tối đa 300 lần gọi, mỗi câu
   tối đa 3 lần gọi tính qua mọi phiên. Khi hết tiền thì dừng sau một lần gọi.
@@ -255,10 +274,14 @@ ngay, không phải chờ giọng đọc 0,8 đến 1,2 giây.
 
 ## 2. Yêu cầu trước khi chạy
 
-- Robot có Internet và phân giải được `api.openai.com`,
-  `api.elevenlabs.io`.
+- Robot có Internet và phân giải được `api.openai.com`.
 - Mic ngoài xuất hiện trong `arecord -l` trên PC2.
 - Có OpenAI API key còn quota.
+- Với giọng mặc định `truc_ly` hoặc `be_trai`: có các tệp mô hình trong `voice/models/nano-vi/`.
+
+Chỉ khi `giong_doc = happybaby`:
+
+- Phân giải được `api.elevenlabs.io`.
 - Có ElevenLabs API key được phép dùng Text to Speech và còn quota.
 - Có giọng clone hợp lệ, được chủ giọng đồng ý sử dụng.
 - Biết `voice_id` của giọng clone. Đây không phải tên hiển thị của voice.
@@ -275,6 +298,7 @@ sudoedit /etc/hb/stack.env
 
 ```env
 OPENAI_API_KEY=sk-...
+# Chỉ cần khi giong_doc = happybaby
 ELEVENLABS_API_KEY=...
 ELEVENLABS_VOICE_ID=...
 UNITREE_NETWORK_INTERFACE=eth10
@@ -338,7 +362,7 @@ Kết quả mong đợi:
   `mic_source=r1_multicast` nghĩa là đang chạy mic thân robot — vẫn nói chuyện
   được, nhưng phải đi cắm/sạc lại mic ngoài rồi **nhấn `F2`** để chuyển về; nó
   không tự nhảy về.
-- Log có `tts=elevenlabs/eleven_flash_v2_5 clone_configured=1`.
+- Log có `tts=nano/truc_ly` với giọng mặc định, hoặc `tts=elevenlabs/eleven_flash_v2_5 clone_configured=1` với `happybaby`.
 - Log có `OpenAI Realtime session is ready`.
 - Không có lỗi thiếu key, quota, DNS hoặc WebSocket.
 
@@ -349,7 +373,7 @@ sudo journalctl -u hb_voice.service -f
 ```
 
 Giữ `Select`, nói một câu, rồi nhả nút. Một lượt đúng sẽ có
-transcript của user, text assistant, hoạt động ElevenLabs TTS và âm thanh ở
+transcript của user, text assistant và âm thanh ở
 loa robot. Không nhấn nhanh hai lần; đây là push-to-talk kiểu giữ để nói, nhả
 để gửi.
 
@@ -362,7 +386,7 @@ Sửa trong `voice/config/giong_noi.conf` rồi chạy `./hb_new.sh` ở thư m�
 - Nói quá nhanh/chậm: `toc_do`, từ `0.8` đến `1.2`, cho mọi giọng.
 - Loa nhỏ: đặt `am_luong = 100` trước, sau đó mới tăng `audio.response_gain` trong `tuning.yaml` (mặc định `2.5`, tối đa `3.0`; trên `1.0` là khuếch đại có nén đỉnh). Rè
   hoặc robot tự trả lời tiếng loa của mình khi rảnh tay thì giảm lại.
-- Trễ trước khi nói: dùng `eleven_flash_v2_5` (`tts.model` trong `tuning.yaml`), trả lời ngắn trong
+- Trễ trước khi nói với `happybaby`: dùng `eleven_flash_v2_5` (`tts.model` trong `tuning.yaml`), trả lời ngắn trong
   `voice/config/prompt.txt`, đồng thời kiểm tra độ trễ mạng tới cả OpenAI và ElevenLabs.
 
 ## 8. Về giọng OpenAI
@@ -374,15 +398,15 @@ Sửa trong `voice/config/giong_noi.conf` rồi chạy `./hb_new.sh` ở thư m�
 
 ### Thiếu key hoặc voice ID
 
-Log báo `ELEVENLABS_API_KEY is missing` hoặc
-`ELEVENLABS_VOICE_ID is missing`: sửa `/etc/hb/stack.env`, đặt mode `600` rồi
+Chỉ gặp khi `giong_doc = happybaby`. Log báo `ELEVENLABS_API_KEY` hoặc
+`ELEVENLABS_VOICE_ID` kèm `missing/placeholder`: sửa `/etc/hb/stack.env`, đặt mode `600` rồi
 restart service.
 
 ### Robot nghe nhưng không nói
 
 ```bash
 getent hosts api.openai.com
-getent hosts api.elevenlabs.io
+getent hosts api.elevenlabs.io    # chỉ khi giong_doc = happybaby
 sudo journalctl -u hb_voice.service -n 150 --no-pager
 ```
 
@@ -504,8 +528,9 @@ Thứ tự cắm đúng: **bật mic đeo trước, rồi mới cắm cục thu 
 - `voice/hb_voice/config.py`: đọc provider/model/voice setting và bắt buộc hai biến
   ElevenLabs khi chọn clone.
 - `voice/hb_voice/app.py`: đặt OpenAI Realtime ở chế độ output text, chèn
-  `ElevenLabsTTSService` trước bridge loa và giữ đường rollback OpenAI.
+  giọng đã chọn (Nano, OpenAI hoặc ElevenLabs) trước bridge loa.
 - `voice/hb_voice/tts.py`: giọng ElevenLabs, nối lại và đổi sang giọng dự phòng.
+- `voice/hb_voice/nano_reader.py`, `voice/hb_voice/nano_voice.py`: giọng đọc ngay trên robot, mặc định.
 - `voice/hb_voice/openai_reader.py`: giọng OpenAI đọc nguyên văn.
 - `voice/hb_voice/local_talk.py`, `voice/hb_voice/kb002/`: KB002, trả lời hoặc chuyển cho Realtime.
 - `voice/hb_voice/local_look.py`, `voice/hb_voice/kb002/counting.py`: robot tự đếm ngón tay và đọc số.

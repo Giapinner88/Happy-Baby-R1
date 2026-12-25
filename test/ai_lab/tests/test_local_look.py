@@ -16,15 +16,17 @@ from test_local_talk import rig_with  # noqa: E402
 from test_turn_taking import ACT, LONG, run  # noqa: E402
 from hb_voice import local_look, turn_wire, vision_tools  # noqa: E402
 from hb_voice.camera_consent import CameraConsent, about_bodies, requests_look  # noqa: E402
+from hb_voice.kb002 import counting  # noqa: E402
 from hb_voice.kb002.counting import Worker  # noqa: E402
 from hb_voice.local_look import LocalLook  # noqa: E402
 from hb_voice.local_talk import LocalTalk  # noqa: E402
 
 VOICE = str(Path(local_look.__file__).resolve().parents[1])
 FINGERS, NUMBER = "mình đang giơ mấy ngón tay", "đây là số mấy"
-UNSURE, NOBODY, SHEET, DEAD, SLOW, BROKEN = 100, 101, 102, 103, 104, None  # pictures; below 50: so many fingers, 50 to 99: that number
+UNSURE, NOBODY, SHEET, DEAD, SLOW, LATE, BROKEN = 100, 101, 102, 103, 104, 105, None  # pictures; below 50: so many fingers, 50 to 99: that number
 FAKE = r"""
 import os, socket, sys, time
+LATE_S = 8
 sys.path.insert(0, %r)
 from hb_voice.kb002.counting import Reading, serve
 WHY = {100: "disagree", 101: "no_hand", 102: "holds_something"}
@@ -33,6 +35,7 @@ def load():
         n = payload[2]
         if n == 103: os._exit(1)
         while n == 104 and not stop(): time.sleep(.002)
+        if n == 105: time.sleep(LATE_S); n = 9
         if n >= 100: return Reading(None, WHY.get(n, "cancelled"))
         return Reading(n, "clear" if n >= 50 else "one_hand" if n <= 5 else "two_hands:5+" + str(n - 5), of="number" if n >= 50 else "fingers")
     return run
@@ -148,6 +151,21 @@ def test_a_look_that_hangs_ends_with_the_model(looking, monkeypatch):
         await asked(rig, FINGERS)
         assert rig.ran == ["inspect_camera"] and rig.said == ["xong việc"]
     run(looking(SLOW), story)
+
+
+def test_a_late_picture_does_not_hold_up_the_next_question(looking):
+    """The process keeps its models. While it is still at the late picture, a question goes to the model at once."""
+    async def story(rig):
+        worker = rig.local.look._worker
+        rig.local.look._eyes.budget_s = .4
+        await asked(rig, FINGERS)
+        assert rig.ran == ["inspect_camera"] and rig.camera.taken == 1 and worker.starts == 1 and not worker.free
+        await asked(rig, FINGERS)
+        assert rig.ran == ["inspect_camera"] * 2 and rig.camera.taken == 1
+        await rig.until(lambda: worker.warm(.01), 10)
+        await asked(rig, FINGERS)
+        assert "3 ngón" in rig.said[-1] and "9" not in rig.said[-1] and worker.starts == 1
+    run(looking(LATE, 3), story)
 
 
 @pytest.mark.parametrize("again", ["còn bây giờ", "giờ thì sao", "đếm lại đi"])
@@ -266,6 +284,22 @@ def test_without_the_models_nothing_is_started(tmp_path, monkeypatch):
     (tmp_path / "yoloe26m").mkdir()
     (tmp_path / "yoloe26m/yoloe.classes.json").touch()
     assert local_look.worker(tmp_path).command[-2] == str(tmp_path / "yoloe26m")
+
+
+def test_changed_models_are_not_loaded(tmp_path):
+    for name in local_look.FILES:
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_bytes(b"another model")
+    ours, theirs = socket.socketpair()
+    with ours, pytest.raises(ValueError, match="wrong SHA-256"):
+        counting.main([str(tmp_path), "", "2", str(theirs.detach())])
+
+
+@pytest.mark.skipif(not all((local_look.MODELS / name).is_file() for name in local_look.FILES), reason="the model files are not in git")
+def test_the_real_models_are_the_tested_ones(monkeypatch):
+    monkeypatch.delenv("HB_YOLOE_WORDS", raising=False)
+    with local_look.worker() as worker:
+        assert worker.warm(30)
 
 
 def test_the_models_stay_loaded_from_one_session_to_the_next(looking, tmp_path):

@@ -32,12 +32,28 @@ def start_yolo(config):
 
 
 class Yolo:
-    """The YOLO process, started again when it ends, and told which task runs: the watcher in it waits for the task."""
+    """The YOLO process, started again when it ends or hangs, and told which task runs: the watcher in it waits for the task."""
     RESTART_S = 30.
+    BEAT = Path("/run/hb-approach/yolo.beat")   # when its engine last worked, every 5 s: see yolo_engine.serve
+    HUNG_S = 30.    # one picture takes well below 1 s, a client gives up after 3 s
+    LOAD_S = 180.   # until the first picture: 3 s when nothing else loads
 
     def __init__(self, config, start=start_yolo):
-        self.config, self.start, self.told = config, start, None
-        self.process, self.began = start(config), time.monotonic()
+        self.config, self.start = config, start
+        self._begin()
+
+    def _begin(self):
+        self.began, self.told, self.ending = time.monotonic(), None, False
+        self.process, self.beat = self.start(self.config), None
+
+    def _hung(self):
+        """It lives and its engine no longer works. A beat from before it began is of the process before it."""
+        try:
+            beat = float(self.BEAT.read_text())
+            self.beat = beat if beat > self.began else self.beat
+        except (OSError, ValueError):
+            pass
+        return time.monotonic() - (self.beat or self.began) > (self.HUNG_S if self.beat else self.LOAD_S)
 
     def tick(self, action):
         if self.process is None:
@@ -47,7 +63,11 @@ class Yolo:
                 return
             print("the YOLO process ended, starting it again", file=sys.stderr, flush=True)
             self.close()
-            self.process, self.began, self.told = self.start(self.config), time.monotonic(), None
+            self._begin()
+        elif self.process is not None and not self.ending and self._hung():
+            print("the YOLO process hangs, ending it", file=sys.stderr, flush=True)
+            self.ending = True
+            self.process.kill()     # nothing waits here for its end; one that the GPU driver still holds gets no second one beside it
         if action != self.told and self.process is not None:
             try:
                 self.process.stdin.write(((action or "") + "\n").encode())
@@ -81,8 +101,7 @@ def serve(config):
     def watchdog():
         while not stopping.wait(.1):
             coordinator.tick()
-            record = coordinator.active
-            yolo.tick(record["task"]["action"] if record else None)
+            yolo.tick(coordinator.camera_task)
 
     def stop(*_):
         stopping.set()

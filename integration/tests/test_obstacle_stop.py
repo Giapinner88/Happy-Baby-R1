@@ -291,6 +291,32 @@ def test_what_was_taken_away_is_forgotten_and_a_person_who_left_too():
     assert corridor(pictures=[[thing(.5)]] * 2 + [[]] * way.MISSES).ahead()   # at the feet: out of the picture, still there
 
 
+def test_a_person_who_steps_nearer_than_the_picture_shows_is_near_and_a_robot_that_goes_on_keeps_the_place():
+    man = lambda near, **kw: thing(near, word="person", **kw)
+    below = man(.59, cut=True)
+    for word, near in (("person", .59), ("box", .9)):                          # a box does not walk: its foot is only badly seen
+        c = corridor(pictures=[[thing(.9, word=word)]] * 2 + [[dict(below, word=word)]] * 2)
+        assert c.ahead()["distance_m"] == pytest.approx(near) and len(c.things) == 1
+    c = corridor(pictures=[[man(.9)]] * 2 + [[below], [man(.9)], [below], [man(.9)]])   # one picture each time
+    assert c.ahead()["distance_m"] == pytest.approx(.9)
+    c = corridor(pictures=[[man(.9)]] * 2 + [[below]] * 2 + [[man(1.1)]] * 5)           # and back again
+    assert c.ahead()["distance_m"] > 1.05
+    c = corridor(pictures=[[man(1.2)]] * 2)
+    for i in range(1, 47):                                                     # 0.3 m/s to somebody who stands still
+        now, ahead = .4 + .05 * i, 1.2 - .3 * .05 * i
+        c.move(now, .3, 0.)
+        if i % 4 == 0:
+            c.see(now, [man(ahead) if ahead > .59 else below], now)
+    assert c.ahead()["distance_m"] == pytest.approx(1.2 - .3 * 2.3, abs=.02)   # not where the picture ends
+
+
+def test_a_person_who_fills_the_picture_is_not_the_floor():
+    for box in ((150, 0, 1130, 720), (0, 0, 1279, 720)):
+        (t,) = way.things_on_floor([(.8, box, "person")], SIZE, floor)
+        assert t["word"] == "person" and t["cut"]
+        assert way.things_on_floor([(.8, box, "speaker")], SIZE, floor) == []
+
+
 def test_old_and_unordered_pictures_change_nothing():
     c = corridor()
     c.move(5., 0., 0.)

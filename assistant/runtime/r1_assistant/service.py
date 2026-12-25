@@ -62,6 +62,7 @@ def _known_move(action, query):
 # How long a new order waits for the replaced task to end: as long as the search service gives a cancelled search.
 REPLACE_S = 12.
 AFTER_GESTURE_S = 20.  # and for the end of a gesture; a yes to "is the way free?" is not good for longer either
+LOOK_S = 1.5           # a gesture waits this long to know what is in front: the watcher needs up to 1 s for its two pictures after a task
 PROMISE_S = 120.       # a promised gesture waits this long for the end of a search or a walk
 NOT_AFTER = frozenset({"fault", "cancelled", "failed", "arm_refused", "not_ready", "not_stopped", "teleop_on", "teleop_unknown", "not_armed",
                        "expired", "interrupted"})  # no gesture by itself after one of these ends
@@ -322,7 +323,7 @@ class Coordinator:
             # Persist admission before dispatch. No task replay after a restart.
             write(self.root / task["task_id"] / "resolved_config.json", self.config)
             if action == "gesture":
-                code, reply = self._begin_gesture(task)
+                code, reply = self._begin_gesture(record)
                 if code == 200:
                     self.requests[request_id] = signature, reply
                     self._trim()
@@ -343,19 +344,37 @@ class Coordinator:
             record["thread"].start()
             return 202, dict(reply)
 
-    def _begin_gesture(self, task):
-        """Under the lock, `task` is the active one: asks the owner to start it. (None, None) when it runs, else what to answer."""
+    @property
+    def camera_task(self):
+        """The action that the watcher steps aside for. None also while a gesture waits for the pictures of the watcher."""
+        with self.lock:
+            record = self.active
+            return None if record is None or record.get("looking") else record["task"]["action"]
+
+    def _begin_gesture(self, record):
+        """Under the lock, `record` is the active one: asks the owner to start it. (None, None) when it runs, else what to answer.
+
+        While nobody knows what is in front it asks again for LOOK_S. The lock is free in between: for a stop, and for the watcher to be told."""
+        task, end = record["task"], time.monotonic() + LOOK_S
         try:
-            owner = self.backends.start_gesture(task)
+            record["looking"] = True
+            while (owner := self.backends.start_gesture(task)).get("status") == "cannot_see" and time.monotonic() < end:
+                self.changed.wait(.1)
+                if record["cancel"].is_set():
+                    owner = {"ok": False, "status": "cancelled", "answer": "Mình dừng rồi."}
+                    break
         except Exception as exc:
             task.update(status="fault", reason=type(exc).__name__,
                         answer=sayings.NOT_STOPPED)
             self._persist(task)
             self.changed.notify_all()
             return 503, dict(self.snapshot(), ok=False)
+        finally:
+            record["looking"] = False
         if owner.get("status") == "shadow" or owner.get("ok") is not True:
             task.update(status=owner.get("status", "rejected"), result=owner)
-            self.active = None
+            if self.active is record:   # a cancel may have ended it already
+                self.active = None
             self._persist(task)
             self.changed.notify_all()
             return 200, dict(owner, task_id=task["task_id"])
@@ -408,7 +427,7 @@ class Coordinator:
                 return
             task.update(waited_s=round(time.monotonic() - task["created_monotonic_s"], 2), created_monotonic_s=time.monotonic())
             self.active = record
-            code, _ = self._begin_gesture(task)
+            code, _ = self._begin_gesture(record)
             if code is not None:
                 task.setdefault("result", {}).setdefault("answer", sayings.pick(sayings.TROUBLE))
                 return

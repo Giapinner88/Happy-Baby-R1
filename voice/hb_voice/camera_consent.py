@@ -271,7 +271,9 @@ def is_refusal(text: str) -> bool:
 
 
 def is_withdrawal(text: str) -> bool:
-    return is_refusal(text) or bool(_WITHDRAWAL.search(_last_wish(text)))
+    """What was ordered in these words, or just before them, may not begin. Broader than movement.stops, which ends what runs: here a doubt means no."""
+    wish = _last_wish(text)
+    return is_refusal(text) or bool(_WITHDRAWAL.search(wish)) or movement.stops(wish)
 
 
 def other_order(text: str) -> str | None:
@@ -764,11 +766,17 @@ class CameraConsent:
         """The next words probably say how to move: yes to a walk, or "quay phải" after "quay trái"."""
         return self.asked_walk or not self._moving and time.monotonic() - self._moved_at <= movement.ANSWER_S
 
-    def stops_movement(self, text: str) -> bool:
-        """Any word for it while the robot moves; just after that, only when nothing else is said."""
-        if self._moving:
-            return movement.stops(text)
-        return self.expects_move and not self.asked_walk and len(text.split()) <= 3 and movement.stops(text)
+    @property
+    def body_runs(self) -> bool:
+        """A turn, a walk of any kind, a search or the pointing after it goes on."""
+        return bool(self._moving) or self._search is not None
+
+    def stops_body(self, text: str, *, goes_on: bool = False) -> bool:
+        """These words are a stop, and there is something to stop. `goes_on`: the arm may still be up after the result of its task. Once
+        nothing runs any more and the robot has asked something, "thôi" is the answer to that."""
+        if not movement.stops(text):
+            return False
+        return self.body_runs or (goes_on or self.expects_move) and not (self.asked_walk or self.asked_where or self.way_blocked)
 
     def _agrees_to_walk(self, text: str, turns: tuple = ()) -> bool:
         walk = self._walk

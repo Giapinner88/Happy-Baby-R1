@@ -833,8 +833,7 @@
   "Nếu giữ %s %s rồi %s thì mình nhẩm ra là có %s %s đó bạn.": "Nếu giữ %s %s rồi %s thì mình nhẩm ra là có %s %s nghe bạn.",
   "Lúc nãy mình nhìn chưa rõ lắm nên chưa dám chắc con số đâu.": "Khi nãy mình nhìn chưa rõ nên chưa dám chắc con số mô.",
   "Lúc nãy mình chưa đếm nên chưa có số để nhắc lại cho bạn đâu.": "Khi nãy mình chưa đếm nên chưa có số để nhắc lại cho bạn mô.",
-  "người": "Khi nãy mình nhìn quanh mà chưa thấy ai cả.",
-  "Lúc nãy mình nhìn quanh chưa thấy ai cả.": "Khi nãy bạn đang nắm tay lại đó.",
+  "Lúc nãy mình nhìn quanh chưa thấy ai cả.": "Khi nãy mình nhìn quanh mà chưa thấy ai cả.",
   "Lúc nãy mình đếm được %s %s đó.": "Khi nãy mình đếm được %s %s đó.",
   "Hồi nãy mình nhớ là có %s %s nha.": "Mình nhớ khi nãy là có %s %s nghe.",
   "Mới vừa rồi mình thấy %s %s nè.": "Mới vừa rồi mình thấy %s %s đây.",
@@ -912,14 +911,8 @@
   "Ừ, mình sẽ không ghi nhớ chuyện đó nữa.": "Ừ, mình sẽ không ghi nhớ chuyện nớ nữa.",
   "Yên tâm nha, mình không lưu chuyện đó lại đâu.": "Yên tâm nghe, mình không lưu chuyện nớ lại mô.",
   "Mình nghe rồi, từ giờ mình không ghi nhớ phần đó nữa nhé.": "Mình nghe rồi, từ dừ mình không ghi nhớ phần nớ nữa nghe.",
-  "Mình chưa nghe rõ, bạn nói lại giúp mình nhé.": [
-   "Mình chưa nghe rõ, bạn nói lại giúp mình với.",
-   "Mình chưa nghe rõ, bạn nói lại giúp mình với."
-  ],
-  "Bạn muốn mình nhìn thử không?": [
-   "Bạn có muốn mình nhìn thử không hè?",
-   "Bạn có muốn mình nhìn thử không hè?"
-  ],
+  "Mình chưa nghe rõ, bạn nói lại giúp mình nhé.": "Mình chưa nghe rõ, bạn nói lại giúp mình với.",
+  "Bạn muốn mình nhìn thử không?": "Bạn có muốn mình nhìn thử không hè?",
   "Mình đang mất mạng nên chưa làm việc đó được, nhưng vẫn trò chuyện với bạn được nè.": "Mình đang mất mạng nên chưa mần việc nớ được, mà vẫn nói chuyện với bạn được nghe.",
   "Mình chưa đo được khoảng cách nên không nói chính xác được.": "Mình chưa đo được khoảng cách nên nỏ nói chính xác được mô.",
   "Mình đang gặp trục trặc, bạn đợi chút rồi nói lại giúp mình nhé.": "Mình đang gặp trục trặc, bạn đợi một tí rồi nói lại giúp mình nghe.",
@@ -1175,7 +1168,6 @@
   "Câu này hơi rối một chút, bạn đọc gọn từng phép một để mình tính cho chuẩn nhé!": "Câu ni hơi rối một tí, bạn đọc gọn từng phép một cho mình tính cho chuẩn hè!",
   "Đố bạn nhé, cái gì càng rửa lại càng bẩn?": "Đố bạn hè, cái chi càng rửa lại càng bẩn?",
   "Bạn đang hỏi về sự kiện nào: {names}?": "Bạn đang hỏi về sự kiện mô rứa: {names}?",
-  "cảm ơn": "Không có chi mô!",
   "Giá ban đầu và giá sau khi giảm là bao nhiêu vậy bạn?": "Giá ban đầu với giá sau khi giảm là bao nhiêu rứa bạn?",
   "Bạn muốn chia đều cho mấy người?": "Bạn muốn chia đều cho mấy người hè?",
   "Bộ phim dài bao lâu vậy bạn?": "Bộ phim dài bao lâu rứa bạn?",
@@ -1224,7 +1216,7 @@
   "Mình gặp xíu vấn đề, tay chưa chắc đã dừng, bạn nói dừng lần nữa giúp mình nhé.": "Mình gặp tí chuyện, tay chưa chắc đã dừng, bạn nói dừng lần nữa giúp mình nghe.",
   "Mình {act} {query} nha, bạn nói ừ là mình làm liền?": "Mình {act} {query} nghe, bạn nói ừ là mình mần liền?",
   "Không có gì đâu nha!": "Không có chi mô nghe!",
-  "Lúc nãy bạn đang nắm tay lại đó.": "Lúc nãy bạn đang nắm tay lại đó.",
+  "Lúc nãy bạn đang nắm tay lại đó.": "Khi nãy bạn đang nắm tay lại đó.",
   "Không đâu, {fact} nên sau {time} hội đã đóng cửa rồi nhé.": "Không phải mô, {fact} nên sau {time} hội đã đóng cửa rồi nghe.",
   "Chưa đâu, {fact} nên lúc {time} hội chưa mở cửa nhé.": "Chưa mô, {fact} nên lúc {time} hội chưa mở cửa nghe.",
   "Chào {name}!": "Chào {name} nghe!",

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import re
 import unicodedata
 
+from .. import movement
 from ..camera_consent import is_refusal, requests_look, requests_task
 
 FIXED = {"cảm ơn": "Không có gì đâu nha!", "cảm ơn bạn": "Không có gì đâu nha!", "cảm ơn bạn nhé": "Không có gì đâu nha!",
@@ -23,14 +24,7 @@ SAY = {"ask_repeat": "Mình chưa nghe rõ, bạn nói lại giúp mình nhé.",
        "no_distance": "Mình chưa đo được khoảng cách nên không nói chính xác được.",
        "no_answer": "Mình đang gặp trục trặc, bạn đợi chút rồi nói lại giúp mình nhé."}
 
-# One clause that is nothing but a stop. "Dừng lại chưa?" and "đừng dừng lại" have words that are not in here.
-_CALL = r"(?:(?:được rồi|đủ rồi|à|ừ|ờ|ê|này|không|thôi|khoan|bạn|robot|r1|ơi|mình bảo|mình nói|hãy|rồi|nhưng|mà|đã bảo)\s+)*"
-_STOP_END = (r"(?:\s+(?:lại|yên|tay|chân|bước|hết|ngay|lập tức|liền|đi|nào|nhé|nha|nhá|ạ|đã|luôn|thôi|đó|đấy|ở đó|ngay đó|bạn|robot|r1|ơi|"
-             r"(?:cho|giúp|hộ|giùm) mình|dừng|ngừng|ngưng|đứng|nói|nói chuyện))*")
-_STOP_CLAUSE = re.compile(r"%s(?:(?:dừng|ngừng|ngưng|đứng (?:lại|yên))%s|(?:đừng|không) (?:đi|chạy|tiến|di chuyển|lại gần|tới gần|đến gần)"
-                          r"(?: (?:tới|lại|đến|lên|gần))? nữa(?:\s+(?:nhé|nha|mà|bạn|ạ|đâu))*|đừng (?:lại|tới|đến) gần(?: (?:mình|đây))?"
-                          r"(?:\s+(?:nữa|nhé|nha|mà|bạn|ạ))*)" % (_CALL, _STOP_END))
-_CLAUSES = re.compile(r"[,.!?;…:]+|\s+-\s+")
+# For a cancel_task that a model proposes, or when no model can be asked: more words leave room for it than stops() acts on by itself.
 _KEEP_GOING = re.compile(r"\b(?:đừng|không phải|không bảo|không cần|chưa cần|khoan|khi nào|bao giờ|lúc nào)\b.*\b(?:dừng|ngừng|hủy|huỷ)\b"
                          r"|\b(?:dừng|ngừng|hủy|huỷ)\b.*\b(?:chưa|khi nào|bao giờ)\b|\bxong chưa\b|\b(?:tới|đến) đâu\b|\bđang làm gì\b")
 _BODY = re.compile(r"\b(?:vẫy tay|bắt tay|thả tim|trái tim|tạo dáng|quyết tâm|tặng quà|cử chỉ|động tác|giơ tay|múa|nhảy)\b")
@@ -65,8 +59,8 @@ class Route:
 
 
 def stops(text):
-    """Whether any clause is a plain stop. Used while the robot is busy; needs no model and no network."""
-    return any(_STOP_CLAUSE.fullmatch(normal(c)) for c in _CLAUSES.split(text or ""))
+    """The person wants the body to stop, or the talk: neither may wait for a model or the network."""
+    return movement.stops(text) or movement.stops_talk(text)
 
 
 def permits(name, text):

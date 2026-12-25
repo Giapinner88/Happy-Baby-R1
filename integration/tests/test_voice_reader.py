@@ -48,6 +48,7 @@ class FakeOpenAI:
     def __init__(self):
         self.asked, self.sessions, self.cancels, self.keys = [], [], [], []
         self.hang_up_on = set()  # numbers of requests answered by closing the connection
+        self.breaks_off = None  # the connection is lost after so many packets of the next answer
         self.wrong = False
         self.slow = 0.0
         self.error = None
@@ -86,7 +87,11 @@ class FakeOpenAI:
 
     async def speak(self, socket, name, text):
         await socket.send(json.dumps({"type": "response.created", "response": {"id": name}}))
-        for _ in text.split():
+        for count, _ in enumerate(text.split()):
+            if count == self.breaks_off:
+                self.breaks_off = None
+                await socket.close(1011, "gone")
+                return
             await self.packet(socket, name)
             await asyncio.sleep(self.slow)
         await socket.send(json.dumps({"type": "response.output_audio_transcript.done", "response_id": name,
@@ -291,6 +296,15 @@ class ReaderServiceTest(ReaderCase):
         self.assertEqual(["Xin chào."] * 2, self.openai.asked)
         self.assertAlmostEqual(2, ear.packets, places=2)
         self.assertEqual([], self.errors)
+
+    async def test_a_sentence_that_has_begun_is_not_begun_again(self):
+        self.openai.breaks_off = 2
+        ear = await self.run_pipeline(OpenAIReaderTTSService(self.reader()))
+        await self.reply("Xin chào bạn nhỏ.")
+        await ear.until(lambda: ear.of(TTSStoppedFrame))
+        self.assertEqual((["Xin chào bạn nhỏ."], []), (self.openai.asked, self.errors))
+        self.assertAlmostEqual(2, ear.packets, places=2)
+        self.assertEqual(1, self.logged("lost the end of a sentence"))
 
     async def test_silent_server_keeps_the_reply_open_longer_than_pipecat_waits(self):
         self.openai.speak_now = self.openai.speak

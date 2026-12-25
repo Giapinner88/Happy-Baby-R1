@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import json
 import os
 import re
 import time
@@ -48,6 +47,7 @@ _ARMS = re.compile(r"\b(?:tay|tim|dáng|kiểu|quà|quyết tâm|cố lên|vẫy
 _REMARK = re.compile(r"\b(?:ai|vừa|đã|đang|hồi nãy|bảo|dặn|kể|đừng|khỏi|thích|đẹp|giỏi|sao|gì)\b|\b(?:à|hả|thế|vậy|rồi)$")   # about a gesture, not a wish for one
 _GREET = re.compile(r"\bchào (?!(?:bạn|robot|r1|em|cậu)\b).*\b(?:đi|nào|cái|giúp|giùm)\b")    # "chào khách đi": to somebody else
 _TEACH = re.compile(r"\bchỉ((?: cho| giúp)?(?: (?:mình|em|tôi|con|cháu|tớ))? cách)\b", re.I)    # to explain, not to point
+# Also what takes back a wish of the talk: it only decides that the Realtime model answers, so it is broader than movement.stops.
 _NO_MORE = re.compile(r"^(?:robot ơi |bạn ơi |à |ừ )?(?:thôi|khỏi|khoan|ngưng|ngừng|dừng|đừng|stop)\b|\b(?:không|đừng|khỏi|thôi)\b.*\bnữa\b")
 _STORY = re.compile(r"\b(?:kể|chuyện|truyện|bài thơ|đọc thơ|hát|bài hát|giải thích|hướng dẫn|dịch|tiếng (?:anh|nhật|trung|hàn|pháp|đức|nga|thái))\b")
 _ASKS = re.compile(r"\b(?:tại sao|vì sao|sao lại|là gì|là ai|ai là|ở đâu|khi nào|bao giờ|bao nhiêu|mấy|như thế nào|thế nào|nào|gì|đúng không|phải không|có phải)\b|\bcó\b.+\bkhông$")

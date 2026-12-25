@@ -178,8 +178,8 @@ def things_on_floor(found, size, floor, again=None, middle=False):
         if None in points or not 0. < points[1][0] <= MAX_RANGE_M:
             continue
         sides = sorted(p[1] for p in points)
-        if cut and not table and sides[-1] - sides[0] > WIDEST_CUT_M:
-            continue
+        if cut and not table and word != 'person' and sides[-1] - sides[0] > WIDEST_CUT_M:
+            continue   # the floor is never called a person: one who fills the picture is right in front
         top = floor((x0 + x1) / 2, y0)   # above the horizon: at least as tall as the camera
         thing = {'word': word, 'score': round(float(score), 3), 'near': round(points[1][0], 3), 'right': round(sides[0], 3), 'left': round(sides[-1], 3), 'cut': cut,
                  **({'table': True} if table else {})}
@@ -246,7 +246,7 @@ class Corridor:
         self.pictures += 1
         for new in things:
             unsure = new.get('unsure') and not self.unsure   # one such picture in a row changes no place
-            best, off = None, MATCH_M
+            best, off, place = None, MATCH_M, 0.
             for i, old in enumerate(self.things):
                 right, left = self._in(pose, old['right']), self._in(pose, old['left'])
                 near = (right[0] + left[0]) / 2
@@ -254,9 +254,9 @@ class Corridor:
                     continue
                 away = max(0., near - new['near'] - .25) if new['cut'] else abs(near - new['near'])
                 if away < off:
-                    best, off = i, away
+                    best, off, place = i, away, near
             if best is None:
-                self.things.append(dict(word=new['word'], score=new['score'], votes={}, wide=bool(new.get('wide')), low=bool(new.get('low')), cut=new['cut'], hits=1, misses=0, footless=bool(new.get('table')), unsure=bool(new.get('unsure')), right=self._out(pose, new['near'], new['right']),
+                self.things.append(dict(word=new['word'], score=new['score'], votes={}, wide=bool(new.get('wide')), low=bool(new.get('low')), cut=new['cut'], came=0, hits=1, misses=0, footless=bool(new.get('table')), unsure=bool(new.get('unsure')), right=self._out(pose, new['near'], new['right']),
                                         left=self._out(pose, new['near'], new['left'])))
                 matched.add(len(self.things) - 1)
                 self._vote(self.things[-1], new)
@@ -269,7 +269,12 @@ class Corridor:
                 old['word'], old['score'] = new['word'], new['score']
             old['low'] = bool(new.get('low'))
             old['unsure'], old['wide'] = bool(new.get('unsure')), old['wide'] or bool(new.get('wide'))
-            if not new['cut'] and not unsure:   # cut off below: the last place that was measured is better
+            # The foot leaves the picture when the robot goes on: then the last place that was measured, carried on, is better. By that place the foot
+            # should still be in the picture? Then the thing has moved, which only a person does by itself, and is as near as a foot below the picture.
+            old['came'] = old['came'] + 1 if new['cut'] and not old['cut'] and old['word'] == 'person' and place > new['near'] else 0
+            if old['came'] >= CONFIRM:
+                old['cut'], old['right'], old['left'] = True, self._out(pose, new['near'], new['right']), self._out(pose, new['near'], new['left'])
+            if not new['cut'] and not unsure:
                 old['footless'] = old['cut'] = False
                 for side in ('right', 'left'):
                     seen = self._out(pose, new['near'], new[side])

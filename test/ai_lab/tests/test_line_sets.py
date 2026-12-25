@@ -14,7 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path[:0] = [str(ROOT / "voice"), str(ROOT / "assistant/runtime"), str(ROOT / "assistant/app"), str(ROOT / "integration/scripts")]
-from hb_voice import deeds, inner_text, line_switch, lines, movement, own_lines, sayings, settings, waiting  # noqa: E402
+from hb_voice import deeds, inner_text, line_switch, lines, movement, own_lines, sayings, settings  # noqa: E402
 from hb_voice.openai_reader import INSTRUCTIONS, OpenAIReader  # noqa: E402
 
 APPROVED = "32c30f01bae06470c035316ecfc9f15aba0272054fa193df6fe304551adcf94a"
@@ -94,6 +94,54 @@ def test_every_sentence_of_the_robot_is_changed_as_a_whole_and_only_once():
     two = lines.out("Mình dừng rồi nhé. Tuân lệnh!")
     assert "Tuân lệnh nghe!" in two and "nhé" not in two
     assert lines.out("Con voi nặng khoảng năm tấn.") == "Con voi nặng khoảng năm tấn."
+
+
+def groups():
+    """(name, sentences) of every group of the standard set."""
+    for name, value in vars(sayings).items():
+        if name.isupper() and name != "PREPARED":
+            for key, group in value.items() if isinstance(value, dict) else value._asdict().items() if isinstance(value, sayings.Search) else [("", value)]:
+                if isinstance(group, tuple):
+                    yield f"{name} {key}", group
+
+
+def test_every_group_and_every_entry_can_be_said_again_and_again():
+    found = nghe_an()
+    chosen = dict(groups())
+    assert {"TAKEN look", "SEARCHING long", "WAY_PERSON "} <= set(chosen)
+    for name, group in (*chosen.items(), *found.whole.items(), ("one sentence twice", ("Tuân lệnh!",) * 2), ("two sentences", ("a", "b", "a", "b"))):
+        said = [sayings.pick(group) for _ in range(30)]
+        assert set(said) <= set(group), name
+        assert len(set(group)) == 1 or not any(one == next_ for one, next_ in zip(said, said[1:])), name
+
+
+def test_no_sentence_stands_twice_in_its_group():
+    assert not [name for name, group in (*groups(), *nghe_an().whole.items()) if len(set(group)) != len(group)]
+
+
+def misplaced(standard, said):
+    """Whether these words cannot stand for the standard ones: a sentence for a mere word, or another place to fill in."""
+    def places(text):
+        return {name.removesuffix("_cap").removesuffix("_w") for name, _, _ in lines._holes(text)}
+    ends = standard[-1] in ".!?"
+    return places(standard) != places(said) or standard[0].islower() and (not said[0].islower() or said[-1] in ".!?" and not ends)
+
+
+def test_no_row_has_slipped_to_another_key():
+    data = json.loads((lines.FOLDER / "nghe_an.json").read_text(encoding="utf-8"))
+    rows = [(standard, line) for part in ("kept", "new", "other") for standard, said in data[part].items() for line in ([said] if isinstance(said, str) else said)]
+    assert len(rows) > 800 and not [row for row in rows if misplaced(*row)]
+    for row in (("người", "Khi nãy mình nhìn quanh mà chưa thấy ai cả."), ("cảm ơn", "Không có chi mô!"), ("Có %d người nha.", "Có %d người, %d ngón nghe."),
+                ("Còn %s nữa nha bạn.", "Không có chi mô!"), ("Chào {call}!", "Chào {name} hè!")):
+        assert misplaced(*row), row
+
+
+def test_what_was_counted_before_is_told_in_the_right_words():
+    lines.use(nghe_an())
+    for standard, said in (("Lúc nãy mình nhìn quanh chưa thấy ai cả.", "Khi nãy mình nhìn quanh mà chưa thấy ai cả."),
+                           ("Lúc nãy bạn đang nắm tay lại đó.", "Khi nãy bạn đang nắm tay lại đó."),
+                           ("Lúc nãy mình đếm được 3 người đó.", "Khi nãy mình đếm được 3 người đó.")):
+        assert lines.out(standard) == said
 
 
 def test_a_name_inside_a_sentence_stays():

@@ -1396,23 +1396,6 @@ def solve_math_v4(text: str):
     return None, None
 
 
-def classify_dialogue(text: str, previous: str, llm: Callable[..., str]) -> str:
-    """Choose a conversational route. The result cannot grant a camera or action."""
-    prompt = INTENT_SYSTEM + (
-        "\nChỉ dùng rag cho sự kiện, vé, gian hàng hoặc câu hỏi nối tiếp rõ về sự kiện."
-        "\nChỉ dùng math khi thực sự cần tính. Hỏi giờ mở cửa, giá vé hoặc giá một món ở quầy là rag."
-        "\nTên cá nhân, lời chào, câu xin kể chuyện, xin ra câu đố, hỏi tên robot là chat."
-        "\nNếu lời nói có nguy hiểm hiện tại ở bất kỳ vế nào, ưu tiên unsafe_motion."
-    )
-    msg = f"Lượt trước: {previous}\nLượt hiện tại: {text}" if previous else text
-    label = llm(
-        [{"role": "system", "content": prompt}, {"role": "user", "content": msg}],
-        grammar=INTENT_GRAMMAR,
-        max_tokens=10,
-    ).strip()
-    return label if label in NON_MOTION_INTENTS else "chat"
-
-
 def classify_non_motion_intent(text: str, llm: Callable[..., str]) -> str:
     """Resolve safe gestures (deterministic + hard-vetoed Stage-2) first; classify non-motion intents next."""
     if asks_gesture_capability(text):

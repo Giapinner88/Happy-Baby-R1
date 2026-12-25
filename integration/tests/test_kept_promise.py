@@ -6,7 +6,7 @@ import pytest
 
 from test_replace_task import hub, order, until, Robot  # noqa: F401
 from hb_voice import sayings
-from r1_assistant import service, voice
+from r1_assistant import voice
 
 
 class Arms(Robot):

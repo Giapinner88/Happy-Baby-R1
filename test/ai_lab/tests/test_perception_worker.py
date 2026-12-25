@@ -150,19 +150,55 @@ def test_a_worker_that_died_while_idle_is_replaced_before_the_frame_leaves(worke
     assert read(worker, ledger).value.amount == 3 and worker.starts == 2
 
 
-def test_a_hung_worker_fails_within_the_budget_and_is_replaced(workers, tmp_path):
-    worker, ledger = workers("once:hang"), turn()
+def test_a_slow_worker_fails_within_the_budget_and_stays(workers, tmp_path):
+    """One late answer killed the process, and the models were loaded again while the computer was busy."""
+    worker, ledger = workers("slow_first"), turn()
     pid = worker.process.pid
     start = time.monotonic()
+    evidence = read(worker, ledger, budget_s=.6)
+    assert time.monotonic() - start < .6 and (evidence.state, evidence.reason) == ("failed", "timeout")
+    assert not worker.free and not worker.warm(.01)  # who cannot wait goes elsewhere
+    after = read(worker, ledger, "fingers", "g2", "f2")
+    assert after.value.unit == "ngón" and after.value.amount == 2 and ledger.usable() == [evidence, after]  # not the 3 of the late one
+    assert worker.free and worker.process.pid == pid and worker.starts == 1 and len(received(tmp_path)) == 2
+
+
+@pytest.mark.parametrize("over", ["forgotten", "timeout"])
+def test_a_late_answer_is_never_the_answer_of_the_next_conversation(workers, over):
+    """Each ledger gives its requests the same names again."""
+    worker, ledger = workers("slow_first"), turn()
+    if over == "timeout":
+        read(worker, ledger, budget_s=.5)
+    else:
+        picture(ledger)
+        worker.submit(ledger, "people", "g", "f1", FRAME, ledger.clock(), budget_s=10)
+    worker.forget()
+    other = turn()
+    picture(other)
+    link = worker.submit(other, "fingers", "g", "f1", FRAME, other.clock(), budget_s=10)
+    assert [(e.link, e.value.amount) for e in collect(worker, other)] == [(link, 2)] and worker.starts == 1
+
+
+def test_a_hung_worker_is_replaced_and_costs_nobody_time(workers, tmp_path):
+    worker, ledger = workers("once:hang", hung_s=2), turn()
+    pid = worker.process.pid
     evidence = read(worker, ledger, budget_s=1)
-    assert time.monotonic() - start < 1 and (evidence.state, evidence.reason) == ("failed", "timeout")
-    assert ledger.usable() == [evidence] and reaped(pid)
+    assert (evidence.state, evidence.reason) == ("failed", "timeout") and worker.process.pid == pid
+    time.sleep(1.2)
+    start = time.monotonic()
+    assert not worker.warm(.01) and time.monotonic() - start < .5 and worker.process is None and reaped(pid)
     assert read(worker, ledger, grant="g2", frame="f2").value.amount == 3
     assert worker.starts == 2 and len(received(tmp_path)) == 2
 
 
+def test_a_worker_that_rested_long_does_not_hang(workers):
+    worker, ledger = workers("slow", hung_s=2), turn()
+    time.sleep(2.2)
+    assert read(worker, ledger).value.amount == 3 and worker.starts == 1
+
+
 def test_a_hung_worker_nobody_collected_from_is_replaced_at_the_next_request(workers):
-    worker, ledger = workers("once:hang"), turn()
+    worker, ledger = workers("once:hang", hung_s=1), turn()
     picture(ledger)
     worker.submit(ledger, "people", "g", "f1", FRAME, ledger.clock(), budget_s=1)
     time.sleep(1.2)

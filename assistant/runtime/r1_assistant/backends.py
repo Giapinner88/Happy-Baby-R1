@@ -175,27 +175,18 @@ class RobotBackends:
     def start_gesture(self, task):
         if self.config["mode"] == "shadow":
             return {"ok": True, "status": "shadow", "executed": False}
-        thing = self._in_front_of_the_arms(task["gesture_id"])
+        things = self._seen_near()
+        if things is None:
+            return {"ok": False, "status": "cannot_see", "answer": sayings.NO_GESTURE}
+        from ai_modules.navigation import arm_room
+        thing = arm_room.hit(task["gesture_id"], things)
         if thing:
             return {"ok": False, "status": "no_room", "answer": way_lines.room(thing), "obstacle": thing}
         self.look_ahead(wait=False)
         return self.owner("play", task["request_id"], task["gesture_id"])
 
+    moved_s = None  # when the last task that may move the robot ended: older pictures show another place
     beside = None   # (furniture, time): what the last walk stopped at. The camera sees its foot no longer.
-
-    def _in_front_of_the_arms(self, gesture):
-        """The thing that the arms of this gesture would hit, or None. It takes no picture and waits for none."""
-        try:
-            for path in (Path(self.config["app_root"]), Path(self.config["app_root"]) / "experiments/r1_object_grounding/p4_search"):
-                if str(path) not in sys.path:
-                    sys.path.append(str(path))
-            import watcher
-            from ai_modules.navigation import arm_room
-            # when nobody knows, a gesture runs as before there was this check
-            return arm_room.hit(gesture, [*(watcher.front() or []), *self._still_beside(arm_room.TURNED_DEG)])
-        except Exception as exc:   # nothing is known then, as before there was a check
-            print("r1_assistant: room for the arms: %r" % exc, file=sys.stderr, flush=True)
-            return None
 
     def _still_beside(self, turned_deg):
         """[the furniture at which the last walk ended] while the robot has not moved since, else []."""
@@ -222,6 +213,13 @@ class RobotBackends:
         importlib.import_module("runtime").check_inputs(config, cancel)
 
     def run(self, task, cancel, progress, admit=None):
+        try:
+            return self._run(task, cancel, progress, admit)
+        finally:
+            if task["action"] != "gesture":
+                self.moved_s = time.monotonic()
+
+    def _run(self, task, cancel, progress, admit):
         action = task["action"]
         if self.config["mode"] == "shadow" and action != "approach":
             return {"status": "shadow", "executed": False,
@@ -388,17 +386,19 @@ class RobotBackends:
     TURN_ROOM_M = .60   # from the middle of the pelvis: what a turning robot may touch, low things too: the feet meet them. See circle_refusal
 
     def _seen_near(self):
-        """What the camera sees before the robot, or None when nothing looks for near things: a watcher that is off, dead or too old to know
-        the question. It sees the front only, never what is beside or behind the robot: that is why the person is asked first."""
+        """What stands before the robot, for a gesture and for a circle: an empty list says that it is free. None: nobody knows, for the watcher
+        is off or dead, has no two fresh pictures of this place, or a check failed. It takes no picture and waits for none.
+        The camera sees the front only, never what is beside or behind the robot: that is why the person is asked before a circle."""
         try:
             for path in (Path(self.config["app_root"]), Path(self.config["app_root"]) / "experiments/r1_object_grounding/p4_search"):
                 if str(path) not in sys.path:
                     sys.path.append(str(path))
             import watcher
-            things = watcher._call({"op": "front"}, None, .2).get("things")   # an empty list says that it is free, None that nobody knows
-            return things if things is None else [*things, *self._still_beside(5.)]
+            from ai_modules.navigation import arm_room
+            things = watcher.front(after_s=self.moved_s)
+            return things if things is None else [*things, *self._still_beside(arm_room.TURNED_DEG)]
         except Exception as exc:
-            print("r1_assistant: room for a circle: %r" % exc, file=sys.stderr, flush=True)
+            print("r1_assistant: what is in front: %r" % exc, file=sys.stderr, flush=True)
             return None
 
     def circle_refusal(self):

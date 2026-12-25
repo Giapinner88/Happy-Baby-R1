@@ -309,13 +309,12 @@ def test_a_local_stop_is_enough_and_runs_once(server, tmp_path, soon):
         await rig.quiet(2.8)
         assert rig.ran == ["approach_object"]
         rig.server.late, rig.server.paused = [], True
-        rig.consent._moving = 1
         await rig.say(server)
         await rig.quiet(0.5)
         await rig.until(lambda: "cancel_task" in rig.ran)
         rig.server.release()
         await rig.quiet(LONG)
-        assert rig.ran == ["approach_object", "cancel_task"]
+        assert rig.ran == ["approach_object", "cancel_task"]  # the task is the walk itself, nobody has said that something moves
         rig.tool_wait.set()
         rig.unclean = True
     run(rig_with(tmp_path, reads={server: "dừng lại"}), story)

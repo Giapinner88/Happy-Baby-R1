@@ -73,13 +73,17 @@ class _Job:
     def __init__(self, text: str, context_id: str) -> None:
         self.text, self.context_id = text, context_id
         self.response_id: str | None = None
-        self.sounded = False
+        self.sounded = False  # something of `text` was heard
         self.cancelled_at: float | None = None
         self.odd = b""  # half a sample at the end of a packet
         self.seconds = 0.0  # of its sound
         self.keep: bytearray | None = None  # a sentence of the robot's own: its sound is kept for the next time
         self.silent = False  # only for later, nobody hears it now
         self.stretch: Stretch | None = None
+
+    def go_on(self, rest: str) -> None:
+        """What was heard is done with. From here on only the rest counts, and nothing of it has sounded yet."""
+        self.text, self.sounded, self.seconds = rest, False, 0.0
 
 
 class _Turn:

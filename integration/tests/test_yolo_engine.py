@@ -110,6 +110,58 @@ def test_the_process_ends_with_its_parent(server):
     assert not yolo_engine.SOCKET.exists()
 
 
+HANGS = SERVER.replace("        x = feed", """        import threading, time
+        self.lock = getattr(self, "lock", None) or threading.Lock()
+        with self.lock:
+            if yolo_engine.Path(sys.argv[2]).with_name("hang").exists():
+                time.sleep(60)
+            if yolo_engine.Path(sys.argv[2]).with_name("fail").exists():
+                raise RuntimeError("CUDA error 999")
+        x = feed""").replace("yolo_engine.serve(", "yolo_engine.BEAT_S = .1; yolo_engine.serve(")
+
+
+@pytest.mark.parametrize("trouble", ["hang", "fail"])
+def test_the_real_process_shows_that_its_engine_works_and_is_replaced_when_it_does_not(model, monkeypatch, trouble):
+    """The real server with a fake engine: it still takes connections when the engine hangs, so only a picture proves anything."""
+    sys.path.insert(0, str(ROOT / "assistant/runtime"))
+    import time
+    from r1_assistant import cli
+    from test_waist_scan import wait_for
+    path = model.with_name("yolo.sock")
+    assert cli.Yolo.BEAT == Path("/run/hb-approach/yolo.sock").with_suffix(".beat")
+    for name, value in (("BEAT", path.with_suffix(".beat")), ("HUNG_S", 1.), ("RESTART_S", 0.)):
+        monkeypatch.setattr(cli.Yolo, name, value)
+    started = []
+
+    def start(config):
+        started.append(subprocess.Popen([sys.executable, "-c", HANGS, str(Path(yolo_engine.__file__).parent), str(model), str(path)], stdin=subprocess.PIPE))
+        return started[-1]
+
+    def works():
+        try:
+            return yolo_engine.RemoteSession(model, path).run(None, {"pixel_values": np.zeros(yolo_engine.INPUT, np.float32)})
+        except OSError:
+            return None
+    yolo = cli.Yolo({}, start)
+    try:
+        assert wait_for(lambda: yolo.tick(None) or yolo.beat, 10) and works()
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:
+            yolo.tick("approach")
+            time.sleep(.02)
+        assert len(started) == 1
+        model.with_name(trouble).touch()
+        assert wait_for(lambda: yolo.tick(None) or started[0].poll() is not None, 5)
+        model.with_name(trouble).unlink()
+        assert wait_for(lambda: yolo.tick(None) or len(started) == 2 and yolo.beat, 10) and works()     # the socket of the dead one is no hindrance
+        assert started[1].poll() is None
+    finally:
+        yolo.close()
+        for process in started:
+            process.kill()
+            process.wait()
+
+
 def test_another_model_is_not_used(model, server):
     model.write_bytes(b"new model")
     assert session(front_gate.Yolo26Detector(model)) is None

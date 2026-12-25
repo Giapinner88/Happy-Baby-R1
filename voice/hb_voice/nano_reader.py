@@ -1,7 +1,8 @@
 """The reader whose voice is made on the robot (nano_voice.py). To Pipecat and to the rest of the voice it is the OpenAI reader.
 
 When the local voice does not load, hangs or is too slow, it becomes the OpenAI reader with the voice of giong_du_phong, for the rest of the
-session. The prepared sentences of the two are kept apart by name, so one voice never plays a sentence of the other one."""
+session. Without such a voice a slow one goes on, and one that fails is loaded again for the next sentence (nano_voice.STARTS).
+The prepared sentences of the two are kept apart by name, so one voice never plays a sentence of the other one."""
 
 from __future__ import annotations
 
@@ -155,7 +156,11 @@ class NanoReader(OpenAIReader):
             try:
                 await self._speak(job)
                 if self._slow >= SLOW_TIMES:
-                    await self._give_up(f"quá chậm, {self._nano.pace:.1f} giây máy cho 1 giây tiếng")
+                    self._slow, why = 0, f"quá chậm, {self._nano.pace:.1f} giây máy cho 1 giây tiếng"
+                    if self._backup:
+                        await self._give_up(why)
+                    else:
+                        logger.warning("{} {}. Không có giọng dự phòng nên vẫn đọc tiếp", self._chosen, why)
                 return
             except NanoFailed as error:
                 await self._give_up(error)
@@ -166,7 +171,8 @@ class NanoReader(OpenAIReader):
             await super()._read(job)  # what was not spoken yet
 
     async def _speak(self, job) -> None:
-        whole, own, kept, before = job.text, self.lines.wants(job.text), bytearray(), ""
+        """Piece by piece. The words of a piece are written down with its first sound, and job.text is what was not spoken yet."""
+        whole, own, kept, before, heard = job.text, self.lines.wants(job.text), bytearray(), "", 0.0
         turn = self._turns.get(job.context_id)
         while job.text and job.cancelled_at is None and turn is not None:
             left = getattr(turn, "until", 0.0) - time.monotonic()
@@ -183,19 +189,19 @@ class NanoReader(OpenAIReader):
                 gap = 0.0 if not turn.seconds else CLAUSE_GAP_S if before and before not in ".!?…" else SENTENCE_GAP_S
                 silence = bytes(int(gap * RATE) * 2)
                 kept += (silence if kept else b"") + sound
-                job.text, words = whole, job.text  # the words of the sentence get their times with its first sound
+                job.text = piece
                 await self._packets(job, silence + sound)
-                job.text = words
-            job.text, before = rest, piece[-1]
-        job.text = whole
+            heard, before = heard + job.seconds, piece[-1]
+            job.go_on(rest)
         if job.cancelled_at is not None:
             return
         await self._flush(job)
-        if not job.sounded:
+        heard += job.seconds
+        if not heard:
             logger.warning("Nothing to pronounce in {!r}", whole)
             return
         if len(whole.split()) >= 4:
-            self.words_per_s += 0.3 * (min(max(0.9 * len(whole.split()) / job.seconds, 2.5), 6.0) - self.words_per_s)
+            self.words_per_s += 0.3 * (min(max(0.9 * len(whole.split()) / heard, 2.5), 6.0) - self.words_per_s)
         if own and await asyncio.to_thread(self.lines.put, whole, bytes(kept)):
             logger.info("Kept for the next time: {!r}", whole)
 

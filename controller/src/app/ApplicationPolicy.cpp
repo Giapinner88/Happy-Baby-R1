@@ -292,9 +292,14 @@ bool Application::UpdateHistoryGestureDwell(const RobotState& rs,
     if (history_gesture_contract) {
         bool stable = rs.gyro.norm() <= tuning_.gait_stability_gyro_norm &&
                       JointVelocityRms(rs) <= tuning_.gait_stability_joint_velocity_rms;
+        // Tay lái, tìm vật và đi tới đều qua cmd_*; robot còn bước thêm một lúc sau khi lệnh hết.
+        bool stepping = history_gesture_move_requested || cmd_vx_ != 0.0f || cmd_vy_ != 0.0f || cmd_yaw_ != 0.0f;
         if (const GaitModeScheduler* fsm = GaitFsmOf(locomotion_)) {
             stable = stable && fsm->mode() == GaitMode::Stand && fsm->stable();
+            stepping = stepping || fsm->mode() != GaitMode::Stand;
         }
+        manner_ended_s_ = stepping ? kMannerLongAgoS
+            : arm_gesture_.MannerActive() ? 0.0f : manner_ended_s_ + spec::kLoopDt;
         const bool still = !history_gesture_move_requested && stable;
         gesture_history_still_s_ = still
             ? std::min(tuning_.gesture_history_stand_dwell_s,
@@ -525,6 +530,7 @@ Application::UpperBodyCommand Application::UpdateUpperBody(
         // thay gesture trong lúc voice đang nói mà không trigger lại mỗi tick.
         const bool gesture_can_overlay = loco && gesture_overlay_supported &&
             !use_teleop && !h4_packet_authorized;
+        PollVoiceManner();   // mỗi tick, để sau khi đi không còn trạng thái cũ
         ProcessVoiceGestureOwnerRequest(
             gesture_can_overlay, guard_bad,
             !history_gesture_contract || history_gesture_ready,

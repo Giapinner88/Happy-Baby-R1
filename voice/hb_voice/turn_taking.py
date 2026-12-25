@@ -42,7 +42,9 @@ SERVER_RATE = 24000
 START_WINDOWS = 3  # 96 ms of speech opens a turn or goes on with one; "dừng" and "ừ" are longer
 START_PROBABILITY, STAY_PROBABILITY = 0.5, 0.35
 FAINT_PROBABILITY, FAINT_PEAK = 0.15, 100  # perhaps a voice: a tool that waits is asked for again with this sound
-FAINT_SHARE = 0.08   # of the loudness of this turn: less is the room or a motor, and every tool was asked for twice
+# Of the loudness of this turn: less is the room or a motor, and every tool was asked for twice. Around a movement its words are still looked at,
+# for a stop alone, see TurnWire.overhear().
+FAINT_SHARE = 0.08
 QUIET_PREPARE_S = 0.3  # a quiet microphone prepares its answer later, so that a click or a far voice does not
 # Only for how long a tool waits: the last word of a finished question or order. When the person has finished is judged in request_end.py.
 _LAST_WORD = re.compile(r"\b(?:không|chưa|gì|nào|đâu|ai|mấy|sao|vậy|thế|đi|nhé|nha|nhá|ạ|nhỉ|hả|với|nó|đó|đấy)\W*$", re.IGNORECASE)
@@ -55,6 +57,7 @@ TRANSCRIPT_WAIT_S = 1.5  # after an interruption, to know whether anything was s
 # still searched for a stop order, and soon after speech any voice counts (`near`).
 VOICE_SHARE = 0.2    # of the loudness of the person's last turns: 14 dB less is somebody else
 ASIDE_PAUSE_S, ASIDE_S = 0.3, 2.5
+FAINT_ASIDE_S = 2.0  # with the half second before it: a motor that never pauses may not hold a tool back for longer
 SHORTEST_S = 0.12  # the server refuses less than 0.1 s
 VOICE_KEPT_S = 60.0
 BLANK_KEPT_S = 20.0  # turns in which nothing was understood, at least two, show how loud the background is
@@ -169,7 +172,7 @@ class TurnTaker:
         self.rules = rules
         self._service = service  # ServerTurnRealtimeLLMService
         self.wire = TurnWire(service)
-        self.wire.ears, self.wire.recheck = ears, self._recheck  # LocalWords
+        self.wire.ears, self.wire.recheck, self.wire.taken_back = ears, self._recheck, self._take_back  # LocalWords
         self._model_path = model_path
         self._judge = judge
         self._detector = detector or SpeechDetector(min_speech_peak)
@@ -182,6 +185,8 @@ class TurnTaker:
         self._prepared_at: deque[float] = deque(maxlen=rules.max_prepared_per_minute)
         self._turn: Turn | None = None  # HEARING or ASKED; None is IDLE
         self._asked = False
+        self._overheard: Turn | None = None  # a faint sound after its order was looked at already: once, or a noisy room holds every order up
+        self._back: Turn | None = None  # a faint voice took its order back: to be asked again with that voice
         self._beside: Turn | None = None  # the turn whose answer goes on although sound went on past its limit
         self._cut: tuple | None = None  # (answer that this turn cut off, the part of it that was heard)
         self._speaking = False  # Pipecat was told that the person started and not yet that they stopped
@@ -260,6 +265,7 @@ class TurnTaker:
         self._faint, self._faint_quiet_s, self._doubt = 0, 0.0, False  # perhaps the person still spoke after the question was sent
         self._aside: bytearray | None = None  # a voice under the floor, and how long it has lasted
         self._aside_s = self._aside_quiet_s = 0.0
+        self._aside_loud = False  # louder than the room, so it may be a voice under the floor
 
     # ------------------------------------------------------------------ the microphone
     async def hear(self, audio: bytes, *, buffered: bool = False) -> None:
@@ -277,10 +283,11 @@ class TurnTaker:
         self._recent = (self._recent + audio)[-int(lead * SERVER_RATE) * 2:]
         self._heard = (self._heard + pcm)[-JUDGED_S * RATE * 2:]
         hearing = self._turn is not None and not self._asked
-        started = aside = False
+        started = aside = quiet = False
         # Only for the worn microphone: there the person is much louder than everything else.
         room = self.worn and self._asked and self._turn is not None and peak < FAINT_SHARE * self._turn.loud
         for start, stay, *faint in await self._detector(pcm):
+            quiet = quiet or any(faint)
             self._faint = self._faint + 1 if any(faint) and not room else 0
             if self._asked and self._faint >= START_WINDOWS:
                 self._doubt = True
@@ -302,12 +309,13 @@ class TurnTaker:
             else:
                 self._run = 0
                 self._silence_s += WINDOW_S
-        self.wire.speech_pending = bool(self._faint or self._run or self._aside is not None)
+        # What is as faint as the room holds back an order, but nothing else.
+        self.wire.speech_pending = bool(self._faint or self._run or self._aside is not None and (self._aside_loud or not self.wire.body_runs))
         turn = self._turn
         if hearing or started:
             self._aside, self._aside_s = None, 0.0
         else:
-            await self._listen_aside(audio, aside)
+            await self._listen_aside(audio, aside, quiet and (self.wire.body_runs or room and self._overheard is not turn and self.wire.about_to_move(turn)))
         if turn is None:
             if started:
                 await self._open()
@@ -345,9 +353,11 @@ class TurnTaker:
                 await self.wire.ask(turn, paused=self._silence_s > 0)
         await self._silence(turn)
 
-    async def _listen_aside(self, audio: bytes, voice: bool) -> None:
-        """A voice under the floor: when it pauses, only a stop order in it counts."""
+    async def _listen_aside(self, audio: bytes, voice: bool, faint: bool) -> None:
+        """A voice under the floor, or `faint` as the room around a movement: when it pauses, only a stop order in it counts."""
         seconds = len(audio) / 2 / SERVER_RATE
+        self._aside_loud = voice or self._aside_loud and (faint or self._aside is not None)
+        voice = voice or faint and not self._aside_loud
         if self._aside is None:
             self._aside_s = self._aside_s + seconds if voice else 0.0
             if self._aside_s >= SHORTEST_S:
@@ -355,9 +365,15 @@ class TurnTaker:
             return
         self._aside += audio
         self._aside_quiet_s = 0.0 if voice else self._aside_quiet_s + seconds
-        if self._aside_quiet_s >= ASIDE_PAUSE_S or len(self._aside) / 2 / SERVER_RATE >= ASIDE_S:
+        if self._aside_quiet_s >= ASIDE_PAUSE_S or len(self._aside) / 2 / SERVER_RATE >= (ASIDE_S if self._aside_loud else FAINT_ASIDE_S):
             sound, self._aside, self._aside_s = self._aside, None, 0.0
-            await self._check_sound(sound)
+            if self._aside_loud:
+                self._aside_loud = False
+                await self._check_sound(sound)
+                return
+            waits = self._turn is not None and self._asked and self.wire.about_to_move(self._turn)
+            self._overheard = self._turn if waits else self._overheard
+            await self.wire.overhear(Turn(audio=bytearray(sound), holds=waits))
 
     def floor(self) -> float:
         """How loud a sound must be to come from the person."""
@@ -377,6 +393,10 @@ class TurnTaker:
 
     async def _silence(self, turn: Turn) -> None:
         """What the silence heard so far allows."""
+        if turn is self._back:
+            self._back = None
+            await self._goes_on(turn)
+            return
         if not turn.confirmed:
             self._judge_pause()
             if not self._run and self._ended():
@@ -462,6 +482,14 @@ class TurnTaker:
             logger.info("The server's words end later than the local ones: the turn is open again after {:.2f}s", self._silence_s)
         return opened
 
+    def _take_back(self, turn: Turn) -> bool:
+        """Its order is refused already. The answer should be one to all that was said, so the whole is asked again, by the task of the microphone:
+        then no sound is sent twice."""
+        again = turn is self._turn and self._asked and self.rules.merge and not (turn.spoken or turn.acted)
+        if again:
+            self._back = turn
+        return again
+
     def _ended_at_s(self) -> float:
         by_sound, whole = self._ended_by_sound_s(), said_in_full(self._first_words())
         if whole is None:
@@ -545,7 +573,7 @@ class TurnTaker:
         if turn.confirmed and (turn.spoken or turn.acted or not self.rules.merge):
             await self._open()
             return
-        self._asked, self.wire.hearing = False, self._beside is None
+        self._asked, self.wire.hearing, self._overheard = False, self._beside is None, None
         self._faint, self._doubt = 0, False  # the whole utterance is sent again
         self._silence_s, self._verdict, self._judged = 0.0, None, False
         await self.wire.withdraw(turn, question=True)

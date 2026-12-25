@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .counting import *  # noqa: F401,F403  the benches and tests know it all as hybrid.perception
-from .counting import Counter, Reading, _is_frame, _pack, _timed, _unpack, _with_ms, picture, serve  # noqa: F401
+from .counting import Counter, Reading, _is_frame, _pack, _timed, _with_ms, picture, serve  # noqa: F401
 from .people import Finder
 
 SIZE = 640  # input of both YOLO models

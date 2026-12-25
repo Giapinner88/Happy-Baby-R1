@@ -146,7 +146,7 @@ def said_in_full(text: str) -> str | None:
     words = _words(clause)
     if not words or _INTRO.fullmatch(" ".join(words)):
         return None
-    if router.stops(clause):
+    if words[-1] not in _LEADS_ON and router.stops(clause):
         return CLOSED
     end = len(words)
     while end:  # what only softens the end, or says who is meant

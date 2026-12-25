@@ -165,6 +165,8 @@ class Watcher:
             with self.front_lock:
                 if self.front:
                     self.front.forget()
+        if before and not self.doing:
+            self.wake.set()     # a gesture may wait for the next two pictures
 
     def answer(self, request):
         now = time.monotonic()
@@ -173,7 +175,8 @@ class Watcher:
             return {"entries": self.memory.recall(wanted, now), "paused": self.paused(), **self.counts}
         if request.get("op") == "front":
             with self.front_lock:
-                things = self.front.things(now) if self.front else None
+                known = self.front and ("after_s" not in request or self.front.seen_s > float(request["after_s"]))
+                things = self.front.things(now) if known else None
             return {} if things is None else {"things": things}   # an empty list says that it is free
         if request.get("op") == "follow":
             self.follow_until = now + min(FOLLOW_MAX_S, float(request["seconds"]))
@@ -312,7 +315,7 @@ def start(session, model_path, config_path, clients, path=None):
             sys.path.append(str(APP))
             from ai_modules.navigation.arm_room import Front
             watcher.front = Front.load(Path(config_path).with_name("approach.json"))
-        except Exception as error:      # gestures then know of nothing in front, as before; the searches lose nothing
+        except Exception as error:      # no gesture then, for nobody knows what is in front; the searches lose nothing
             print("no view of the room for the arms: %r" % error, file=sys.stderr, flush=True)
         watcher.serve(path or SOCKET)
         return watcher
@@ -348,6 +351,7 @@ def learn(folders, path=None):
     return _call({"op": "learn", "captures": [str(folder) for folder in folders]}, path).get("queued", 0) if folders else 0
 
 
-def front(path=None):
-    """What stands right before the robot, see arm_room.Front.things. None: nobody knows, also when the watcher does not run."""
-    return _call({"op": "front"}, path, .2).get("things")
+def front(path=None, after_s=None):
+    """What stands right before the robot, see arm_room.Front.things. None: nobody knows, also when the watcher does not run.
+    `after_s`: what was seen before this moment does not count, the robot has moved since."""
+    return _call({"op": "front", **({} if after_s is None else {"after_s": after_s})}, path, .2).get("things")

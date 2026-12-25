@@ -283,6 +283,78 @@ def test_the_assistant_tells_the_process_and_starts_it_again(monkeypatch):
     cli.Yolo({}, lambda config: None).tick("gesture")
 
 
+@pytest.fixture
+def kept(tmp_path, monkeypatch):
+    """cli.Yolo with sleeping processes and a clock that the test turns."""
+    from r1_assistant import cli
+    clock, started = [1000.], []
+    monkeypatch.setattr(cli, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(cli.Yolo, "BEAT", tmp_path / "yolo.beat")
+
+    def start(config):
+        started.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.PIPE))
+        return started[-1]
+    yolo = cli.Yolo({}, start)
+
+    def after(seconds, beat=False, action=None):
+        for _ in range(int(seconds)):
+            clock[0] += 1.
+            if beat:
+                yolo.BEAT.write_text(repr(clock[0]))
+            yolo.tick(action)
+        return len(started)
+    yield SimpleNamespace(yolo=yolo, started=started, after=after, clock=clock)
+    for process in started:
+        process.kill()
+        process.wait()
+        process.stdin.close()
+
+
+def test_a_hung_yolo_process_is_ended_and_started_again(kept, capfd):
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        kept.after(5)                                               # it loads
+        kept.after(20, beat=True, action="approach")
+        assert kept.after(kept.yolo.HUNG_S - 1) == 1 and kept.started[0].poll() is None
+        kept.yolo.tick(None)
+        kept.after(2)
+        assert kept.started[0].wait(5) == -9 and other.poll() is None    # only its own
+        kept.yolo.tick("walk")
+        assert len(kept.started) == 2 and kept.started[1].poll() is None and kept.yolo.told == "walk"
+        assert capfd.readouterr().err.count("the YOLO process hangs") == 1
+        assert kept.after(100) == 2 and kept.started[1].poll() is None   # the beat of the first one says nothing about the second: it loads
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_slow_a_busy_and_a_loading_yolo_process_are_left_alone(kept):
+    kept.after(kept.yolo.LOAD_S - 1)                                # a cold start beside Qwen
+    kept.after(1, beat=True)
+    for _ in range(20):
+        kept.after(kept.yolo.HUNG_S - 5, action="approach")         # a picture takes 25 s, in the middle of a walk
+        kept.after(1, beat=True, action="approach")
+    assert len(kept.started) == 1 and kept.started[0].poll() is None
+
+
+def test_a_process_that_never_works_is_not_started_in_a_tight_loop(kept):
+    def end():
+        for process in kept.started:
+            if process is not kept.started[-1] or kept.yolo.ending:
+                process.wait(5)
+    for _ in range(1000):
+        kept.after(1)
+        end()
+    assert 4 <= len(kept.started) <= 1000 // kept.yolo.LOAD_S + 1
+
+
+def test_one_that_the_driver_does_not_let_go_gets_no_second_one_beside_it(kept, capfd):
+    held = SimpleNamespace(poll=lambda: None, kills=0, stdin=kept.started[0].stdin)
+    held.kill = lambda: setattr(held, "kills", held.kills + 1)
+    kept.yolo.process = held
+    assert kept.after(600) == 1 and held.kills == 1 and capfd.readouterr().err.count("hangs") == 1
+
+
 # ---- the words ----
 def test_words_and_floors_are_those_of_the_search():
     names = ("chair", "fire extinguisher", "tv", "laptop")

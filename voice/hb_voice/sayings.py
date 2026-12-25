@@ -319,7 +319,7 @@ _lock = threading.RLock()  # the assistant service answers in threads
 
 def choose(lines) -> str:
     """One of them, not one that was used lately. It is only remembered by note(), because a sentence may still be refused."""
-    lines = tuple(lines)
+    lines = tuple(dict.fromkeys(lines))  # the same sentence twice is one, or all of them could be kept back
     fewest = min(2, len(lines) - 1)  # to keep back in a small group
     with _lock:
         lately = [line for line in reversed(_used) if line in lines][:min(NOT_AGAIN, max(len(lines) - 2, fewest))]

@@ -100,6 +100,14 @@ def test_the_file_of_the_project_is_whole_and_right():
     assert not re.search(r"(?i)api.?key *=|token *=|sk-|distance|vận tốc", content)
 
 
+def test_the_file_says_what_an_empty_line_means():
+    """toc_do and cau_cho_bat_dau_s have another value in the file than in the code: 1.0 keeps the name of the paid ElevenLabs sound."""
+    content = FILE.read_text(encoding="utf-8")
+    assert content == settings.text(settings.read(FILE)[0])
+    for name in ("toc_do", "cau_cho_bat_dau_s"):
+        assert f"để trống là {settings.DEFAULTS[name]}" in settings.SETTINGS[name].about
+
+
 def test_no_setting_has_a_second_place():
     tuning = yaml.safe_load((ROOT / "voice/config/tuning.yaml").read_text(encoding="utf-8"))
     gone = {"tts": ("provider", "voice", "stability", "similarity_boost", "reader"), "input": ("source", "gain_db", "min_speech_peak", "mic_source_cue"),
