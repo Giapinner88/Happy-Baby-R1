@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 PATH = Path("/etc/hb/giong_noi.conf")
+LOCAL_VOICES = ("truc_ly", "be_trai")  # made on the robot, see nano_voice.py
 VOICES = ("marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse")
 LIVE = "đổi ngay khi robot rảnh, không khởi động lại gì"
 VOICE = "khởi động lại dịch vụ giọng nói, khoảng 20 giây"
@@ -38,13 +39,13 @@ class Setting(NamedTuple):
 
 GROUPS = {
     "Câu nói và giọng": {
-        "bo_cau": Setting("HB_LINE_SET", ("mac_dinh", "nghe_an"), "mac_dinh", "Bộ câu: mac_dinh, nghe_an (chỉ có giọng marin)", live=True),
-        "giong_doc": Setting("HB_TTS_VOICE", ("happybaby", *VOICES, "realtime"), "marin", "marin, cedar, alloy, ash, ballad, coral, echo, sage, shimmer, verse, happybaby (tự dùng ElevenLabs), realtime", paid=True, tuned=True),
-        "giong_du_phong": Setting("HB_TTS_BACKUP", (*VOICES, "khong"), "marin", "Giọng OpenAI thay khi happybaby hỏng, hoặc khong", paid=True, tuned=True),
-        "mo_hinh_doc": Setting("HB_TTS_MODEL", r"[\w.:-]{1,60}", "gpt-realtime-2.1-mini", "Mô hình đọc", paid=True, tuned=True),
+        "giong_doc": Setting("HB_TTS_VOICE", (*LOCAL_VOICES, "happybaby", *VOICES, "realtime"), "truc_ly", "Miễn phí, đọc trên robot: truc_ly, be_trai. Của OpenAI: realtime và [$] marin, cedar, alloy, ash, ballad, coral, echo, sage, shimmer, verse. ElevenLabs: [$] happybaby", paid=True, tuned=True),
+        "bo_cau": Setting("HB_LINE_SET", ("mac_dinh", "nghe_an"), "mac_dinh", "Bộ câu: mac_dinh, nghe_an (với giọng truc_ly, be_trai, marin)", live=True),
+        "giong_du_phong": Setting("HB_TTS_BACKUP", (*VOICES, "khong"), "marin", "Giọng OpenAI thay khi truc_ly, be_trai hoặc happybaby hỏng, hoặc khong. Chỉ [$] khi giong_doc = happybaby", paid=True, tuned=True),
+        "mo_hinh_doc": Setting("HB_TTS_MODEL", r"[\w.:-]{1,60}", "gpt-realtime-2.1-mini", "Mô hình đọc của giọng OpenAI. Không [$] khi giong_doc = truc_ly, be_trai, realtime", paid=True, tuned=True),
         "happybaby_on_dinh": Setting("HB_LABS_STABILITY", (0., 1.), "0.75", "Chỉ happybaby: độ ổn định, 0.0 đến 1.0, nên từ 0.5", paid=True, tuned=True),
         "happybaby_giong_mau": Setting("HB_LABS_SIMILARITY", (0., 1.), "0.85", "Chỉ happybaby: độ giống giọng mẫu, 0.0 đến 1.0", paid=True, tuned=True),
-        "chuan_bi_cau": Setting("HB_PREPARE_LINES", ("auto", "none"), "auto", "Làm sẵn tiếng cho câu còn thiếu (tốn phí): auto, none"),
+        "chuan_bi_cau": Setting("HB_PREPARE_LINES", ("auto", "none"), "auto", "Làm sẵn tiếng cho câu còn thiếu: auto, none. truc_ly, be_trai miễn phí, giọng khác tốn phí"),
     },
     "Loa": {
         "am_luong": Setting("HB_VOICE_VOLUME", (0, 100), "100", "Mọi âm thanh trừ cảnh báo, 0 đến 100 (to nhất)", live=True, tuned=True),
@@ -72,6 +73,9 @@ GROUPS = {
         "cau_cho_nhieu_nhat": Setting("HB_WAIT_MOST", (0, 20), "5", "Khi đang tìm: tối đa 0 đến 20 câu mỗi lần", live=True),
         "cau_cho_khi_nghi": Setting("HB_THINK_LINE", (0, 1), "1", "Nói một câu ngắn khi cần nghĩ câu trả lời: 1 có, 0 không", live=True),
         "cau_cho_nghi_lau_s": Setting("HB_THINK_LONG_S", (3, 20), "5", "Nghĩ lâu hơn 3 đến 20 giây thì nói thêm một câu", live=True),
+    },
+    "Cử chỉ": {
+        "cu_chi_khi_noi": Setting("HB_MANNERS", (0, 1), "1", "Cử chỉ nhỏ khi nghe, nghĩ và nói: 1 có, 0 không", live=True),
     },
 }
 SETTINGS = {name: setting for group in GROUPS.values() for name, setting in group.items()}
@@ -154,7 +158,7 @@ def text(values: dict | None = None) -> str:
     for group, members in GROUPS.items():
         out += ["", f"# {group}"]
         for name, setting in members.items():
-            marks = ("" if setting.live else " [*]") + (" [$]" if setting.paid else "")
+            marks = ("" if setting.live else " [*]") + (" [$]" if setting.paid and "[$]" not in setting.about else "")
             out += [f"{name + ' = ' + (values or {}).get(name, setting.default):<36} # {setting.about}{marks}"]
     return "\n".join(out) + "\n"
 
@@ -165,6 +169,14 @@ def differing(old: dict, new: dict) -> list:
         chosen = values.get(name, DEFAULTS[name])
         return chosen if isinstance(SETTINGS[name].allowed, str) or isinstance(SETTINGS[name].allowed[0], str) else float(chosen)
     return [name for name in SETTINGS if value(old, name) != value(new, name)]
+
+
+def costs(name: str, now: dict) -> bool:
+    """Whether another value of this setting has the fixed sentences made and paid for again, with the voice that is chosen now."""
+    voice = now["giong_doc"]
+    if voice in (*LOCAL_VOICES, "realtime"):
+        return False
+    return name == "toc_do" and voice == "happybaby" or SETTINGS[name].paid and (voice == "happybaby" or not name.startswith(("happybaby_", "giong_du_phong")))
 
 
 def changed(old: Path, new: Path) -> int:
@@ -180,12 +192,11 @@ def changed(old: Path, new: Path) -> int:
     before = read(old)[0]  # what the robot could not use there it does not use now
     names = differing(before, values)
     now = {**DEFAULTS, **values}
-    unused = {"happybaby": (), "realtime": SETTINGS}.get(now["giong_doc"], [name for name in SETTINGS if name.startswith(("happybaby_", "giong_du_phong"))])
-    paid = [name for name in names if SETTINGS[name].paid and name not in unused or name == "toc_do" and now["giong_doc"] == "happybaby"]
+    paid = [name for name in names if costs(name, now)]
     if paid:
         print(f"giong_noi.conf, {', '.join(paid)}: {PAID}", file=sys.stderr)
-    if now["bo_cau"] == "nghe_an" and (now["giong_doc"], now["mo_hinh_doc"]) != ("marin", DEFAULTS["mo_hinh_doc"]):
-        print("giong_noi.conf: bộ nghe_an chỉ có tiếng làm sẵn cho giọng marin với mô hình đọc mặc định. Với giọng khác robot sẽ nói bộ mac_dinh.",
+    if now["bo_cau"] == "nghe_an" and now["giong_doc"] not in LOCAL_VOICES and (now["giong_doc"], now["mo_hinh_doc"]) != ("marin", DEFAULTS["mo_hinh_doc"]):
+        print("giong_noi.conf: bộ nghe_an dùng được với giọng truc_ly, be_trai, và marin với mô hình đọc mặc định. Với giọng này robot sẽ nói bộ mac_dinh.",
               file=sys.stderr)
     print("none" if not names else "live" if all(SETTINGS[name].live for name in names) else "voice")
     return 0

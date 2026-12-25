@@ -20,7 +20,7 @@ from pathlib import Path
 from loguru import logger
 
 from . import deeds, lines, movement, sayings, social_gesture, talk_models
-from .camera_consent import clear_order, may_be_order, perhaps_to
+from .camera_consent import about_bodies, clear_order, may_be_order, perhaps_to
 from .kb002 import arithmetic, knowledge as kb, numbers_vi, router, stage2, v3
 from .kb002.dispatch import Dispatcher
 from .kb002.evidence import Ledger
@@ -37,6 +37,8 @@ FACTS = frozenset({"fact", "fact_selected"})
 # Reasons of an answer that needs the tools, or that talks about them.
 TOOLS = frozenset({"which", "count_clarify", "describe", "look", "look_offer", "front_gate", "past", "no_camera_capture",
                    "no_camera_obs", "no_scene_vision", "photo_cancelled", "gesture", "gesture_capability", "stop"})
+
+COUNTABLE = (None, "look", "answer to a question", "sounds like an order")  # of _at_once(): a count needs no tool then
 
 _ORDER = re.compile(  # to the robot; one that is no order after all loses nothing by being handed over
     r"^(?:(?:robot|r1|bạn|em|cậu|này|ê|ơi|nào|hãy|giúp|cho|mình|con|cháu|nhờ|muốn|ra|thử|vậy|thế|thì|rồi|à|ừ|còn) )*"
@@ -132,6 +134,10 @@ class _Core(Dispatcher):
 
     async def _answer_v3(self, question, offer, reply, **kwargs):
         safe = v3.safety_hard_check(question) is None
+        if safe and (unit := self.shown(question)):
+            reply.trace.update({"llm_calls": 0, "llm_attempts": 0, "llm_timeouts": 0, "handler": "shown"})
+            self.v3_state.last_speech_act = "count_now"
+            return await self._count(reply, unit, router.normal(question))
         tale = self.tales.pick(question) if self.tales and safe else None
         said = router.normal(question)
         if tale is None and safe and (owner := _OWNER.search(said)) and not self.active:
@@ -159,6 +165,8 @@ class _Core(Dispatcher):
         if self.facts_only and why not in FACTS:
             raise HandOver(self.facts_only)
         guessed = reply.trace.get("llm_calls", 0) > 0
+        if why == "look" and told:
+            return await super()._say(reply, text, told)    # it has looked itself
         if why in TOOLS and self._is_told():
             return await self._as_talk(reply)
         # "How heavy is an elephant?" and "how many weeks has a year?" are no sums.
@@ -195,14 +203,30 @@ class _Core(Dispatcher):
         return await self._answer_v3_chat(reply, question)
 
     def _is_told(self):
-        return self.asked is not None and about_person(router.normal(self.asked))
+        return self.asked is not None and (about_person(router.normal(self.asked)) or about_bodies(self.asked))
 
-    async def _count(self, reply, *_, **__):
+    def shown(self, text):
+        """What these words want to have looked at, when the robot can judge that itself: "ngón", "số" or None."""
+        said = router.normal(text)
+        if self.look is None or about_person(said) or about_bodies(text):
+            return None
+        asked = self._counts(said)
+        state = self.v3_state
+        again = None if asked else v3.resolve_observation_query(text, state.last_count_unit, state.last_speech_act)  # "còn bây giờ?"
+        unit = asked.unit if asked and asked.when == "now" else again["unit"] if again and again["op"] == "now" else None
+        return unit if unit in self.look.UNITS else None
+
+    async def _count(self, reply, unit, said=""):
+        if self._is_told():
+            return await self._as_talk(reply)
+        if self.look is None or unit not in self.look.UNITS:
+            raise HandOver("look")
+        return await super()._count(reply, unit, said)
+
+    async def _describe(self, reply, *_):
         if self._is_told():
             return await self._as_talk(reply)
         raise HandOver("look")
-
-    _describe = _count
 
     async def _answer_past_observation(self, reply, *_):
         if self._is_told():
@@ -254,7 +278,7 @@ class LocalTalk:
             self._said.append(text)
 
         self._core = _Core(ledger, self._knowledge, look=None, models={}, speak=speak, tools=("cancel_task", "perform_gesture"),
-                           v3_llm=llm, first_piece_s=budget_s, turn_budget_s=budget_s, confirm_s=15.0,
+                           v3_llm=llm, first_piece_s=budget_s, turn_budget_s=budget_s, look_s=budget_s, confirm_s=15.0,
                            after_cloud=lambda: self._cloud_last)
         self._core.place = setting()
         try:
@@ -301,14 +325,27 @@ class LocalTalk:
         """This gesture ran without KB002: "làm lại đi" means it."""
         self._core.v3_state.last_action = {"kind": "gesture", "id": gesture_id}
 
-    @staticmethod
-    def only_talk(text: str) -> bool:
-        """"Alo, nghe rõ không?" wants an answer. The Realtime model has waved a second time to it (2026-12-24)."""
-        return v3.fast_social_act(text) == "check_in"
+    @property
+    def look(self):
+        """LocalLook, or None: then every picture goes to the model."""
+        return self._core.look
+
+    @look.setter
+    def look(self, look) -> None:
+        self._core.look = look
+
+    def only_talk(self, text: str) -> bool:
+        """"Alo, nghe rõ không?" wants an answer. The Realtime model has waved a second time to it (2026-12-24). A look of the robot
+        itself needs no model either."""
+        return v3.fast_social_act(text) == "check_in" or self._core.shown(text) is not None and self._at_once(text) in COUNTABLE
 
     def needs_look(self, text: str) -> bool:
         """Only a picture answers it."""
         return self._at_once(text) == "look"
+
+    def is_talk(self, text: str) -> bool:
+        """KB002 answers it itself, without the tools."""
+        return self._at_once(text) is None
 
     def thinks(self, text: str, step: str = "") -> str | None:
         """The kind of a sentence that fills the time until a model has its answer to these words ("maths" or "talk"), None for no sentence.
@@ -363,6 +400,8 @@ class LocalTalk:
         self._question = text
         self._before = self._snapshot()
         why = self._at_once(text)
+        if why in COUNTABLE and core.shown(text):
+            why = None
         running, said = self.events, router.normal(text)
         # "Gửi xe ở đâu?" sounds like a search, but the event may have the answer.
         core.facts_only = why if running and why in ("look", "action", "distance") and not _ORDER.search(said) else None

@@ -24,7 +24,7 @@ nguyên phần đó và nói ra. Nếu mã mới không qua kiểm tra với b�
 5. Có lỗi ở bước 4 thì tự trả lại bản trước.
 
 Chỉ đổi `voice/config/giong_noi.conf` thì không build, không kiểm tra lại từ đầu. Có mục robot tự đọc lại, có mục cần khởi động lại
-`hbnew_voice`; lệnh tự biết. Đổi giọng hoặc mô hình đọc thì câu cố định phải làm lại tiếng và tốn tiền: lệnh báo trước khi gửi.
+`hbnew_voice`; lệnh tự biết. Đổi sang giọng OpenAI hoặc ElevenLabs, hay đổi mô hình đọc của chúng, thì câu cố định phải làm lại tiếng và tốn tiền: lệnh báo trước khi gửi.
 
 `giong_noi.conf` được ưu tiên hơn các dòng `HB_...` cùng loại trong `/etc/hb_new/stack.env`. Lệnh in ra những dòng không còn tác dụng, và hỏi
 một lần cho mỗi giá trị như vậy. Khóa API vẫn chỉ nằm trong `stack.env` và không bao giờ được in.
@@ -45,6 +45,8 @@ Không có người trả lời và không có cờ thì lệnh dừng.
 ## Tệp nào đi, tệp nào ở lại
 
 - Chỉ có trên robot thì được giữ: `build/`, `.venv/`, mô hình, nhật ký, khóa trong `/etc/hb_new/stack.env`, âm thanh trong `/var/lib`.
+- Mô hình của giọng nói (`voice/models/`) không nằm trong git. Lệnh gửi tệp nào đúng mã trong `voice/config/models.sha256` và in ra ở `--dry-run`.
+  Máy không có mô hình thì lệnh báo và giữ nguyên mô hình đang có trên robot.
 - Tệp bị xóa khỏi thư mục dự án chỉ bị xóa trên robot nếu một lần cài trước đã chép nó lên. Tệp bị ẩn bởi sparse checkout không tính là xóa.
 - Không gửi: `.git`, test, khóa, tệp lạ. Tệp mã mới chưa vào git vẫn được gửi. Lệnh in cả hai loại.
 - `/etc/hb_new/assistant/approach.json` và `robot.json` được viết lại từ `assistant/config/`, nên sửa giới hạn đi ở đó.

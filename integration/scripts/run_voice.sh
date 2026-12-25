@@ -27,6 +27,7 @@ if [[ -f "$ASSISTANT_DIR/overlay/sitecustomize.py" && -f /etc/hb/assistant_enabl
     # Hands-free turn taking and Qwen from assistant/config/model_routing.json; a value in stack.env wins (HB_TURN_STRUCTURE=s0: the old way).
     TURN_ENV="$("$PYTHON" "$ASSISTANT_DIR/runtime/r1_assistant/profile.py" voice)"
     while IFS='=' read -r name value; do [[ -n "${!name:-}" ]] || export "$name=$value"; done <<<"$TURN_ENV"
+    export HB_YOLOE_WORDS="$ASSISTANT_DIR/models/yoloe26m"   # the robot counts fingers itself, see docs/voice.md
     export PYTHONPATH="$ASSISTANT_DIR/overlay:$ASSISTANT_DIR/runtime:$VOICE_DIR${PYTHONPATH:+:$PYTHONPATH}"
 elif [[ -f "$OBJECT_SEARCH_OVERLAY/sitecustomize.py" && -f /etc/hb/object_search_enabled ]]; then
     export R1_P5_VOICE_ENABLED=1 R1_P5_PORT=5591

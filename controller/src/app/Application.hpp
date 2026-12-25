@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+#include <random>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -326,8 +328,13 @@ private:
     float gesture_handover_log_s_ = 0.0f;
     std::array<std::string, 9> gesture_slot_{};   // idx 1..8; [0] không dùng
     float voice_gesture_poll_accum_s_ = 0.1f;
-    bool voice_gesture_marker_fresh_ = false;
-    bool voice_gesture_latched_ = false;
+    // Cử chỉ nhỏ khi trò chuyện: trạng thái do hb_voice ghi (listen, think, talk; thêm " head" khi có vật ở gần).
+    std::string voice_manner_;
+    std::map<std::string, std::vector<std::string>> manner_clips_;   // trạng thái -> tên clip
+    std::string manner_state_, manner_last_;
+    float manner_pause_s_ = 0.0f;
+    float manner_ended_s_ = 1e3f;   // từ lần cuối một manner còn chạy
+    std::minstd_rand manner_random_{std::random_device{}()};
     bool voice_gesture_auto_enabled_ = false;
     bool voice_gesture_movement_blocked_ = false;
     float voice_gesture_still_s_ = 0.0f;
@@ -339,8 +346,9 @@ private:
     std::string voice_command_gesture_id_;
     void InitGestures();
     void HandleGestureTrigger(const InputCommand& cmd);
-    bool VoiceGestureSpeaking();
-    void HandleVoiceGesture(bool movement_blocked);
+    void InitManners();
+    void PollVoiceManner();
+    void HandleVoiceGesture(bool blocked);
     void ProcessVoiceGestureOwnerRequest(bool gesture_can_overlay, bool guard_bad,
                                          bool history_ready, bool movement_requested,
                                          bool teleop_owns_upper_body);

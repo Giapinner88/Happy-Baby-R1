@@ -165,10 +165,11 @@ class SpeechDetector:
 class TurnTaker:
     def __init__(self, rules: Rules, service, *, min_speech_peak: int = 0, model_path: str | None = None,
                  judge=None, detector: SpeechDetector | None = None, on_merge=None, on_end=None,
-                 on_cut=None) -> None:
+                 on_cut=None, ears=None) -> None:
         self.rules = rules
         self._service = service  # ServerTurnRealtimeLLMService
         self.wire = TurnWire(service)
+        self.wire.ears, self.wire.recheck = ears, self._recheck  # LocalWords
         self._model_path = model_path
         self._judge = judge
         self._detector = detector or SpeechDetector(min_speech_peak)
@@ -177,6 +178,7 @@ class TurnTaker:
         self._pool = ThreadPoolExecutor(1, thread_name_prefix="hb-turn-judge")
         self._judging: asyncio.Future | None = None
         self._loading: asyncio.Task | None = None
+        self._loading_ears: asyncio.Task | None = None
         self._prepared_at: deque[float] = deque(maxlen=rules.max_prepared_per_minute)
         self._turn: Turn | None = None  # HEARING or ASKED; None is IDLE
         self._asked = False
@@ -201,6 +203,8 @@ class TurnTaker:
         await asyncio.shield(self._loading)
 
     async def _load(self) -> None:
+        if self.wire.ears is not None:  # nobody waits for it: until it is ready the turns end as without it
+            self._loading_ears = asyncio.create_task(self.wire.ears.load())
         try:
             await asyncio.to_thread(self._detector.load)
         except Exception as error:
@@ -237,6 +241,8 @@ class TurnTaker:
         if self._loading is not None:
             self._loading.cancel()
         self._pool.shutdown(wait=False, cancel_futures=True)
+        if self.wire.ears is not None:
+            self.wire.ears.close()
         self._detector.close()
 
     def _forget_audio(self) -> None:
@@ -336,7 +342,7 @@ class TurnTaker:
                 self._asked, self.wire.hearing = True, False
                 self._faint, self._doubt = 0, False
                 turn.loud = loudness(bytes(turn.audio), SERVER_RATE)
-                await self.wire.ask(turn)
+                await self.wire.ask(turn, paused=self._silence_s > 0)
         await self._silence(turn)
 
     async def _listen_aside(self, audio: bytes, voice: bool) -> None:
@@ -440,8 +446,24 @@ class TurnTaker:
         text = self._known_words()
         return bool(text) and bool(_LAST_WORD.search(text) or agrees(text) and not HUM.fullmatch(text))
 
+    def _first_words(self) -> str:
+        """The same, and until the server's words are there those that were read here. Only for the end of the turn, never for a tool."""
+        turn = self._turn
+        if self._asked and turn is not None and turn.text is None and turn.prepared < 3:
+            return turn.local_text or ""
+        return self._known_words()
+
+    def _recheck(self, turn: Turn) -> bool:
+        """The server's words are there. When the words read here have ended the turn, and these say that it may go on, it stays open for
+        the rest of its silence, unless something of the answer is on its way to the speaker."""
+        ended, turn.ended_here = turn.ended_here, False
+        opened = ended and turn is self._turn and bool(turn.text.strip()) and not self._ended() and self.wire.reopen(turn)
+        if opened:
+            logger.info("The server's words end later than the local ones: the turn is open again after {:.2f}s", self._silence_s)
+        return opened
+
     def _ended_at_s(self) -> float:
-        by_sound, whole = self._ended_by_sound_s(), said_in_full(self._known_words())
+        by_sound, whole = self._ended_by_sound_s(), said_in_full(self._first_words())
         if whole is None:
             return by_sound
         return min(by_sound, self.rules.unknown_s if whole == CLOSED else self.rules.may_go_on_s)
@@ -559,6 +581,7 @@ class TurnTaker:
 
     async def _end(self, turn: Turn) -> None:
         logger.info("Turn ended after {:.2f}s of silence, complete={}", self._silence_s, self._verdict)
+        turn.ended_here = turn.text is None and self._silence_s < self._ended_by_sound_s()
         self._note_loudness(turn)
         quiet = self.worn and turn.loud < MAX_FLOOR * self._least
         turn.await_text = quiet and turn.text is None

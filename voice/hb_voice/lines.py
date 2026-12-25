@@ -25,7 +25,8 @@ _HOLE = re.compile(r"\{(\w+)\}|%[sd]")
 _SENTENCE = re.compile(r"(?<=[.!?…])\s+")
 _LONGEST_RUN = 4  # sentences that belong together in one entry
 # The words of the set in the standard ones, for the checks of what a model has said (deeds.py).
-_PLAIN = {"chộ": "thấy", "mần": "làm", "nì": "nè", "mô": "đâu", "rứa": "vậy", "nớ": "đó", "ni": "này", "chừ": "giờ", "đàng": "đường", "chi": "gì"}
+_PLAIN = {"chộ": "thấy", "mần": "làm", "nì": "nè", "mô": "đâu", "rứa": "vậy", "nớ": "đó", "ni": "này", "chừ": "giờ", "đàng": "đường", "chi": "gì",
+          "nỏ": "không", "dừ": "giờ", "đạ": "đã", "dệ": "dễ", "sặn": "sẵn", "nầy": "này"}
 
 
 def _clean(text: str) -> str:

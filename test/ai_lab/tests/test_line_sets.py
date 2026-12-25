@@ -17,7 +17,7 @@ sys.path[:0] = [str(ROOT / "voice"), str(ROOT / "assistant/runtime"), str(ROOT /
 from hb_voice import deeds, inner_text, line_switch, lines, movement, own_lines, sayings, settings, waiting  # noqa: E402
 from hb_voice.openai_reader import INSTRUCTIONS, OpenAIReader  # noqa: E402
 
-APPROVED = "a66d3706b385d804bae17609920f865e51abe2ebfc8f8180546f2c0e3d9b1516"
+APPROVED = "32c30f01bae06470c035316ecfc9f15aba0272054fa193df6fe304551adcf94a"
 COMMAND = ROOT / "integration/scripts/giong_noi.py"
 
 
@@ -123,6 +123,25 @@ def test_a_walk_is_still_asked_about_and_agreed_to():
 def test_a_claim_in_the_other_words_is_still_a_claim():
     lines.use(nghe_an())
     assert deeds.claimed("Mình quay xong rồi nì.") == {"turn": True} and "find" in deeds.claimed("Mình đã chộ cái ghế rồi hè.")
+    assert deeds.claimed("Dừ mình đạ quay xong rồi nầy.") == {"turn": True}
+
+
+def test_the_other_words_for_no_are_a_no():
+    lines.use(nghe_an())
+    for text in ("Mình vẫn nỏ tìm thấy cái ghế.", "Mình nỏ thấy cái ghế mô.", "Mình nỏ chộ cái ghế rồi.", "Mình nỏ quay được rồi.", "Mình vẫn nỏ đi tới cái ghế.",
+                 "Mình nỏ mần được.", "Mình nỏ mần được mô, mình nỏ vẫy tay rồi."):
+        assert deeds.claimed(text) == {}, text
+    for text in ("Mình nỏ đi được.", "Mình nỏ thể đi mô.", "Mình nỏ có chân."):
+        assert deeds.denies(text), text
+    for text in ("Mình nỏ thấy cái ghế.", "Mình nỏ mần được.", "Dừ mình nỏ đi được xa."):
+        assert not deeds.denies(text), text
+    lines.use(None)
+    assert "find" in deeds.claimed("Mình vẫn nỏ tìm thấy cái ghế.")  # the standard set has no such word
+
+
+def test_ok_is_one_word_in_every_spelling():
+    from hb_voice.openai_reader import _words
+    assert _words("Ô cê bạn ơi!") == _words("ô kê bạn ơi") == _words("OK bạn ơi.") == ["ok", "bạn", "ơi"]
 
 
 def test_the_result_of_a_tool_comes_back_as_it_came():

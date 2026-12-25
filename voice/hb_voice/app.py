@@ -8,6 +8,7 @@ import base64
 import json
 import time
 import types
+from functools import partial
 
 from loguru import logger
 
@@ -59,18 +60,22 @@ from pipecat.workers.runner import WorkerRunner
 from .camera_client import CameraWorkerClient
 from .camera_consent import CameraConsent
 from .config import VoiceConfig
+from . import manners
 from .gate import AudioGate, GateSnapshot
 from .gesture_tools import GESTURE_TOOL_INSTRUCTIONS, GestureToolController
 from .gesture_response import GestureResponseGuard
 from .inner_text import InnerTextFilter
 from .input import AlsaMicBridge, RobotMicFallback, UnitreeMicBridge
 from .hearing import Transcriber
+from .local_look import LocalLook, service_worker
 from .local_talk import from_env as local_talk_from_env
+from .local_words import LocalWords
 from .latency import (
     GestureTurnGuardProcessor,
     TurnLatencyTracker,
 )
 from . import line_switch, lines, own_lines, sayings, settings, waiting
+from .nano_reader import NanoReader
 from .openai_reader import ANSWER_FOLLOWS, OpenAIReader, OpenAIReaderTTSService
 from .output import UnitreeSpeakerBridge
 from .resilience import (
@@ -547,7 +552,8 @@ def _create_external_tts(
     if config.tts_provider == "openai":
         return None
 
-    reader = OpenAIReader(
+    kind = partial(NanoReader, local=config.reader_local, backup=config.reader_fallback) if config.reader_local else OpenAIReader
+    reader = kind(
         api_key=config.api_key,
         model=config.reader_model,
         voice=config.reader_voice,
@@ -680,6 +686,7 @@ async def run_bot(
         _paired_user_aggregator=user_aggregator,
     )
 
+    counter = None  # the process that reads fingers and numbers, the same one in every session
     turns: TurnTaker | None = None
     if turn_rules is not None:
         turns = TurnTaker(
@@ -690,11 +697,14 @@ async def run_bot(
             on_merge=user_aggregator.reset,  # the first half; the whole utterance is transcribed again
             on_end=latency_tracker.start_turn,
             on_cut=consent.cut_off,
+            ears=LocalWords(),
         )
         llm.set_turn_taker(turns, context)
         turns.wire.consent = consent
         if config.tts_provider != "openai":  # the Realtime voice cannot speak a text of somebody else
             turns.wire.local = local_talk_from_env()
+        if turns.wire.local is not None and (counter := service_worker()) is not None:
+            turns.wire.local.look = LocalLook(vision_controller, consent, counter)
         logger.info("Hands-free turns are decided on the robot: {} model={}", turn_rules, turn_model or "bundled")
     connect_transcripts(llm, user_aggregator, consent, latency_tracker, local_turns=turns is not None)
 
@@ -1273,6 +1283,7 @@ async def run_bot(
     camera_warm_task: asyncio.Task | None = None
     turn_load_task: asyncio.Task | None = None
     lines_task: asyncio.Task | None = None
+    manners_task: asyncio.Task | None = None
 
     def nothing_said() -> bool:
         now = gate.snapshot
@@ -1292,6 +1303,8 @@ async def run_bot(
             turn_load_task = asyncio.create_task(turns.load(), name="hb-turn-models")
         if talk_over is not None:
             await talk_over.use(active_mic_source)
+        if counter is not None:
+            await asyncio.to_thread(counter.start)  # only in the first session, or when it died: its models stay loaded
         # Warm in the background; the Realtime connection does not wait for it.
         camera_warm_task = asyncio.create_task(vision_controller.start_camera_worker(), name="hb-camera-warm")
         await runner.add_workers(worker)
@@ -1302,8 +1315,14 @@ async def run_bot(
         lines_task = asyncio.create_task(line_switch.follow(
             idle=nothing_said, busy=own_lines.busy, sound_missing=external_tts.sound_missing if external_tts else None, changed=new_lines,
             take=new_loudness), name="hb-settings")
+        manners_task = asyncio.create_task(manners.follow(
+            lambda: "" if vision_controller.looking else turns.wire.manner() if turns is not None else "talk" if gate.snapshot.voice_speaking else ""),
+            name="hb-manners")
         await runner.run()
     finally:
+        if manners_task is not None:
+            manners_task.cancel()
+            await asyncio.gather(manners_task, return_exceptions=True)
         if watchdog_task:
             watchdog_task.cancel()
             await asyncio.gather(watchdog_task, return_exceptions=True)
@@ -1319,6 +1338,8 @@ async def run_bot(
             turns.close()
         if talk_over is not None:
             talk_over.close()
+        if counter is not None:
+            counter.forget()  # the questions of this session, not the models
         await vision_controller.close_camera_worker()
         await gate.stop()
         runtime_status.update(

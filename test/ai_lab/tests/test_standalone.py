@@ -23,14 +23,16 @@ from hybrid import dialogue, knowledge as kb  # noqa: E402
 from test_evidence_dispatch import World  # noqa: E402  the same fake camera, models and speaker
 
 # Every file of kb002/ and hybrid/ is in one of these lists, so that a new one cannot slip in unchecked.
-CORE_RUNTIME = ("__init__.py", "arithmetic.py", "claim_check.py", "dialogue.py", "dispatch.py", "evidence.py", "gestures.py",
-                "knowledge.py", "looking.py", "memory.py", "numbers_vi.py", "router.py", "stage2.py", "v3.py", "rag_v4.py", "tts_norm_vi.py")
-LAB_RUNTIME = ("__init__.py", "budget.py", "eyes.py", "filler.py", "perception.py", "trace.py", "vlm.py")
+CORE_RUNTIME = ("__init__.py", "arithmetic.py", "claim_check.py", "counting.py", "dialogue.py", "digits.py", "dispatch.py", "evidence.py",
+                "eyes.py", "gestures.py", "hand_model.py", "knowledge.py", "looking.py", "memory.py", "numbers_vi.py", "people.py", "router.py", "stage2.py", "v3.py", "rag_v4.py", "tts_norm_vi.py")
+LAB_RUNTIME = ("__init__.py", "budget.py", "filler.py", "perception.py", "trace.py", "vlm.py")
+LOOKING = ("counting.py", "digits.py", "hand_model.py", "people.py", "perception.py")  # they load models, in a process of their own
 RUNTIME = [*(CORE / n for n in CORE_RUNTIME), *(HYBRID / n for n in LAB_RUNTIME)]
 # Offline tools and judges. They have no need of a particular machine either, so they are held to the same rule.
 TOOLS_CHECKED = ("knowledge_import.py", "metrics.py", "oracle.py", "splits.py", "vision_split.py", "person_admin.py")
 EXEMPT = {"arithmetic_bench.py": "benchmark", "blind_bench.py": "benchmark", "knowledge_bench.py": "benchmark",
-          "vision_bench.py": "benchmark", "look_bench.py": "benchmark",
+          "vision_bench.py": "benchmark", "look_bench.py": "benchmark", "hand_bench.py": "benchmark",
+          "hand_scenes.py": "puts public pictures of hands into rooms for hand_bench.py",
           "route_bench.py": "benchmark of a llama-server on this machine", "route_run.sh": "benchmark, starts that server",
           "vision_fetch.py": "fetch script for public pictures", "inventory.py": "records git and GPU of a measurement run", "person_identity.py": "uses os for atomic chmod 0600 local profile persistence"}
 DATA = ("knowledge/system.txt", "knowledge/general.json", "knowledge/events/*.json", "knowledge/samples/*.json")
@@ -92,11 +94,15 @@ def test_runtime_modules_need_the_standard_library_and_the_router_only(path):
     name, names = path.name, imported(path)
     if path == HYBRID / "__init__.py":  # it only opens the way to kb002/
         names -= {"hb_voice"}
-    assert names - sys.stdlib_module_names <= {"router"} | ({"cv2", "mediapipe", "numpy", "onnxruntime"} if name == "perception.py" else set())
-    if name == "perception.py":  # a child process on a socket pair, never an address
-        text = path.read_text(encoding="utf-8")
-        assert "socketpair()" in text and ".connect(" not in text and ".bind(" not in text
+    packages = {"numpy", "onnxruntime", "PIL"} | ({"cv2"} if name == "perception.py" else set())
+    assert names - sys.stdlib_module_names <= {"router"} | (packages if name in LOOKING else set())
+    text = path.read_text(encoding="utf-8")
+    if name in ("counting.py", "perception.py"):  # a child process on a socket pair, never an address
+        assert ".connect(" not in text and ".bind(" not in text and (name == "perception.py" or "socketpair()" in text)
         names -= {"socket", "subprocess"}
+    if name == "people.py":  # a socket of this machine, never an address
+        assert "socket.AF_UNIX" in text and text.count(".connect(") == 1 and "AF_INET" not in text
+        names -= {"socket"}
     assert not names & NEEDS_A_PEER
 
 

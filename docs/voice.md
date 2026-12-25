@@ -89,6 +89,25 @@ và chuyện trò có nhóm câu riêng. Quá 5 giây tính từ lúc hết lư�
 
 Quy tắc nằm trong `voice/hb_voice/turn_taking.py` và `voice/hb_voice/request_end.py`.
 
+### Chữ robot tự nghe (Zipformer)
+
+Sau 0,2 giây im lặng, `voice/hb_voice/local_words.py` đọc âm thanh của lượt nói ngay trên robot, trong một tiến trình riêng, 2 luồng CPU, ưu
+tiên thấp. Chữ của OpenAI vẫn là chữ chính cho KB002, công cụ và mọi mệnh lệnh.
+
+- Chữ tự nghe chỉ giúp biết câu đã đủ ý chưa, với đúng các mốc chờ ở trên. Khi chữ của OpenAI về và cho thấy câu còn có thể nói tiếp thì
+  robot chờ tiếp, miễn là chưa nói gì.
+- Quá 2 giây mà OpenAI chưa trả chữ: KB002 trả lời câu trò chuyện bằng chữ tự nghe. Câu một từ, câu có số, lệnh và câu đáp cho câu hỏi của
+  robot thì không dùng chữ này, mà chuyển cho Realtime như trước. Lệnh dừng và "hạ tay xuống" thì được dùng ngay. Chữ tự nghe không bao giờ
+  làm robot đi, chỉ hay cử động tay, và không được tính là lời đồng ý. Chữ của OpenAI về sau đó không tạo thêm câu trả lời hay lệnh thứ hai.
+- Mất hẳn kết nối OpenAI thì phiên giọng nói khởi động lại và micro đóng như trước, nên chữ tự nghe không giúp được lúc đó.
+- Bấm nút để nói thì không dùng chữ tự nghe.
+- Dòng `Turn times` có thêm `local` (lúc có chữ tự nghe) và số lần hai bên cùng ý (`local text agrees, 12 of 14`), không ghi thêm lời nói nào.
+- Thiếu mô hình, sai mã SHA-256 hoặc tiến trình hỏng: log `No local words` hoặc `Local words ... not used any more`, robot chạy như trước.
+
+Mô hình là `zzasdf/viet_iter3_pseudo_label` trên Hugging Face, bản `e827965a37aab92a4455566fac49c0e80a23afef`, giấy phép Apache-2.0. Chỉ cần
+`onnxruntime` và `numpy` đã có sẵn. Đặt bốn tệp ghi trong `voice/config/models.sha256` vào `voice/models/zipformer-vi/` của thư mục dự án
+(khoảng 77 MB, git bỏ qua) rồi chạy `./hb_new.sh`. Robot không cần internet.
+
 ### Robot chỉ nói điều có thật
 
 - `voice/hb_voice/deeds.py` ghi lại công cụ nào thật sự đã chạy. Mô hình nói "mình quay rồi nha" mà không có công cụ nào
@@ -98,6 +117,52 @@ Quy tắc nằm trong `voice/hb_voice/turn_taking.py` và `voice/hb_voice/reques
 - Một lệnh rõ ràng đang chờ người nói im lặng thì không mất vì một tiếng động. Lệnh mới, "dừng" hoặc lời từ chối mới bỏ nó.
 - Cử chỉ chạy theo luật (`social_gesture.py`) hoặc theo công cụ, mỗi lượt chỉ một lần. Chữ chỉ cử chỉ nằm trong lệnh đi,
   tìm hoặc quay thì không làm tay robot cử động.
+
+### Robot tự đếm ngón tay và đọc số
+
+"Đây là mấy ngón tay?", "đây là số mấy?", "còn bây giờ?" được trả lời ngay trên robot. Ảnh không gửi đi đâu. Đường đi của một câu hỏi:
+
+1. KB002 đọc nghĩa câu hỏi (`voice/hb_voice/kb002/looking.py`). "Một bàn tay có mấy ngón?" là câu trò chuyện, không mở camera.
+2. Khi lượt nói đã chốt, robot chụp một ảnh mới (`voice/hb_voice/local_look.py`). Quy tắc đồng ý và khóa camera vẫn như cũ. Robot không tự đếm
+   khi đang có tác vụ hoặc trong 10 giây sau một động tác, vì tay của nó có thể nằm trong ảnh.
+3. Một tiến trình riêng (`voice/hb_voice/kb002/counting.py`) đọc ảnh:
+   - Mô hình bàn tay của MediaPipe tìm trong cả ảnh và trong từng ô ảnh. Kết quả rõ thì trả lời ngay, không hỏi YOLOE.
+   - Chỉ khi không thấy tay, tay quá nhỏ, hoặc chưa rõ tay của ai, `people.py` mới hỏi YOLOE đang chạy sẵn trên GPU xem người và tờ giấy ở
+     đâu, rồi MediaPipe nhìn gần vào từng người.
+   - Mỗi bàn tay được đếm hai lần, trong ảnh và trong ảnh lật gương. Hai lần khác nhau thì không có số.
+   - Hai tay của người đứng trước được cộng lại. Tay nhỏ hơn hẳn là của người phía sau và không được tính.
+   - Ngón cái nằm dọc theo nắm tay, hoặc chạm ngón trỏ thành vòng tròn, không phải ngón đang giơ.
+   - Chỉ thấy một bàn tay thì câu trả lời nói rõ "một bàn tay", vì bàn tay thứ hai có thể đã bị bỏ sót.
+   - `digits.py` đọc số có 1 đến 4 chữ số trên giấy, thẻ hoặc màn hình, chỉ khi số nằm trên tờ giấy hoặc cạnh bàn tay.
+4. Nhìn chưa rõ ngón tay: chụp lại một lần, vẫn chưa rõ thì mời người nói xòe tay ra. Không thấy tay, tay đang cầm vật, không chắc về số, camera
+   hoặc mô hình hỏng: chuyển cho Realtime với `inspect_camera` như trước, dùng luôn ảnh vừa chụp. Lý do chỉ nằm trong log, dòng `The robot looked itself for`.
+
+Tiến trình này chạy suốt thời gian dịch vụ giọng nói chạy, kể cả khi kết nối lại. YOLOE cũng luôn chạy sẵn. Vì vậy câu hỏi đầu tiên không phải
+chờ nạp mô hình. Trong vài giây đầu sau khi khởi động dịch vụ, câu hỏi được chuyển cho Realtime. RAM khoảng 260 MB, lúc nạp tới 390 MB.
+
+Mô hình đặt trong `voice/models/` (khoảng 47 MB, git bỏ qua, mã SHA-256 trong `voice/config/models.sha256`). Không cần thêm gói Python.
+Thiếu mô hình thì robot làm như trước.
+
+| Tệp | Nguồn | Giấy phép |
+|---|---|---|
+| `hands/palm_detection_full.onnx`, `hands/hand_landmark_full.onnx` | MediaPipe 0.10.18, đổi bằng `python -m tf2onnx.convert --tflite X.tflite --opset 13` | Apache-2.0 |
+| `digits/PP-OCRv6_det_small.onnx`, `digits/PP-OCRv6_rec_small.onnx` | PaddleOCR, bản ONNX của RapidOCR 3.10.0 | Apache-2.0 |
+
+YOLOE không đọc được chữ số: với các từ "digit 0" đến "digit 9" nó đúng 4 trên 36 ảnh có một chữ số. Vì vậy nó chỉ tìm người và tờ giấy.
+
+Riêng câu hỏi về số, khi MediaPipe chỉ thấy ngón tay thì YOLOE vẫn được hỏi thêm, vì bàn tay có thể đang cầm một tờ giấy.
+
+Kết quả ngày 2026-12-25 (đúng / sai / không trả lời):
+
+| Bộ ảnh | Kết quả |
+|---|---|
+| Video thật, một người ngồi trước, ba người phía sau, 116 khung có tay | 108 / 0 / 8, thu nhỏ 0,6 lần 108 / 1 / 7, 0,4 lần 92 / 1 / 23 |
+| Ảnh ghép không dùng để chỉnh, một bàn tay từ 0,7 đến 2 m | 144 / 8 / 40 |
+| Cùng bộ đó, 3 m | 16 / 2 / 30 |
+
+Quy tắc về ngón cái và người phía sau được viết sau khi xem video này, nên con số của video không phải là phép thử độc lập. Còn sai khi hai bàn tay
+bắt chéo ở xa. "Mấy ngón tay?" khi tay đang cầm tờ giấy có thể nhận một số sai (9 trên 156 ảnh ghép). Chưa đo trên camera của robot.
+Đo lại: `python -m hybrid.hand_bench` trong `test/ai_lab`.
 
 ### Đổi bộ câu và các cài đặt giọng nói
 
@@ -125,8 +190,32 @@ sudo python3 ~/HB_new/integration/scripts/giong_noi.py dat bo_cau nghe_an     # 
   Robot đợi tới khi không ai nói và không có việc đi, tìm, chỉ hay cử chỉ nào đang chạy rồi mới đổi.
 - Mã nguồn chỉ giữ câu chuẩn. Bộ Nghệ An nằm trong `voice/config/lines/nghe_an.json`, thay từng câu ở chỗ câu đi ra
   (`voice/hb_voice/lines.py`). Thiếu một câu hoặc thiếu tiếng làm sẵn thì robot giữ bộ cũ và ghi rõ lý do, không trộn hai bộ.
+  Với `truc_ly`, `be_trai` thì thiếu tiếng không phải là lý do: câu nào chưa có tiếng thì Nano đọc ngay lúc nói, không tốn tiền.
 - Tiếng làm sẵn của mỗi bộ có thư mục riêng: `own_lines` và `own_lines_nghe_an`. Robot chỉ làm thêm câu cho bộ đang dùng.
 - `am_luong` (một mức cho mọi âm thanh: mọi giọng, giọng mẫu, câu của bộ điều khiển, nhạc nhảy), `am_luong_canh_bao` (riêng cảnh báo pin, dừng an toàn, nhả lực và xung đột, thấp nhất 50), `nho_vat_s` và `cau_cho_*` cũng đổi ngay khi robot rảnh. Các cài đặt khác cần khởi động lại `hbnew_voice`. Khởi động lại dịch vụ này không dừng và không khởi động lại bộ điều khiển đang chạy.
+
+### Giọng đọc ngay trên robot (truc_ly, be_trai)
+
+Đổi giọng: sửa một từ ở dòng `giong_doc` đầu file `voice/config/giong_noi.conf` rồi chạy `./hb_new.sh`. Phần giọng nói khởi động lại, khoảng
+20 giây. Bộ câu, chỗ giữ tiếng làm sẵn và cách đọc tự theo giọng đó.
+
+- `truc_ly` (mặc định) là giọng nữ có sẵn của VieNeu-TTS v3 Nano. `be_trai` là giọng bé trai do VoxCPM2 tạo từ lời mô tả, không lấy từ em bé nào
+  có thật. Robot chỉ có số liệu của hai giọng, không có phần dùng để bắt chước giọng khác.
+- Câu cố định và câu trả lời tự do đều do một giọng đọc, cho cả hai bộ câu. Không tốn tiền và không cần mạng để đọc.
+- `voice/hb_voice/nano_voice.py` chạy mô hình trong tiến trình riêng, 4 luồng CPU, 8 bước. Nếu `onnxruntime` trên robot có GPU thì tự dùng GPU.
+  `voice/hb_voice/nano_reader.py` cắt câu dài ở chỗ ngắt hơi theo tốc độ máy đo được, để có tiếng sớm và không hở giữa chừng.
+- Câu cố định còn thiếu tiếng được làm dần khi robot rảnh và không có việc nào đang chạy.
+- Từ nào đọc sai thì thêm cách đọc vào mục `doc` của `voice/config/doc_nano.json`. Câu hiển thị và câu robot nhớ không đổi. Mục `lan` ghi lần đọc
+  rõ nhất của từng câu cố định, chọn bằng hai mô hình nhận dạng. Sửa file này thì robot làm lại tiếng các câu cố định, không tốn tiền.
+- Hỏng thì đổi sang `giong_du_phong` (OpenAI, tốn phí) tới hết phiên: không nạp được, một đoạn quá 8 giây chưa xong, hoặc ba đoạn liền chậm
+  hơn 3 giây và chậm hơn chính tiếng của nó. Khi đó bộ câu giữ nguyên và robot không
+  tự trả tiền làm sẵn câu nào. Câu cố định chưa có tiếng của giọng dự phòng chỉ được đọc, và trả tiền, khi robot nói câu đó. Sau khi đã sang
+  giọng dự phòng, đổi sang bộ còn thiếu tiếng của giọng này thì bị từ chối.
+- Xem giọng nào đang nói: tìm `GIỌNG ĐANG DÙNG` trong log của `hbnew_voice`.
+
+Mô hình là `pnnbao-ump/VieNeu-TTS-v3-Nano` bản `58743fbdfbc6675cfdbe7b6f6d75489660cb16d9`, phần đổi chữ sang âm là `sea-g2p` 0.13.0, đều theo
+giấy phép Apache-2.0. Không cần cài thêm gói Python. Đặt các tệp `nano-vi/` ghi trong `voice/config/models.sha256` vào `voice/models/nano-vi/` của
+thư mục dự án (khoảng 352 MB, git bỏ qua) rồi chạy `./hb_new.sh`.
 
 ### Giọng dự phòng
 
@@ -135,8 +224,9 @@ không tự trả lời.
 
 | `giong_doc` | Ai nói | KB002 |
 | --- | --- | --- |
+| `truc_ly` (mặc định), `be_trai` | Mô hình Nano trên robot. Khi hỏng thì OpenAI đọc thay | Bật |
 | `happybaby` | ElevenLabs. Khi ElevenLabs hỏng thì OpenAI đọc thay | Bật |
-| `marin` (mặc định), `cedar`, `sage`... | OpenAI đọc nguyên văn, không cần key ElevenLabs | Bật |
+| `marin`, `cedar`, `sage`... | OpenAI đọc nguyên văn, không cần key ElevenLabs | Bật |
 | `realtime` | Realtime tự nói | Tắt |
 
 - Tự đổi khi ElevenLabs từ chối vì chưa trả tiền, hết quota, sai quyền, kết thúc câu mà không có tiếng, hoặc khi không kết nối được sau các lần thử lại.
@@ -145,7 +235,7 @@ không tự trả lời.
 - Khi có người ngắt lời, câu đang đọc bị hủy và âm thanh tới muộn bị bỏ.
 - Giọng nói thay: `giong_du_phong`, đặt `khong` để tắt việc tự đổi. Mô hình đọc: `mo_hinh_doc`. File `assistant/config/tts_voice.json`
   chỉ dùng cho thử nghiệm, khi đặt `HB_TTS_CONFIG`.
-- Giọng dự phòng được nối sẵn khi `hb_voice` khởi động, nên lúc đổi giọng không mất thêm khoảng 1,4 giây để kết nối.
+- Với `happybaby`, giọng dự phòng được nối sẵn khi `hb_voice` khởi động, nên lúc đổi giọng không mất thêm khoảng 1,4 giây để kết nối.
 - Log khi đổi: `ElevenLabs is out (<lý do>): the OpenAI reader ... speaks for the rest of this session`.
 - Log khi mô hình đọc khác câu đã cho: `OpenAI reader said something else`.
 
@@ -158,7 +248,7 @@ ngay, không phải chờ giọng đọc 0,8 đến 1,2 giây.
   có thư mục này. Gỡ hay quay lại bản cũ cũng không xóa nó, vì âm thanh đã trả tiền.
 - Mỗi giọng có một bộ riêng, tên theo giọng, mô hình đọc và `INSTRUCTIONS` trong `voice/hb_voice/openai_reader.py`. Đổi một trong các
   thứ đó thì khoảng 260 câu phải trả tiền làm lại; đổi về giá trị cũ thì dùng lại tiếng cũ. Bộ của ElevenLabs chỉ được làm sau khi ElevenLabs đã nói trong phiên đó.
-- Các câu còn thiếu được làm lúc yên tĩnh, từng câu một, sau khi robot đã nói câu đầu tiên. Mỗi phiên tối đa 300 lần gọi, mỗi câu
+- Với giọng tốn phí, các câu còn thiếu được làm lúc yên tĩnh, từng câu một, sau khi robot đã nói câu đầu tiên. Mỗi phiên tối đa 300 lần gọi, mỗi câu
   tối đa 3 lần gọi tính qua mọi phiên. Khi hết tiền thì dừng sau một lần gọi.
 - `chuan_bi_cau = none` tắt việc làm sẵn. Mặc định `auto`: chỉ làm sẵn khi có thư mục cố định.
 - Câu trả lời tự do và lời người nói không bao giờ được giữ.
@@ -418,6 +508,7 @@ Thứ tự cắm đúng: **bật mic đeo trước, rồi mới cắm cục thu 
 - `voice/hb_voice/tts.py`: giọng ElevenLabs, nối lại và đổi sang giọng dự phòng.
 - `voice/hb_voice/openai_reader.py`: giọng OpenAI đọc nguyên văn.
 - `voice/hb_voice/local_talk.py`, `voice/hb_voice/kb002/`: KB002, trả lời hoặc chuyển cho Realtime.
+- `voice/hb_voice/local_look.py`, `voice/hb_voice/kb002/counting.py`: robot tự đếm ngón tay và đọc số.
 - `voice/hb_voice/talk_models.py`: mô hình bên trong KB002, Qwen hoặc OpenAI.
 - `voice/hb_voice/turn_wire.py`: giữ câu hỏi lại cho KB002 rồi đưa câu trả lời của nó vào cùng đường với OpenAI.
 - `voice/hb_voice/sayings.py`, `voice/hb_voice/waiting.py`: câu soạn sẵn, cách chọn và nhịp nói trong lúc làm và lúc nghĩ.

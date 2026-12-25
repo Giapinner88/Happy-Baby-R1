@@ -18,6 +18,7 @@ from loguru import logger
 from pipecat.services.openai.realtime import events
 
 from . import ASSISTANT_INTERFACE
+from . import manners
 from .camera_client import CameraWorkerClient, CameraWorkerError
 
 
@@ -131,6 +132,7 @@ class VisionToolController:
         self._latency_tracker = latency_tracker
         # Building the client starts no process; start_camera_worker() does.
         self._camera_worker = camera_worker or CameraWorkerClient(network_interface=network_interface)
+        self._taken: tuple[_Permit, CameraCapture] | None = None  # the picture that the robot has looked at itself in this turn
         self.reply = None  # the VisionReplyCoordinator; it needs the Realtime service, so run_bot sets it
 
     def hold_permit(self) -> None:
@@ -140,9 +142,18 @@ class VisionToolController:
     def stop_captures(self) -> None:
         """The turn is over: nothing it asked for may still open the camera or send an image."""
         self._permit.revoke()
+        self._taken = None
         if self.reply is not None:
             self.reply.invalidate_turn(self._permit.turn_id)
         self._permit = _Permit(next(self._turns))
+
+    async def picture(self) -> CameraCapture:
+        """A new picture that stays on the robot. If the model has to answer this turn after all, inspect_camera sends this one."""
+        permit = self._permit
+        capture = await asyncio.shield(self._start_capture(permit))
+        permit.check()
+        self._taken = permit, capture
+        return capture
 
     def _start_capture(self, permit: _Permit) -> asyncio.Task[CameraCapture]:
         """Capture in a task of its own, which owns the camera until the read ends.
@@ -169,6 +180,7 @@ class VisionToolController:
     async def _capture_if_wanted(self, permit: _Permit) -> CameraCapture:
         """Queue here, not in _capture_serialized: the assistant overlay replaces that one."""
         async with self._capture_queue:
+            await manners.still()
             permit.check()
             _PERMIT.set(permit)
             return await self._capture_serialized()
@@ -191,6 +203,11 @@ class VisionToolController:
             logger.warning("Camera worker did not start; the next capture tries again: {}", error)
         else:
             logger.info("Camera worker is warm pid={}", self._camera_worker.pid)
+
+    @property
+    def looking(self) -> bool:
+        """A picture is being taken, or waits for the camera: the head stays still, see manners.py."""
+        return bool(self._captures)
 
     async def close_camera_worker(self) -> None:
         await asyncio.to_thread(self._camera_worker.close)
@@ -227,7 +244,8 @@ class VisionToolController:
         try:
             if self._latency_tracker:
                 self._latency_tracker.mark_tool("camera")
-            capture = await asyncio.shield(self._start_capture(permit))
+            taken, self._taken = self._taken, None
+            capture = taken[1] if taken and taken[0] is permit else await asyncio.shield(self._start_capture(permit))
             if self._latency_tracker:
                 self._latency_tracker.camera_capture(
                     rpc_ms=capture.rpc_ms,

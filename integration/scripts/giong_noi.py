@@ -100,7 +100,7 @@ def put(path, name, value):
         return 0
     print("CHÚ Ý: đây chỉ là bản trên máy này. Lần chạy ./hb_new.sh sau sẽ ghi đè bằng voice/config/giong_noi.conf trong thư mục dự án. "
           "Muốn giữ thì sửa ở đó.")
-    if settings.SETTINGS[name].paid:
+    if settings.costs(name, {**settings.DEFAULTS, **settings.read(path)[0]}):
         print(settings.PAID)
     if name != "bo_cau":
         print("Khi đổi: %s." % settings.takes(name))

@@ -518,7 +518,10 @@ class Dispatcher:
 
     def _counts(self, said):
         """What a question for a count asks, or None."""
-        return looking.read(_THEN.split(said)[0], self._unit)
+        asked = looking.read(_THEN.split(said)[0], self._unit)
+        if asked and asked.unit == "số" and "số" not in getattr(self.look, "UNITS", ()):
+            return None  # this look counts, but it does not read: the scene has to be described
+        return asked
 
     def _last(self):
         """The newest count that was told, real before supposed when both are from the same turn."""
@@ -556,7 +559,7 @@ class Dispatcher:
         await self._wait(reply)
         self._unit = unit
         self.v3_state.last_count_unit = unit
-        grant = "look-%d-%s" % (self.ledger.turn, "ngon" if unit == "ngón" else "nguoi")
+        grant = "look-%d-%s" % (self.ledger.turn, {"ngón": "ngon", "số": "so"}.get(unit, "nguoi"))
         if any(e["type"] == "grant" and e["grant"] == grant for e in reply.events):  # asked twice in one sentence
             return []
         self.ledger.grant(grant, self.look_uses)

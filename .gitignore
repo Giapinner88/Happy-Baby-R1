@@ -19,6 +19,9 @@ __pycache__/
 .pytest_cache/
 .venv/
 
+# Models too large for git, checked by voice/config/models.sha256
+voice/models/
+
 # Runtime output on the robot
 **/logs/
 teleop/results/

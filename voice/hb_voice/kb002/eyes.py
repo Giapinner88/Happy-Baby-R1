@@ -1,11 +1,11 @@
-"""The `look` of the dispatcher on top of the perception worker (T035). One question, one grant, one picture.
+"""The `look` of the dispatcher on top of the worker of counting.py (T035). One question, one grant, one picture.
 
-`capture()` is a coroutine that takes one new picture and returns (frame, taken): a BGR uint8 array and the ledger's clock at the
-moment of the picture. Nothing here waits in a way that would hold up the event loop, so an interruption is heard meanwhile.
+`capture()` is a coroutine that takes one new picture and returns (frame, taken): a frame of counting.py and the ledger's clock
+at the moment of the picture. Nothing here waits in a way that would hold up the event loop, so an interruption is heard meanwhile.
 """
 import asyncio
 
-KINDS = {"người": "people", "ngón": "fingers"}
+KINDS = {"người": "people", "ngón": "fingers", "số": "number"}
 
 
 class Eyes:

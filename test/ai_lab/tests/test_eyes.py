@@ -39,7 +39,7 @@ class Picture:
 
 @pytest.fixture
 def seeing(monkeypatch):
-    monkeypatch.setattr("hybrid.perception._is_frame", lambda frame: isinstance(frame, Picture))
+    monkeypatch.setattr("hybrid.counting._is_frame", lambda frame: isinstance(frame, Picture))
     with Worker([sys.executable, "-c", FAKE]) as worker:
         assert worker.warm(10)
 

@@ -73,6 +73,9 @@ _UNCLEAR = {
         "Hơi khó nhìn các ngón tay rồi, bạn xòe tay thẳng hơn chút để mình đếm chuẩn nhé.",
     ),
 }
+NUMBER = ("Đây là số %d nha.", "Mình đọc được số %d đó.", "Số %d nè bạn.")  # written on what somebody shows
+# One hand was seen: whoever holds up two hears it, and the robot has not claimed a sum.
+ONE_HAND = ("Mình thấy một bàn tay đang giơ %d ngón.", "Có một bàn tay đang giơ %d ngón nè.", "Một bàn tay, đang giơ %d ngón nha.")
 FAILED = "Ôi, lúc này mình chưa nhìn được, lát nữa bạn rủ mình xem lại nhé."
 DECLINED = "Ừ, vậy mình không nhìn nữa đâu."
 WHICH = "Bạn muốn mình đếm người hay đếm ngón tay nè?"
@@ -135,6 +138,8 @@ def count(evidence, turn=0, previous=None):
     if evidence.state != "ready":
         return _pick(_UNCLEAR[unit], turn)
     n = evidence.value.amount
+    if unit == "số":
+        return _pick(NUMBER, turn) % n
     if unit == "người":
         if n == 0:
             return _pick((
@@ -183,6 +188,8 @@ def count(evidence, turn=0, previous=None):
             "Tay đang khép lại rồi nên là 0 ngón nhé.",
             "Mình chưa thấy ngón nào giơ lên cả nha.",
         ), turn)
+    if evidence.reason == "one_hand":
+        return _pick(ONE_HAND, turn) % n
     if previous is not None and type(previous) is int and previous != n:
         return _pick((
             "Giờ là %d ngón tay nhé.",

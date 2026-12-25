@@ -119,6 +119,9 @@ check_models() {    # the model files, and that each one runs
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HB_ROOT/voice" "$HB_ROOT/voice/.venv/bin/python" -c \
         'import sys; from hb_voice.turn_judge import TurnJudge; assert TurnJudge(sys.argv[1]).complete(bytes(32000)) is not None' \
         "$APP/models/duplexturn-nano/duplexturn_nano_eou_int8.onnx" >/dev/null || die "the turn model does not run in the voice venv"
+    HB_YOLOE_WORDS="$APP/models/yoloe26m" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HB_ROOT/voice" "$HB_ROOT/voice/.venv/bin/python" -c \
+        'import sys; from hb_voice import local_look; look = local_look.worker(); ok = look is None or look.warm(60); look and look.close(); sys.exit(not ok)' \
+        || die "the models in voice/models that count fingers and read numbers do not run in the voice venv"
 }
 
 check() {   # check [--code]

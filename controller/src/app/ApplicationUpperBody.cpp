@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -110,7 +111,7 @@ void Application::InitGestures() {
     };
 
     for (int slot = 1; slot <= 8; ++slot) {
-        if (slot == 5 && !tuning_.gesture_voice_name.empty())
+        if (slot == 5 && !tuning_.gesture_voice_folder.empty())
             continue;   // A dành riêng bật/tắt voice-auto
         // Tên khai báo trong yaml; trống -> fallback theo số slot.
         std::string base = tuning_.gesture_slot[slot - 1];
@@ -122,15 +123,7 @@ void Application::InitGestures() {
             gesture_slot_[slot] = base;
     }
 
-    if (!tuning_.gesture_voice_name.empty() &&
-        load_named(tuning_.gesture_voice_name, "voice-auto",
-                   tuning_.gesture_voice_speed)) {
-        std::cout << "[Gesture] voice-auto marker: " << tuning_.gesture_voice_marker
-                  << " (stale=" << tuning_.gesture_voice_stale_s << "s, startup="
-                  << (voice_gesture_auto_enabled_ ? "ON" : "OFF")
-                  << ", speed=" << std::clamp(tuning_.gesture_voice_speed, 0.5f, 2.0f)
-                  << ", double-click A de bat/tat)\n";
-    }
+    InitManners();
 
     if (loaded == 0 && tuning_.gesture_demo_wave) {
         arm_gesture_.AddGesture("demo", ArmGesturePlayer::MakeDemoWave(def_arm), 50.0f, true);
@@ -140,6 +133,46 @@ void Application::InitGestures() {
     std::cout << "[Gesture] Da nap " << loaded << " gesture. "
                  "Double-click nut R3: 1=Up 2=Down 3=Left 4=Right "
                  "5=A(voice-auto) 6=B 7=X 8=Y.\n";
+}
+
+// Cử chỉ nhỏ khi trò chuyện: gesture_folder/gesture_voice_folder/{listen,think,talk}_*.npz.
+void Application::InitManners() {
+    if (tuning_.gesture_voice_folder.empty()) return;
+    arm_gesture_.SetMannerReturnLimits({tuning_.gesture_manner_return_min_duration_s,
+                                        tuning_.gesture_manner_return_max_velocity_rad_s,
+                                        tuning_.gesture_manner_return_max_acceleration_rad_s2});
+    const std::string folder =
+        proj_dir_ + "/" + tuning_.gesture_folder + "/" + tuning_.gesture_voice_folder;
+    std::error_code error;
+    std::vector<std::filesystem::path> files;
+    for (const auto& entry : std::filesystem::directory_iterator(folder, error))
+        if (entry.path().extension() == ".npz") files.push_back(entry.path());
+    std::sort(files.begin(), files.end());
+    for (const auto& path : files) {
+        const std::string name = path.stem().string();
+        const std::string state = name.substr(0, name.find('_'));
+        if (state != "listen" && state != "think" && state != "talk") continue;
+        try {
+            JointTrajectory traj;
+            traj.Load(path.string());
+            std::vector<std::array<float, 10>> frames;
+            std::vector<std::array<float, ArmGesturePlayer::kNumHead>> head_frames;
+            for (int f = 0; f < traj.num_frames(); ++f) {
+                std::array<float, 10> arm;
+                std::copy_n(traj.frame(f).begin() + 14, 10, arm.begin());
+                frames.push_back(arm);
+                if (traj.has_head()) head_frames.push_back(traj.head_frame(f));
+            }
+            arm_gesture_.AddManner(name, std::move(frames), traj.fps(), std::move(head_frames));
+            manner_clips_[state].push_back(name);
+        } catch (const std::exception& e) {
+            std::cerr << "[Gesture] loi nap " << path << ": " << e.what() << "\n";
+        }
+    }
+    std::cout << "[Gesture] cu chi khi tro chuyen: nghe=" << manner_clips_["listen"].size()
+              << " nghi=" << manner_clips_["think"].size() << " noi=" << manner_clips_["talk"].size()
+              << " <- " << folder << " (startup=" << (voice_gesture_auto_enabled_ ? "ON" : "OFF")
+              << ", double-click A de bat/tat)\n";
 }
 
 // Mở socket UDP teleop (tay + đầu). Chỉ khi teleop_enabled. Gọi từ Run() sau InitControllers.
@@ -199,14 +232,8 @@ void Application::SetTeleopArmed(bool on, const char* reason) {
 void Application::HandleGestureTrigger(const InputCommand& cmd) {
     int slot = cmd.want_gesture;
     if (slot < 1 || slot > 8) return;
-    if (slot == 5 && !tuning_.gesture_voice_name.empty()) {
-        voice_gesture_auto_enabled_ = !voice_gesture_auto_enabled_;
-        if (!voice_gesture_auto_enabled_) {
-            if (arm_gesture_.ActiveName() == tuning_.gesture_voice_name &&
-                arm_gesture_.PendingName().empty())
-                arm_gesture_.Retract();
-            voice_gesture_latched_ = false;
-        }
+    if (slot == 5 && !tuning_.gesture_voice_folder.empty()) {
+        voice_gesture_auto_enabled_ = !voice_gesture_auto_enabled_;   // HandleVoiceGesture thu tay về
         std::cout << "[Gesture] double-click A -> voice-auto "
                   << (voice_gesture_auto_enabled_ ? "BAT" : "TAT") << ".\n";
         return;
@@ -218,7 +245,6 @@ void Application::HandleGestureTrigger(const InputCommand& cmd) {
     }
     // Gesture bấm tay cầm luôn thắng voice-auto. Player sẽ thu gesture hiện tại
     // về default hoàn toàn rồi mới chạy yêu cầu thủ công này.
-    voice_gesture_latched_ = false;
     if (voice_command_gesture_active_) {
         // A physical gesture request takes ownership; the player keeps the
         // established return/queue behavior for the newly selected slot.
@@ -227,54 +253,68 @@ void Application::HandleGestureTrigger(const InputCommand& cmd) {
     arm_gesture_.Trigger(name);
 }
 
-bool Application::VoiceGestureSpeaking() {
-    if (tuning_.gesture_voice_name.empty() || tuning_.gesture_voice_marker.empty())
-        return false;
-
+void Application::PollVoiceManner() {
     voice_gesture_poll_accum_s_ += spec::kLoopDt;
-    if (voice_gesture_poll_accum_s_ < 0.1f)
-        return voice_gesture_marker_fresh_;
+    if (voice_gesture_poll_accum_s_ < 0.1f) return;
     voice_gesture_poll_accum_s_ = 0.0f;
+    voice_manner_.clear();
 
     struct stat st {};
-    if (::stat(tuning_.gesture_voice_marker.c_str(), &st) != 0) {
-        voice_gesture_marker_fresh_ = false;
-        return false;
-    }
-
     struct timespec now {};
-    if (::clock_gettime(CLOCK_REALTIME, &now) != 0) {
-        voice_gesture_marker_fresh_ = false;
-        return false;
-    }
+    if (::stat(tuning_.gesture_voice_marker.c_str(), &st) != 0 ||
+        ::clock_gettime(CLOCK_REALTIME, &now) != 0)
+        return;
     const double age_s = static_cast<double>(now.tv_sec - st.st_mtim.tv_sec) +
                          static_cast<double>(now.tv_nsec - st.st_mtim.tv_nsec) / 1e9;
-    voice_gesture_marker_fresh_ =
-        age_s >= -0.25 && age_s <= std::max(0.1f, tuning_.gesture_voice_stale_s);
-    return voice_gesture_marker_fresh_;
+    if (age_s < -0.25 || age_s > std::max(0.1f, tuning_.gesture_voice_stale_s)) return;
+    std::ifstream file(tuning_.gesture_voice_marker);
+    std::getline(file, voice_manner_);
 }
 
-void Application::HandleVoiceGesture(bool movement_blocked) {
-    const std::string& name = tuning_.gesture_voice_name;
-    const bool speaking = voice_gesture_auto_enabled_ && !movement_blocked &&
-                          VoiceGestureSpeaking();
-    if (speaking && !voice_gesture_latched_) {
-        // Không chen ngang gesture thủ công. Chỉ tự bắt đầu khi player đã về default.
-        if (arm_gesture_.Has(name) && arm_gesture_.Idle()) {
-            arm_gesture_.Trigger(name);
-            voice_gesture_latched_ = true;
-            std::cout << "[Gesture] voice bat dau -> '" << name << "'.\n";
-        }
-    } else if (!speaking && voice_gesture_latched_) {
-        if (arm_gesture_.ActiveName() == name && arm_gesture_.PendingName().empty())
-            arm_gesture_.Retract();
-        voice_gesture_latched_ = false;
-        std::cout << (!voice_gesture_auto_enabled_
-                          ? "[Gesture] voice-auto tat -> thu tay.\n"
-                          : movement_blocked
-                          ? "[Gesture] co lenh locomotion -> ngung tay voice.\n"
-                          : "[Gesture] voice dung -> thu tay.\n");
+// Chọn cử chỉ nhỏ theo trạng thái trò chuyện. Chỉ bắt đầu khi player rảnh; mỗi lần một clip,
+// không lặp liền nhau, nghỉ một chút giữa hai clip. Trạng thái đổi thì thu về ngay.
+void Application::HandleVoiceGesture(bool blocked) {
+    PollVoiceManner();
+    std::string state;
+    if (voice_gesture_auto_enabled_ && !blocked) state = voice_manner_;
+    const bool head_only = state.size() > 5 && state.compare(state.size() - 5, 5, " head") == 0;
+    if (head_only) state.resize(state.size() - 5);
+    const auto fits = [&](const std::string& clip) {
+        return clip.compare(0, clip.find('_'), state) == 0 &&
+               !(head_only && arm_gesture_.MovesArms(clip));
+    };
+    // Nghỉ trước cử chỉ: {khi trạng thái vừa bắt đầu}, {giữa hai cử chỉ}, giây.
+    const auto pause = [&](bool first) {
+        const auto between = [&](float low, float high) {
+            return std::uniform_real_distribution<float>(low, high)(manner_random_);
+        };
+        if (state == "listen") return first ? between(0.8f, 2.0f) : between(2.0f, 5.0f);
+        if (state == "think") return first ? between(0.1f, 0.4f) : between(0.3f, 1.2f);
+        return first ? between(0.1f, 0.4f) : between(0.1f, 1.0f);
+    };
+    if (state != manner_state_) {
+        manner_state_ = state;
+        manner_pause_s_ = pause(true);
     }
+    manner_ended_s_ += spec::kLoopDt;
+    if (arm_gesture_.MannerActive()) {
+        manner_ended_s_ = 0.0f;
+        if (arm_gesture_.PendingName().empty() &&
+            (!fits(arm_gesture_.ActiveName()) || arm_gesture_.ActiveClipFinished())) {
+            if (fits(arm_gesture_.ActiveName())) manner_pause_s_ = pause(false);
+            arm_gesture_.Retract(!state.empty());   // không còn trạng thái: có thể sắp có lệnh cần tay
+        }
+        return;
+    }
+    if (state.empty() || !arm_gesture_.Idle()) return;
+    if ((manner_pause_s_ -= spec::kLoopDt) > 0.0f) return;
+    std::vector<std::string> choices;
+    for (const std::string& clip : manner_clips_[state])
+        if (fits(clip) && clip != manner_last_) choices.push_back(clip);
+    if (choices.empty()) return;
+    manner_last_ = choices[std::uniform_int_distribution<size_t>(0, choices.size() - 1)(manner_random_)];
+    arm_gesture_.Trigger(manner_last_);
+    std::cout << "[Gesture] " << voice_manner_ << " -> '" << manner_last_ << "'.\n";
 }
 
 void Application::ProcessVoiceGestureOwnerRequest(
@@ -325,11 +365,14 @@ void Application::ProcessVoiceGestureOwnerRequest(
         reject("movement_requested");
         return;
     }
-    if (!history_ready) {
+    // Một cử chỉ trò chuyện chỉ bắt đầu khi robot đã đứng yên và làm khớp tay chuyển động: trong lúc
+    // đó và ngay sau đó, "chưa đứng yên đủ lâu" chỉ là do chính nó. Lệnh xếp hàng sau khi nó thu về.
+    const bool manner = arm_gesture_.MannerActive();
+    if (!history_ready && !manner && manner_ended_s_ > tuning_.gesture_history_stand_dwell_s + 0.1f) {
         reject("stand_dwell_incomplete");
         return;
     }
-    if (!arm_gesture_.Idle()) {
+    if (!arm_gesture_.Idle() && !(manner && arm_gesture_.PendingName().empty())) {
         reject("gesture_busy");
         return;
     }
@@ -354,7 +397,6 @@ void Application::ProcessVoiceGestureOwnerRequest(
     }
 
     arm_gesture_.Trigger(name);
-    voice_gesture_latched_ = false;
     voice_command_gesture_active_ = true;
     voice_command_retract_requested_ = false;
     voice_command_gesture_id_ = request.gesture_id;

@@ -271,20 +271,43 @@ struct ApplicationTestAccess {
         CHECK(VoiceRequest("moving", "wave").find("movement_requested") != std::string::npos);
         ly = 0.0f; Wait(600);
 
-        // Double-click A enables voice-auto; the marker starts/stops it.
-        a.tuning_.gesture_voice_marker = a.proj_dir_ + "/voice_speaking";
+        // The small motions of a conversation follow the word of the voice.
+        a.tuning_.gesture_voice_marker = a.proj_dir_ + "/voice_manner";
         a.tuning_.gesture_voice_stale_s = 3600.0f;
-        DoubleClick(kA);
+        const auto manner = [&](const std::string& word) { std::ofstream(a.tuning_.gesture_voice_marker) << word << "\n"; };
+        const auto active = [&](const std::string& state) {
+            return a.arm_gesture_.MannerActive() && a.arm_gesture_.ActiveName().rfind(state + "_", 0) == 0;
+        };
         CHECK(a.voice_gesture_auto_enabled_);
-        std::ofstream(a.tuning_.gesture_voice_marker) << "speaking\n";
-        Wait(300);
-        CHECK(a.arm_gesture_.ActiveName() == a.tuning_.gesture_voice_name);
-        CHECK(ArmOffset() > 0.02f);
+        manner("talk head");   // something stands near: only the head
+        for (int i = 0; i < 6000; ++i) {
+            Step();
+            CHECK(!a.arm_gesture_.MannerActive() || !a.arm_gesture_.MovesArms(a.arm_gesture_.ActiveName()));
+        }
+        manner("think");
+        for (int i = 0; i < 2000 && !active("think"); ++i) Step();
+        CHECK(active("think"));
+        manner("talk");
+        for (int i = 0; i < 20000 && !(active("talk") && ArmOffset() > 0.05f); ++i) Step();
+        CHECK(active("talk") && ArmOffset() > 0.05f);
+        // An order is taken in the middle of it, and starts when the arms are back.
+        CHECK(VoiceRequest("while_talking", "wave").find("\"status\":\"accepted\"") != std::string::npos);
+        int waited = 0;
+        while (a.arm_gesture_.MannerActive() && waited < 4000) { Step(); ++waited; }
+        CHECK(waited < 1000 && a.arm_gesture_.ActiveName() == a.gesture_slot_[1]);
+        CHECK(a.voice_command_gesture_active_);
         fs::remove(a.tuning_.gesture_voice_marker);
-        Wait(100);
         WaitForGestureIdle();
+        // Movement ends a motion, and none starts while it lasts.
+        manner("talk");
+        for (int i = 0; i < 20000 && !(active("talk") && ArmOffset() > 0.05f); ++i) Step();
+        ly = 0.8f; Wait(1500);
+        CHECK(a.arm_gesture_.Idle());
+        ly = 0.0f; Wait(600);
         DoubleClick(kA);
         CHECK(!a.voice_gesture_auto_enabled_);
+        WaitForGestureIdle(); Wait(2000);
+        CHECK(a.arm_gesture_.Idle());
 
         // H4 must wait for bounded return/handover instead of cancelling the
         // active gesture. Packets stay loopback and LowCmd stays in the sink.

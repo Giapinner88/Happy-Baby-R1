@@ -117,26 +117,19 @@ class StaticSafetyTest(unittest.TestCase):
         self.assertNotIn("ELEVENLABS_API_KEY=", tuning)
         self.assertNotIn("ELEVENLABS_VOICE_ID=", tuning)
 
-    def test_voice_gesture_is_configured_but_starts_disabled(self):
+    def test_small_motions_of_a_conversation_are_configured(self):
         # High-level tuning is split through include: files.  The gesture
         # settings live in gestures.yaml, not in the entry-point file.
         tuning = (HB_ROOT / "controller" / "config" / "gestures.yaml").read_text()
-        self.assertIn("gesture_voice_marker: /run/hb/voice_speaking", tuning)
-        self.assertIn("gesture_voice_auto_start: false", tuning)
-        self.assertIn("gesture_voice_speed: 1.15", tuning)
-        # The clip name is a tuning choice, so check whatever is configured
-        # actually resolves, in the same order Application::InitGestures does.
-        name = re.search(r"^gesture_voice_name:\s*(\S+)", tuning, re.MULTILINE)
-        self.assertIsNotNone(name, "gesture_voice_name is missing")
-        folder = HB_ROOT / "controller" / "policies" / "gestures"
-        candidates = [
-            folder / f"{name.group(1)}.loop.npz",
-            folder / f"{name.group(1)}.npz",
-        ]
-        self.assertTrue(
-            any(path.is_file() for path in candidates),
-            f"no gesture clip for gesture_voice_name={name.group(1)}",
-        )
+        manners = (HB_ROOT / "voice" / "hb_voice" / "manners.py").read_text()
+        self.assertIn("gesture_voice_marker: /run/hb/voice_manner", tuning)
+        self.assertIn('MARKER = Path("/run/hb/voice_manner")', manners)
+        self.assertIn("gesture_voice_auto_start: true", tuning)
+        name = re.search(r"^gesture_voice_folder:\s*(\S+)", tuning, re.MULTILINE)
+        self.assertIsNotNone(name, "gesture_voice_folder is missing")
+        clips = [p.stem for p in (HB_ROOT / "controller" / "policies" / "gestures" / name.group(1)).glob("*.npz")]
+        for state in ("listen", "think", "talk"):
+            self.assertGreater(sum(clip.startswith(state + "_") for clip in clips), 1, state)
 
     def test_voice_gesture_uses_high_level_owner_and_existing_safety_gates(self):
         voice_tools = (HB_ROOT / "voice" / "hb_voice" / "gesture_tools.py").read_text()

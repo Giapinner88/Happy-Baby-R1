@@ -398,7 +398,7 @@ void Application::ServiceVoiceGestureOwner() {
         const VoiceGestureOwner::Request request = voice_gesture_owner_.Pending();
         if (request.command == "status") {
             const char* status = voice_command_gesture_active_ ? "active"
-                : (arm_gesture_.Idle() ? "idle" : "busy");
+                : (arm_gesture_.Idle() || arm_gesture_.MannerActive() ? "idle" : "busy");
             voice_gesture_owner_.Reply(true, status, "", voice_command_gesture_id_);
         } else if (request.command == "cancel") {
             if (voice_command_gesture_active_ && !arm_gesture_.Idle()) {
@@ -533,7 +533,6 @@ void Application::SyncUpperBodyOwnership() {
     if (tuning_.gesture_enabled && state_ != AppState::kLocomotion &&
         state_ != AppState::kMimic) {
         arm_gesture_.Cancel();
-        voice_gesture_latched_ = false;
         ClearVoiceCommandGesture();
     }
 }

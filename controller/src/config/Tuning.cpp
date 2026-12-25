@@ -222,11 +222,14 @@ void Tuning::Apply(const std::string& key, const std::string& value, bool& known
     else if (key == "gesture_head_yaw_max") gesture_head_yaw_max = f();
     else if (key == "gesture_head_pitch_max") gesture_head_pitch_max = f();
     else if (key == "gesture_head_rate_limit_rad_s") gesture_head_rate_limit_rad_s = f();
-    else if (key == "gesture_voice_name")     gesture_voice_name = value;
+    else if (key == "gesture_voice_folder")   gesture_voice_folder = value;
     else if (key == "gesture_voice_marker")   gesture_voice_marker = value;
     else if (key == "gesture_voice_stale_s")  gesture_voice_stale_s = f();
     else if (key == "gesture_voice_auto_start") gesture_voice_auto_start = ToBool(value);
-    else if (key == "gesture_voice_speed") gesture_voice_speed = f();
+    else if (key == "gesture_manner_return_min_duration_s") gesture_manner_return_min_duration_s = f();
+    else if (key == "gesture_manner_return_max_velocity_rad_s") gesture_manner_return_max_velocity_rad_s = f();
+    else if (key == "gesture_manner_return_max_acceleration_rad_s2") gesture_manner_return_max_acceleration_rad_s2 = f();
+    else if (key == "gesture_manner_handover_dwell_s") gesture_manner_handover_dwell_s = f();
     else if (key == "gesture_voice_move_threshold") gesture_voice_move_threshold = f();
     else if (key == "gesture_voice_resume_threshold") gesture_voice_resume_threshold = f();
     else if (key == "gesture_voice_resume_delay_s") gesture_voice_resume_delay_s = f();
@@ -456,6 +459,12 @@ bool Tuning::Validate() const {
                 gesture_voice_command_socket.size() < 108 &&
                 gesture_voice_command_socket.find("..") == std::string::npos,
             "gesture_voice_command_socket must be a short path under /run/hb");
+    require(finite_in(gesture_manner_return_min_duration_s, 0.2f, 5.0f) &&
+                finite_in(gesture_manner_return_max_velocity_rad_s, 0.1f, 4.0f) &&
+                finite_in(gesture_manner_return_max_acceleration_rad_s2, 1.0f, 14.0f) &&
+                finite_in(gesture_manner_handover_dwell_s, 0.0f, 2.0f),
+            "gesture_manner_*: min_duration [0.2, 5] s, velocity [0.1, 4] rad/s, "
+            "acceleration [1, 14] rad/s2, dwell [0, 2] s");
     const int voice_gesture_slots[] = {
         gesture_voice_wave_slot, gesture_voice_heart_slot,
         gesture_voice_handshake_slot, gesture_voice_cool_pose_slot,
@@ -463,7 +472,7 @@ bool Tuning::Validate() const {
     for (const int slot : voice_gesture_slots) {
         require(slot >= 0 && slot <= 8,
                 "voice gesture slot values must be 0 (disabled) or in [1, 8]");
-        require(slot != 5 || gesture_voice_name.empty(),
+        require(slot != 5 || gesture_voice_folder.empty(),
                 "voice gesture actions cannot use slot 5 while slot 5 is reserved for voice-auto");
     }
     if (teleop_h4_enabled) {

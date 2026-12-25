@@ -19,9 +19,9 @@ from hb_voice.config import VoiceConfig  # noqa: E402
 from hb_voice.openai_reader import OpenAIReader  # noqa: E402
 
 FILE, CODE = ROOT / "voice/config/giong_noi.conf", ROOT / "voice/hb_voice/settings.py"
-# What the code of 2026-12-24 did before these settings moved into the file.
+# What the code of 2026-12-24 did before these settings moved into the file; since the evening of 2026-12-25 truc_ly speaks and marin stands behind it.
 CONFIG = {
-    "tts_provider": "openai_reader", "reader_voice": "marin", "reader_model": "gpt-realtime-2.1-mini", "reader_fallback": True,
+    "tts_provider": "openai_reader", "reader_voice": "marin", "reader_model": "gpt-realtime-2.1-mini", "reader_fallback": True, "reader_local": "truc_ly",
     "elevenlabs_speed": 1.05, "elevenlabs_stability": .75, "elevenlabs_similarity_boost": .85, "response_volume_percent": 100, "response_gain": 2.5, "speaking_speed": 1.,      # 2.5 since the evening of that day: 100 was not the loudest
     "conversation_mode_cue": True, "mic_source_cue": True, "mic_source": "alsa_usb", "mic_fallback_enabled": True, "mic_fallback_gain_db": 6.,
     "conversation_require_external_mic": False, "mic_switch_mode": "manual", "input_gain_db": 0., "min_speech_peak": 500}
@@ -80,6 +80,13 @@ def test_the_paid_sound_keeps_its_name(monkeypatch, tmp_path):
 
 
 # ---------------------------------------------------------------- one place for every setting
+def test_what_costs_money_depends_on_the_voice():
+    for voice, paid in (("truc_ly", set()), ("be_trai", set()), ("realtime", set()), ("marin", {"giong_doc", "mo_hinh_doc"}),
+                        ("happybaby", {"giong_doc", "giong_du_phong", "mo_hinh_doc", "happybaby_on_dinh", "happybaby_giong_mau", "toc_do"})):
+        assert {name for name in settings.SETTINGS if settings.costs(name, {**settings.DEFAULTS, "giong_doc": voice})} == paid
+    assert list(settings.SETTINGS)[0] == "giong_doc" and all(voice in settings.SETTINGS["giong_doc"].about for voice in settings.SETTINGS["giong_doc"].allowed)
+
+
 def test_the_file_of_the_project_is_whole_and_right():
     """Its values are the user's to change, so none of them is looked at here."""
     content = FILE.read_text(encoding="utf-8")
@@ -113,7 +120,7 @@ def test_the_file_wins_over_the_environment_and_an_empty_line_is_the_default(mon
 
 
 @pytest.mark.parametrize("name, value, field, there", [
-    ("giong_doc", "cedar", "reader_voice", "cedar"), ("giong_doc", "realtime", "tts_provider", "openai"), ("mo_hinh_doc", "gpt-x", "reader_model", "gpt-x"),
+    ("giong_doc", "cedar", "reader_voice", "cedar"), ("giong_doc", "cedar", "reader_local", ""), ("giong_doc", "be_trai", "reader_local", "be_trai"), ("giong_doc", "realtime", "tts_provider", "openai"), ("mo_hinh_doc", "gpt-x", "reader_model", "gpt-x"),
     ("am_bao_che_do", "0", "conversation_mode_cue", False), ("am_bao_micro", "0", "mic_source_cue", False),
     ("micro", "robot", "mic_source", "r1_multicast"), ("micro", "robot", "mic_fallback_enabled", False), ("micro_khuech_dai_db", "-3", "input_gain_db", -3.),
     ("nguong_nghe", "300", "min_speech_peak", 300), ("toc_do", "0.9", "speaking_speed", .9), ("toc_do", "1.0", "elevenlabs_speed", 1.05), ("toc_do", "0.8", "elevenlabs_speed", .84), ("toc_do", "1.2", "elevenlabs_speed", 1.2),
@@ -142,14 +149,15 @@ def ask(old, new):
 
 @pytest.mark.parametrize("change, answer", [
     ({}, "none"), ({"toc_do": "1.00"}, "none"), ({"toc_do": "1.1"}, "voice"), ({"bo_cau": "nghe_an"}, "live"), ({"am_luong": "80", "cau_cho_nhieu_nhat": "3"}, "live"),
-    ({"nho_vat_s": "30"}, "live"), ({"am_luong_canh_bao": "80"}, "live"), ({"ngat_loi": "0"}, "voice"), ({"am_luong": "80", "giong_doc": "cedar"}, "voice")])
+    ({"nho_vat_s": "30"}, "live"), ({"am_luong_canh_bao": "80"}, "live"), ({"ngat_loi": "0"}, "voice"), ({"am_luong": "80", "giong_doc": "cedar"}, "voice"),
+    ({"giong_doc": "be_trai"}, "voice"), ({"giong_du_phong": "cedar"}, "voice"), ({"mo_hinh_doc": "gpt-x"}, "voice")])
 def test_what_a_changed_file_asks_for(change, answer, tmp_path):
     new, old = tmp_path / "new.conf", tmp_path / "old.conf"
     new.write_text("# ghi chú khác\n" + settings.text(change), encoding="utf-8")
     assert ask(old, new)[:2] == (0, answer + "\n")  # no old file: the defaults
     old.write_text(settings.text(), encoding="utf-8")
     code, out, said = ask(old, new)
-    assert (code, out) == (0, answer + "\n") and ("Tốn tiền" in said) == ("giong_doc" in change)
+    assert (code, out) == (0, answer + "\n") and ("Tốn tiền" in said) == (change.get("giong_doc") == "cedar")
     assert ask(new, old)[1] == answer + "\n" and ask(new, new)[1] == "none\n"
 
 

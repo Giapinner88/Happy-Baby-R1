@@ -114,6 +114,7 @@ class VoiceConfig:
     reader_model: str = "gpt-realtime-2.1-mini"
     reader_voice: str = "marin"
     reader_fallback: bool = True
+    reader_local: str = ""  # the voice made on the robot; reader_voice is the one behind it then
 
     @classmethod
     def load(cls, tuning_path: str | Path | None = None) -> "VoiceConfig":
@@ -149,7 +150,7 @@ class VoiceConfig:
             if tts_cfg.get("schema") != "hb_tts_voice.v1":
                 raise VoiceConfigError("HB_TTS_CONFIG schema must be 'hb_tts_voice.v1'")
             if "provider" in tts_cfg:
-                tts = {**tts, "provider": tts_cfg["provider"]}
+                tts = {**tts, "provider": tts_cfg["provider"], "reader": {**(tts.get("reader") or {}), "local": ""}}
             if "language" in tts_cfg:
                 tts = {**tts, "language": tts_cfg["language"]}
             if isinstance(tts_cfg.get("elevenlabs"), dict):
@@ -263,13 +264,14 @@ class VoiceConfig:
         reader = tts.get("reader") or {}
         if not isinstance(reader, dict):
             raise VoiceConfigError(f"tts.reader must be a mapping in {path}")
-        reader = {"model": cls.reader_model, "voice": cls.reader_voice, "fallback": cls.reader_fallback, **reader}
+        reader = {"model": cls.reader_model, "voice": cls.reader_voice, "fallback": cls.reader_fallback, "local": cls.reader_local, **reader}
         reader_model = _text(reader, "model", path)
         reader_voice = _text(reader, "voice", path)
         if reader_voice not in SUPPORTED_VOICES:
             choices = ", ".join(sorted(SUPPORTED_VOICES))
             raise VoiceConfigError(f"tts.reader.voice={reader_voice!r} is unsupported; choose: {choices}")
         reader_fallback = _boolean(reader, "fallback", path)
+        reader_local = str(reader["local"] or "") if tts_provider == "openai_reader" else ""
 
         response_volume_percent = _integer(audio, "response_volume_percent", path)
         _range("audio.response_volume_percent", response_volume_percent, 0, 100)
@@ -514,6 +516,7 @@ class VoiceConfig:
             reader_model=reader_model,
             reader_voice=reader_voice,
             reader_fallback=reader_fallback,
+            reader_local=reader_local,
         )
 
     @property
@@ -571,7 +574,7 @@ class VoiceConfig:
         reader = f"{self.reader_model}/{self.reader_voice}"
         tts_summary = {
             "openai": "tts=openai",
-            "openai_reader": f"tts=openai_reader/{reader}",
+            "openai_reader": f"tts=nano/{self.reader_local} tts_backup={reader if self.reader_fallback else 'off'}" if self.reader_local else f"tts=openai_reader/{reader}",
         }.get(
             self.tts_provider,
             f"tts=elevenlabs/{self.elevenlabs_model} clone_configured=1 "
@@ -635,6 +638,7 @@ def _with_settings(sections: dict[str, dict], values: dict[str, str], keep: bool
             reader["fallback"] = True
     if speaker and not (keep and "provider" in out["tts"]):
         out["tts"]["provider"] = {"happybaby": "elevenlabs", "realtime": "openai"}.get(speaker, "openai_reader")
+        reader["local"] = speaker if speaker in settings.LOCAL_VOICES else ""
         if speaker in SUPPORTED_VOICES:
             reader["voice"] = speaker
     if not keep and values.get("micro") == "robot":  # the only microphone then: nothing to switch to, and the gain that was found for it

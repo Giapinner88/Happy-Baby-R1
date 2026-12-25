@@ -5,7 +5,8 @@
     python -m hybrid.vision_bench timing   DATA WEIGHTS                     per stage, dev pictures
     python -m hybrid.vision_bench memory   WEIGHTS                          per model, each in a fresh process
 
-WEIGHTS holds yolo.onnx and pose.onnx. SALT is the file of vision_split.py. Results stay outside Git, in OUT.
+WEIGHTS holds yolo.onnx and pose.onnx, the two hand models of assistant/models/hands and, to look for people first as on the robot, yoloe.onnx
+with yoloe.classes.json. SALT is the file of vision_split.py. Results stay outside Git, in OUT.
 """
 from __future__ import annotations
 
@@ -22,12 +23,12 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import metrics, splits, vision_split
-from . import perception as P
+from . import counting, hand_model, perception as P
 
 ALONE_KEEP = .4  # the best threshold of the detector without a witness on dev, so that the comparison is fair to it
-DEFAULT = {"people": "on_doubt+hand", "fingers": "mirrored"}  # what perception.py does
+DEFAULT = {"people": "on_doubt+hand", "fingers": "robot"}  # what perception.py does
 BRANCHES = {"people": ("pilot", "alone", "on_doubt", "always", "on_doubt+hand", "always+hand"),
-            "fingers": ("pilot", "single", "mirrored")}
+            "fingers": ("pilot", "single", "robot")}
 STAGES = ("prepare", "detect", "pose", "hands")
 
 
@@ -35,12 +36,20 @@ def _weights(folder):
     return Path(folder) / "yolo.onnx", Path(folder) / "pose.onnx"
 
 
+def _single(hands, size):
+    """One look at the whole picture, no second witness."""
+    return P.judge_shown([(hand, *[sum(P.raised(hand.points))] * 2) for hand in hands], [], [], size)
+
+
 def config_of(weights):
     """A hash of everything that decides an answer."""
     seen = hashlib.sha256()
-    for path in (Path(P.__file__), Path(__file__), *_weights(weights)):
+    core = Path(counting.__file__).parent
+    models = [Path(weights) / name for name in (hand_model.PALM, hand_model.LANDMARK, "yoloe.onnx")]
+    for path in (Path(P.__file__), Path(__file__), *(core / name for name in ("counting.py", "hand_model.py", "people.py")), *_weights(weights),
+                 *filter(Path.exists, models)):
         seen.update(path.read_bytes())
-    for name in ("mediapipe", "onnxruntime", "numpy"):
+    for name in ("onnxruntime", "numpy", "pillow"):
         seen.update(("%s=%s" % (name, importlib.metadata.version(name))).encode())
     return seen.hexdigest()[:16]
 
@@ -59,7 +68,7 @@ def readings(models, kind, frame):
         tensor, size, place = P._timed(ms, "prepare", models.prepare, frame)
         boxes = P._timed(ms, "detect", models.boxes, tensor, size, place)
         poses = P._timed(ms, "pose", models.poses, tensor, size, place)
-        hands = P._timed(ms, "hands", models.hands, frame)
+        hands = P._timed(ms, "hands", models.hands, P.picture(frame))
         base, pose = ms["prepare"] + ms["detect"], ms["pose"]
         alone, both = P.judge_people(boxes, keep=ALONE_KEEP), P.judge_people(boxes, poses)
         doubted = P.doubt(boxes, size) is not None
@@ -74,8 +83,8 @@ def readings(models, kind, frame):
 
         out["always+hand"] = with_hand(*out["always"])
     else:
-        hands = P._timed(ms, "hands", models.hands, frame)
-        out["single"] = P.judge_hands(hands, size), ms["hands"]
+        hands = P._timed(ms, "hands", models.hands, P.picture(frame))
+        out["single"] = _single(hands, size), ms["hands"]
     start = time.perf_counter()
     reading = models.count(kind, frame)  # the real path, timed as a whole
     out[DEFAULT[kind]] = reading, 1000 * (time.perf_counter() - start)
@@ -234,7 +243,7 @@ def timing(data, weights):
             tensor, size, place = measure("prepare", models.prepare, frame)
             measure("detect", models.boxes, tensor, size, place)
             measure("pose", models.poses, tensor, size, place)
-            measure("hands", models.hands, frame)
+            measure("hands", models.hands, P.picture(frame))
         for kind, frame in frames:
             measure("count_" + kind, models.count, kind, frame)
         for name in (*STAGES, "count_people", "count_fingers"):
@@ -265,8 +274,7 @@ def memory_of(weights, names):
     tensor, size, place = models.prepare(blank)
     for name in names:
         if name == "hands":
-            step("import mediapipe", lambda: __import__("mediapipe"))
-            step("hands", lambda: models.hands(blank))
+            step("hands", lambda: models.hands(P.picture(blank)))
         else:
             if "onnxruntime" not in sys.modules:
                 step("import onnxruntime", lambda: __import__("onnxruntime"))

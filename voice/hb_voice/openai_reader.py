@@ -59,7 +59,7 @@ class ReaderFailed(Exception):
 
 
 def _words(text: str) -> list[str]:
-    text = re.sub(r"\b(?:okay|okey|oke|ô kê)\b", "ok", unicodedata.normalize("NFC", text).casefold())  # one word, written in many ways
+    text = re.sub(r"\b(?:okay|okey|oke|ô kê|ô cê)\b", "ok", unicodedata.normalize("NFC", text).casefold())  # one word, written in many ways
     return re.findall(r"\w+", text)
 
 

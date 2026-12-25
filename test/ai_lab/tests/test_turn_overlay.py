@@ -144,3 +144,25 @@ def test_push_to_talk(world, name, tmp_path):
         await rig.until(lambda: "xong việc" in rig.said)
         assert len(confirmations(rig)) == 1 and rig.started() == ["approach"]
     run(world(name, tmp_path), story, hands_free=False)
+
+
+@pytest.mark.parametrize("free", [True, False])
+def test_the_robots_own_look_asks_for_the_camera_like_every_other(world, free, monkeypatch, tmp_path):
+    """A search that runs keeps the camera: then there is no picture for counting fingers either."""
+    import asyncio
+    from types import SimpleNamespace
+    asked = []
+
+    def call(path, payload):
+        asked.append(path)
+        return {"ok": free, "status": "reserved" if free else "busy", "task_id": "t1"}
+    monkeypatch.setattr(overlay, "call", call)
+    monkeypatch.setenv("R1_ASSISTANT_CAMERA_LOCK", str(tmp_path / "camera.lock"))
+    controller = vision_tools.VisionToolController(network_interface="lo", camera_worker=SimpleNamespace(restart_if_failed=lambda: None))
+    monkeypatch.setattr(controller, "_capture_authorized", lambda *_, **__: SimpleNamespace(jpeg=b"\xff\xd8", sha256="0" * 64))
+    if free:
+        assert asyncio.run(controller.picture()).jpeg == b"\xff\xd8" and asked == ["/camera/acquire", "/camera/release"]
+    else:
+        with pytest.raises(RuntimeError, match="busy"):
+            asyncio.run(controller.picture())
+        assert asked == ["/camera/acquire"]

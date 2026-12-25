@@ -14,6 +14,9 @@ With `local` (KB002 in local_talk.py) a question is not sent on at once. The aud
 words down, and KB002 answers them or leaves them to the server. Its answer is written into the server's conversation and
 handed to Pipecat as the same messages as a response, so sound, interruption and transcript know no difference. While the
 robot is doing something, and shortly after, every turn goes straight to the server: a stop order may not wait.
+
+With `ears` (LocalWords) the robot reads the sound itself as well. `Turn.text` stays what the server wrote; `Turn.local_text` is used for the
+end of the turn, and after TEXT_S without the server's words for talk and for a stop. Nothing else may be read out of it.
 """
 
 from __future__ import annotations
@@ -51,6 +54,8 @@ from .camera_consent import (
     other_order,
     sequel,
 )
+from .kb002 import numbers_vi
+from .local_words import same_words
 
 # Stopping is safe on half a sentence and must never wait.
 GESTURE_TOOL = "perform_gesture"
@@ -112,6 +117,12 @@ class Turn:
     checked_turn: Turn | None = None  # the request this side check can invalidate
     listen_in: bool = False  # asked beside the robot's sentence, only for a stop order; dropped at its end
     text: str | None = None  # what the server wrote down
+    local_text: str | None = None  # what was read on the robot, see _read_here()
+    reading: object | None = None  # the reading that may still set it
+    ended_here: bool = False   # it was ended on local_text
+    heard_here: str | None = None  # KB002 was asked with these local words, because the server's did not come
+    answered_here: bool = False    # and has answered them
+    stopped_here: bool = False     # the local words were a stop, and it was carried out
     await_text: bool = False  # hold the reply to a quiet utterance until it has recognizable words
     reheard: bool = False    # asked again because of a faint sound
     loud: float = 0.0        # typical peak of its speech
@@ -246,6 +257,8 @@ class TurnWire:
         self.checking: Turn | None = None  # a short sound that may be a stop order; until that is known no tool starts
         self.quiet_until = 0.0
         self.local = None  # LocalTalk
+        self.ears = None  # LocalWords
+        self.recheck = lambda turn: False  # TurnTaker: the server's words are there. True: the turn is open again
         self.consent = None  # CameraConsent: it knows which thing was not found
         self.speaking = lambda: False  # whether the speaker plays
         self.may_confirm = lambda: True  # hands-free: the end of the sentence is certain, and "thôi đừng" would be heard
@@ -307,13 +320,15 @@ class TurnWire:
     async def clear(self) -> None:
         await self._send(InputAudioBufferClearEvent(event_id=self._id("clear")))
 
-    async def ask(self, turn: Turn, *, commit: bool = True) -> None:
-        """Commit what was sent and request the answer. It stays held until confirm()."""
+    async def ask(self, turn: Turn, *, commit: bool = True, paused: bool = True) -> None:
+        """Commit what was sent and request the answer. It stays held until confirm(). Not `paused`: the person is still speaking."""
         self.current = turn
         self.missed = False
         if commit:
             record = _Commit(turn, self._id("commit"))
             self._commits.append(record)
+            if paused and self.ears is not None and not turn.listen_in:
+                self._read_here(turn)
             await self._send(InputAudioBufferCommitEvent(event_id=record.event_id))
             if self.local is not None and not turn.listen_in and (not self.acting or self._words_first()):
                 self._try_local(turn)
@@ -328,6 +343,92 @@ class TurnWire:
         tool = self.local.order(turn.text) if turn.taken and turn.text and self.local is not None else None
         self._own = order_event(tool, turn.text) if tool else ResponseCreateEvent()
         await self._send(self._own)
+
+    # ------------------------------------------------------------------ the words that the robot reads itself
+    def _read_here(self, turn: Turn) -> None:
+        turn.reading = reading = object()
+
+        def done(text: str, ms: float) -> None:
+            if turn.reading is reading:
+                turn.local_text = text
+                turn.note("local", f"{ms:.0f} ms" + (f", {self.ears.compare(turn.text, text)}" if turn.text is not None else ""))
+        self.ears.read(bytes(turn.audio), lambda: turn.reading is reading, done)
+
+        async def late() -> None:
+            if turn.reading is reading and not turn.trying:  # otherwise _local_answer() does it
+                self._stop_from_here(turn)
+        self._later(TEXT_S, late)
+
+    def _stop_from_here(self, turn: Turn) -> bool:
+        """No words from the server: a stop that was read here is enough to stop or to lower the arm. True: there is nothing else in it."""
+        said = turn.local_text
+        if turn.text is not None or not said or turn.lowered or not self.on or turn is not self.current or not self._service.can_stop():
+            return False
+        if lowers_arm(said) or self.acting and may_lower_arm(said):
+            how = ()
+        elif self.consent is not None and self.consent.stops_movement(said):
+            how = STOPS, sayings.NOT_STOPPED
+        else:
+            return False
+        turn.stopped_here = True
+        task = asyncio.create_task(self._lower(turn, *how), name="hb-stop-from-here")
+        self._stops.add(task)
+        task.add_done_callback(self._stops.discard)
+        return not (orders(said, "find_and_point") or orders(said, "approach_object"))
+
+    async def _answer_from_here(self, turn: Turn) -> tuple[str | None, str]:
+        """No words from the server: KB002 may answer talk that was read here. Single words and numbers are often read wrong, and what the
+        robot has just asked, an order or a look needs the server's words, so all that goes to the server as before."""
+        said, talk = turn.local_text or "", getattr(self.local, "is_talk", None)
+        if (not self.on or talk is None or len(said.split()) < 2 or self.acting or self._words_first() or numbers_vi.find(said) or not talk(said)):
+            return None, "no words"
+        turn.heard_here = said
+        try:
+            text, why = await self._ask_local(turn, said)
+        except Exception as error:
+            logger.error("KB002 failed: {!r}", error)
+            text, why = None, "failed"
+        if text:
+            return text, f"{why}, the server's words did not come"
+        self._forget_here(turn)
+        return None, "no words"
+
+    def _forget_here(self, turn: Turn) -> None:
+        turn.heard_here, turn.answered_here = None, False
+        if turn.noted:
+            turn.noted = False
+            self.local.undo()
+
+    async def _words_after(self, turn: Turn) -> bool:
+        """The server's words come after the local ones were used. As long as nobody has heard anything they count, and KB002 is asked again.
+        True: the answer to the local ones is out, so these get no second answer and give no order any more."""
+        if turn.heard_here is None:
+            return False
+        if turn.answered_here and any(ask.turn is turn and ask.voiced and not ask.dead for ask in self._asks):
+            return True
+        turn.late = False
+        if same_words(turn.text, turn.heard_here):
+            turn.heard_here = None
+            return turn.answered_here
+        logger.info("The server's words differ from the local ones: KB002 is asked again")
+        if turn.answered_here:
+            await self.withdraw(turn, question=False)
+        self._forget_here(turn)
+        self._try_local(turn)
+        return False
+
+    def reopen(self, turn: Turn) -> bool:
+        """Takes confirm() back. False: too late, something may have been heard or done."""
+        if (turn.taken or turn.spoken or turn.acted or turn.final or turn.refused or turn.thinking is not None and turn.thinking.count
+                or any(ask.turn is turn and ask.voiced for ask in self._asks)):
+            return False
+        turn.confirmed = False
+        turn.times = [step for step in turn.times if step[0] != "confirmed"]
+        if turn.over is not None:
+            turn.over.clear()
+        if turn.thinking is not None:
+            turn.thinking.began = None
+        return True
 
     # ------------------------------------------------------------------ KB002 first
     @property
@@ -388,6 +489,9 @@ class TurnWire:
                 gesture = self.local.call
         except asyncio.TimeoutError:
             turn.late = True
+            if self._stop_from_here(turn):
+                return  # _lower() says what came of it
+            text, why = await self._answer_from_here(turn)
         except Exception as error:
             logger.error("KB002 failed: {!r}", error)
             why = "failed"
@@ -395,6 +499,7 @@ class TurnWire:
             return
         turn.trying = False
         if text:
+            turn.late, turn.answered_here = False, turn.heard_here is not None
             self._answer_ready(turn)
             await self._drop_unheard_thought(turn)
         logger.info("KB002 {} after {:.0f}ms: {}", "answers" if text else "hands over", (time.monotonic() - began) * 1000, why)
@@ -595,12 +700,26 @@ class TurnWire:
         line = sayings.pick(instead) if instead else ask.instead or sayings.pick(sayings.NOT_DONE)
         await self._local_say(turn, line, own=True)
 
-    async def _ask_local(self, turn: Turn) -> tuple[str | None, str]:
+    async def _ask_local(self, turn: Turn, said: str | None = None) -> tuple[str | None, str]:
         turn.noted = True
         if self.consent is not None:
             self.local.named = self.consent.named
+        if getattr(self.local, "look", None) is not None:
+            self.local.look.may_look = lambda: self._may_look(turn)
         self.local.watch = lambda step, ms=None, models=(): self._model_step(turn, step, ms, models)
-        return await self.local.answer(turn.text, turn.over)
+        return await self.local.answer(said or turn.text, turn.over)
+
+    async def _may_look(self, turn: Turn) -> bool:
+        """The robot may take a picture for itself once the turn has ended, and not while its own arm may be in it. It need not wait for the longer
+        silence before a tool: this picture goes nowhere, and if the person speaks on, there is a new turn with a new picture."""
+        while not turn.confirmed or self._held_back():
+            if turn.refused or turn is not self.current and turn is not self._pressed:
+                return False
+            await asyncio.sleep(0.02)
+        arm = self._last_tool not in (None, LOOK_TOOL) and time.monotonic() - self._ran_at < GESTURE_RUNS_S
+        if self._running or arm:
+            return False
+        return self.consent is None or await self.consent.lets_robot_look(turn.text or "")
 
     def _words_known(self, turn: Turn) -> None:
         """Called when the words of a turn arrive and when the turn ends: with both, the robot can already say something."""
@@ -722,6 +841,20 @@ class TurnWire:
         return not (self.hearing or self.speech_pending or self.checking or self._waiting or self._press_open or self.pressing()
                     or self.speaking() or any(not ask.done for ask in self._asks)
                     or any(time.monotonic() - began < TOOL_LIMIT_S for began in self._running.values()))
+
+    def manner(self) -> str:
+        """For the small motions, see manners.py. Nothing while a tool runs: it may look through the camera, point, walk or gesture."""
+        if any(time.monotonic() - began < TOOL_LIMIT_S for began in self._running.values()):
+            return ""
+        if self.hearing:
+            return "listen"
+        turn = self.current if self.on else self._pressed
+        if turn is not None and (turn.stopped or turn.lowered or turn.called_off):
+            return ""  # it says that it stands still, or that its arm is down
+        thinking = turn.thinking if turn is not None else None
+        if thinking is not None and thinking.began is not None and not thinking.answered and self._still_thinks(turn):
+            return "think"  # also while it says that it thinks
+        return "talk" if self.speaking() else ""
 
     def order_confirmed(self, call_id: str) -> bool:
         turn = next((ask.turn for ask in self._asks if call_id in ask.ran), self._pressed)
@@ -863,20 +996,21 @@ class TurnWire:
 
         On half a sentence too: stopping is safe. Another order in the same sentence is still left to the model.
         """
-        alone = not (orders(turn.text, "find_and_point") or orders(turn.text, "approach_object"))
+        said = turn.text if turn.text is not None else turn.local_text or ""
+        alone = not (orders(said, "find_and_point") or orders(said, "approach_object"))
         ran = {ask.names.get(call_id) for ask in self._asks if ask.turn is turn for call_id in ask.ran}
         if ran & STOP_TOOLS or not alone and ran & (TASK_TOOLS | MOVE_TOOLS):  # the model was faster; its new task must not be stopped
             return
         await self._drop_kept()
-        logger.info("The words {}: {!r}", "lower the arm" if answers is LOWERS else "stop the movement", turn.text)
+        logger.info("The words {}: {!r}", "lower the arm" if answers is LOWERS else "stop the movement", said)
         if turn.listen_in:
             if self.current is not None:
                 self.current.refused, self.current.final, self.current.called_off = True, False, True
                 await self.withdraw(self.current, question=False)
         elif alone and (self.on or turn.trying):
-            said = next((ask for ask in self._asks if ask.turn is turn and ask.voiced and not ask.dead and ask.text.strip()), None)
-            if said is not None:
-                await self.cut(said, 0)
+            heard = next((ask for ask in self._asks if ask.turn is turn and ask.voiced and not ask.dead and ask.text.strip()), None)
+            if heard is not None:
+                await self.cut(heard, 0)
                 await self._service.drop_answer()
             await self.withdraw(turn, question=False)
             turn.refused, turn.final, turn.stopped = True, False, True
@@ -1234,7 +1368,8 @@ class TurnWire:
             if turn.noted:
                 turn.noted = False
                 self.local.undo()
-            turn.text = None
+            turn.text = turn.local_text = turn.reading = turn.heard_here = None
+            turn.ended_here = turn.answered_here = turn.stopped_here = False
             for record in self._commits:
                 if record.turn is turn and not record.dead:
                     record.dead = True
@@ -1531,21 +1666,27 @@ class TurnWire:
         elif kind == "conversation.item.input_audio_transcription.completed" and owner is not None and not owner.dead:
             turn = owner.turn
             turn.text = event.get("transcript") or ""
-            turn.note("words", f"after {self.silence_s():.2f} s of silence" if self.on else "")
+            turn.note("words", (f"after {self.silence_s():.2f} s of silence" if self.on else "")
+                      + (f", {self.ears.compare(turn.text, turn.local_text)}" if turn.local_text is not None else ""))
             if turn.words is not None:
                 turn.words.set()
+            opened = self.recheck(turn)
+            if turn.await_text and not turn.text.strip():
+                turn.await_text, turn.refused = False, True
+                await self.drop(turn)
+                return
+            over = await self._words_after(turn)
             if turn.await_text:
                 turn.await_text = False
-                if not turn.text.strip():
-                    turn.refused = True
-                    await self.drop(turn)
-                    return
-                self.confirm(turn)
-            if (lowers_arm(turn.text) or self.acting and may_lower_arm(turn.text)) and self._service.can_stop():
+                if not opened:
+                    self.confirm(turn)
+            if turn.stopped_here:
+                pass  # carried out already
+            elif (lowers_arm(turn.text) or self.acting and may_lower_arm(turn.text)) and self._service.can_stop():
                 await self._lower(turn)
             elif self.consent is not None and self.consent.stops_movement(turn.text) and self._service.can_stop():
                 await self._lower(turn, STOPS, sayings.NOT_STOPPED)
-            elif not await self._take_gesture(turn) and not await self._words_decide(turn):
+            elif not over and not await self._take_gesture(turn) and not await self._words_decide(turn):
                 self._words_known(turn)
         if owner is None:
             if not self.on:

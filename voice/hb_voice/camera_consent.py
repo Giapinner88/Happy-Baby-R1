@@ -530,7 +530,21 @@ def _asks(pattern: re.Pattern, text: str) -> bool:
     return bool(asking) and not _taken_back(clauses[asking[-1] + 1:])
 
 
+# "Một bàn tay có mấy ngón?", "bạn có mấy ngón tay?": everybody knows that, nothing has to be seen. "Bàn tay này có mấy ngón?" is a look.
+_BODY_FACT = re.compile(r"\b(?:(?:một|mỗi|hai|1|2) (?:bàn )?(?:tay|chân)|bàn (?:tay|chân)|con người|người(?: ta| thường| bình thường)?|"
+                        r"(?:bạn|cậu|robot|r1|chúng ta|ai cũng|con \w+)) (?:thì |của \w+ |bình thường )*có (?:tất cả |tổng cộng |cả thảy )?"
+                        r"(?:mấy|bao nhiêu) (?:ngón|đốt)\b")
+_IS_SHOWN = re.compile(r"\b(?:giơ|xòe|xoè|duỗi|chìa|đưa|đếm|nhìn|thấy|coi|xem|đang|đây|này|nè|kia|ni|tê)\b")
+
+
+def about_bodies(text: str) -> bool:
+    said = " ".join(re.findall(r"\w+", _normalise(text)))
+    return bool(_BODY_FACT.search(said)) and not _IS_SHOWN.search(said)
+
+
 def requests_look(text: str) -> bool:
+    if about_bodies(text):
+        return False
     return _asks(_LOOK, text) or not _NOT_PRESENT.search(_normalise(text)) and _asks(_PRESENT, text)
 
 
@@ -956,6 +970,22 @@ class CameraConsent:
         self._walk = movement.Walk(direction, metres, self._turn, time.monotonic())
         self._again = self._next_reply = None  # a yes is for this question now
         return self._walk.question
+
+    async def lets_robot_look(self, said: str) -> bool:
+        """KB002 has understood that these words ask for a look, and the picture stays on the robot. Words that take it back, a stop of the
+        operator and a turn that is over forbid that as well. The permission is not spent: a picture that is sent away needs it still."""
+        text, end = _normalise(said), time.monotonic() + self._wait_s
+        while self._text != text and (left := end - time.monotonic()) > 0:  # KB002 has the words of this turn a moment earlier
+            try:
+                await asyncio.wait_for(self._changed.wait(), left)
+            except TimeoutError:
+                break
+        return bool(text.strip()) and self._text == text and not self._used and time.monotonic() - self._heard_at <= self._ttl_s and not (
+            is_refusal(text) or is_withdrawal(text))
+
+    def spend(self) -> None:
+        """The robot has answered from its own look: this turn has had its picture."""
+        self._used = True
 
     async def authorize(self, *, task: bool = False, tool: str = "", query: str = "") -> str:
         """Decide one tool call, waiting briefly for a transcript still in flight."""

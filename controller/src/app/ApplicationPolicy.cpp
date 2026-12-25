@@ -548,17 +548,17 @@ Application::UpperBodyCommand Application::UpdateUpperBody(
             } else {
                 arm_gesture_.Cancel();
             }
-            voice_gesture_latched_ = false;
         } else if (guard_bad || h4_history_release_s_ > 0.0f ||
                    h4_head_release_s_ > 0.0f || history_gesture_move_requested) {
             // Guard, lệnh di chuyển hoặc H4 handover yêu cầu thu an toàn. Lệnh
             // lặp mỗi tick phải idempotent để không reset tiến độ quỹ đạo return.
             arm_gesture_.RetractSafety();
-            voice_gesture_latched_ = false;
         // Sau khi gesture đã bắt đầu, vẫn cho phép nút/voice yêu cầu thu hoặc
         // đổi gesture. Cửa đứng-yên chỉ chặn lần BẮT ĐẦU từ trạng thái idle.
         } else if (!history_gesture_contract || history_gesture_ready || !arm_gesture_.Idle()) {
-            HandleVoiceGesture(voice_gesture_movement_blocked_);
+            const bool battery_low = tuning_.battery_monitor_enabled &&
+                battery_.Fresh(tuning_.battery_stale_s) && battery_.Soc() <= tuning_.battery_warn_pct;
+            HandleVoiceGesture(voice_gesture_movement_blocked_ || waist_.Owned() || battery_low);
             HandleGestureTrigger(cmd);
         } else if (cmd.want_gesture) {
             std::cout << "[Gesture] bỏ qua slot " << cmd.want_gesture
@@ -584,7 +584,7 @@ Application::UpperBodyCommand Application::UpdateUpperBody(
                             tuning_.teleop_head_rate_limit_rad_s};
         } else if (loco && gesture_overlay_supported && arm_gesture_.Active()) {
             ub_active = true;
-            ub_mask_keep = 1.0f - arm_gesture_.Weight();
+            ub_mask_keep = 1.0f - arm_gesture_.ArmWeight();
             ub_lean = arm_gesture_.LeanPitchProxy();
             // Bù riêng của slot: nhân weight -> lên/xuống cùng nhịp blend-in và
             // retract, không nhảy bậc lúc vừa bấm. Weight=0 -> bias=0 tuyệt đối.
@@ -785,10 +785,14 @@ void Application::UpdateGestureHandover(const RobotState& rs, bool gesture_overl
                       << " arm_dq_rms=" << arm_dq_rms
                       << " tilt=" << tilt << " gyro=" << gyro_norm << "\n";
         }
-        if (gesture_handover_guard_.Advance(
-                policy_target_matches && measured_position_matches, arm_dq_rms, tilt, gyro_norm,
-                tuning_.gesture_handover_arm_dq_rms, tuning_.gesture_handover_tilt_rad,
-                tuning_.gesture_handover_gyro_norm, spec::kLoopDt)) {
+        const bool steady = gesture_handover_guard_.Advance(
+            policy_target_matches && measured_position_matches, arm_dq_rms, tilt, gyro_norm,
+            tuning_.gesture_handover_arm_dq_rms, tuning_.gesture_handover_tilt_rad,
+            tuning_.gesture_handover_gyro_norm, spec::kLoopDt);
+        if (arm_gesture_.MannerActive()) {
+            if (steady || gesture_handover_guard_.StableForS() >= tuning_.gesture_manner_handover_dwell_s)
+                arm_gesture_.ReleaseHandover();
+        } else if (steady) {
             arm_gesture_.ReleaseHandover();
             std::cout << "[Gesture] Handover an toan sau "
                       << tuning_.gesture_handover_dwell_s << "s on dinh.\n";

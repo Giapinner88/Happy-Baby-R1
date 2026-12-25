@@ -5,6 +5,7 @@ One ssh connection does everything: the robot's side (hb_deploy_robot.py) is sen
 accepted. Started by hb_deploy.sh, which finds Python and says whether a person sits at the terminal. Python 3.9+, also on Windows.
 """
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -36,6 +37,8 @@ SECRET_NAME = re.compile(r"^\.env|\.env$|\.(pem|key|p12|pfx|crt)$|^id_(rsa|dsa|e
 SECRET_TEXT = re.compile(rb"\bsk-[A-Za-z0-9_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
 # A new file that git does not know yet is sent only when it looks like a part of the program.
 SOURCE = re.compile(r"\.(py|sh|json|ya?ml|conf|txt|toml|lock|cpp|cc|c|hpp|h|cmake|in|npz|onnx|mp3|wav|pcm|csv|html|js|css|urdf|md)$")
+# Too large for git: each line is the SHA-256 and the name of a file under voice/models/, which .gitignore leaves out.
+MODELS, MODEL_SUMS = "voice/models/", "voice/config/models.sha256"
 # Runs what follows on the connection. Only numbers inside, so that no shell on the way can change it.
 BOOT = "exec(bytes(%s))" % list(b"""import os,zlib
 def r(n):
@@ -125,13 +128,30 @@ class Folder:
             self.private(path, have)
             self.data[path], self.table[path] = have, [R.blob(have), "755" if have.startswith(b"#!") and path.endswith(".sh") else "644"]
             self.new.append(path)
-        # Not in this folder and not only hidden by a sparse checkout.
-        self.gone = lambda path: not os.path.lexists(str(ROOT / path)) and index.get(path, "x")[0] not in "Ss"
+        self.models()
+        # Not in this folder and not only hidden by a sparse checkout. A model stays on the robot when this machine does not have it.
+        self.gone = lambda path: not os.path.lexists(str(ROOT / path)) and index.get(path, "x")[0] not in "Ss" and path not in self.no_model
         self.commit = git("rev-parse", "HEAD").decode().strip()
         self.subject = git("log", "-1", "--format=%s").decode("utf-8", "replace").strip()
         self.branch = git("rev-parse", "--abbrev-ref", "HEAD").decode().strip()
         self.modified = bool(self.changed or self.new or
                              names(git("diff-index", "--cached", "--name-only", "-z", "HEAD", "--", *roots)))
+
+    def models(self):
+        """The model files of the voice whose content is the tested one. The voice works without them, so a missing one stops nothing."""
+        self.model, self.no_model = [], []
+        for line in self.text(MODEL_SUMS).splitlines() if MODEL_SUMS in self.table else ():
+            digest, name = line.split(maxsplit=1)
+            path = MODELS + name.strip()
+            if R.robot_only(path):
+                raise Stop("%s có tên tệp không dùng được: %s" % (MODEL_SUMS, name))
+            have = (ROOT / path).read_bytes() if (ROOT / path).is_file() else None
+            if have is None or hashlib.sha256(have).hexdigest() != digest:
+                self.no_model.append(path)
+                self.table.pop(path, None)
+                continue
+            self.data[path], self.table[path] = have, [R.blob(have), "644"]
+            self.model.append(path)
 
     @staticmethod
     def skipped(path):
@@ -458,6 +478,11 @@ def explain(mode, folder, reply, plan, limit):
     new = [path for path in folder.new if path in plan["send"]]
     if new:
         say("Tệp mới chưa vào git, vẫn gửi: " + some(new, 10))
+    models = [path for path in folder.model if path in plan["send"]]
+    if models:
+        say("Mô hình gửi lên: %s (%.0f MB, đúng mã SHA-256)" % (some(models, 10), sum(len(folder.data[path]) for path in models) / 1e6))
+    if folder.no_model:
+        say("Mô hình máy này không có hoặc sai mã SHA-256, KHÔNG gửi, trên robot giữ nguyên: " + some(folder.no_model, 10))
     if folder.left:
         say("Tệp lạ chưa vào git, KHÔNG gửi: " + some(folder.left, 10))
     edited = set(reply["edited"]) & set(plan["send"])

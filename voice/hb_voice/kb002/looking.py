@@ -5,7 +5,7 @@
     when    now     a look is asked for, which is also the permission for one picture
             past    the number of an earlier look, no picture
             first   the number of the first look
-    unit    người, ngón, or None when the sentence asks to count and does not say what
+    unit    người, ngón, số for "đây là số mấy?", or None when the sentence asks to count and does not say what
 
 A question about other people ("nhà bạn có mấy người", "lớp có 28 bạn nghỉ 3 còn mấy bạn") or with a description ("mấy người mặc
 áo đỏ") is none: a wrong look takes a picture nobody asked for, a missed one costs a second question.
@@ -44,7 +44,19 @@ _STILL_SHOWN = re.compile(r"\b(giơ|xòe|xoè|duỗi) còn\b|\bcòn (?=giơ|xòe
 _HERE = re.compile(r"\b(?:ở đây|bên ni|đây|đứng|trước mặt|xung quanh|quanh đây|trong khung|khung hình|trong phòng|thấy|coi|xem|nhìn|đếm|đó|này|nè|hiện tại|bây giờ|giờ|hết thảy"
                    r"|tất cả|tổng cộng)\b")
 _ANYONE = re.compile(r"\bcó (?:ai|người nào|người)(?: (?:ở đây|đây|đó|ở đó|trước mặt|trước mặt bạn|xung quanh|nào|khác))* ?(?:không|hông|hong|chưa|hả)?$")
+_HANDS = re.compile(r"\b(?:(?:một|hai|cả hai|1|2) )?(?:bàn )?tay(?: của (?:mình|tôi|tui|tớ|em|con|cháu|anh|chị|cô|chú|bác))?\b")  # "giơ hai tay" is no sum
 _AGAIN = re.compile(r"\b(?:nhìn|đếm|coi|xem|thử|kiểm tra) lại\b(?= (?:đi|coi|xem|giúp|giùm|dùm|nha|nhé|nào|lần nữa|thử|cho)\b|$)")
+_WHICH_NUMBER = re.compile(r"\bsố (?:mấy|gì|nào|bao nhiêu)\b|\b(?:mấy|bao nhiêu) (?:đây|nè|này)$|\bđọc (?:\w+ ){0,3}?số\b")
+_ON_PAPER = frozenset("tờ giấy bảng thẻ màn hình điện thoại cuốn sách cầm ghi viết chữ con số đọc gì nào phải bạn biết trên tấm".split())
+_BY_HAND = re.compile(r"\b(?:tay|ngón)\b")
+_PAPER = re.compile(r"\b(?:tờ|giấy|bảng|thẻ|màn hình|điện thoại|sách|tấm|ghi|viết|đọc)\b")
+
+
+def _number(said):
+    """"Đây là số mấy?", "tờ giấy này ghi số mấy?". A hand without a sheet: fingers. "Nhà số mấy?" is none."""
+    if not (_WHICH_NUMBER.search(said) and (_SHOWN.search(said) or _PAPER.search(said)) and all(w in _FILL or w in _ON_PAPER for w in said.split())):
+        return None
+    return "ngón" if _BY_HAND.search(said) and not _PAPER.search(said) else "số"
 
 
 def _unit(said):
@@ -62,6 +74,8 @@ def read(said, last=None):
     turn = list(_TURN.finditer(said))
     if turn:
         said = said[turn[-1].end():]
+    if "ngón" in said.split():
+        said = _HANDS.sub("tay", said)
     if not said or _ELSE.search(said) or _NO.search(said):
         return None
     past = _PAST.search(said)
@@ -81,13 +95,15 @@ def read(said, last=None):
         if counts:
             return Ask("now", unit)
         if many and not _OWN.search(said):
-            if unit == "ngón" and _SHOWN.search(said) or unit == "người" and (_HERE.search(said) or re.match(r"(?:\w+ )?có (?:mấy|bao nhiêu|nhiêu) người\b", said)):
+            if unit == "ngón" and (last == "ngón" or _SHOWN.search(said)) or unit == "người" and (_HERE.search(said) or re.match(r"(?:\w+ )?có (?:mấy|bao nhiêu|nhiêu) người\b", said)):
                 return Ask("now", unit)
     if not many and _ANYONE.search(said) and _plain(said):
         return Ask("now", "người")
     again = _AGAIN.search(said)
     if again and last and not unit and (_plain(said[:again.end()]) or "đếm lại" in again[0] and _plain(said[again.start():])):
         return Ask("now", last)
+    if not unit and not _OWN.search(said) and (shown := _number(said)):
+        return Ask("now", shown)
     if counts and not unit and _plain(said):
         return Ask("now", last)
     if last and re.fullmatch(r"(?:\w+ ){0,2}?(?:coi|nhìn|xem)(?: (?:giúp|giùm|dùm|thử|đi|nha|nhé|mình|lại))+", said) and _plain(said):

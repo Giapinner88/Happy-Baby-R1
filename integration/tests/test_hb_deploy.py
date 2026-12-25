@@ -1,6 +1,7 @@
 """./hb_new.sh and ./hb_new_full.sh, really run from a small git folder against a fake robot: a temporary folder with stand-ins for ssh, sudo,
 systemctl and systemd-run. The fake systemctl follows Requires= and Wants=, so a forgotten --job-mode=ignore-dependencies starts the controller."""
 import http.server
+import hashlib
 import json
 import os
 import re
@@ -417,6 +418,31 @@ class PartTest(Fake):
         self.assertFalse(self.on(VOICE))
         self.assertEqual(self.verbs(), [])
 
+    def test_a_model_is_sent_with_its_sum_and_stays_when_another_machine_has_none(self):
+        name, model = "voice/models/zipformer-vi/encoder.int8.onnx", b"\x00 model" * 1000
+        self.edit(".gitignore", (self.pc / ".gitignore").read_text() + "voice/models/\n")
+        self.edit("voice/config/models.sha256", "%s  zipformer-vi/encoder.int8.onnx\n" % hashlib.sha256(model).hexdigest())
+        self.commit("sums")
+        self.first()
+        self.assertFalse((self.new / name).exists())
+        self.edit(name, model[1:])
+        out = self.deploy("--dry-run")
+        self.assertIn("Không có gì để cài", out)
+        self.edit(APP, "print(7)\n")
+        self.assertIn("KHÔNG gửi, trên robot giữ nguyên: " + name, self.deploy("--dry-run"))
+        self.edit(name, model)
+        out = self.deploy("--dry-run")
+        self.assertIn("Mô hình gửi lên: " + name, out)
+        self.assertFalse((self.new / name).exists())
+        self.deploy()
+        self.assertEqual((self.new / name).read_bytes(), model)
+        self.assertEqual(self.verbs(), [("restart", VOICE)])
+        self.assertIn("Không có gì để cài", self.deploy())
+        (self.pc / name).unlink()
+        self.edit(APP, "print(8)\n")
+        self.deploy()
+        self.assertEqual(((self.new / name).read_bytes(), self.on_robot(APP)), (model, "print(8)\n"))
+
     def test_controller_part_is_held_back_and_named(self):
         self.first()
         commit = self.record()["commit"]
@@ -804,7 +830,7 @@ class RealSettingsTest(Fake):
     def test_first_install_then_live_restart_paid_and_wrong(self):
         (self.etc / "hb_new/giong_noi.conf").unlink()
         (self.etc / "hb_new/stack.env").write_text("OPENAI_API_KEY=private_new\nELEVENLABS_API_KEY=private_too\nHB_DIALOGUE=openai\nHB_BARGE_IN=0\n"
-                                                   "HB_TTS_VOICE=marin\n")
+                                                   "HB_TTS_VOICE=truc_ly\n")
         out = self.deploy("--old-ok", code=1)
         self.assertIn("HB_BARGE_IN: 0 thành 1\n  HB_DIALOGUE: openai thành kb002", out)
         self.assertNotIn("HB_TTS_VOICE", out)
@@ -819,7 +845,7 @@ class RealSettingsTest(Fake):
         self.change("giong_doc", "cedar")
         out = self.deploy("--dry-run")
         self.assertIn("Tốn tiền", out)
-        self.assertIn("nghe_an chỉ có tiếng làm sẵn", out)
+        self.assertIn("bộ nghe_an dùng được với giọng truc_ly", out)
         self.change("giong_doc", "khong_co")
         out = self.deploy(code=1)
         self.assertIn(robot_side.CONF + " dòng", out)

@@ -83,11 +83,18 @@ gesture_balance_kv: 0.0
 # ============================================================================
 gesture_demo_wave: false
 
-gesture_voice_name: noichuyen
-gesture_voice_marker: /run/hb/voice_speaking
+# Cử chỉ nhỏ khi trò chuyện: gesture_folder/tro_chuyen/{listen,think,talk}_*.npz, chọn ngẫu nhiên.
+# hb_voice ghi trạng thái vào marker (listen, think, talk; thêm " head" khi có vật ở gần: chỉ cử động đầu).
+# Tự dừng khi có lệnh đi, tìm, chỉ, quay eo hoặc một cử chỉ được ra lệnh. Double-click A để bật/tắt.
+gesture_voice_folder: tro_chuyen
+gesture_voice_marker: /run/hb/voice_manner
 gesture_voice_stale_s: 1.0
-gesture_voice_auto_start: false
-gesture_voice_speed: 1.15
+gesture_voice_auto_start: true
+# Thu về nhanh hơn gesture thường vì đi rất ít; vẫn dưới arm_overlay_max_*.
+gesture_manner_return_min_duration_s: 0.35
+gesture_manner_return_max_velocity_rad_s: 2.8
+gesture_manner_return_max_acceleration_rad_s2: 13.5
+gesture_manner_handover_dwell_s: 0.1
 gesture_voice_move_threshold: 0.05
 gesture_voice_resume_threshold: 0.02
 gesture_voice_resume_delay_s: 0.3

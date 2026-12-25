@@ -49,6 +49,10 @@ public:
         // để bớt lung lay, còn vaytay thu nhanh hơn — không đụng file npz.
         float blend_in_s = 0.0f;
         float retract_s  = 0.0f;
+        // Cử chỉ nhỏ khi trò chuyện (manner): nhường chỗ ngay cho mọi lệnh khác, thu về
+        // theo manner_limits_. moves_arms=false: chỉ có đầu, tay để nguyên cho policy.
+        bool manner = false;
+        bool moves_arms = true;
     };
 
     // Giới hạn động học của target_q trong pha thu/handover. Đây là thông số
@@ -97,6 +101,37 @@ public:
         return_limits_.max_acceleration_rad_s2 =
             std::max(1e-3f, limits.max_acceleration_rad_s2);
         return_limits_enabled_ = true;
+    }
+
+    // Manner đi ít nên được thu nhanh hơn gesture; vẫn dưới trần arm_overlay_max_*.
+    // Không ai chờ cánh tay thì thu êm hơn nữa: xem Retract(calm).
+    void SetMannerReturnLimits(const ReturnLimits& limits) {
+        manner_limits_ = limits;
+        calm_limits_ = {limits.min_duration_s, 0.4f * limits.max_velocity_rad_s,
+                        0.5f * limits.max_acceleration_rad_s2};
+    }
+
+    // Clip nhỏ, chạy một lần, bắt đầu và kết thúc ở default_arm và đầu nhìn thẳng.
+    void AddManner(const std::string& name, std::vector<std::array<float, kNumArm>> frames,
+                   float fps, std::vector<std::array<float, kNumHead>> head_frames) {
+        if (frames.empty()) return;
+        bool moves_arms = false;
+        for (const auto& frame : frames)
+            for (int j = 0; j < kNumArm; ++j)
+                moves_arms |= std::fabs(frame[j] - default_arm_[j]) > 1e-3f;
+        AddGesture(name, std::move(frames), fps, false, 0.0f, 0.0f, std::move(head_frames));
+        gestures_[name].manner = true;
+        gestures_[name].moves_arms = moves_arms;
+    }
+
+    bool MannerActive() const {
+        const auto it = gestures_.find(active_);
+        return it != gestures_.end() && it->second.manner;
+    }
+
+    bool MovesArms(const std::string& name) const {
+        const auto it = gestures_.find(name);
+        return it != gestures_.end() && it->second.moves_arms;
     }
 
     // Khi IMU đang bị kích thích, giữ nguyên target thu hiện tại; quỹ đạo chỉ
@@ -157,10 +192,11 @@ public:
 
     // Thu tay về "THẨM MỸ" (người chủ động double-click tắt): giữ thời gian retract
     // riêng của gesture (per-slot) -> tắt êm. Huỷ mọi gesture đang chờ.
-    void Retract() {
+    // calm (chỉ cho manner): thu êm; một lần gọi không calm sau đó sẽ rút ngắn phần còn lại.
+    void Retract(bool calm = false) {
         pending_.clear();
         if (!active_.empty()) {
-            RequestReturn();
+            RequestReturn(calm);
             playing_ = false;
         }
     }
@@ -222,15 +258,24 @@ public:
 private:
     enum class State { kIdle, kPlaying, kRetractRequested, kReturning, kHandover };
 
-    void RequestReturn() {
+    void RequestReturn(bool calm = false) {
         if (return_limits_enabled_) {
             // Idempotent: callers such as movement/fall guards may request
             // safety retract every control tick. Never restart a return already
             // in progress or a handover waiting for measured stability.
-            if (state_ == State::kPlaying) state_ = State::kRetractRequested;
+            // Ngoại lệ duy nhất: đang thu êm mà có lệnh thì tính lại một lần cho nhanh.
+            if (state_ == State::kPlaying || (state_ == State::kReturning && calm_ && !calm)) {
+                return_arm_weight_ = ArmWeight();
+                calm_ = calm;
+                state_ = State::kRetractRequested;
+            }
         } else {
             retracting_ = true;
         }
+    }
+
+    const ReturnLimits& Limits() const {
+        return !MannerActive() ? return_limits_ : calm_ ? calm_limits_ : manner_limits_;
     }
 
     static float QuinticEase(float u) {
@@ -312,26 +357,27 @@ private:
         // extending duration cannot lower the polynomial's initial velocity.
         for (int j = 0; j < kNumArm; ++j) {
             return_start_velocity_[j] = std::clamp(
-                command_velocity_[j], -return_limits_.max_velocity_rad_s,
-                return_limits_.max_velocity_rad_s);
+                command_velocity_[j], -Limits().max_velocity_rad_s,
+                Limits().max_velocity_rad_s);
         }
         return_goal_arm_ = policy_arm;
-        return_duration_s_ = return_limits_.min_duration_s;
+        return_duration_s_ = Limits().min_duration_s;
         for (int attempt = 0; attempt < 24; ++attempt) {
-            if (ReturnPeakVelocity(return_duration_s_) <= return_limits_.max_velocity_rad_s
+            if (ReturnPeakVelocity(return_duration_s_) <= Limits().max_velocity_rad_s
                 && ReturnPeakAcceleration(return_duration_s_)
-                    <= return_limits_.max_acceleration_rad_s2) break;
+                    <= Limits().max_acceleration_rad_s2) break;
             return_duration_s_ *= 1.25f;
         }
         return_elapsed_s_ = 0.0f;
+        return_weight_ = weight_;
         state_ = State::kReturning;
     }
 
     std::array<float, kNumArm> FollowPolicyTarget(
             const std::array<float, kNumArm>& policy_arm) {
         std::array<float, kNumArm> out{};
-        const float max_velocity = return_limits_.max_velocity_rad_s;
-        const float max_delta_velocity = return_limits_.max_acceleration_rad_s2 * last_dt_;
+        const float max_velocity = Limits().max_velocity_rad_s;
+        const float max_delta_velocity = Limits().max_acceleration_rad_s2 * last_dt_;
         for (int j = 0; j < kNumArm; ++j) {
             const float desired_velocity = std::clamp(
                 (policy_arm[j] - cur_arm_[j]) / last_dt_, -max_velocity, max_velocity);
@@ -381,7 +427,7 @@ public:
             } else if (state_ == State::kReturning) {
                 if (!return_paused_) return_elapsed_s_ += dt;
                 const float u = std::clamp(return_elapsed_s_ / return_duration_s_, 0.0f, 1.0f);
-                weight_ = 1.0f - QuinticEase(u);
+                weight_ = return_weight_ * (1.0f - QuinticEase(u));
             }
             if (state_ == State::kIdle) {
                 pose_arm_ = default_arm_;
@@ -432,6 +478,19 @@ public:
                 return;
             }
             const auto policy_arm = PolicyArm(target_q);
+            if (!MovesArms(active_)) {
+                // Chỉ có đầu: tay luôn là của policy, nên không có gì phải bàn giao.
+                CommitCommand(policy_arm);
+                if (state_ == State::kRetractRequested) {
+                    return_duration_s_ = Limits().min_duration_s;
+                    return_elapsed_s_ = 0.0f;
+                    return_weight_ = weight_;
+                    state_ = State::kReturning;
+                } else if (state_ == State::kReturning && return_elapsed_s_ >= return_duration_s_) {
+                    Release();
+                }
+                return;
+            }
             if (state_ == State::kRetractRequested) BeginReturn(policy_arm);
 
             std::array<float, kNumArm> command{};
@@ -471,6 +530,17 @@ public:
 
     bool  Active() const { return return_limits_enabled_ ? state_ != State::kIdle : weight_ > 0.0f; }
     float Weight() const { return weight_; }
+    // Phần tay đang bị ghi đè; 0 khi clip chỉ có đầu, để policy vẫn thấy tay của nó.
+    // Manner bị ngắt giữa chừng: giữ mask tới khi tay gần về đích. Nếu nhả dần từ đầu, policy thấy
+    // cánh tay còn ở xa và dời thân 4 đến 5 cm (mô phỏng, tay gần cằm), dù thu nhanh hay chậm.
+    float ArmWeight() const {
+        if (!MovesArms(active_)) return 0.0f;
+        if (!MannerActive()) return weight_;
+        if (state_ == State::kRetractRequested) return return_arm_weight_;
+        if (state_ != State::kReturning) return weight_;
+        const float u = std::clamp(return_elapsed_s_ / return_duration_s_, 0.0f, 1.0f);
+        return return_arm_weight_ * (1.0f - QuinticEase((u - 0.8f) / 0.2f));
+    }
     const std::string& ActiveName() const { return active_; }
     const std::array<float, kNumArm>& CurrentArm() const { return cur_arm_; }
     bool HandoverPending() const { return return_limits_enabled_ && state_ == State::kHandover; }
@@ -489,7 +559,11 @@ public:
     }
 
     void ReleaseHandover() {
-        if (!HandoverPending()) return;
+        if (HandoverPending()) Release();
+    }
+
+private:
+    void Release() {
         active_.clear();
         playing_ = false;
         retracting_ = false;
@@ -503,6 +577,7 @@ public:
         }
     }
 
+public:
     // Đầu dùng cùng smoothstep/blend/retract với tay. Caller phải clamp và
     // rate-limit trước khi gửi LowCmd; nếu gesture không có head_pos thì đây là 0.
     std::array<float, kNumHead> ReferenceHead() const {
@@ -621,6 +696,10 @@ private:
     float return_duration_s_ = 0.0f;
     float return_elapsed_s_ = 0.0f;
     ReturnLimits return_limits_{};
+    ReturnLimits manner_limits_{0.35f, 2.2f, 12.0f};
+    ReturnLimits calm_limits_;
+    bool calm_ = false;
+    float return_weight_ = 1.0f, return_arm_weight_ = 1.0f;   // của đầu và của tay, lúc bắt đầu thu
     State state_ = State::kIdle;
     bool return_limits_enabled_ = false;
     bool last_command_valid_ = false;

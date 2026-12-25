@@ -37,6 +37,63 @@ void Check(bool condition) {
 }  // namespace
 
 int main() {
+    {   // a clip that moves only the head leaves the arms to the policy and needs no handover
+        ArmGesturePlayer player;
+        player.Init(Filled(0.5f), 0.1f);
+        player.SetReturnLimits({1.25f, 1.2f, 8.0f});
+        player.SetMannerReturnLimits({0.3f, 2.0f, 12.0f});
+        player.AddManner("nod", {Filled(0.5f), Filled(0.5f)}, 1.0f, {Head{0.2f, 0.0f}, Head{0.2f, 0.0f}});
+        player.AddManner("beat", {Filled(0.7f), Filled(0.7f)}, 1.0f, {});
+        Check(!player.MovesArms("nod") && player.MovesArms("beat"));
+        player.Trigger("nod");
+        for (int i = 0; i < 200; ++i) {
+            player.Update(0.002f);
+            for (float q : Blend(player)) ExpectNear(q, 0.0f);
+        }
+        Check(player.MannerActive() && player.ArmWeight() == 0.0f);
+        ExpectNear(player.ReferenceHead()[0], 0.2f);
+        player.Trigger("beat");   // waits only until the head is back
+        int ticks = 0;
+        while (player.ActiveName() == "nod" && ticks < 1000) { player.Update(0.002f); Blend(player); ++ticks; }
+        Check(ticks > 140 && ticks < 160 && player.ActiveName() == "beat");
+        for (int i = 0; i < 100; ++i) { player.Update(0.002f); Blend(player); }
+        Check(player.CurrentArm()[0] > 0.6f && player.ArmWeight() == 1.0f);
+    }
+
+    {   // nobody waits: a calm return; an order in the middle of it makes the rest quick, without a jump
+        const auto back = [](bool calm, int order_after) {
+            ArmGesturePlayer player;
+            player.Init(Filled(0.0f), 0.1f);
+            player.SetReturnLimits({1.25f, 1.2f, 8.0f});
+            player.SetMannerReturnLimits({0.3f, 2.0f, 12.0f});
+            player.AddManner("beat", {Filled(1.0f), Filled(1.0f)}, 1.0f, {Head{0.2f, 0.0f}, Head{0.2f, 0.0f}});
+            player.Trigger("beat");
+            for (int i = 0; i < 200; ++i) { player.Update(0.002f); Blend(player); }
+            player.Retract(calm);
+            int ticks = 0;
+            float arm = player.CurrentArm()[0], head = player.ReferenceHead()[0], fastest = 0.0f;
+            while (player.CurrentArm()[0] > 1e-3f && ticks < 3000) {
+                if (order_after >= 0 && ticks >= order_after) player.RetractSafety();
+                player.Update(0.002f);
+                Blend(player);
+                // the policy sees the arm again only when it is almost home
+                if (player.CurrentArm()[0] > 0.1f) Check(player.ArmWeight() > 0.99f);
+                const float turn = head - player.ReferenceHead()[0];
+                Check(turn > -1e-4f && turn < 0.01f);
+                fastest = std::max(fastest, (arm - player.CurrentArm()[0]) / 0.002f);
+                arm = player.CurrentArm()[0];
+                head = player.ReferenceHead()[0];
+                ++ticks;
+            }
+            Check(fastest < (calm && order_after < 0 ? 0.81f : 2.01f));
+            return ticks;
+        };
+        const int quick = back(false, -1), calm = back(true, -1), order = back(true, 200);
+        Check(calm > quick * 3 / 2);
+        Check(order < calm - 100);
+        Check(back(false, 100) == quick);   // the same request every tick changes nothing
+    }
+
     {
         ArmGesturePlayer player;
         player.Init(Filled(0.0f));
