@@ -19,6 +19,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from fractions import Fraction
 
+from .. import sayings
 from . import router, arithmetic, dialogue, gestures, knowledge as kb, looking, person_identity, rag_v4, stage2, tts_norm_vi, v3
 from .evidence import Evidence, Value
 from .claim_check import check
@@ -109,7 +110,6 @@ class Dispatcher:
                             "hoặc đã ghi nhớ thông tin nếu dữ kiện không xác nhận. "
                             "Nếu được nhờ kể chuyện hay ra câu đố, hãy kể hoặc ra một câu ngắn, phù hợp trẻ em.")
         self.setting = ""   # where the robot is, for free talk
-        self.sum_shift = 0  # where the lines for a sum begin
         self.events, self.busy = [], False
         self.memory = Memory(ledger.session)
         self._turns, self._era = [], 0  # (places that may read it, messages) of each turn; the era goes up when all of it is forgotten
@@ -440,7 +440,7 @@ class Dispatcher:
             if result:
                 reply.why = "sum"
                 evidence = arithmetic.to_evidence(self.ledger, result)
-                return await self._rule(reply, arithmetic.say(result, turn=self.ledger.turn + self.sum_shift), [evidence])
+                return await self._rule(reply, arithmetic.say(result, choose=sayings.pick), [evidence])
             if "cloud" not in self.models and self.describe is not None and not _NOT_COMMAND.search(said) and _SCENE_VISION.search(said):
                 return await self._describe(reply, asked)
             if intent == "math":
@@ -1449,7 +1449,7 @@ class Dispatcher:
                 evidence = arithmetic.to_evidence(self.ledger, direct)
                 reply.why = "sum" if direct.missing is None else "number"
                 reply.trace["handler"] = "math_v4" if v4_res else "math_fast"
-                spoken_math = v4_msg if v4_msg else arithmetic.say(direct, turn=self.ledger.turn + self.sum_shift)
+                spoken_math = v4_msg if v4_msg else arithmetic.say(direct, choose=sayings.pick)
                 return await self._rule(reply, spoken_math, [evidence])
 
         # Pure social fast path (greetings, thanks, farewells — 0 ms, varied wording).
@@ -1746,7 +1746,7 @@ class Dispatcher:
             if result is not None:
                 evidence = arithmetic.to_evidence(self.ledger, result)
                 reply.why = "sum" if result.missing is None else "number"
-                return await self._rule(reply, arithmetic.say(result, turn=self.ledger.turn + self.sum_shift), [evidence])
+                return await self._rule(reply, arithmetic.say(result, choose=sayings.pick), [evidence])
             reply.why = "math_unknown"
             return await self._rule(reply, "Câu này hơi rối một chút, bạn đọc gọn từng phép một để mình tính cho chuẩn nhé!")
 

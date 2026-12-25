@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.request
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextvars import ContextVar
 
 from loguru import logger
 
@@ -21,6 +22,7 @@ ORDER = {"openai_only": ("openai",), "qwen_only": ("qwen",),
 OPENAI_TIMEOUT_S, QWEN_TIMEOUT_S = 3.0, 3.0     # of one call
 AGAIN_S = 0.9       # a call is mostly done in 0.8 s; after this the same is asked once more and the first answer counts
 CONNECTIONS, IDLE_S = 3, 50.0   # kept open; an older one may be dead without a sign
+answered: ContextVar[list | None] = ContextVar("answered", default=None)  # takes the names of the models that were asked, for the log
 REST_S, REST_ALONE_S = 30.0, 5.0    # a model that failed is not asked for this long, shorter if there is no other
 
 
@@ -167,15 +169,20 @@ class Models:
 
     def __call__(self, messages, **options):
         early = self._early.pop(_key(messages, options), None)
-        return early.result() if early is not None else self._ask(messages, **options)
+        text, names = early.result() if early is not None else self._ask(messages, **options)
+        if (told := answered.get()) is not None:
+            told += names
+        return text
 
     def _ask(self, messages, **options):
-        failure = None
+        """(the answer, the models that were asked for it)"""
+        failure, asked = None, []
         for name, ask in self._models:
             if time.monotonic() < self._resting.get(name, 0.0):
                 continue
             try:
-                return ask(messages, **options)
+                asked.append(name)
+                return ask(messages, **options), asked
             except Exception as error:
                 failure = error
                 rest = REST_S if len(self._models) > 1 else REST_ALONE_S

@@ -14,9 +14,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path[:0] = [str(ROOT / "voice"), str(ROOT / "assistant/runtime"), str(ROOT / "assistant/app"), str(ROOT / "integration/scripts")]
-from hb_voice import deeds, inner_text, line_switch, lines, movement, own_lines, settings  # noqa: E402
+from hb_voice import deeds, inner_text, line_switch, lines, movement, own_lines, sayings, settings, waiting  # noqa: E402
 from hb_voice.openai_reader import INSTRUCTIONS, OpenAIReader  # noqa: E402
-from r1_assistant import backends, trouble, voice, way_lines  # noqa: E402
 
 APPROVED = "a66d3706b385d804bae17609920f865e51abe2ebfc8f8180546f2c0e3d9b1516"
 COMMAND = ROOT / "integration/scripts/giong_noi.py"
@@ -28,9 +27,6 @@ def standard_again(monkeypatch, tmp_path):
     monkeypatch.setenv("HB_LINES_STATUS", str(tmp_path / "status.json"))
     monkeypatch.delenv("HB_LINE_SET", raising=False)
     monkeypatch.delenv("STATE_DIRECTORY", raising=False)
-    monkeypatch.setattr(own_lines, "LINES", tuple(dict.fromkeys(line for group in (
-        *voice.TAKEN.values(), *voice.WAITING, voice.STOPPED, backends.PREPARED, way_lines.PREPARED, voice.KEPT.values(), trouble.LINES,
-        trouble.NOT_POINTED, own_lines.OURS) for line in group)))
     lines.use(None)
     yield
     lines.use(None)
@@ -65,8 +61,8 @@ def test_the_sound_that_was_paid_for_is_found_again(monkeypatch, tmp_path):
 def spoken():
     """Every whole sentence in the modules that only hold what the robot says."""
     letters = re.compile(r"[ăâđêôơưáàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]", re.I)
-    for file in ("assistant/runtime/r1_assistant/service.py", "assistant/runtime/r1_assistant/backends.py", "assistant/runtime/r1_assistant/trouble.py",
-                 "assistant/runtime/r1_assistant/way_lines.py", "assistant/runtime/r1_assistant/far_lines.py", "voice/hb_voice/own_lines.py",
+    for file in ("assistant/runtime/r1_assistant/service.py", "assistant/runtime/r1_assistant/backends.py", "voice/hb_voice/sayings.py",
+                 "assistant/runtime/r1_assistant/way_lines.py", "assistant/runtime/r1_assistant/far_lines.py", "voice/hb_voice/waiting.py",
                  "voice/hb_voice/movement.py", "voice/hb_voice/social_gesture.py", "voice/hb_voice/kb002/router.py", "voice/hb_voice/kb002/gestures.py"):
         tree = ast.parse((ROOT / file).read_text(encoding="utf-8"))
         inside = {id(part) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for part in node.values}
@@ -295,7 +291,6 @@ def test_the_reader_goes_over_at_once_and_makes_only_the_active_set(monkeypatch,
 
 
 def test_the_robot_speaks_the_set_in_a_whole_turn(tmp_path):
-    from hb_voice.kb002.gestures import AFTER_SAY
     from test_local_talk import rig_with
     from test_turn_taking import ACT, run
 
@@ -303,14 +298,14 @@ def test_the_robot_speaks_the_set_in_a_whole_turn(tmp_path):
         await rig.say("bắt tay với tôi")
         await rig.quiet(ACT)
         await rig.until(lambda: rig.said)
-        assert rig.said[0] not in AFTER_SAY["handshake"] and rig.said[0] in lines.current().lines(AFTER_SAY["handshake"])
+        assert rig.said[0] not in sayings.WITH_GESTURE["handshake"] and rig.said[0] in lines.current().lines(sayings.WITH_GESTURE["handshake"])
         assert rig.server.conversation[-1] == ("assistant", rig.said[0])
         lines.use(None)  # between two sentences
         await rig.robot_done()
         await rig.say("bắt tay với tôi")
         await rig.quiet(ACT)
         await rig.until(lambda: len(rig.said) == 2)
-        assert rig.said[1] in AFTER_SAY["handshake"]
+        assert rig.said[1] in sayings.WITH_GESTURE["handshake"]
     lines.use(nghe_an())
     run(rig_with(tmp_path, answers={"perform_gesture": {"ok": True, "status": "accepted"}}), story)
 

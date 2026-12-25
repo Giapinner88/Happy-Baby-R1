@@ -6,6 +6,7 @@
     change(text)                -> the change that apply() reads in the text, as the person said it, or None
     to_evidence(ledger, result) -> the Result in the ledger as a "calculation"
     say(result)                 -> one sentence that never repeats the operands, so it cannot swap them
+    sentences(result)           -> all the forms that say() chooses from, for a caller with its own way of choosing
 
 No eval. A form has to match the whole sentence, so a negation or a second request leaves it to the model.
 """
@@ -21,7 +22,9 @@ from .numbers_vi import exact, parse_at, tokens, unit_at
 MAX_CHARS, MAX_OPERANDS, MAX_DEPTH = 160, 6, 3
 MAX_VALUE, MAX_DENOMINATOR = 10**12, 10**6
 DAY = 24 * 60
+MAX_POWER, MAX_ROOT = 40, 5
 SUBJECT = "kết quả phép tính"
+ROUNDED = "kết quả đã làm tròn"  # may be told again, but nothing is worked out from it
 LIFETIME_S = 60.0  # the ledger drops it with the turn, long before this
 
 MEASURES = {  # unit: (dimension, size in the base unit of that dimension)
@@ -96,7 +99,8 @@ _KEEP = {"ký": "ki-lô-gam", "kí": "ki-lô-gam", "cân": "ki-lô-gam", "phân"
          "đứa": "người", "em": "người", "bé": "người"}
 # typed without marks: "6 nhan 7 bang may"
 _UNMARKED = {"cong": "cộng", "tru": "trừ", "nhan": "nhân", "chia": "chia", "bang": "bằng", "may": "mấy", "la": "là",
-             "bao": "bao", "nhieu": "nhiêu"}
+             "bao": "bao", "nhieu": "nhiêu", "binh": "bình", "lap": "lập", "phuong": "phương", "can": "căn", "bac": "bậc", "cua": "của",
+             "mu": "mũ", "hai": "hai", "ba": "ba"}
 
 
 def _unit_at(words, i):
@@ -109,7 +113,7 @@ def _unit_at(words, i):
 
 def _spoken_form(words):
     """The words with marks put back and "là ra nhiêu" written out."""
-    if (set(words) & _UNMARKED.keys() - {"chia", "bao"}
+    if (set(words) & _UNMARKED.keys() - {"chia", "bao", "hai", "ba"}
             and all(w.isdecimal() or w in _UNMARKED or w in ("+", "=", "?") for w in words)):
         words = [_UNMARKED.get(w, w) for w in words]
     out = []
@@ -128,6 +132,7 @@ class Result:
     unit: str = ""
     missing: str | None = None    # the one thing to ask back
     refusal: str | None = None    # division_by_zero, mixed_units
+    about: bool = False           # rounded, "căn bậc hai của 2": say() says so
 
 
 class _No(Exception):
@@ -271,6 +276,103 @@ def _show(value, unit=""):
     return ("%s %s" % (value, unit)).strip()
 
 
+# ---- powers and roots
+
+_SQUARES = _phrases({"bình phương": 2, "²": 2, "lập phương": 3, "³": 3})
+_POWERS = _phrases(dict.fromkeys(("lũy thừa bậc", "luỹ thừa bậc", "lũy thừa", "luỹ thừa", "mũ", "^"), True))
+_ROOTS = _phrases({
+    **{"căn bậc %s" % said: degree for degree, names in {2: "hai 2", 3: "ba 3", 4: "bốn tư 4", 5: "năm 5"}.items() for said in names.split()},
+    "căn hai của": 2, "căn 2 của": 2, "căn ba của": 3, "căn 3 của": 3, "căn": 2, "√": 2})
+
+
+def _raised(base, power):
+    if not (0 <= power <= MAX_POWER and power.denominator == 1) or not (base or power):
+        raise _No()
+    value = Fraction(1)
+    for _ in range(int(power)):
+        value = _bounded(value * base)
+    return value
+
+
+def _whole_root(n, degree):
+    """The largest whole number whose power is not above n."""
+    low, high = 0, 1 << (n.bit_length() // degree + 1)
+    while low < high - 1:
+        middle = (low + high) // 2
+        low, high = (middle, high) if middle ** degree <= n else (low, middle)
+    return low
+
+
+def _root(value, degree):
+    """(root, whether it is rounded to two decimals)."""
+    above, below = (_whole_root(n, degree) for n in (value.numerator, value.denominator))
+    if above ** degree == value.numerator and below ** degree == value.denominator:
+        return Fraction(above, below), False
+    halves = _whole_root(value.numerator * 200 ** degree // value.denominator, degree)
+    if halves < 20:  # two decimals say nothing about 0,0044
+        raise _No()
+    return Fraction((halves + 1) // 2, 100), True
+
+
+def _powered(body, i):
+    """(value, reach, form, next index) of one number with a root or a power, or None. reach: "ahead" when the words may take in what
+    follows ("căn của 9 cộng 16"), "behind" when they may take in what was said before ("3 cộng 4 bình phương"), "between" for both
+    ("2 mũ 3 cộng 1"), "about" when rounded."""
+    degree, at = _match(body, i, _ROOTS)
+    power, at = (None, at) if degree else _match(body, i, _SQUARES)
+    prefix = bool(degree or power)
+    if prefix:
+        at += _at(body, at) == "của"
+        at += _at(body, at) == "số"
+    elif not parse_at(body, i):
+        return None
+    base, end = _number(body, at)
+    after, k = _match(body, end, _SQUARES)
+    reach = "ahead" if prefix else "behind" if after else "between"
+    if not after:
+        named, k = _match(body, end, _POWERS)
+        if named:
+            after, k = _number(body, k)
+    if not prefix and after is None:
+        return None
+    if prefix and after is not None or "phần" in body[at:end]:
+        raise _No()  # "căn của 3 bình phương", "2 phần 3 bình phương"
+    end = end if prefix else k
+    if _match(body, end, _SQUARES)[0] or _match(body, end, _POWERS)[0] or _unit_at(body, end)[1]:
+        raise _No()
+    if degree:
+        value, rounded = _root(base, degree)
+        return value, "about" if rounded else reach, "căn%s(%s)" % ("" if degree == 2 else " bậc %d" % degree, exact(base)), end
+    power = Fraction(power or after)
+    return _raised(base, power), reach, "%s^%s" % (exact(base), exact(power)), end
+
+
+def _one_reading(items):
+    """Whether it is clear what each root and power belongs to. A bracket closes what is inside it."""
+    levels = [[]]
+    for item in items:
+        if item[0] == "(":
+            levels.append([])
+        elif item[0] == ")" and len(levels) > 1:
+            if not _clear(levels.pop()):
+                return False
+            levels[-1].append("")
+        elif item[0] == "num":
+            levels[-1].append(item[3])
+    return all(map(_clear, levels))
+
+
+def _clear(reaches):
+    if "about" in reaches and len(reaches) > 1:
+        return False
+    powers = {"behind", "between"}
+    for k, reach in enumerate(reaches):
+        before, after = set(reaches[:k]), set(reaches[k + 1:])
+        if reach == "ahead" and after - {"ahead"} or reach in powers and before - powers or reach == "between" and after - powers:
+            return False
+    return True
+
+
 # ---- expressions
 
 def _items(body):
@@ -291,6 +393,17 @@ def _items(body):
                 items.append((bracket,))
                 i = after
                 continue
+        powered = _powered(body, i)
+        if powered:
+            if negate:
+                raise _No()  # "âm 3 bình phương" is 9 or -9
+            value, reach, form, i = powered
+            items.append(("num", value, "", reach, form))
+            continue
+        if operand_next and items and items[-1][0] == "op" and _at(body, i) == "tư":  # "một trăm chia tư"
+            items.append(("num", Fraction(4), "", "", "4"))
+            i += 1
+            continue
         composite = _quantity(body, i)
         if composite and len(composite[2]) > 1:
             total, _, parts, i = composite
@@ -304,7 +417,8 @@ def _items(body):
                     unit, i = noun, j
         if unit == "%":
             raise _No()
-        items.append(("num", -value if negate else value, unit))
+        value = -value if negate else value
+        items.append(("num", value, unit, "", _show(exact(value), unit)))
     return items
 
 
@@ -353,8 +467,7 @@ def _sum(items, i, depth, level=0):
 
 
 def _form(items):
-    parts = [_show(exact(x[1]), x[2]) if x[0] == "num" else x[-1] for x in items]
-    return " ".join(parts).replace("( ", "(").replace(" )", ")")
+    return " ".join(x[-1] for x in items).replace("( ", "(").replace(" )", ")")
 
 
 # ---- spoken frames, rewritten into the "A cộng B" that the grammar reads
@@ -538,7 +651,8 @@ def _expression(words):
         except _No:
             complete = False
         return Result("expression", _form(items), missing="operand") if complete else None
-    if not 2 <= operands <= MAX_OPERANDS:
+    powered = any(x[0] == "num" and x[3] for x in items)
+    if not (1 if powered else 2) <= operands <= MAX_OPERANDS or powered and not _one_reading(items):
         return None
     try:
         (value, unit), end = _sum(items, 0, 0)
@@ -549,7 +663,7 @@ def _expression(words):
         if refused.refusal:
             return Result("expression", _form(items), refusal=refused.refusal)
         return None
-    return Result("expression", _form(items), exact(value), unit)
+    return Result("expression", _form(items), exact(value), unit, about=any(x[0] == "num" and x[3] == "about" for x in items))
 
 
 # ---- percent, half and double
@@ -1436,12 +1550,16 @@ _REMAIN_SAY = (
     "Mình nhẩm thấy còn %s nữa nè.",
     "Còn chừng %s nữa là tới rồi đó.",
     "Đếm lại thì còn %s nữa thôi bạn ơi.",
+    "Còn %s nữa nha bạn.",
+    "Để mình coi, còn %s nữa đó.",
 )
 _DURATION_SAY = (
     "Khoảng đó mất %s nha bạn.",
     "Tính ra là %s đó.",
     "Vậy là hết khoảng %s nè.",
     "Từ lúc đó tới giờ là tròn %s nha.",
+    "Tổng cộng hết %s đó bạn.",
+    "Để mình tính nè, %s nha.",
 )
 _RESULT_SAY = (
     "Dễ quá nhỉ, ra %s luôn nè!",
@@ -1454,6 +1572,18 @@ _RESULT_SAY = (
     "Mình nhẩm ra là %s nha, bạn thử kiểm tra xem đúng hông!",
     "Tít tít, kết quả là %s đó bạn ơi!",
     "À, ra %s nè, câu này làm khó mình chưa nổi đâu!",
+    "Bằng %s nha bạn.",
+    "Là %s đó, câu này mình thuộc lòng luôn!",
+    "Để mình nhẩm nè, ừm, %s!",
+    "%s nha, bạn đố câu khó hơn đi!",
+    "Mình ra %s, bạn có ra giống mình không?",
+    "Rồi, có ngay đây, %s nha bạn!",
+)
+_ABOUT_SAY = (  # none of them says that it is exact
+    "Số này lẻ lắm, khoảng %s thôi nha.",
+    "Khoảng %s đó bạn, phía sau còn lẻ dài lắm.",
+    "Mình nhẩm ra chừng %s nha, nó không tròn đâu.",
+    "Cỡ %s đó bạn, mình làm tròn cho dễ nhớ nha.",
 )
 
 
@@ -1472,7 +1602,20 @@ def _ask_operand(form):
     return _MISSING["operand"]
 
 
-def say(result, turn=None):
+def sentences(result):
+    """The forms for this result, each with one place for the amount. Empty for a question back and a refusal, which have one wording."""
+    if result.refusal or result.missing:
+        return ()
+    if result.about:
+        return _ABOUT_SAY
+    return {"time": _TIME_SAY, "remaining": _REMAIN_SAY, "duration": _DURATION_SAY}.get(result.kind, _RESULT_SAY)
+
+
+_PLAIN_SAY = {"time": "Lúc đó là %s nhé.", "remaining": "Còn %s nữa nhé.", "duration": "Là %s nhé."}
+
+
+def say(result, turn=None, choose=None):
+    """choose: takes the forms and returns one, for example sayings.pick. Otherwise `turn` counts through them."""
     if result.refusal:
         return _REFUSALS[result.refusal]
     if result.missing == "operand":
@@ -1480,16 +1623,21 @@ def say(result, turn=None):
     if result.missing:
         return _MISSING[result.missing]
     if result.kind == "time":
-        return "Lúc đó là %s nhé." % result.value if turn is None else _TIME_SAY[turn % len(_TIME_SAY)] % result.value
-    words = _round_sum(result.value, result.unit) or _show(_amount(result.value), result.unit)
+        words = result.value
+    else:
+        words = _round_sum(result.value, result.unit) or _show(_amount(result.value), result.unit)
     if result.kind in ("remaining", "duration") and result.unit == "phút" and result.value > 60:
         hours, minutes = divmod(result.value, 60)
         words += ", tức là %d giờ" % hours + (" %d phút" % minutes if minutes else "")
-    if result.kind == "remaining":
-        return "Còn %s nữa nhé." % words if turn is None else _REMAIN_SAY[turn % len(_REMAIN_SAY)] % words
-    if result.kind == "duration":
-        return "Là %s nhé." % words if turn is None else _DURATION_SAY[turn % len(_DURATION_SAY)] % words
-    return "Kết quả là %s nhé." % words if turn is None else _RESULT_SAY[turn % len(_RESULT_SAY)] % words
+    forms = sentences(result)
+    if choose is not None:
+        form = choose(forms)
+    elif turn is not None:
+        form = forms[turn % len(forms)]
+    else:
+        form = "Khoảng %s nhé." if result.about else _PLAIN_SAY.get(result.kind, "Kết quả là %s nhé.")
+    said = form % words
+    return said[0].upper() + said[1:]
 
 
 def to_evidence(ledger, result):
@@ -1501,7 +1649,7 @@ def to_evidence(ledger, result):
     if result.value is not None:
         now = ledger.clock()
         evidence = Evidence(link, "calculation", "ready", result.form,
-                            Value(result.value, unit, SUBJECT), now, now + LIFETIME_S)
+                            Value(result.value, unit, ROUNDED if result.about else SUBJECT), now, now + LIFETIME_S)
     elif result.refusal:
         evidence = Evidence(link, "calculation", "failed", result.refusal)
     else:

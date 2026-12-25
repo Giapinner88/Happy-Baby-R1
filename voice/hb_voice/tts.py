@@ -23,7 +23,7 @@ from pipecat.utils.text.simple_text_aggregator import SimpleTextAggregator
 from websockets.protocol import State
 
 from .openai_reader import ERROR_PREFIX as READER_ERROR
-from .openai_reader import RATE, OpenAIReader
+from .openai_reader import RATE, NoGap, OpenAIReader
 from . import lines, own_lines
 from .own_lines import OwnLines, Refused, Unpaid, fill
 
@@ -148,7 +148,7 @@ class FirstClauseAggregator(SimpleTextAggregator):
         return sentence
 
 
-class ResilientElevenLabsTTSService(ElevenLabsTTSService):
+class ResilientElevenLabsTTSService(NoGap, ElevenLabsTTSService):
     """Recover the ElevenLabs socket without discarding the OpenAI session.
 
     Pipecat already retries its receive loop.  If those retries are exhausted it

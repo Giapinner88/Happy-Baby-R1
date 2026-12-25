@@ -13,8 +13,9 @@ import types
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "assistant/app"), str(ROOT / "assistant/runtime")]
+sys.path[:0] = [str(ROOT / "assistant/app"), str(ROOT / "assistant/runtime"), str(ROOT / "voice")]
 from ai_modules.navigation import obstacle_stop as way  # noqa: E402
+from hb_voice import sayings  # noqa: E402
 from ai_modules.navigation.rolling_approach import DWELL_S, RollingApproach  # noqa: E402
 
 SIZE = (1280, 720)
@@ -580,10 +581,10 @@ def test_the_arm_stays_at_the_side_when_the_object_stands_on_something(side):
 
 def test_the_sentences_name_what_is_sure_and_never_repeat_the_last_one():
     from r1_assistant import way_lines
-    last, person, thing = None, (way_lines.PERSON, way_lines.PERSON_AGAIN), (way_lines.THING, way_lines.THING_AGAIN)
+    last, person, thing = None, (sayings.WAY_PERSON, sayings.WAY_PERSON_AGAIN), (sayings.WAY_THING, sayings.WAY_THING_AGAIN)
     way_lines._asked.clear()
     for n in range(60):
-        for obstacle, first, lines in (({"word": "person", "score": .5}, not n, person), ({"word": "podium", "score": .97}, False, (way_lines.UNSURE,) * 2),
+        for obstacle, first, lines in (({"word": "person", "score": .5}, not n, person), ({"word": "podium", "score": .97}, False, (sayings.WAY_UNSURE,) * 2),
                                        (None, False, thing), ({"word": "chair", "score": .4}, False, thing)):
             text, lines = way_lines.sentence(obstacle), lines[not first]   # a second stop within a minute knows of the first
             assert text in lines and text != last
@@ -592,7 +593,7 @@ def test_the_sentences_name_what_is_sure_and_never_repeat_the_last_one():
         assert "quả bóng" in way_lines.sentence({"word": "sports ball", "score": .96})   # 2026-12-24: "có vật gì nằm ngay lối đi"
         text = way_lines.sentence({"word": "desk", "score": .9})
         assert "cái bàn" in text and "dời" not in text and "lấy" not in text
-    everything = (*way_lines.PREPARED, *way_lines.NAMED, *way_lines.FIXED)
+    everything = (*sayings.PREPARED, *sayings.WAY_NAMED, *sayings.WAY_FIXED)
     assert not any(mark in line for line in everything for mark in "–—;")
 
 
@@ -601,12 +602,12 @@ def test_after_a_minute_it_asks_like_the_first_time(monkeypatch):
     way_lines._asked.clear()
     now = [1000.]
     monkeypatch.setattr(way_lines.time, "monotonic", lambda: now[0])
-    assert way_lines.sentence(None) in way_lines.THING
-    assert way_lines.sentence({"word": "person"}) in way_lines.PERSON   # another reason
+    assert way_lines.sentence(None) in sayings.WAY_THING
+    assert way_lines.sentence({"word": "person"}) in sayings.WAY_PERSON   # another reason
     now[0] += 59
-    assert way_lines.sentence(None) in way_lines.THING_AGAIN
+    assert way_lines.sentence(None) in sayings.WAY_THING_AGAIN
     now[0] += 61
-    assert way_lines.sentence(None) in way_lines.THING
+    assert way_lines.sentence(None) in sayings.WAY_THING
 
 
 def test_every_name_belongs_to_a_word_that_can_stop_the_robot():
@@ -629,12 +630,12 @@ def test_all_pictures_vote_for_the_name_and_two_close_names_give_none():
     same = lambda lines, text, name="": text in [l.format(it=name) for l in lines]
     first = lambda *a: (way_lines._asked.clear(), way_lines.sentence(*a))[1]   # not the sentence of a second stop
     for _ in range(20):
-        assert same(way_lines.NAMED, way_lines.sentence(seen), "cái ba lô")
-        assert same(way_lines.THING, first(dict(seen, votes={"backpack": [1.4, .7], "chair": [.9, .9]})))
-        assert same(way_lines.NAMED, way_lines.sentence(dict(seen, votes={"chair": [.8, .8], "stool": [.7, .7]})), "cái ghế")   # one name for both
-        assert same(way_lines.UNSURE, way_lines.sentence(dict(seen, votes={"cabinet": [1., .8], "box": [.9, .8]})))   # nobody carries it away
-        assert same(way_lines.THING, first(dict(seen, votes={"person": [.9, .5], "chair": [.8, .8]})))
-        assert same(way_lines.UNSURE, way_lines.sentence({"word": "chair", "score": .9, "wide": True}))   # a sofa
+        assert same(sayings.WAY_NAMED, way_lines.sentence(seen), "cái ba lô")
+        assert same(sayings.WAY_THING, first(dict(seen, votes={"backpack": [1.4, .7], "chair": [.9, .9]})))
+        assert same(sayings.WAY_NAMED, way_lines.sentence(dict(seen, votes={"chair": [.8, .8], "stool": [.7, .7]})), "cái ghế")   # one name for both
+        assert same(sayings.WAY_UNSURE, way_lines.sentence(dict(seen, votes={"cabinet": [1., .8], "box": [.9, .8]})))   # nobody carries it away
+        assert same(sayings.WAY_THING, first(dict(seen, votes={"person": [.9, .5], "chair": [.8, .8]})))
+        assert same(sayings.WAY_UNSURE, way_lines.sentence({"word": "chair", "score": .9, "wide": True}))   # a sofa
         assert "chỗ để đồ" in way_lines.at_furniture(dict(seen, votes={"cabinet": [1., .8], "desk": [.9, .8]}))
         assert "cái bàn" in way_lines.at_furniture(dict(seen, votes={"podium": [1., .8], "desk": [.9, .8]}))
 
@@ -647,7 +648,7 @@ def test_no_name_that_is_also_the_name_of_the_target(word, query, named):
     way_lines._asked.clear()   # a first stop
     text = way_lines.sentence({"word": word, "score": .9}, query)
     name = way_lines.NAMES.get(word) or way_lines.FIXED_NAMES.get(word)
-    assert (text in way_lines.PERSON) if word == "person" else (name in text) is named
+    assert (text in sayings.WAY_PERSON) if word == "person" else (name in text) is named
 
 
 def robot(states):

@@ -1,12 +1,10 @@
 """Reuse P4/P6 and native gesture protocols. Never publish DDS motor commands."""
-import hashlib
 import importlib
 import fcntl
 import json
 import math
 import os
 from pathlib import Path
-import random
 import re
 import socket
 import sys
@@ -14,50 +12,9 @@ import threading
 import time
 import uuid
 
-from . import circle_lines, far_lines, trouble, way_lines
+from hb_voice import sayings
 
-
-_SEARCH_ANSWERS = {
-    # Where it is not known how far away the thing is. It may be a person, so no "nó", and it may be beside the robot.
-    "found": (
-        "Mình thấy rồi, bạn nhìn theo tay mình nha.",
-        "Thấy rồi, mình chỉ cho bạn nè.",
-        "Bạn nhìn theo tay mình là thấy nè.",
-        "À, mình thấy rồi, ở hướng này nha.",
-        "Đó, chỗ mình đang chỉ đó bạn.",
-    ),
-    "found_near": (
-        "Đây nè, ngay trước mặt mình luôn.",
-        "Thấy rồi, ngay gần mình nè.",
-        "Bạn nhìn chỗ mình chỉ nè, ở gần thôi.",
-        "Bạn ơi, mình thấy ở gần đây nè.",
-        "Đây nè bạn, gần xíu hà.",
-    ),
-    "found_far": (
-        "Mình thấy rồi, ở đằng kia nè.",
-        "Thấy rồi, ngay đằng kia bạn ơi.",
-        "Bạn nhìn đằng kia kìa, mình thấy rồi.",
-        "Đó, ở đằng kia đó bạn.",
-        "Bạn nhìn theo tay mình, ở đằng kia nè.",
-    ),
-    "arrived": (
-        "Tới nơi rồi nè, ở ngay đây nè.",
-        "Mình tới rồi nha, chỗ này nè.",
-        "Tới rồi bạn ơi, ngay đây luôn.",
-        "Đây nè, mình tới nơi rồi.",
-        "Xong, mình tới nơi rồi, đây nè.",
-        "Tới nơi rồi, ngay trước mặt mình nè.",
-    ),
-    "arrived_again": (  # it was lost on the way and found again
-        "Mình tìm lại được rồi, ở đây nè.",
-        "Thấy lại rồi, mình tới nơi rồi nè.",
-    ),
-    "not_found_in_observed_views": (
-        "Mình chưa thấy. Bạn chỉ giúp mình hướng nào nhé?",
-        "Mình chưa thấy ở những chỗ vừa nhìn. Bạn nhớ nó ở phía nào không?",
-        "Mình tìm quanh đây chưa thấy. Bạn gợi ý chỗ để giúp mình nhé?",
-    ),
-}
+from . import circle_lines, far_lines, way_lines
 
 
 NEAR_M, FAR_M = 1.3, 3.
@@ -80,15 +37,10 @@ def _search_answer(task, status, distance=None):
     """Pick a stable line so the pointing narration and the final status agree."""
     if status == "found" and distance is not None:
         status = "found_" + distance
-    choices = _SEARCH_ANSWERS[status]
-    key = task.get("request_id", "").encode("utf-8")
-    index = hashlib.blake2s(key, digest_size=1).digest()[0] % len(choices)
-    return choices[index]
+    key = (task["request_id"], status) if task.get("request_id") else None
+    return sayings.pick(sayings.FOUND[status], key)
 
 
-TURNING = "Thấy rồi, để mình quay lại nhé."
-# hb_voice keeps the sound of these ready, see voice.install.
-PREPARED = (*(line for status in ("found", "found_near", "found_far", "arrived", "arrived_again") for line in _SEARCH_ANSWERS[status]), TURNING)
 # What to say instead when the task ended like this after TURNING; the answers of the last three come from the search itself.
 AFTER_TURN = {"target_lost_after_recenter": "Ơ, quay lại thì mình chưa thấy rõ nó nữa, bạn chỉ lại giúp mình nhé.",
               "target_unreachable": None, "needs_clarification": None, "needs_body_turn": None}
@@ -135,10 +87,10 @@ class Narration:
         if self.since is None:
             return {}
         if error is not None and not error <= self.MAX_JOINT_ERROR_DEG:
-            return {"correction": trouble.not_pointed()}
+            return {"correction": sayings.pick(sayings.NOT_POINTED)}
         status = (ended or {}).get("status")
         if status not in ("found", "cancelled"):
-            return {"correction": self.turned and (AFTER_TURN.get(status) or status in AFTER_TURN and ended.get("answer")) or trouble.not_pointed()}
+            return {"correction": self.turned and (AFTER_TURN.get(status) or status in AFTER_TURN and ended.get("answer")) or sayings.pick(sayings.NOT_POINTED)}
         return {}
 
     def speaking(self):
@@ -366,7 +318,7 @@ class RobotBackends:
             self._release_arm(self.RELEASE_RETRY_S)
             if cancel.is_set():
                 return {"status": "cancelled", "answer": "Mình dừng rồi."}
-            return {"status": "failed", "reason": repr(exc), "answer": trouble.say()}
+            return {"status": "failed", "reason": repr(exc), "answer": sayings.pick(sayings.TROUBLE)}
         if cancel.is_set():  # the cancel came before the goal was there
             self._release_arm(self.RELEASE_RETRY_S)
             return {"status": "cancelled", "answer": "Mình dừng rồi."}
@@ -410,9 +362,9 @@ class RobotBackends:
                 result = straight_walk.walk(apv, direction, float(metres), cancel, **({"look": way.check} if way else {}))
             answer = way_lines.sentence(result.get("obstacle")) if result.get("reason") == "obstacle_ahead" else self.ROLLING_ENDS.get(result.get("reason"))
             result.update(status="completed" if result["complete"] else "failed",
-                          answer="Xong rồi nè." if result["complete"] else answer or trouble.say())
+                          answer="Xong rồi nè." if result["complete"] else answer or sayings.pick(sayings.TROUBLE))
         except Exception as exc:
-            result = {"status": "failed", "reason": repr(exc), "answer": trouble.say()}
+            result = {"status": "failed", "reason": repr(exc), "answer": sayings.pick(sayings.TROUBLE)}
             if "owner ACK rejected: status=10 " in str(exc):  # a controller without the backward limit
                 result.update(answer="Mình chưa đi lùi được, nên mình đứng yên nhé.")
             elif "owner ACK rejected" in str(exc):
@@ -455,10 +407,10 @@ class RobotBackends:
             return None
         things = self._seen_near()
         if things is None and os.environ.get("HB_SIM_NETNS") != "1":  # only the simulation, which sets this, may turn without that look
-            return {"status": "cannot_see", "answer": random.choice(circle_lines.NOT_BEGUN)}
+            return {"status": "cannot_see", "answer": sayings.pick(sayings.CIRCLE_NOT_BEGUN)}
         thing = min((t for t in things or () if t["distance_m"] < self.TURN_ROOM_M), key=lambda t: t["distance_m"], default=None)
         if thing:
-            return {"status": "no_room", "obstacle": thing, "answer": random.choice(circle_lines.NO_ROOM)}
+            return {"status": "no_room", "obstacle": thing, "answer": sayings.pick(sayings.CIRCLE_NO_ROOM)}
         return None
 
     def _circle(self, task, cancel, progress):
@@ -740,7 +692,7 @@ class RobotBackends:
             if "owner ACK rejected" in str(reason):
                 # The leg controller refused the command (manual stick input, mode/eligibility change, emergency stop, or a
                 # lease that ran out). Never reopen it automatically: that could override the operator.
-                return dict(state, status="failed", owner_revoked=True, answer=trouble.say())
+                return dict(state, status="failed", owner_revoked=True, answer=sayings.pick(sayings.TROUBLE))
             if exhausted or not lost:
                 if lost:
                     return dict(state, status="not_found", object_moved=moved,
@@ -748,11 +700,11 @@ class RobotBackends:
                 if reason in self.NOT_YET:
                     self._remember_way(task, state)
                     return dict(state, status="failed", answer=far_lines.sentence({} if reason == "range_unsure" else state))
-                return dict(state, status="failed", answer=self.ROLLING_ENDS.get(reason) or trouble.say())
+                return dict(state, status="failed", answer=self.ROLLING_ENDS.get(reason) or sayings.pick(sayings.TROUBLE))
             blocked = self._search_blocked(state, config)
             if blocked:
                 # Searching turns the robot: not before it is known to be stopped and released, and never against the operator.
-                return dict(state, status="failed", search_blocked=blocked, answer=trouble.say())
+                return dict(state, status="failed", search_blocked=blocked, answer=sayings.pick(sayings.TROUBLE))
             # The target is lost: search again (head scan, 180 deg turn) and face it; the next round walks only after a fresh look.
             moved = True
             faced = self._face(dict(task, prefer_heading_deg=self._last_heading(state)), cancel, progress)
@@ -760,7 +712,7 @@ class RobotBackends:
                 # "Not found again" only when it looked and did not see it. A question or a fault keeps its own sentence.
                 unseen = str(faced.get("status")).startswith("not_found") or faced.get("status") == "target_lost_after_recenter"
                 return dict(faced, object_moved=True, approach_rounds=rounds,
-                            answer="Mình không tìm lại được nó, bạn chỉ giúp mình nhé." if unseen else faced.get("answer") or trouble.say())
+                            answer="Mình không tìm lại được nó, bạn chỉ giúp mình nhé." if unseen else faced.get("answer") or sayings.pick(sayings.TROUBLE))
             if cancel.is_set():
                 return {"status": "cancelled", "answer": "Mình dừng rồi."}
             task = dict(task, target=faced["action"]["look"])
@@ -820,7 +772,7 @@ class RobotBackends:
             while not over.wait(self.config["poll_s"]):
                 if not cancel.is_set():
                     if narration.since is None and self._search_wrote("TARGET_TURN"):
-                        narration.turning(lambda: progress({"phase": "turning", "say": {"status": "found", "answer": TURNING}}))
+                        narration.turning(lambda: progress({"phase": "turning", "say": {"status": "found", "answer": sayings.TURNING}}))
                     elif narration.since is None and self._search_wrote("WAIST_TO_TARGET"):
                         # The waist takes 1.5 to 2.5 s and the first sound 2 s: the voice then comes with the arm, not after it.
                         narration.turning(narration.say)
@@ -1029,7 +981,7 @@ class RobotBackends:
                 worker_view_timeout_s=settings.get("worker_view_timeout_s", 120),
                 **extra)
         if result.pop("trouble", False):
-            result["answer"] = "Mình dừng rồi." if cancel.is_set() else trouble.say()
+            result["answer"] = "Mình dừng rồi." if cancel.is_set() else sayings.pick(sayings.TROUBLE)
         return result
 
     def cancel(self, task):

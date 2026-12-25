@@ -56,6 +56,8 @@ def effect(path):
         return {HIGH}, {"high"} if source else set()
     if path.startswith("voice/unitree_bridge/") or path in ("voice/pyproject.toml", "voice/uv.lock"):
         return {VOICE, PRESETS}, {"voice"}
+    if path in ("voice/hb_voice/sayings.py", "voice/hb_voice/__init__.py"):  # the assistant service says these sentences, too
+        return {ASSISTANT, VOICE}, set()
     if path.startswith("voice/"):
         return {VOICE}, set()
     if path.startswith("voice_presets/"):

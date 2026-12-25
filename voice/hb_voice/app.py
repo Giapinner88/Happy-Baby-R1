@@ -70,8 +70,8 @@ from .latency import (
     GestureTurnGuardProcessor,
     TurnLatencyTracker,
 )
-from . import line_switch, lines, own_lines, settings
-from .openai_reader import OpenAIReader, OpenAIReaderTTSService
+from . import line_switch, lines, own_lines, sayings, settings, waiting
+from .openai_reader import ANSWER_FOLLOWS, OpenAIReader, OpenAIReaderTTSService
 from .output import UnitreeSpeakerBridge
 from .resilience import (
     VoiceRuntimeStatus,
@@ -231,10 +231,12 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         await self.broadcast_frame(UserStartedSpeakingFrame)
         await self.broadcast_interruption()
 
-    async def say(self, text: str) -> None:
-        """Speak text of the model again, like an answer."""
+    async def say(self, text: str, *, answer_follows: bool = False) -> None:
+        """Speak text of the model again, like an answer. `answer_follows`: the answer is read before the speaker is silent, see NoGap."""
         text = lines.out(text)
-        for frame in (LLMFullResponseStartFrame(), LLMTextFrame(text), LLMFullResponseEndFrame()):
+        end = LLMFullResponseEndFrame()
+        end.metadata[ANSWER_FOLLOWS] = answer_follows
+        for frame in (LLMFullResponseStartFrame(), LLMTextFrame(text), end):
             await self.push_frame(frame)
 
     async def aside(self, text: str) -> bool:
@@ -286,9 +288,9 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
             await self.push_frame(InterruptionFrame())  # downstream only: the task and the person's turn are not touched
 
     async def aside_unheard(self) -> None:
-        """The thing was found while a sentence about looking for it was still being made: it is not said any more."""
+        """The thing was found, or the answer is there, while a sentence that fills the time was still being made: it is not said any more."""
         if self._turns is not None and not self._turns.wire.speaking() and self._turns.wire.end_aside():
-            logger.info("Found: the waiting sentence is dropped before its first sound")
+            logger.info("The waiting sentence is not needed any more and is dropped before its first sound")
             await self.silence()
             await self.push_frame(InterruptionFrame())
 
@@ -582,7 +584,7 @@ async def say_deaf(kind: str, llm, gate: AudioGate, turns: TurnTaker | None) -> 
     now = gate.snapshot
     if not now.speaker_allowed or now.voice_speaking or now.ptt or turns is not None and not turns.wire.idle():
         return False
-    await llm.say(own_lines.DEAF[kind])
+    await llm.say(sayings.DEAF[kind])
     return True
 
 
@@ -987,6 +989,8 @@ async def run_bot(
             talk_over.floor = turns.floor
             turns.judged = talk_over.judged
             turns.wire.speaking = lambda: gate.snapshot.voice_speaking
+            turns.wire.silence_s = lambda: turns._silence_s
+            latency_tracker.on_sound = turns.wire.sounds
             turns.wire.pressing = lambda: gate.snapshot.ptt or mic_processor.turn_open
             turns.wire.may_confirm = lambda: talk_over.available and not turns.doubtful
             turns.wire.order_line, turns.wire.hurry = own_lines.order_line, own_lines.hurry
@@ -1202,7 +1206,8 @@ async def run_bot(
     ):
         llm.set_turn_gesture_guard(False)
         gesture_guard_processor.reset_turn()
-        consent.note_assistant(message.content or "")
+        if not waiting.is_thought(message.content or ""):
+            consent.note_assistant(message.content or "")
         timestamp = f"[{message.timestamp}] " if message.timestamp else ""
         logger.info(f"Transcript: {timestamp}assistant: {message.content}")
 

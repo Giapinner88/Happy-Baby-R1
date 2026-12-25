@@ -5,6 +5,7 @@ import types
 import pytest
 
 from test_replace_task import hub, order, until, Robot  # noqa: F401
+from hb_voice import sayings
 from r1_assistant import service, voice
 
 
@@ -134,7 +135,7 @@ def test_what_is_not_done_later_is_not_promised(arms):
 
 
 @pytest.mark.parametrize("states,said", [
-    (["waiting", "waiting", "running"], voice.KEPT["heart"]), (["waiting", "completed"], voice.KEPT["heart"]),
+    (["waiting", "waiting", "running"], sayings.PROMISED_GESTURE["heart"]), (["waiting", "completed"], sayings.PROMISED_GESTURE["heart"]),
     (["waiting", "not_started"], "Chưa được."), (["waiting", "cancelled"], None)])
 def test_its_own_sentence(monkeypatch, states, said):
     monkeypatch.setattr(voice, "AFTER_POLL_S", .01)
@@ -185,4 +186,4 @@ def test_the_chain_from_the_tool_to_the_sentence(monkeypatch, arms):
                 break
             await asyncio.sleep(.02)
     asyncio.run(talk())
-    assert heard == [(voice.KEPT["cool_pose"], "g2")] and arms.backends.played() == ["determined", "cool_pose"]
+    assert heard == [(sayings.PROMISED_GESTURE["cool_pose"], "g2")] and arms.backends.played() == ["determined", "cool_pose"]

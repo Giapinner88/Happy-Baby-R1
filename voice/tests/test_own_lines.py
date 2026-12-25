@@ -17,13 +17,16 @@ sys.path[:0] = [str(ROOT / "voice"), str(ROOT / "integration/tests"), str(ROOT /
 
 import numpy as np  # noqa: E402
 from aiohttp import web  # noqa: E402
-from pipecat.frames.frames import InterruptionFrame, TTSAudioRawFrame, TTSStartedFrame, TTSStoppedFrame  # noqa: E402
+from pipecat.frames.frames import (  # noqa: E402
+    BotStoppedSpeakingFrame, InterruptionFrame, LLMFullResponseEndFrame, LLMFullResponseStartFrame, LLMTextFrame, TTSAudioRawFrame,
+    TTSStartedFrame, TTSStoppedFrame,
+)
 
-from hb_voice import own_lines  # noqa: E402
+from hb_voice import own_lines, sayings  # noqa: E402
 from hb_voice.app import ServerTurnRealtimeLLMService, say_deaf  # noqa: E402
 from hb_voice.camera_consent import clear_order  # noqa: E402
 from hb_voice.local_talk import LocalTalk  # noqa: E402
-from hb_voice.openai_reader import OpenAIReaderTTSService  # noqa: E402
+from hb_voice.openai_reader import ANSWER_FOLLOWS, OpenAIReaderTTSService  # noqa: E402
 from hb_voice.turn_wire import WARM, Turn, TurnWire, _Ask  # noqa: E402
 from test_hb_speech_night import Server  # noqa: E402
 import test_voice_reader  # noqa: E402
@@ -456,12 +459,47 @@ class EarlyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.wire._warm, set())
 
 
+class NoGapTest(_ReaderCase):
+    """The answer that follows a sentence about thinking. The speaker has not finished that sentence in any of these."""
+
+    async def sounds(self, tts, *, follows):
+        ear = await self.run_pipeline(tts)
+        push = ear.push_frame
+
+        async def still_playing(frame, *rest):
+            if not isinstance(frame, BotStoppedSpeakingFrame):
+                await push(frame, *rest)
+        ear.push_frame = still_playing
+        end = LLMFullResponseEndFrame()
+        end.metadata[ANSWER_FOLLOWS] = follows
+        await self.worker.queue_frames([LLMFullResponseStartFrame(), LLMTextFrame("Để mình nghĩ nha."), end])
+        await self.reply("Có hai con mèo.")
+        await ear.until(lambda: ear.of(TTSStoppedFrame))
+        await asyncio.sleep(.6)
+        return ear
+
+    async def right_behind(self, tts, asked):
+        ear = await self.sounds(tts, follows=True)
+        self.assertEqual(asked(), ["Để mình nghĩ nha.", "Có hai con mèo."])
+        order = [frame.context_id for frame in ear.frames if isinstance(frame, (TTSStartedFrame, TTSAudioRawFrame, TTSStoppedFrame))]
+        self.assertEqual([len(set(order)), sum(a != b for a, b in zip(order, order[1:]))], [2, 1])  # not one into the other
+        self.assertEqual(" ".join(ear.words.split()), "Để mình nghĩ nha. Có hai con mèo.")
+        self.assertEqual((len(ear.of(LLMFullResponseEndFrame)), self.errors), (2, []))
+
+    async def test_the_reader_reads_it_right_behind(self):
+        await self.right_behind(OpenAIReaderTTSService(self.reader()), lambda: self.openai.asked)
+
+    async def test_elevenlabs_reads_it_right_behind(self):
+        await self.right_behind(await self.eleven("ok"), lambda: self.labs.texts)
+
+    async def test_any_other_sentence_is_waited_for_as_before(self):
+        await self.sounds(OpenAIReaderTTSService(self.reader()), follows=False)
+        self.assertEqual(self.openai.asked, ["Để mình nghĩ nha."])
+
+
 class RegisterTest(unittest.TestCase):
     def test_the_notices_about_the_microphone_stay_in_the_list(self):
-        with patch.object(own_lines, "LINES", ()), patch.object(own_lines, "order_line", None):
-            own_lines.register(LINES)
-            self.assertEqual(own_lines.LINES, (*LINES, *own_lines.OURS))
-            self.assertLessEqual({*own_lines.DEAF.values(), *own_lines.STOPPING, *own_lines.LOWERING}, set(own_lines.OURS))
+        self.assertLessEqual({*sayings.DEAF.values(), *sayings.STOPPING, *sayings.LOWERING}, set(own_lines.LINES))
 
 
 class DeafNoticeTest(unittest.IsolatedAsyncioTestCase):
@@ -473,7 +511,7 @@ class DeafNoticeTest(unittest.IsolatedAsyncioTestCase):
                 **{"speaker_allowed": True, "voice_speaking": False, "ptt": False, **change}))
             turns = None if idle is None else types.SimpleNamespace(wire=types.SimpleNamespace(idle=lambda: idle))
             llm = types.SimpleNamespace(say=lambda text: asyncio.sleep(0, heard.append(text)))
-            for kind, line in own_lines.DEAF.items():
+            for kind, line in sayings.DEAF.items():
                 self.assertEqual(await say_deaf(kind, llm, gate, turns), said)
                 self.assertEqual(heard[-1:], [line] if said else [])
 

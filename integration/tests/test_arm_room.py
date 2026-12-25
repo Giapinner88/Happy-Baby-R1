@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "assistant/runtime"), str(ROOT / "integration/tests"), str(ROOT / "assistant/app"),
                 str(ROOT / "assistant/app/experiments/r1_object_grounding/p4_search")]
 from ai_modules.navigation import arm_room, obstacle_stop  # noqa: E402
-from r1_assistant import backends, way_lines  # noqa: E402
+from hb_voice import sayings  # noqa: E402
+from r1_assistant import backends  # noqa: E402
 from test_watcher import eye, linux, watcher  # noqa: E402,F401
 
 DESK = {"word": "desk", "score": .8, "votes": {"desk": [2.4, .8]}, "wide": True, "distance_m": .45}
@@ -154,8 +155,8 @@ class Robot(backends.RobotBackends):
 
 def test_too_near_is_said_and_nothing_moves(monkeypatch):
     robot = Robot()
-    for thing, lines in ((DESK, way_lines.ROOM_NAMED), (PERSON, way_lines.ROOM_PERSON), (dict(DESK, votes={"desk": [1., .4]}), way_lines.ROOM_THING),
-                         (dict(DESK, votes={"chair": [2., .8]}), way_lines.ROOM_THING)):   # a "chair" as wide as a sofa
+    for thing, lines in ((DESK, sayings.ROOM_NAMED), (PERSON, sayings.ROOM_PERSON), (dict(DESK, votes={"desk": [1., .4]}), sayings.ROOM_THING),
+                         (dict(DESK, votes={"chair": [2., .8]}), sayings.ROOM_THING)):   # a "chair" as wide as a sofa
         monkeypatch.setattr(watcher, "front", lambda: [thing])
         reply, again = robot.gesture(), robot.gesture()
         assert reply["ok"] is False and reply["status"] == "no_room" and not robot.played and reply["answer"] != again["answer"]
@@ -195,7 +196,7 @@ def test_a_new_walk_forgets_the_old_place(monkeypatch):
 
 
 def test_the_sentences_ask_for_room_and_promise_nothing():
-    lines = (*way_lines.ROOM_PERSON, *way_lines.ROOM_THING, *way_lines.ROOM_NAMED)
+    lines = (*sayings.ROOM_PERSON, *sayings.ROOM_THING, *sayings.ROOM_NAMED)
     assert len(set(lines)) == 9 and not any(mark in line for line in lines for mark in ("—", "–", ", và", ";"))
     assert not any("mình lùi" in line for line in lines)          # nothing looks behind, so it offers no step back
-    assert set(way_lines.ROOM_PERSON + way_lines.ROOM_THING) <= set(way_lines.PREPARED)
+    assert set(sayings.ROOM_PERSON + sayings.ROOM_THING) <= set(sayings.PREPARED)

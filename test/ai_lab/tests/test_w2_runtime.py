@@ -23,6 +23,7 @@ ROOT = LAB.parents[1]
 sys.path[:0] = [str(ROOT / "assistant/app"), str(ROOT / "assistant/runtime"), str(Path(__file__).resolve().parent)]
 from ai_modules.navigation import rolling_approach as ra  # noqa: E402
 from ai_modules.navigation.rolling_approach import RollingApproach, brake_reserve  # noqa: E402
+from hb_voice import sayings  # noqa: E402
 from r1_assistant import backends  # noqa: E402
 from test_t4_admission import FakeSensor, world  # noqa: E402,F401  (the fake sensor, owner and camera world of T4)
 from test_t5_loss import ARRIVED, LOST, Scripted, loop  # noqa: E402,F401  (the scripted rounds of T5)
@@ -622,7 +623,7 @@ def test_a_refused_command_is_never_retried_and_only_the_status_tells_why(world,
     reason = "ValueError('owner ACK rejected: %s')" % (refusal % " requested=(0.100000,0.000000) echoed=(0.000000,0.000000)")
     result, searches = loop([dict(LOST, reason=reason, segment_index=1), ARRIVED])
     assert result["status"] == "failed" and result["owner_revoked"] is True and len(Scripted.made) == 1
-    assert result["answer"] in backends.trouble.LINES and result["reason"] == reason
+    assert result["answer"] in sayings.TROUBLE and result["reason"] == reason
 
 
 # ---------------------------------------------------------------- 8. shared budgets and terminal results

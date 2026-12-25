@@ -116,7 +116,7 @@ def watch(event, args):
 sys.addaudithook(watch)
 lab = sys.argv[1]
 sys.path[:0] = [lab + "/router", lab]
-import asyncio, json
+import asyncio, json, random
 from hybrid import knowledge as kb
 from hybrid.dispatch import PEOPLE, Dispatcher
 from hybrid.evidence import Evidence, Ledger, Value
@@ -131,6 +131,7 @@ async def speak(text):
     pass
 
 async def main():
+    random.seed(0)  # a sum gets one of many sentences
     ledger = Ledger("cold")
     store = kb.Knowledge(kb.Library(events=(kb.DATA / "samples",)), ledger, lambda: 1_907_000_000.0)  # June 2030
     store.activate(["may-em"])
@@ -160,7 +161,7 @@ def test_three_cold_starts_without_network_home_or_model(tmp_path):
         runs.append(json.loads(done.stdout.splitlines()[-1]))
     assert runs[1]["said"] == runs[2]["said"] == runs[0]["said"]
     people, total, parking, _, name, story, stop = runs[0]["said"]
-    assert "4 người" in people and "âm 61" in total and "tầng hầm" in parking and "Nam" in name
+    assert "4 người" in people and "âm 61" in total.lower() and "tầng hầm" in parking and "Nam" in name
     assert story == router.SAY["no_answer"] and stop == ""
     for run in runs:
         assert run["admitted"] == ["cancel_task"] and run["peers"] == [] and list(tmp_path.iterdir()) == []
@@ -194,7 +195,7 @@ GONE = pytest.mark.parametrize("gone", [("cloud",), ("local",), ("cloud", "local
 def test_counts_sums_facts_memory_and_stop_work(gone, way):
     w = without(gone, way)
     assert "4 người" in w.ask("Có mấy người?").said[0]
-    assert "âm 61" in w.ask("92 trừ 153 bằng bao nhiêu?").said[0]
+    assert "âm 61" in w.ask("92 trừ 153 bằng bao nhiêu?").said[0].lower()
     fact = w.ask("Sự kiện này gửi xe ở đâu vậy?")
     assert fact.why == "fact" and "tầng hầm" in fact.said[0]
     w.ask("Mình tên là Nam")  # whoever answers this, the name is kept

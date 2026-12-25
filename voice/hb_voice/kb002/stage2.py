@@ -1293,7 +1293,7 @@ INTENT_SYSTEM = (
 
 def follow_calculation(text, past):
     """Resolve a follow-up calculation against the last confirmed calculation result."""
-    if past is None:
+    if past is None or past.value.subject == arithmetic.ROUNDED:  # twice 1,41 is not twice the root of 2
         return None
     norm = normalize_vi_math(text).strip()
     low = norm.lower()

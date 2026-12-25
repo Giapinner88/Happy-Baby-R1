@@ -31,6 +31,7 @@ from loguru import logger
 from pipecat.audio.utils import create_stream_resampler
 
 from .camera_consent import agrees
+from .request_end import CLOSED, HUM, said_in_full
 from .talk_over import Heard, is_listening, loudness, nothing_said, words
 from .turn_wire import Turn, TurnWire
 
@@ -43,9 +44,8 @@ START_PROBABILITY, STAY_PROBABILITY = 0.5, 0.35
 FAINT_PROBABILITY, FAINT_PEAK = 0.15, 100  # perhaps a voice: a tool that waits is asked for again with this sound
 FAINT_SHARE = 0.08   # of the loudness of this turn: less is the room or a motor, and every tool was asked for twice
 QUIET_PREPARE_S = 0.3  # a quiet microphone prepares its answer later, so that a click or a far voice does not
-# The last word of a finished question or order. The turn model gave 0.24 to 0.37 to such sentences on 2026-12-23.
-_FINISHED = re.compile(r"\b(?:không|chưa|gì|nào|đâu|ai|mấy|sao|vậy|thế|đi|nhé|nha|nhá|ạ|nhỉ|hả|với|nó|đó|đấy)\W*$", re.IGNORECASE)
-_HUM = re.compile(r"\W*(?:(?:ừ|ừm|ờ|ok|okay|oke|dạ|vâng|có|được|rồi)\b\W*)", re.IGNORECASE)  # may also be how a longer sentence begins
+# Only for how long a tool waits: the last word of a finished question or order. When the person has finished is judged in request_end.py.
+_LAST_WORD = re.compile(r"\b(?:không|chưa|gì|nào|đâu|ai|mấy|sao|vậy|thế|đi|nhé|nha|nhá|ạ|nhỉ|hả|với|nó|đó|đấy)\W*$", re.IGNORECASE)
 PREROLL_S = 0.5
 JUDGED_S = 8
 MODEL_TIMEOUT_S = 0.3
@@ -70,6 +70,9 @@ class Rules:
     complete_s: float
     unknown_s: float
     incomplete_s: float
+    # The words are a whole request that may still go on: "18 nhân 18 ... cộng 5", "tìm cái ghế ... màu đỏ". The longest pause inside a
+    # sentence in the two robot tests of 2026-12-23 was 0.83 s, so 0.85 s is for sentences that say themselves that they are over.
+    may_go_on_s: float
     action_silence_s: float = 1.5
     uncertain_action_silence_s: float = 2.5
     merge_window_s: float = 8.0
@@ -82,9 +85,9 @@ class Rules:
 
 # s3 may wait longer for the end: the model needs 0.5 to 1.2 s for its first word in any case.
 STRUCTURES = {
-    "s1": Rules(prepare_s=None, merge=False, complete_s=0.4, unknown_s=0.7, incomplete_s=1.2),
-    "s2": Rules(prepare_s=None, merge=True, complete_s=0.4, unknown_s=0.7, incomplete_s=1.2),
-    "s3": Rules(prepare_s=0.2, merge=True, complete_s=0.6, unknown_s=0.85, incomplete_s=1.3),
+    "s1": Rules(prepare_s=None, merge=False, complete_s=0.4, unknown_s=0.7, incomplete_s=1.2, may_go_on_s=0.95),
+    "s2": Rules(prepare_s=None, merge=True, complete_s=0.4, unknown_s=0.7, incomplete_s=1.2, may_go_on_s=0.95),
+    "s3": Rules(prepare_s=0.2, merge=True, complete_s=0.6, unknown_s=0.85, incomplete_s=1.3, may_go_on_s=1.1),
 }
 
 
@@ -421,23 +424,27 @@ class TurnTaker:
     def _action_silence_s(self) -> float:
         if self._verdict is not None and self._verdict >= 0.50:
             return self.rules.action_silence_s
-        if self._finished():
+        if self._ends_like_a_request():
             return self.rules.action_silence_s
         return self.rules.uncertain_action_silence_s
 
     def _duplex_preparation(self) -> bool:
         return self.rules.prepare_s is not None and getattr(self._judge, "is_duplex", False)
 
-    def _finished(self) -> bool:
-        """The words of the whole utterance are known and end like a finished sentence."""
+    def _known_words(self) -> str:
+        """The words of the whole utterance, or "". Whoever has gone on twice already is not hurried by them."""
         turn = self._turn
-        if not (self._asked and turn is not None and turn.prepared < 3 and turn.text):
-            return False
-        return bool(_FINISHED.search(turn.text) or agrees(turn.text) and not _HUM.fullmatch(turn.text))
+        return turn.text or "" if self._asked and turn is not None and turn.prepared < 3 else ""
+
+    def _ends_like_a_request(self) -> bool:
+        text = self._known_words()
+        return bool(text) and bool(_LAST_WORD.search(text) or agrees(text) and not HUM.fullmatch(text))
 
     def _ended_at_s(self) -> float:
-        by_sound = self._ended_by_sound_s()
-        return min(by_sound, self.rules.unknown_s) if self._finished() else by_sound
+        by_sound, whole = self._ended_by_sound_s(), said_in_full(self._known_words())
+        if whole is None:
+            return by_sound
+        return min(by_sound, self.rules.unknown_s if whole == CLOSED else self.rules.may_go_on_s)
 
     def _ended_by_sound_s(self) -> float:
         if self._verdict is None:

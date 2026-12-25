@@ -12,9 +12,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "assistant/runtime"), str(ROOT / "assistant/app"), str(ROOT / "voice")]
-from r1_assistant import backends, trouble, voice, way_lines  # noqa: E402
+from hb_voice import sayings  # noqa: E402
+from r1_assistant import backends  # noqa: E402
 
-ANSWERS = backends._SEARCH_ANSWERS
+ANSWERS = sayings.FOUND
 FLOOR, THING = "ground_plane", {"thing": {"on": "floor"}}
 
 
@@ -85,20 +86,13 @@ def test_the_result_repeats_the_sentence_that_was_said(tmp_path):
     assert said == [result["answer"]] and said[0] in ANSWERS["found_near"] and "said" not in result
 
 
-def everything():
-    from hb_voice import own_lines
-    return (*(line for lines in (*voice.TAKEN.values(), *voice.WAITING, voice.STOPPED, backends.PREPARED, way_lines.PREPARED, voice.KEPT.values(),
-                                 trouble.LINES, trouble.NOT_POINTED) for line in lines), *own_lines.OURS)
-
-
 def test_every_sentence_is_one_piece_and_all_of_them_are_ready():
     pytest.importorskip("pipecat")
     from hb_voice import own_lines
     from hb_voice.tts import FirstClauseAggregator
-    lines = set(everything())
+    lines = set(sayings.PREPARED)
     assert 150 <= len(lines) <= own_lines.FILL_MOST
-    source = (ROOT / "assistant/runtime/r1_assistant/voice.py").read_text(encoding="utf-8")
-    assert "*TAKEN.values(), *WAITING, STOPPED, FOUND, PREPARED, KEPT.values(), trouble.LINES, trouble.NOT_POINTED" in source
+    assert own_lines.LINES == sayings.PREPARED
 
     async def pieces(text):
         aggregator = FirstClauseAggregator()
@@ -133,11 +127,10 @@ def test_the_paid_calls_have_a_limit(monkeypatch):
 
 
 def test_the_rules_for_the_sentences():
-    from hb_voice import own_lines
-    for line in everything():
-        assert not re.search(r"[–—;:]|\.\.\.", line) and line[-1] in (".!?" if line in own_lines.WHICH_SIDE else ".!") and line == line.strip(), line
+    for line in sayings.PREPARED:
+        assert not re.search(r"[–—;:]|\.\.\.", line) and line[-1] in (".!?" if line in sayings.WHICH_SIDE else ".!") and line == line.strip(), line
         assert not re.search(r"tác vụ|yêu cầu|xác nhận|trạng thái|hệ thống|tay cầm|quyền", line, re.I), line
-    for lines in voice.TAKEN.values():
+    for lines in sayings.TAKEN.values():
         assert len(set(lines)) == len(lines) >= 10
         for line in lines:
             assert len(line.split()) <= 7 and not re.search(r"\bthấy\b|tới nơi|\?", line), line

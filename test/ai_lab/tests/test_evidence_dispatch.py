@@ -815,13 +815,11 @@ def test_deterministic_math_and_count_replies_rotate_naturally():
 
 
 def test_natural_reply_pools_have_multiple_distinct_phrasings():
-    from hybrid import arithmetic, gestures
     w = World(sees=[2, 2, 2, 2])
     counts = {w.ask("Có mấy người?").said[0] for _ in range(4)}
     assert len(counts) == 4 and all("2 người" in s for s in counts)
     sums = {w.ask(f"1 cộng {i} bằng mấy?").said[0] for i in range(1, 5)}
     assert len(sums) == 4
-    assert len({gestures.after_say("wave", i) for i in range(3)}) == 3
     assert len(dialogue.ASK_STAFF) >= 6
     assert len(dialogue.RIDDLE_LAUGH) >= 5
 

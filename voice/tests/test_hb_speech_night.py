@@ -13,7 +13,8 @@ from hb_voice.hearing import KEYWORDS, MODEL, Transcriber, sounds_like_order
 from hb_voice.local_talk import LocalTalk
 from hb_voice.talk_over import Heard
 from hb_voice.turn_taking import STRUCTURES, TurnTaker
-from hb_voice.turn_wire import NOT_STOPPED, STOPS, Turn, TurnWire, _Ask, order_event
+from hb_voice.sayings import NOT_STOPPED
+from hb_voice.turn_wire import STOPS, Turn, TurnWire, _Ask, order_event
 
 ORDERS = """thì mình cứ hỏa đi
 Ờ bạn này tìm chỉ ở Bình Cư Hòa đi.
@@ -300,7 +301,8 @@ class WordlessSoundTest(unittest.IsolatedAsyncioTestCase):
         taker = TurnTaker(STRUCTURES["s3"], service, min_speech_peak=500, judge=None)
         self.addCleanup(taker.close)
         taker.wire.on = True
-        turn = taker.wire.current = Turn(confirmed=True, final=True, text="tìm đi", acted=True, spoken=True)
+        turn = taker.wire.current = Turn(confirmed=True, final=True, text="tìm đi", acted=True)
+        turn.spoken = True
         taker.wire._asks = [_Ask(turn, "a", done=True, whole=True, text=answer, voiced=True)]
         for number in range(3):
             await taker.interrupted(bytes(24000), Heard(2.0, 9 if number == 0 else 2))

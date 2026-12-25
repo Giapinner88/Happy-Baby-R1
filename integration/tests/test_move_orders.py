@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 P6 = ROOT / "assistant/app/experiments/r1_object_grounding/p6_robot_local"
 sys.path[:0] = [str(ROOT / "assistant/runtime"), str(ROOT / "voice"), str(ROOT / "integration/tests"), str(P6)]
 import straight_walk  # noqa: E402
+from hb_voice import sayings, waiting  # noqa: E402
 from r1_assistant import backends, service, voice  # noqa: E402
 from test_replace_task import hub, order, until  # noqa: E402,F401
 from test_waist_scan import Scan  # noqa: E402
@@ -333,7 +334,7 @@ def test_a_turn_is_confirmed_and_ends_without_a_word(monkeypatch):
     assistant(monkeypatch, {"status": "completed", "answer": "Mình quay rồi nè."}, calls)
     asyncio.run(voice.turn(params))
     assert calls[0][1]["query"] == "left" and calls[0][1]["replace"] is True
-    assert len(params.said) == 1 and params.said[0] in voice.TAKEN["turn"]
+    assert len(params.said) == 1 and params.said[0] in sayings.TAKEN["turn"]
     (value, more), = params.results
     assert "answer" not in value and more["properties"].run_llm is False
 
@@ -343,13 +344,13 @@ def test_a_walk_tells_its_end_and_never_that_it_looks_for_something(monkeypatch)
     assistant(monkeypatch, {"status": "completed", "answer": "Xong rồi nè."}, calls)
     asyncio.run(voice.walk(params))
     assert calls[0][1]["action"] == "walk" and calls[0][1]["query"] == "backward 0.50"
-    assert len(params.said) == 1 and params.said[0] in voice.TAKEN["walk"] and params.results[0][0]["answer"] == "Xong rồi nè."
+    assert len(params.said) == 1 and params.said[0] in sayings.TAKEN["walk"] and params.results[0][0]["answer"] == "Xong rồi nè."
 
 
 def test_no_sentence_while_it_moves():
-    waiting = voice.Waiting(0., "walk")
-    waiting.count, waiting.taken = 1, True
-    assert waiting.left_s({"stage": "moving"}, 9.) is None
+    search = waiting.Search(0., "walk")
+    search.count, search.taken = 1, True
+    assert search.left_s({"stage": "moving"}, 9.) is None
 
 
 # ---- "bên phải bạn đấy" ----

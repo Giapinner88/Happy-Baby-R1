@@ -14,7 +14,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "voice"), str(ROOT / "assistant/runtime")]
-from hb_voice import camera_consent, line_switch, lines, settings  # noqa: E402
+from hb_voice import camera_consent, line_switch, lines, settings, waiting  # noqa: E402
 from hb_voice.config import VoiceConfig  # noqa: E402
 from hb_voice.openai_reader import OpenAIReader  # noqa: E402
 
@@ -28,7 +28,7 @@ CONFIG = {
 SERVICE = {
     "HB_LINE_SET": "mac_dinh", "HB_PREPARE_LINES": "auto", "HB_BARGE_IN": "1", "HB_DIALOGUE": "kb002", "HB_MODEL_MODE": "qwen_fallback",
     "HB_TALK_MODEL": "gpt-6-luna", "HB_TALK_EFFORT": "none", "HB_KEEP_THING_S": "60", "HB_WAIT_FIRST_S": "2", "HB_WAIT_EVERY_S": "5",
-    "HB_WAIT_MOST": "5"}
+    "HB_WAIT_MOST": "5", "HB_THINK_LINE": "1", "HB_THINK_LONG_S": "5"}
 OWN = {setting.env for setting in settings.SETTINGS.values()}
 
 
@@ -64,7 +64,7 @@ def test_without_a_file_and_with_the_defaults_all_is_as_before(tmp_path):
 
 
 def test_the_paid_sound_keeps_its_name(monkeypatch, tmp_path):
-    """Another name would have some 230 sentences made and paid for again."""
+    """Another name would have some 260 sentences made and paid for again."""
     from hb_voice.app import _create_external_tts
     monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
     monkeypatch.setenv("ALSA_DEVICE", "plughw:CARD=Audio,DEV=0")
@@ -179,8 +179,7 @@ def follow(story, **how):
 
 
 def test_live_settings_are_taken_up_only_while_the_robot_is_free(monkeypatch, tmp_path):
-    from r1_assistant import voice
-    monkeypatch.setattr(settings, "TOLD", [camera_consent._keep_as_set, voice.wait_as_set])
+    monkeypatch.setattr(settings, "TOLD", [camera_consent._keep_as_set, waiting._as_set])
     put(tmp_path)
     robot, taken = {"quiet": True, "task": False}, []
 
@@ -202,13 +201,13 @@ def test_live_settings_are_taken_up_only_while_the_robot_is_free(monkeypatch, tm
             robot[hindrance] = was
             await asyncio.sleep(.1)
             assert taken[count:] == [str(60 + count)]
-        assert camera_consent.FOUND_S == 30 and (voice.LOOK_S, voice.AGAIN_S, voice.MOST) == (4, 9, 2)
+        assert camera_consent.FOUND_S == 30 and (waiting.LOOK_S, waiting.AGAIN_S, waiting.MOST) == (4, 9, 2)
     try:
         follow(story, idle=lambda: robot["quiet"], busy=busy, take=take)
     finally:
         (tmp_path / "giong_noi.conf").unlink()
-        voice.wait_as_set()
-    assert (voice.LOOK_S, voice.AGAIN_S, voice.MOST) == (2, 5, 5)
+        waiting._as_set()
+    assert (waiting.LOOK_S, waiting.AGAIN_S, waiting.MOST) == (2, 5, 5)
 
 
 def test_the_realtime_voice_takes_the_loudness_but_no_set(tmp_path):

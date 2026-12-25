@@ -7,8 +7,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_local_talk import rig_with  # noqa: E402
 from test_turn_taking import ACT, run  # noqa: E402
-from hb_voice import local_talk, social_gesture  # noqa: E402
-from hb_voice.kb002.gestures import AFTER_SAY  # noqa: E402
+from hb_voice import local_talk, sayings, social_gesture  # noqa: E402
 
 STARTED = {"perform_gesture": {"ok": True, "status": "accepted"}}
 
@@ -60,7 +59,7 @@ def test_it_runs_once_and_no_model_is_asked(words, gesture, tmp_path):
         await rig.say(words)
         await rig.quiet(ACT)
         await rig.until(lambda: rig.said)
-        assert rig.ran == ["perform_gesture"] and rig.said[0] in AFTER_SAY[gesture] and len(rig.said) == 1
+        assert rig.ran == ["perform_gesture"] and rig.said[0] in sayings.WITH_GESTURE[gesture] and len(rig.said) == 1
         assert rig.server.asked == [] and rig.server.errors == []
         assert rig.server.conversation == [("user", words), ("assistant", rig.said[0])]
     run(rig_with(tmp_path, answers=STARTED), story)
@@ -76,7 +75,7 @@ def test_right_after_a_gesture_the_answer_of_the_model_is_taken_back(tmp_path):
             await rig.until(lambda: len(rig.said) == count)
             await rig.robot_done()
         assert rig.ran == ["perform_gesture"] * 2 and rig.server.errors == []
-        assert all(said in AFTER_SAY["handshake"] for said in rig.said)
+        assert all(said in sayings.WITH_GESTURE["handshake"] for said in rig.said)
     run(rig_with(tmp_path, answers=STARTED), story)
 
 
@@ -110,7 +109,7 @@ def test_a_stop_order_after_it_still_stops(tmp_path):
 @pytest.mark.parametrize("words, answer, said", [
     ("vẫy tay đi", {"ok": False, "status": "busy", "answer": "Mình đang dở tay xíu nha."}, "Mình đang dở tay xíu nha."),
     ("vẫy tay đi", {"ok": False, "status": "disabled"}, "Mình chưa làm động tác đó được, bạn đợi mình xíu rồi thử lại nha."),
-    ("xin chào robot", {"ok": False, "status": "busy", "answer": "Mình đang dở tay xíu nha."}, social_gesture.INSTEAD["wave"])])
+    ("xin chào robot", {"ok": False, "status": "busy", "answer": "Mình đang dở tay xíu nha."}, sayings.INSTEAD["wave"])])
 def test_when_it_does_not_start_the_robot_does_not_claim_it(words, answer, said, tmp_path):
     async def story(rig):
         await rig.say(words)

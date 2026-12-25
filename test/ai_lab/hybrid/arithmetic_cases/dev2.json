@@ -133,8 +133,8 @@
   ["leave", "phòng có 2 cửa sổ, lấy 6 trừ 4 xem sao rồi bật đèn", "none", "", ""],
   ["leave", "cho mình 5 phút nữa nhé", "none", "", ""],
   ["leave", "tính cách của bạn thế nào", "none", "", ""],
-  ["leave", "căn bậc hai của 16 là mấy", "none", "", ""],
-  ["leave", "3 mũ 4 bằng bao nhiêu", "none", "", ""],
+  ["expression", "căn bậc hai của 16 là mấy", "solved", "4", ""],
+  ["expression", "3 mũ 4 bằng bao nhiêu", "solved", "81", ""],
   ["leave", "1,500 cộng 1", "none", "", ""]
  ]
 }

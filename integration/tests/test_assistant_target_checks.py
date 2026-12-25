@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from test_teleop_start_gate import coordinator, service, status, trouble
+from test_teleop_start_gate import coordinator, sayings, service, status
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("assistant_grounding", ROOT / "assistant/app/ai_modules/vision/openai_grounding.py")
@@ -63,7 +63,7 @@ def test_an_owner_that_is_not_armed_is_refused_at_admission(tmp_path, action, fl
     hub = coordinator(tmp_path, status(tmp_path, "0", **flags))
     http, reply = hub.submit({"action": action, "query": "bình nước", "request_id": "r1"})
     assert (http, reply["status"], reply["ok"]) == (409, code, False)
-    assert ("bình nước" in reply["answer"] if code == "not_armed" else reply["answer"] in trouble.LINES) and hub.active is None
+    assert ("bình nước" in reply["answer"] if code == "not_armed" else reply["answer"] in sayings.TROUBLE) and hub.active is None
 
 
 def test_teleop_is_named_before_the_armed_flag(tmp_path):

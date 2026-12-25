@@ -11,7 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "assistant/runtime"), str(ROOT / "voice"), str(ROOT / "integration/tests")]
-from hb_voice import own_lines  # noqa: E402
+from hb_voice import sayings  # noqa: E402
 from r1_assistant import service, voice  # noqa: E402
 from test_teleop_start_gate import status  # noqa: E402
 
@@ -201,7 +201,7 @@ def test_the_change_is_not_announced(monkeypatch):
     monkeypatch.setattr(voice, "call", call)
     asyncio.run(voice.invoke(types.SimpleNamespace(arguments={"query": "ghế", "clear_order": True}, tool_call_id="c",
                                                    llm=types.SimpleNamespace(aside=aside), result_callback=result), "find_and_point"))
-    assert len(said) == 1 and said[0] in voice.TAKEN["find_and_point"] and asked[0]["replace"] is True  # confirmed like any order
+    assert len(said) == 1 and said[0] in sayings.TAKEN["find_and_point"] and asked[0]["replace"] is True  # confirmed like any order
 
 
 @pytest.mark.parametrize("text,query,clear", [
@@ -286,7 +286,7 @@ def heard(text, *, on=True, listen_in=False, tool_ran=None, reply=None, said="")
 @pytest.mark.parametrize("text", LOWER[:6])
 def test_the_arm_is_stopped_without_the_model(text):
     seen = heard(text)
-    assert (seen.stops, len(seen.spoken)) == (1, 1) and seen.spoken[0] in own_lines.LOWERING
+    assert (seen.stops, len(seen.spoken)) == (1, 1) and seen.spoken[0] in sayings.LOWERING
     assert "ResponseCreateEvent" not in seen.sent and seen.turn.refused
 
 

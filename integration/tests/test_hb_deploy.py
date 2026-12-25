@@ -835,6 +835,11 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(source.count('H.systemctl("--job-mode'), 1)
         self.assertEqual(set(re.findall(r'H\.systemctl\("([^"]+)"', source)), {"--job-mode=ignore-dependencies", "daemon-reload", "reset-failed"})
 
+    def test_the_sentences_belong_to_both_services(self):
+        for name in ("sayings.py", "__init__.py"):
+            self.assertEqual(robot_side.effect("voice/hb_voice/" + name)[0], {robot_side.ASSISTANT, robot_side.VOICE}, name)
+        self.assertEqual(robot_side.effect("voice/hb_voice/waiting.py")[0], {robot_side.VOICE})
+
     def test_what_the_controller_needs_at_its_start_is_held_back(self):
         unit = (ROOT / "integration/systemd/hb_high_level.service.in").read_text(encoding="utf-8")
         scripts = set(re.findall(r"integration/scripts/([\w.]+)", unit))

@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "voice"), str(ROOT / "assistant/runtime")]
 from hb_voice import local_talk, tales, turn_wire  # noqa: E402
 from hb_voice.camera_consent import clear_order  # noqa: E402
+from hb_voice import sayings, waiting  # noqa: E402
 from r1_assistant import backends, service, voice  # noqa: E402
 
 
@@ -97,8 +98,8 @@ class WaitingTest(unittest.TestCase):
             events.append(value["answer"])
         params = types.SimpleNamespace(arguments={"query": "cái ghế đỏ"}, tool_call_id="c", result_callback=result,
                                        llm=types.SimpleNamespace(aside=aside, aside_unheard=unheard, aside_over=over))
-        with patch.object(voice, "call", Search(stages, **times).call), patch.object(voice, "LOOK_S", .35), patch.object(voice, "AGAIN_S", .5), \
-                patch.object(voice, "TAKEN_S", taken_s):
+        with patch.object(voice, "call", Search(stages, **times).call), patch.object(waiting, "LOOK_S", .35), patch.object(waiting, "AGAIN_S", .5), \
+                patch.object(waiting, "TAKEN_S", taken_s):
             asyncio.run(voice.invoke(params, action))
         return [event for event in events if event not in ("dropped", "over")][:-1], events
 
@@ -115,7 +116,7 @@ class WaitingTest(unittest.TestCase):
 
     def test_a_long_search_is_not_silent(self):
         said, _ = self.run_task([(0, "looking"), (.05, "scanning"), (2.8, None)])
-        self.assertEqual((len(said), len(set(said))), (voice.MOST, voice.MOST))
+        self.assertEqual((len(said), len(set(said))), (waiting.MOST, waiting.MOST))
 
     def test_a_walk_speaks_only_when_it_has_to_search_again(self):
         self.assertEqual(self.run_task([(0, "checking"), (.1, "seen"), (.2, "walking"), (1.2, None)], "approach")[0], [])
@@ -124,25 +125,25 @@ class WaitingTest(unittest.TestCase):
 
     def test_an_order_is_confirmed_at_once(self):
         """Also when the thing is found before the first sound: the confirmation is not dropped."""
-        for action in voice.TAKEN:
+        for action in sayings.TAKEN:
             said, events = self.run_task([(0, "looking"), (.1, "seen"), (.4, None)], action, taken_s=1.5, say_at=.3)
             self.assertEqual((len(said), events[1:]), (1, ["over", "Đây nè."]))
-            self.assertIn(said[0], voice.TAKEN[action])
+            self.assertIn(said[0], sayings.TAKEN[action])
 
     def test_after_the_confirmation_a_long_search_is_not_silent(self):
         said, _ = self.run_task([(0, "looking"), (.05, "scanning"), (2.8, None)], taken_s=.2)
-        self.assertEqual((len(said), len(set(said))), (voice.MOST, voice.MOST))
+        self.assertEqual((len(said), len(set(said))), (waiting.MOST, waiting.MOST))
 
     def test_a_confirmation_waits_for_the_person_but_not_long(self):
         for quiet_after, confirmed in ((.3, True), (.9, False)):
             began = time.monotonic()
             with patch.object(voice, "STATUS_WAIT_MS", 200):
                 said, _ = self.run_task([(0, "scanning"), (1.6, None)], may=lambda: time.monotonic() - began > quiet_after, taken_s=.6)
-            self.assertEqual(said[0] in voice.TAKEN["find_and_point"], confirmed, said)
+            self.assertEqual(said[0] in sayings.TAKEN["find_and_point"], confirmed, said)
 
     def test_the_confirmations_differ(self):
-        for action, lines in voice.TAKEN.items():
-            said = [voice.choose(lines) for _ in range(60)]
+        for action, lines in sayings.TAKEN.items():
+            said = [sayings.pick(lines) for _ in range(60)]
             self.assertEqual(set(said), set(lines))
             self.assertTrue(all(len(set(said[at:at + 5])) == 5 for at in range(56)), said)
             for line in lines:
@@ -180,7 +181,7 @@ class WaitingTest(unittest.TestCase):
         self.assertEqual(said, ["Đợi mình xíu."])
 
     def test_no_line_claims_a_result(self):
-        for line in (line for group in voice.WAITING for line in group):
+        for line in (line for group in sayings.SEARCHING for line in group):
             self.assertNotRegex(line, r"thấy rồi|đã thấy|tới nơi|đang đi")
 
 
@@ -212,12 +213,12 @@ FIRST_SOUND_S, SAYING_S, TAKING_S = 1.1, 2.6, 1.9  # the slower of the two voice
 
 class NightTest(unittest.TestCase):
     def replay(self, result_s, events):
-        waiting, said, now = voice.Waiting(0.), [], 0.
+        search, said, now = waiting.Search(0.), [], 0.
         while now < result_s:
             seen = [{"state": e} if isinstance(e, str) else dict(zip(("state", "decision"), e)) for at, e in events if at <= now]
-            if waiting.left_s({"stage": service.search_stage(seen)}, now) == 0.:
+            if search.left_s({"stage": service.search_stage(seen)}, now) == 0.:
                 said.append(round(now))
-                waiting.said_at, waiting.count = now, waiting.count + 1
+                search.said_at, search.count = now, search.count + 1
             now += .1
         return said
 

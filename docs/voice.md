@@ -50,9 +50,8 @@ Mô hình bên trong KB002 chọn bằng `mo_hinh` trong `giong_noi.conf`:
   file nào, KB002 chỉ biết đoạn "Thông tin bối cảnh" trong `voice/config/prompt.txt`.
 - Chuyện cười và truyện ngắn nằm trong `voice/config/stories.json`, KB002 kể nguyên văn và không lặp cho tới khi hết. Khách
   xin một chủ đề không có trong kho thì mô hình tự kể.
-- Nhận lệnh tìm, đi tới hoặc nhìn thì robot nói ngay một câu nhận lời ngắn, chọn ngẫu nhiên và không nhắc lại yêu cầu (`TAKEN`
-  trong `assistant/runtime/r1_assistant/voice.py`). Phải tìm lâu thì cứ khoảng 5 giây nói thêm một câu, cả lượt nhiều nhất năm
-  câu (`WAITING`; đổi bằng `cau_cho_*` trong `giong_noi.conf`). Có người đang nói thì robot im.
+- Nhận lệnh tìm, đi tới hoặc nhìn thì robot nói ngay một câu nhận lời ngắn, chọn ngẫu nhiên và không nhắc lại yêu cầu. Phải tìm lâu
+  thì cứ khoảng 5 giây nói thêm một câu, cả lượt nhiều nhất năm câu. Có người đang nói thì robot im. Xem mục "Câu nói trong lúc làm và lúc nghĩ".
 - Khi tác vụ có kết quả, câu đệm đang chờ hoặc đang phát bị cắt ngay để nói kết quả. Log: `the waiting sentence is cut`.
 - Lệnh tìm, chỉ hoặc đi rõ ràng thay việc tìm hoặc đi đang chạy: assistant hủy việc cũ, chờ việc cũ kết thúc và tay được thả
   (tối đa 12 giây) rồi mới bắt đầu. Quá hạn thì không bắt đầu và robot nói rõ. Cử chỉ và chụp ảnh vẫn phải chờ nhau như cũ.
@@ -62,6 +61,33 @@ Mô hình bên trong KB002 chọn bằng `mo_hinh` trong `giong_noi.conf`:
   phía đó. "Bên phải mình" là phía của người nói nên không được dùng làm hướng nhìn.
 - Để Realtime trả lời mọi câu như bản cũ: đặt `tro_chuyen = openai` trong `giong_noi.conf`.
 - Log mỗi lượt: `KB002 answers after ...ms: <lý do>` hoặc `KB002 hands over after ...ms: <lý do>`.
+
+### Câu nói trong lúc làm và lúc nghĩ
+
+Mọi câu soạn sẵn đi qua một hệ thống duy nhất:
+
+- `voice/hb_voice/sayings.py`: toàn bộ câu, xếp theo tình huống, và một hàm chọn ngẫu nhiên có trí nhớ chung để không lặp. Muốn thêm câu thì
+  thêm vào nhóm ở đây, rồi thêm câu tiếng Nghệ tương ứng vào `voice/config/lines/nghe_an.json`.
+- `voice/hb_voice/waiting.py`: khi nào nói câu đầu, bao lâu nói thêm, khi nào thôi. `Search` cho lúc tìm, `Thinking` cho lúc nghĩ.
+- Nơi khác chỉ báo việc đang diễn ra. Câu chờ chỉ ra loa qua `aside()` trong `turn_wire.py`.
+
+Khi câu hỏi chắc chắn cần mô hình (Qwen, OpenAI hoặc Realtime) và 0,3 giây sau vẫn chưa có câu trả lời, robot nói một câu ngắn. Câu hỏi về toán
+và chuyện trò có nhóm câu riêng. Quá 5 giây tính từ lúc hết lượt thì nói thêm một câu, rồi thôi. Câu này không làm chậm yêu cầu gửi tới mô hình. Người nói chen vào thì câu bị cắt.
+
+- Không nói câu này cho phép tính đơn, lời chào, cảm ơn, tạm biệt, lệnh dừng, việc cần làm, cử chỉ và truyện có sẵn.
+- Không nói câu này khi `tro_chuyen = openai`, vì khi đó KB002 tắt.
+- Tắt bằng `cau_cho_khi_nghi = 0`. Đổi mốc 5 giây bằng `cau_cho_nghi_lau_s`.
+- Câu chờ không được nhắc tới mô hình, máy chủ hay việc xử lý. `test/ai_lab/tests/test_thinking.py` kiểm tra điều này cho cả hai bộ câu.
+- Mỗi lượt có một dòng log `Turn times, ms after the speech`: lúc nhận được chữ và đã im lặng bao lâu, lúc chốt lượt, từng bước của mô hình
+  kèm tên mô hình, lúc có câu chờ, lúc có tiếng và lúc có câu trả lời.
+
+### Robot chờ bao lâu mới coi là nói xong
+
+- 0,85 giây im lặng sau một câu hỏi rõ ràng và đủ ý.
+- 1,1 giây sau một phép tính trơn hoặc một lệnh không có từ kết thúc, vì người nói có thể nói tiếp.
+- 1,3 giây trong các trường hợp còn lại.
+
+Quy tắc nằm trong `voice/hb_voice/turn_taking.py` và `voice/hb_voice/request_end.py`.
 
 ### Robot chỉ nói điều có thật
 
@@ -125,14 +151,14 @@ không tự trả lời.
 
 ### Câu có sẵn của robot
 
-Khoảng 230 câu cố định (xác nhận, câu chờ, đã thấy, nhờ tránh đường, dừng) được đọc sẵn một lần rồi giữ trên đĩa, nên phát ra
+Khoảng 260 câu cố định (xác nhận, câu chờ, câu lúc nghĩ, đã thấy, nhờ tránh đường, dừng) được đọc sẵn một lần rồi giữ trên đĩa, nên phát ra
 ngay, không phải chờ giọng đọc 0,8 đến 1,2 giây.
 
 - Chỗ giữ: `/var/lib/hbnew_voice/own_lines` của HB_new. Systemd tạo thư mục này từ `StateDirectory=hbnew_voice`. Bản HB gốc không
   có thư mục này. Gỡ hay quay lại bản cũ cũng không xóa nó, vì âm thanh đã trả tiền.
 - Mỗi giọng có một bộ riêng, tên theo giọng, mô hình đọc và `INSTRUCTIONS` trong `voice/hb_voice/openai_reader.py`. Đổi một trong các
-  thứ đó thì khoảng 230 câu phải trả tiền làm lại; đổi về giá trị cũ thì dùng lại tiếng cũ. Bộ của ElevenLabs chỉ được làm sau khi ElevenLabs đã nói trong phiên đó.
-- Các câu còn thiếu được làm lúc yên tĩnh, từng câu một, sau khi robot đã nói câu đầu tiên. Mỗi phiên tối đa 180 lần gọi, mỗi câu
+  thứ đó thì khoảng 260 câu phải trả tiền làm lại; đổi về giá trị cũ thì dùng lại tiếng cũ. Bộ của ElevenLabs chỉ được làm sau khi ElevenLabs đã nói trong phiên đó.
+- Các câu còn thiếu được làm lúc yên tĩnh, từng câu một, sau khi robot đã nói câu đầu tiên. Mỗi phiên tối đa 300 lần gọi, mỗi câu
   tối đa 3 lần gọi tính qua mọi phiên. Khi hết tiền thì dừng sau một lần gọi.
 - `chuan_bi_cau = none` tắt việc làm sẵn. Mặc định `auto`: chỉ làm sẵn khi có thư mục cố định.
 - Câu trả lời tự do và lời người nói không bao giờ được giữ.
@@ -394,6 +420,7 @@ Thứ tự cắm đúng: **bật mic đeo trước, rồi mới cắm cục thu 
 - `voice/hb_voice/local_talk.py`, `voice/hb_voice/kb002/`: KB002, trả lời hoặc chuyển cho Realtime.
 - `voice/hb_voice/talk_models.py`: mô hình bên trong KB002, Qwen hoặc OpenAI.
 - `voice/hb_voice/turn_wire.py`: giữ câu hỏi lại cho KB002 rồi đưa câu trả lời của nó vào cùng đường với OpenAI.
+- `voice/hb_voice/sayings.py`, `voice/hb_voice/waiting.py`: câu soạn sẵn, cách chọn và nhịp nói trong lúc làm và lúc nghĩ.
 - `voice/config/giong_noi.conf`, `voice/hb_voice/settings.py`: giọng, âm lượng, micro, câu chờ, mô hình; không chứa secret.
 - `voice/config/tuning.yaml`: phần kỹ thuật, không chứa secret.
 - `integration/scripts/preflight.sh`: kiểm tra integration ElevenLabs và

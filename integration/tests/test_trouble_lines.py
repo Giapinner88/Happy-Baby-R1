@@ -12,17 +12,18 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 for folder in (ROOT / "assistant/runtime", ROOT / "assistant/app"):
     sys.path.insert(0, str(folder))
-from r1_assistant import backends, trouble, voice  # noqa: E402
+from hb_voice import sayings  # noqa: E402
+from r1_assistant import backends, voice  # noqa: E402
 from experiments.r1_object_grounding.p5_voice_search import server  # noqa: E402
 
 BLAME = ("tay cầm", "quyền", "START", "R2", "điều khiển", "log", "kết quả thử nghiệm")
 
 
 def test_the_lines_blame_nobody_and_never_repeat():
-    assert len(set(trouble.LINES)) >= 5 and not [line for line in trouble.LINES if any(word in line for word in BLAME)]
-    said = [trouble.say() for _ in range(300)]
-    assert set(said) == set(trouble.LINES) and all(a != b for a, b in zip(said, said[1:]))
-    assert trouble.say(said[-1]) != said[-1]
+    assert len(set(sayings.TROUBLE)) >= 5 and not [line for line in sayings.TROUBLE if any(word in line for word in BLAME)]
+    said = [sayings.pick(sayings.TROUBLE) for _ in range(300)]
+    assert set(said) == set(sayings.TROUBLE) and all(a != b for a, b in zip(said, said[1:]))
+    assert sayings.again(said[-1]) != said[-1]
 
 
 @pytest.fixture
@@ -58,7 +59,7 @@ def search(monkeypatch, tmp_path):
                                     "RuntimeError: the operator moved the stick", "RuntimeError: object search requires armed R2+A or R2+X locomotion"])
 def test_a_failed_search_asks_for_the_order_again_and_keeps_the_cause_apart(search, reason):
     result = search(reason)
-    assert result["status"] == "failed" and result["answer"] in trouble.LINES and result["reason"] == reason
+    assert result["status"] == "failed" and result["answer"] in sayings.TROUBLE and result["reason"] == reason
     assert set(voice.spoken(result)) == {"status", "answer"}
 
 
@@ -68,7 +69,7 @@ def test_a_cancel_claims_no_problem(search):
 
 def test_what_the_person_must_know_stays(search):
     assert "trạng thái cơ thể" in search("RuntimeError: no fresh LowState")["answer"]
-    assert search("stop failed: timed out")["answer"] == trouble.NOT_STOPPED
+    assert search("stop failed: timed out")["answer"] == sayings.NOT_STOPPED
     assert search(None, "not_found_in_observed_views")["answer"] == "Mình chưa thấy nó quanh đây."
 
 
@@ -86,32 +87,23 @@ def test_only_another_table_was_seen(search, monkeypatch):
 
 def test_the_model_never_gets_the_cause(monkeypatch):
     task = {"status": "failed", "task_id": "t", "action": "approach", "query": "ghế", "active": False, "mode": "execute", "progress": {"x": 1},
-            "result": {"status": "failed", "owner_revoked": True, "reason": "owner ACK rejected: status=11 lease=taken", "answer": trouble.LINES[0]}}
+            "result": {"status": "failed", "owner_revoked": True, "reason": "owner ACK rejected: status=11 lease=taken", "answer": sayings.TROUBLE[0]}}
     monkeypatch.setattr(voice, "call", lambda *_: json.loads(json.dumps(task)))
     got = []
 
     async def back(value, **_):
         got.append(value)
-    trouble.say()
+    sayings.pick(sayings.TROUBLE)
     asyncio.run(voice.status(types.SimpleNamespace(result_callback=back)))
-    assert got[0]["answer"] in trouble.LINES and (got[0]["status"], got[0]["query"]) == ("failed", "ghế")
+    assert got[0]["answer"] in sayings.TROUBLE and (got[0]["status"], got[0]["query"]) == ("failed", "ghế")
     assert not {"reason", "result", "owner_revoked", "progress"} & set(got[0]) and "ACK" not in json.dumps(got)
-    assert voice.spoken({"status": "teleop_unknown", "answer": trouble.LINES[1]})["status"] == "not_ready"
+    assert voice.spoken({"status": "teleop_unknown", "answer": sayings.TROUBLE[1]})["status"] == "not_ready"
     assert "teleop_unknown" not in voice.INSTRUCTIONS
-
-
-def test_the_two_processes_say_the_same_when_they_stop():
-    """The assistant cannot import hb_voice: other words here would have no sound that is ready."""
-    pytest.importorskip("numpy")
-    pytest.importorskip("loguru")
-    sys.path.insert(0, str(ROOT / "voice"))
-    from hb_voice import own_lines
-    assert trouble.STOPPING == own_lines.STOPPING
 
 
 def test_no_answer_sounds_like_a_program():
     folder = ROOT / "assistant/runtime/r1_assistant"
-    for file in ("service.py", "backends.py", "voice.py", "trouble.py", "way_lines.py"):
+    for file in ("service.py", "backends.py", "voice.py", "way_lines.py"):
         text = (folder / file).read_text(encoding="utf-8")
         for answer in re.findall(r'(?:"answer": |answer=)"([^"]*)"', text):
             assert not re.search(r"tác vụ|xác nhận|trạng thái|hệ thống|đang chờ|;", answer, re.I) or "Nói với người dùng" in answer, (file, answer)

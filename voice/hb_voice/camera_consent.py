@@ -25,7 +25,7 @@ from functools import partial
 
 from loguru import logger
 
-from . import inner_text, lines, movement, own_lines, settings
+from . import inner_text, lines, movement, sayings, settings
 from .hearing import THINGS, sounds_in, sounds_like_lowering, sounds_like_order, thing_heard
 
 LOOK_TOOLS = frozenset({"inspect_camera"})
@@ -1031,7 +1031,7 @@ class CameraConsent:
                 return
             status, guidance, answer = _RESULTS[verdict]
             if verdict == UNCLEAR and movement.cannot(text):
-                status, guidance, answer = "not_possible", inner_text.SAY_IT, own_lines.pick(own_lines.LAP)
+                status, guidance, answer = "not_possible", inner_text.SAY_IT, sayings.pick(sayings.LAP)
             elif (verdict == UNCLEAR and tool == "walk_straight" and not movement.walk_order(text)
                   and (thing := destination(text) or self.perhaps_to(text))):
                 guidance, answer = f'Người dùng muốn bạn đi tới một vật. Gọi approach_object với query "{thing}".', None
@@ -1063,7 +1063,7 @@ class CameraConsent:
         count, at = self._side_asked
         count = count if time.monotonic() - at <= self._ttl_s else 0
         self._side_asked = count + 1, time.monotonic()
-        return own_lines.WHICH_SIDE[min(count, len(own_lines.WHICH_SIDE) - 1)]
+        return sayings.WHICH_SIDE[min(count, len(sayings.WHICH_SIDE) - 1)]
 
     def _which_thing(self, tool: str, query: str) -> str:
         """The question before an order that is not certain. A noise after it does not make it forget the thing."""

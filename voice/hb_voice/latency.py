@@ -84,6 +84,7 @@ class TurnLatencyTracker:
         self._released_at: float | None = None
         self._kind = "unknown"
         self._seen: set[str] = set()
+        self.on_sound = lambda: None  # the robot begins to sound
 
     @property
     def turn_id(self) -> int:
@@ -121,6 +122,8 @@ class TurnLatencyTracker:
         self.mark("tool_call")
 
     def mark(self, metric: str) -> None:
+        if metric == "turn_to_first_audio_ms":
+            self.on_sound()
         if self._started_at is None or metric in self._seen:
             return
         self._seen.add(metric)

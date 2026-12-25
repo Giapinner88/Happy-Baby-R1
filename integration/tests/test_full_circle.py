@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "assistant/app"
 for folder in (APP / "agent", APP / "agent/target_control", ROOT / "assistant/runtime", APP):
     sys.path.insert(0, str(folder))
+sys.path.append(str(ROOT / "voice"))
+from hb_voice import sayings  # noqa: E402
 linux = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="robot_agent needs Linux")
 STANDING = [-.1, 0., 0., .3, -.2, 0.] * 2
 
@@ -224,14 +226,14 @@ def test_done_is_said_only_after_a_measured_circle(assistant):
     assistant.known = ("ghế", {"heading_deg": 57., "elevation_deg": 0.}, time.monotonic(), None)
     assistant.states = [state(0), state(200), state(357, "ended")]
     result = assistant.go("right")
-    assert result["status"] == "completed" and result["answer"] in circle_lines.DONE
+    assert result["status"] == "completed" and result["answer"] in sayings.CIRCLE_DONE
     assert ("circle", {"side": "right"}) in assistant.asked and assistant.asked[0][0] == assistant.asked[-1][0] == "release"
     assert assistant._known_target({"query": "ghế"})["heading_deg"] == 57.          # the same direction as before the circle
     for turned, reason in ((340, None), (180, "the operator moved the stick"), (0, "the body does not turn"), (100, "the robot left its place by 0.30m")):
         assistant.states = [state(turned, "ended", reason)]
         result = assistant.go()
-        assert result["status"] == "failed" and result["answer"] not in circle_lines.DONE and result["turned_deg"] == turned
-    assert "nửa vòng" in circle_lines.PART[0].format(part=circle_lines.part(180))
+        assert result["status"] == "failed" and result["answer"] not in sayings.CIRCLE_DONE and result["turned_deg"] == turned
+    assert "nửa vòng" in sayings.CIRCLE_PART[0].format(part=circle_lines.part(180))
 
 
 def test_a_thing_that_is_too_near_stops_it_before_it_begins(assistant):
@@ -239,7 +241,7 @@ def test_a_thing_that_is_too_near_stops_it_before_it_begins(assistant):
     assistant.states = [state(357, "ended")]
     assistant.things = [{"word": "box", "distance_m": .5}]
     result = assistant.go()
-    assert result["status"] == "no_room" and result["answer"] in circle_lines.NO_ROOM and assistant.asked == []
+    assert result["status"] == "no_room" and result["answer"] in sayings.CIRCLE_NO_ROOM and assistant.asked == []
     assistant.things = [{"word": "box", "distance_m": .59}]
     assert assistant.go()["status"] == "no_room"
     assistant.things = [{"word": "box", "distance_m": .6}]
@@ -308,7 +310,7 @@ def test_the_robot_is_asked_before_the_person_is(assistant, monkeypatch):
     assert ask()[1]["status"] == "no_room" and assistant.asked == []
     monkeypatch.setattr(voice, "call", lambda path, payload: service.Coordinator.route(room, path, payload)[1])
     said = asyncio.run(voice.circle.refusal())
-    assert said["status"] == "no_room" and said["answer"] in circle_lines.NO_ROOM and "obstacle" not in said
+    assert said["status"] == "no_room" and said["answer"] in sayings.CIRCLE_NO_ROOM and "obstacle" not in said
     assistant.things = []
     assert ask() == (200, {"status": "ok"}) and asyncio.run(voice.circle.refusal()) is None
 
@@ -326,7 +328,7 @@ def test_only_the_simulation_turns_when_nothing_looks_for_near_things(assistant,
         if value is not None:
             monkeypatch.setenv("HB_SIM_NETNS", value)
         result = assistant.go()
-        assert result["status"] == "cannot_see" and result["answer"] in circle_lines.NOT_BEGUN and assistant.asked == []
+        assert result["status"] == "cannot_see" and result["answer"] in sayings.CIRCLE_NOT_BEGUN and assistant.asked == []
     monkeypatch.setitem(sys.modules, "watcher", SimpleNamespace(_call=None))  # a fault is no look either
     assert assistant.go()["status"] == "cannot_see" and assistant.asked == []
     monkeypatch.setenv("HB_SIM_NETNS", "1")
@@ -373,9 +375,9 @@ def test_stop_and_lost_agent(assistant):
     assistant.states = [state(90)]
     result = assistant.go(cancel=cancel)
     assert result["turned_deg"] == 90 and not result["complete"]
-    assert circle_lines.ending(state(357, "ended"), True) in circle_lines.DONE       # "dừng" after the last degree: it was a full circle
+    assert circle_lines.ending(state(357, "ended"), True) in sayings.CIRCLE_DONE       # "dừng" after the last degree: it was a full circle
     assistant.states = [state(90)]
-    assert result["status"] == "cancelled" and result["answer"] in circle_lines.STOPPED and assistant.asked[-1][0] == "circle_state"
+    assert result["status"] == "cancelled" and result["answer"] in sayings.CIRCLE_STOPPED and assistant.asked[-1][0] == "circle_state"
     assert ("release", {}) in assistant.asked
     assistant.states = [state(0), OSError("no agent")]
     result = assistant.go()
@@ -404,4 +406,4 @@ def test_an_owner_that_does_not_permit_and_a_release_that_is_not_confirmed(assis
 def test_the_service_knows_the_action():
     from r1_assistant import service, voice
     assert service._known_move("circle", "left") and service._known_move("circle", "right") and not service._known_move("circle", "0.50")
-    assert service._doing("circle", "left") == "quay một vòng" and "circle" in service.MOVES and voice.TAKEN["circle"]
+    assert service._doing("circle", "left") == "quay một vòng" and "circle" in service.MOVES and sayings.TAKEN["circle"]

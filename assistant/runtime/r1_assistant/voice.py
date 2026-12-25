@@ -5,16 +5,21 @@ import json
 import math
 import os
 from pathlib import Path
-import random
 import sys
 import time
-from typing import NamedTuple
 from urllib import error, request
 
-from . import trouble
+import hb_voice
 
 # The hb_voice internals this module patches and calls. Must equal hb_voice.ASSISTANT_INTERFACE; raise both together.
-VOICE_INTERFACE = 2
+VOICE_INTERFACE = 3
+if (theirs := getattr(hb_voice, "ASSISTANT_INTERFACE", None)) != VOICE_INTERFACE:  # before anything of it is imported that an older one lacks
+    message = ("assistant interface %s but hb_voice interface %s: install both from the same folder with ./hb_new.sh (docs/deploy.md)"
+               % (VOICE_INTERFACE, theirs))
+    print(message, file=sys.stderr, flush=True)  # sitecustomize only prints the type of the error
+    raise RuntimeError(message)
+
+from hb_voice import own_lines, sayings, waiting
 
 INSTRUCTIONS = """
 # Tác vụ thống nhất
@@ -102,7 +107,7 @@ def gated(handler):
                             "trạng thái hay việc yêu cầu bị từ chối."})
             return
         if getattr(params, "function_name", "") == "inspect_camera":  # the answer about a picture comes 4 s after the question
-            await Waiting(time.monotonic(), "look").say_taken(params)
+            await waiting.Search(time.monotonic(), "look").say_taken(params)
         await handler(params)
     return run
 
@@ -180,8 +185,8 @@ def spoken(result):
     out.setdefault("status", "unknown")
     if out["status"] == "teleop_unknown":
         out["status"] = "not_ready"  # the model made a sentence about the control mode of it
-    if out.get("answer") in trouble.LINES:
-        out["answer"] = trouble.say(out["answer"])  # a gesture may have said the same one just before
+    if out.get("answer") in sayings.TROUBLE:
+        out["answer"] = sayings.again(out["answer"])  # a gesture may have said the same one just before
     return out
 
 
@@ -192,131 +197,7 @@ def reported(state):
     return {**out, **spoken({**state, **{k: result[k] for k in ("answer",) if result.get(k)}})}
 
 
-# Said by the robot itself as soon as an order is taken. It does not repeat the order (the user, 2026-12-24). No question, or the person
-# answers it. No promise to walk, which may still be refused. About 1 s, so that it is over when YOLO has found the thing.
-TAKEN = {
-    "find_and_point": ("Ok, làm liền nha!", "Được luôn!", "Rồi, để mình coi thử nha!", "Nghe rõ rồi nha!", "Dạ, mình coi liền!", "Ừ, để mình xem!", "Tuân lệnh!",
-        "À, mình ngó thử nha!", "Được nè, chờ mình xíu!", "Hiểu rồi nha!", "Để đó cho mình!", "Để mình lo nha!", "Rõ rồi bạn ơi!", "Sẵn sàng luôn!"),
-    "approach": ("Để mình coi đường trước nha!", "Nghe rõ rồi nha!", "Dạ, mình coi lối trước!", "Ừ, chờ mình chút nha!", "Hiểu rồi, mình coi đường đã!",
-        "Cho mình ngó đường chút nha!", "Xem đường cái đã nha!", "Rõ rồi bạn ơi!", "À, mình dò đường chút nha!", "Được nè, chờ mình xíu!"),
-    "look": ("Ừ, mình nhìn liền nha!", "Rồi, để mình xem!", "Để mình nhìn thử nha!", "Chờ mình coi chút nha!", "À, mình nhìn kỹ nha!", "Ok, mình ngó cái nha!",
-        "Cho mình nhìn kỹ chút!", "Xíu nha, mình coi liền!", "Dạ, để mình coi cho rõ!", "Mình nhìn rồi trả lời nha!", "Khoan, nhìn cho chắc đã!",
-        "Để mình căng mắt coi nha!"),
-    "turn": ("Ok, mình quay nè!", "Quay liền nha!", "Có ngay!", "Dạ, quay đây!", "Được luôn nha bạn!", "Mình xoay người chút nha!", "Để mình đổi hướng nha!",
-        "Rồi, mình xoay nè!", "Rõ hướng rồi nha!", "Theo ý bạn liền!", "Dễ thôi, xoay nè!", "Nghe lời bạn nè!"),
-    "walk": ("Ok, mình đi nha!", "Rồi, mình đi từ từ nè!", "Dạ, mình đi đây!", "Có ngay, mình bước đây!", "Xuất phát nha!", "Mình bước từng bước nha!",
-        "Một đoạn ngắn thôi nha!", "Vậy mình bước nha!", "Cảm ơn bạn, mình đi nha!", "Coi mình bước nè!", "Thong thả mình đi nha!",
-        "Được rồi, mình đi nè!"),
-    "circle": ("Ok, mình quay một vòng nè!", "Rồi, coi mình xoay nha!", "Dạ, mình bắt đầu quay đây!", "Có ngay, một vòng nha!", "Coi mình quay nè!",
-        "Ok, xoay một vòng liền nha!", "Rồi, quay tròn cho bạn coi!",
-        "Vậy mình xoay từ từ nha!", "Cảm ơn bạn, mình quay nha!", "Được rồi, xoay vòng nè!")}
-
-
-class Lines(NamedTuple):
-    front: tuple
-    around: tuple
-    more: tuple
-    long: tuple
-
-
-# Said while it has to search on, in this order: the first one fits what the robot does just then, the second says that nothing was found
-# yet, the later ones that it takes long. None of them may claim that something was seen or done, or that it is nearly over.
-WAITING = Lines(
-    front=("Để mình nhìn kỹ hơn một chút nha.", "Chỗ này mình coi kỹ chút nha.", "Khoan nha, mình nhìn thêm cho chắc.", "Đợi mình xíu, mình đang ngó kỹ nè.",
-        "Cho mình thêm chút xíu để coi kỹ nha."),
-    around=("Để mình quay qua mấy phía coi thử nha.", "Mình ngó sang hướng khác thử nha.", "Chờ mình nhìn qua mấy phía nha.",
-        "Đổi góc nhìn chút, mình coi tiếp nha.", "Để mình nhìn quanh một chút nha.", "Đợi xíu, mình tìm quanh đây nha.",
-        "Mình xoay qua chỗ khác tìm thử nha."),
-    more=("Chưa thấy, mình tìm tiếp nha.", "Mình coi một lúc rồi mà chưa thấy.", "Chưa ra nữa, để mình ngó thêm nha.", "Hơi khó tìm à nha, mình coi tiếp nè.",
-        "Đợi mình tí nha, mình chưa tìm xong.", "Mình vẫn đang tìm, bạn chờ mình chút nha.", "Ủa, chưa thấy ta, để mình ngó tiếp nha.",
-        "Từ từ nha, mình còn đang kiếm nè."),
-    long=("Lâu hơn mình tưởng, bạn thông cảm nha.", "Cảm ơn bạn đã chờ, mình còn đang tìm nha.", "Kiếm nãy giờ chưa ra, mà mình chưa chịu thua đâu.",
-        "Ca này khó à nha, để mình tìm thêm.", "Nãy giờ mình vẫn chưa thấy, để tìm thêm nha.", "Để bạn đợi lâu quá, mình vẫn đang tìm nè.",
-        "Tìm hơi lâu rồi, bạn kiên nhẫn với mình nha.", "Khó thiệt chứ, mình vẫn đang ráng tìm nè."))
-TAKEN_S = 1.5   # later than this the first sentence would no longer sound like an answer to the order
-RETRY_S = .2    # somebody still speaks, or the turn is not confirmed yet
-# The next three are set by giong_noi.conf, see wait_as_set.
-LOOK_S = 2.     # the user, 2026-12-24: a search of more than 2 s must not be silent
-AGAIN_S = 5.    # the user, 2026-12-24: about every 5 s while the search goes on
-MOST = 5        # then silence, or it becomes noise
-_said_last = []
-_newest = [None]  # the call that was taken last: a replaced task does not say that it is still looking
-
-
-def choose(lines):
-    recent = _said_last[-min(6, len(lines) - 2):]
-    line = random.choice([l for l in lines if l not in recent])
-    _said_last.append(line)
-    del _said_last[:-6]
-    return line
-
-
-class Waiting:
-    """Whether a sentence of the robot's own is due. The order is confirmed at once. After that the stage of the task decides, see
-    service.search_stage: a thing that is in front, or was found, needs no word about looking, and neither does a walk to a known thing."""
-
-    def __init__(self, now, action="find_and_point"):
-        self.action, self.began = action, now
-        self.stage, self.since, self.said_at, self.count = "", now, None, 0
-        self.taken = False  # the last sentence was the confirmation
-        self.waited = 0  # sentences about the search
-
-    def confirms(self, now):
-        return self.count == 0 and now - self.began < TAKEN_S
-
-    def left_s(self, state, now):
-        """Seconds until the next sentence, None while there is none to come. A service without stages counts as looking."""
-        stage = state.get("stage", "looking")
-        if stage != self.stage:
-            self.stage, self.since = stage, now if self.stage else self.since  # the first look began with the order
-        if self.confirms(now):
-            return 0.
-        if stage not in ("looking", "scanning") or self.count >= MOST:
-            return None
-        looked = 0. if stage == "scanning" else self.since + LOOK_S - now
-        return max(0., looked, 0. if self.said_at is None else self.said_at + AGAIN_S - now)
-
-    def kind(self):
-        """Which sentence fits now."""
-        return "long" if self.waited > 1 else "more" if self.waited else "front" if self.stage == "looking" else "around"
-
-    def heard_already(self, params, now):
-        """hb_voice confirms a clear order as soon as its words are known, see confirm_order: then not once more."""
-        confirmed = getattr(getattr(params, "llm", None), "order_confirmed", None)
-        if confirmed is not None and confirmed(params.tool_call_id):
-            self.said_at, self.count, self.taken = now, 1, True
-
-    async def say_taken(self, params):
-        aside = getattr(getattr(params, "llm", None), "aside", None)
-        try:
-            if aside is not None:
-                await aside(choose(TAKEN[self.action]))
-        except Exception as exc:
-            print("r1_assistant: confirmation: %r" % exc, file=sys.stderr, flush=True)
-
-    async def step(self, params, state):
-        """`state` was read just now. Returns the seconds until the next step that is due."""
-        llm = getattr(params, "llm", None)
-        aside, unheard = getattr(llm, "aside", None), getattr(llm, "aside_unheard", None)
-        if aside is None or _newest[0] != params.tool_call_id:
-            return None
-        before, now = self.stage, time.monotonic()
-        left = self.left_s(state, now)
-        try:
-            if left is None and before in ("", "looking", "scanning") and unheard is not None and not self.taken:
-                await unheard()  # found while the sentence was still being made; a confirmation is right all the same
-            elif left == 0.:
-                confirms, last = self.confirms(now), list(_said_last)
-                if await aside(choose(TAKEN[self.action] if confirms else getattr(WAITING, self.kind()))) is not False:
-                    self.said_at, self.count, self.taken, self.waited = now, self.count + 1, confirms, self.waited + (not confirms)
-                    return self.left_s(state, now)
-                _said_last[:] = last  # nobody heard it
-                left = RETRY_S if confirms else 0.
-        except Exception as exc:
-            print("r1_assistant: waiting line: %r" % exc, file=sys.stderr, flush=True)
-            self.count = MOST
-            return None
-        return left
+_newest = [None]  # the call that was taken last
 
 
 async def confirm_order(tool):
@@ -326,7 +207,7 @@ async def confirm_order(tool):
     action = {"find_and_point": "find_and_point", "approach_object": "approach", "turn_view": "turn"}.get(tool)
     if action is None or teleop_start_state() != "off" or (await asyncio.to_thread(call, "/status", {})).get("active") is not False:
         return None
-    return choose(TAKEN[action])
+    return sayings.pick(sayings.TAKEN[action])
 
 
 async def task_runs():
@@ -337,13 +218,6 @@ async def task_runs():
         return True
 
 
-def wait_as_set():
-    """How soon and how often it speaks while it searches, from giong_noi.conf. Called again when that file changes."""
-    global LOOK_S, AGAIN_S, MOST
-    from hb_voice.settings import number
-    LOOK_S, AGAIN_S, MOST = number("cau_cho_bat_dau_s"), number("cau_cho_cach_nhau_s"), int(number("cau_cho_nhieu_nhat"))
-
-
 async def begin_now():
     """The person does not want to wait for the end of a gesture. True: the order that waited for it begins."""
     try:
@@ -351,16 +225,6 @@ async def begin_now():
     except Exception as exc:
         print("r1_assistant: hurry: %r" % exc, file=sys.stderr, flush=True)
         return False
-
-
-async def end_waiting(params):
-    """The answer is known: a waiting sentence that is queued or playing ends now."""
-    over = getattr(getattr(params, "llm", None), "aside_over", None)
-    if over is not None:
-        try:
-            await over()
-        except Exception as exc:  # the answer still comes, after the sentence
-            print("r1_assistant: waiting line not cut: %r" % exc, file=sys.stderr, flush=True)
 
 
 AFTER_S, AFTER_POLL_S = 60., .5  # the longest hold of the arm is 12 s
@@ -390,9 +254,6 @@ async def correct(params, task_id):
         print("r1_assistant: end of the task: %r" % exc, file=sys.stderr, flush=True)
 
 
-# Said when a gesture that was promised begins.
-KEPT = {"wave": "Chào cả nhà nha!", "heart": "Tặng bạn một trái tim nè!", "handshake": "Rất vui được gặp bạn nha!",
-        "cool_pose": "Tới lượt tạo dáng ngầu nè!", "determined": "Cố lên nào!", "give_gift": "Một món quà dành cho bạn nè!"}
 PROMISE_S = 125.  # a little longer than the service waits
 
 
@@ -413,7 +274,7 @@ async def follow_promise(controller, params, task_id, gesture_id):
         began = state.get("status") in ("running", "completed")
         if began:
             controller._voice_owned_active = True
-        text = KEPT[gesture_id] if began else (state.get("result") or {}).get("answer") or trouble.say()
+        text = sayings.PROMISED_GESTURE[gesture_id] if began else (state.get("result") or {}).get("answer") or sayings.pick(sayings.TROUBLE)
         end = time.monotonic() + (3. if began else REMARK_S)  # the gesture is short
         while remark is not None and time.monotonic() < end:
             if await remark(text, params.tool_call_id) is not False:
@@ -446,15 +307,15 @@ async def invoke(params, action, move=None):
         task_id = admitted["task_id"]
         began, lost_at = time.monotonic(), None
         _newest[0] = params.tool_call_id
-        waiting = Waiting(began, action)
-        waiting.heard_already(params, began)
-        due_s = await waiting.step(params, {})
+        search = waiting.Search(began, action, lambda: _newest[0] == params.tool_call_id)
+        search.heard_already(params, began)
+        due_s = await search.step(params, {})
         while time.monotonic() - began < TASK_LIMIT_S:
             left_ms = int((TASK_LIMIT_S - (time.monotonic() - began)) * 1000)
             due_ms = STATUS_WAIT_MS if not due_s else math.ceil(due_s * 1000)  # due but not possible now: with the next poll
             try:
                 state = await asyncio.to_thread(call, "/status/wait", {
-                    "task_id": task_id, "wait_ms": max(50, min(STATUS_WAIT_MS, left_ms, due_ms)), "stage": waiting.stage or "looking"})
+                    "task_id": task_id, "wait_ms": max(50, min(STATUS_WAIT_MS, left_ms, due_ms)), "stage": search.stage or "looking"})
             except Exception as exc:
                 state = {"status": type(exc).__name__}
             if state.get("task_id") != task_id:  # says nothing about the task, which may be fine: ask again for a while
@@ -473,7 +334,7 @@ async def invoke(params, action, move=None):
                 await close_silently(params, {"status": "completed", "task_id": task_id})  # one sees that it has turned
                 return
             if ended or "say" in state:
-                await end_waiting(params)
+                await waiting.end(params)
                 # "say": the arm is on its way to the object; the task goes on and lowers it without this call
                 await params.result_callback(spoken(dict(state.get("result", state) if ended else state["say"], task_id=task_id)))
                 if not ended:
@@ -481,7 +342,7 @@ async def invoke(params, action, move=None):
                     _after.add(after)
                     after.add_done_callback(_after.discard)
                 return
-            due_s = await waiting.step(params, state)
+            due_s = await search.step(params, state)
         await asyncio.to_thread(call, "/cancel", {"task_id": task_id})
         await params.result_callback({"status": "cancel_requested", "task_id": task_id,
                                       "answer": "Lâu quá rồi, để mình dừng lại nha."})
@@ -497,7 +358,7 @@ async def invoke(params, action, move=None):
         except Exception:
             pass
         await params.result_callback({"status": "unavailable",
-                                      "answer": trouble.NOT_STOPPED})
+                                      "answer": sayings.NOT_STOPPED})
 
 
 async def circle(params):
@@ -537,13 +398,12 @@ async def walk(params):
     await invoke(params, "walk", "%s %.2f" % (params.arguments.get("direction", ""), metres))
 
 
-STOPPED = ("Mình dừng rồi nhé.", "Xong, mình dừng rồi nè.", "Mình ngừng lại rồi nha.", "Rồi nha, mình dừng hẳn rồi.", "Ok, mình đã dừng rồi đó.")
 STOP_WAIT_S, STOP_POLL_S = 6., .1   # a walk brakes, stops and gives its owner back within 1 to 3 s
 
 
 async def cancel(params):
     """Says that it stopped only when the task is over, and nothing before that."""
-    unconfirmed = {"status": "stop_unconfirmed", "answer": trouble.NOT_STOPPED}
+    unconfirmed = {"status": "stop_unconfirmed", "answer": sayings.NOT_STOPPED}
     try:
         result = await asyncio.to_thread(call, "/cancel", {})
         task_id, end = result.get("task_id"), time.monotonic() + STOP_WAIT_S
@@ -552,7 +412,7 @@ async def cancel(params):
             if task.get("status") == "fault":
                 result = unconfirmed
             elif task.get("active") is False:
-                result = {"status": "cancelled", "task_id": task_id, "answer": choose(STOPPED)}
+                result = {"status": "cancelled", "task_id": task_id, "answer": sayings.pick(sayings.STOPPED)}
             else:
                 await asyncio.sleep(STOP_POLL_S)
         if result.get("status") == "cancel_requested" and (result.get("stop") or {}).get("status") == "stop_unconfirmed":
@@ -571,13 +431,6 @@ async def status(params):
 
 
 def install():
-    import hb_voice
-    theirs = getattr(hb_voice, "ASSISTANT_INTERFACE", None)
-    if theirs != VOICE_INTERFACE:
-        message = ("assistant interface %s but hb_voice interface %s: install both from the same folder with ./hb_new.sh (docs/deploy.md)"
-                   % (VOICE_INTERFACE, theirs))
-        print(message, file=sys.stderr, flush=True)  # sitecustomize only prints the type of the error
-        raise RuntimeError(message)
     from hb_voice import vision_tools, gesture_tools
     from pipecat.adapters.schemas.function_schema import FunctionSchema
     controller = vision_tools.VisionToolController
@@ -658,7 +511,7 @@ def install():
             self.__dict__.setdefault("_promises", {})[call_id] = promised
         if command == "play" and result.get("ok") is not True and not result.get("answer") and "busy" not in str(result.get("status")):
             print("r1_assistant: gesture %s: %s" % (gesture_id, json.dumps(result, ensure_ascii=False)[:500]), file=sys.stderr, flush=True)
-            result = {"ok": False, "status": result.get("status", "failed"), "answer": trouble.say()}
+            result = {"ok": False, "status": result.get("status", "failed"), "answer": sayings.pick(sayings.TROUBLE)}
         return result
 
     original_gesture = gesture_tools.GestureToolController.perform_gesture
@@ -671,18 +524,7 @@ def install():
             after.add_done_callback(_after.discard)
 
     install_tts_fallback()
-    try:
-        from hb_voice import own_lines
-        from .backends import PREPARED as FOUND
-        from .way_lines import PREPARED
-        own_lines.register([line for lines in (*TAKEN.values(), *WAITING, STOPPED, FOUND, PREPARED, KEPT.values(), trouble.LINES, trouble.NOT_POINTED) for line in lines],
-                           confirm_order, begin_now, task_runs)
-        from hb_voice import settings
-        wait_as_set()
-        if wait_as_set not in settings.TOLD:
-            settings.TOLD.append(wait_as_set)
-    except (ImportError, AttributeError):
-        pass  # an older hb_voice: the overlay confirms the order when the tool is called
+    own_lines.register(confirm_order, begin_now, task_runs)
     try:
         from hb_voice import latency
         original_transcript = latency.TurnLatencyTracker.set_transcript

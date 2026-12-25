@@ -8,13 +8,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "assistant" / "runtime"))
 from test_turn_taking import ACT, ALL, rig_for, run  # noqa: E402
 
-from hb_voice import gesture_tools, latency, vision_tools  # noqa: E402
+from hb_voice import gesture_tools, latency, sayings, vision_tools  # noqa: E402
 from r1_assistant import voice as overlay  # noqa: E402
 
 
 def confirmations(rig):
     """Takes the robot's own confirmation out of what was said and returns it: the server is not told of it, see TurnWire.aside."""
-    own = [text for text in rig.said if text in overlay.TAKEN["approach"]]
+    own = [text for text in rig.said if text in sayings.TAKEN["approach"]]
     rig.said[:] = [text for text in rig.said if text not in own]
     return own
 
@@ -129,7 +129,7 @@ def test_the_order_is_confirmed_before_the_call(world, taken_back, tmp_path, mon
             await rig.quiet(0.05)
         assert 1.4 < rig.now - spoken < 2.0  # action_silence_s, although the robot spoke
         await rig.until(lambda: "xong việc" in rig.tts.got)
-        assert len([text for text in rig.tts.got if text in overlay.TAKEN["approach"]]) == 1
+        assert len([text for text in rig.tts.got if text in sayings.TAKEN["approach"]]) == 1
         rig.unclean = True
     run(world("s3", tmp_path), story)
 

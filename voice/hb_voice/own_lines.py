@@ -1,7 +1,7 @@
 """The robot's own fixed sentences ("Tuân lệnh!") as sound that is ready before it is needed.
 
-The reader needs 0.8 to 1.2 s for the first sound of a sentence. A sentence of this list is made once, stays on the disk and sounds at
-once from then on. Only sentences that register() was given are kept, never an answer or what a person said. Each voice has its own set,
+The reader needs 0.8 to 1.2 s for the first sound of a sentence. A sentence of sayings.PREPARED is made once, stays on the disk and sounds
+at once from then on. Only these are kept, never an answer or what a person said. Each voice has its own set,
 and a set is only played while that voice speaks: the OpenAI reader and ElevenLabs would sound like two persons.
 """
 
@@ -10,15 +10,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
-import random
 import time
 from pathlib import Path
 
 from loguru import logger
 
 from . import lines as line_sets
-from .kb002.gestures import AFTER_SAY
-from .social_gesture import INSTEAD
+from . import sayings
 
 LEAD_S, TAIL_S = 0.02, 0.15  # silence that stays before and behind the words
 LONGEST_S = 10.0  # a fixed sentence takes 1 to 3 s; what is longer went wrong
@@ -30,43 +28,15 @@ FILL_QUIET_S = 4.0  # nobody spoke and nothing ran for this long
 FILL_LONGEST_S = 30.0  # for one sentence
 TRIES = 3  # paid calls in advance for one sentence that never comes out right, over all sessions
 
-# Said by app.py when the external microphone is not there, or was without any sound for a minute (input.py). The second one has to be
-# true for a quiet room as well: this microphone sends no sound at all while nobody speaks.
-DEAF = {
-    "missing": "Mình chưa thấy micro đâu, bạn cắm lại giúp mình nha.",
-    "silent": "Nãy giờ mình không nghe thấy gì, bạn xem micro còn bật không nha.",
-}
-# Said by turn_wire.py to "dừng" and "hạ tay xuống" while the robot begins to do it: none of them says that it is done.
-STOPPING = ("Ừ, mình dừng nha.", "Rồi, mình dừng liền.", "Dạ, mình ngừng ngay.", "Ok, mình dừng đây.", "Mình ngừng liền nha.")
-LOWERING = ("Ừ, mình hạ tay đây.", "Rồi, mình bỏ tay xuống nha.", "Ok, mình hạ tay liền.")
-IDLE, ARM_DOWN = ("Mình đang đứng yên nè.",), ("Tay mình để xuống sẵn rồi nè.",)
-NO_GESTURE = "Mình chưa làm động tác đó được, bạn đợi mình xíu rồi thử lại nha."
-# Said by turn_wire.py and camera_consent.py instead of a model's sentence that is not true, see deeds.py.
-LAP = ("Chạy vòng quanh thì mình chưa làm được, bạn chỉ mình đi tới một món đồ nha.",
-       "Mình chưa đi thành vòng được đâu, còn đi tới cái ghế hay cái bàn thì mình đi được nè.",
-       "Vòng quanh thì mình chịu, bạn nói tên món đồ là mình đi tới đó liền.")
-NOT_DONE = ("Cái đó mình chưa làm đâu, bạn nói lại giúp mình một lần nha.", "Nãy giờ mình chưa làm gì hết, bạn nói lại việc đó giúp mình nha.",
-            "Mình chưa làm được việc đó, bạn nói lại rõ hơn giúp mình nha.", "Khoan, mình vẫn chưa làm mà, bạn nói lại giúp mình nha.")
-STILL = ("Mình còn đang làm nè, xong mình báo liền nha.", "Chưa xong đâu, bạn chờ mình chút nha.", "Mình vẫn đang làm dở, đợi mình xíu nha.")
-REPEATED = ("Hình như mình chưa hiểu ý bạn, bạn nói cách khác giúp mình nha.", "Mình nói vậy chắc chưa đúng ý bạn, bạn nói rõ thêm chút nha.",
-            "Mình nghe chưa ra ý bạn rồi, bạn thử nói ngắn gọn hơn nha.")
-CAN = ("Mình đi được mà, bạn cứ nói tên món đồ, như cái ghế, là mình đi tới đó.", "Được chứ, mình biết đi tới đồ vật, tìm đồ rồi chỉ tay cho bạn nè.",
-       "Mình đi được, quay được, chỉ tay được luôn, bạn thử bảo mình đi tới cái ghế xem.")
-HURRY = ("Ok, mình làm liền nè!", "Rồi, mình làm luôn nha!", "Dạ, làm ngay đây!")
-WHICH_SIDE = ("Mình chưa nghe rõ, bạn muốn mình quay sang bên nào?", "Bạn nói giúp mình một hướng nha, trái, phải, ra sau hay nhìn thẳng?",
-              "Mình vẫn chưa rõ hướng, bạn chỉ cần nói quay trái hoặc quay phải nha.")  # asked in this order
-OURS = (*DEAF.values(), *STOPPING, *LOWERING, *IDLE, *ARM_DOWN, *LAP, *NOT_DONE, *STILL, *REPEATED, *CAN, *HURRY, *WHICH_SIDE,
-        NO_GESTURE, *INSTEAD.values(), *(line for lines in AFTER_SAY.values() for line in lines))
-LINES: tuple[str, ...] = OURS
+LINES: tuple[str, ...] = sayings.PREPARED
 order_line = None  # async (tool) -> the confirmation of an order, or None when the order would be refused at once
 hurry = None  # async () -> True when a gesture was ended so that the order that waits for it begins
 busy = None  # async () -> whether a walk, a search, pointing or a gesture runs
 
 
-def register(lines, confirm_order=None, begin_now=None, task_runs=None) -> None:
+def register(confirm_order=None, begin_now=None, task_runs=None) -> None:
     """Called by the assistant's overlay before the voice starts: hb_voice does not know the assistant."""
-    global LINES, order_line, hurry, busy
-    LINES = tuple(dict.fromkeys(line.strip() for line in (*lines, *OURS)))
+    global order_line, hurry, busy
     order_line, hurry, busy = confirm_order, begin_now, task_runs
 
 
@@ -74,17 +44,6 @@ def begins(clause: str) -> bool:
     """Whether one of the robot's own sentences begins like this, in the standard set or in the one that is spoken."""
     found = line_sets.current()
     return any(line.startswith(clause) for line in (*LINES, *(found.lines(LINES) if found else ())))
-
-
-_said: list[str] = []
-
-
-def pick(lines: tuple[str, ...]) -> str:
-    """One of them, not one of the last two."""
-    line = random.choice([line for line in lines if line not in _said[-min(2, len(lines) - 1):]] or lines)
-    _said.append(line)
-    del _said[:-2]
-    return line
 
 
 def _state() -> str:

@@ -433,13 +433,14 @@ def test_cancel_during_verifier_drops_late_result():
 
 # ---------------------------------------------------------------- 6. 1ab0e8a & contracts & shared runtime wiring
 def test_1ab0e8a_answers_and_shared_runtime_wiring(tmp_path, monkeypatch):
+    from hb_voice import sayings
     from r1_assistant import backends as rt_backends
 
-    assert len(rt_backends._SEARCH_ANSWERS["found"]) == 5
-    assert len(rt_backends._SEARCH_ANSWERS["not_found_in_observed_views"]) == 3
+    assert len(sayings.FOUND["found"]) == 5
+    assert len(sayings.FOUND["not_found_in_observed_views"]) == 3
     a1 = rt_backends._search_answer({"request_id": "req-1"}, "found")
     a2 = rt_backends._search_answer({"request_id": "req-1"}, "found")
-    assert a1 == a2 and a1 in rt_backends._SEARCH_ANSWERS["found"]
+    assert a1 == a2 and a1 in sayings.FOUND["found"]
 
     calls = []
     fake = SimpleNamespace(run_search=lambda query, **opts: calls.append((query, opts)) or {})

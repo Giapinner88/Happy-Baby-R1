@@ -3,47 +3,9 @@
 The thing is named only when YOLO was sure enough of a word that people use; a mat was a "podium" to it with 0.97, a bag of crisps a "mouse".
 One thing gets different words in different pictures (a backpack was a "chair"), so all pictures vote. No name when two are close.
 """
-import random
 import time
 
-PERSON = (
-    "Bạn ơi, cho mình đi nhờ chút nha.",
-    "Nhường đường cho mình một chút nha bạn ơi.",
-    "Bạn nhích qua một bên giúp mình nha.",
-    "Mình dừng lại chờ bạn nè, bạn qua một bên giúp mình nhé.",
-    "Phiền bạn né qua một chút cho mình đi nha.",
-    "Cho mình qua chút nha bạn.",
-    "Ơ, bạn đứng ngay lối mình đi rồi, né giúp mình xíu nha.",
-    "Xin lỗi bạn, mình cần đi qua chỗ này một chút.",
-    "Mình chưa qua được, bạn xích qua giúp mình xíu nha.",
-    "Dạ, bạn cho mình xin lối đi nha.")
-PERSON_AGAIN = (
-    "Lại có người phía trước rồi, nhường mình chút nha.",
-    "Vẫn chưa qua được nè, bạn nhích qua chút cho mình với nha.",
-    "Bạn né chút cho mình qua với nha.")
-THING = (
-    "Có đồ chắn lối, bạn dời qua bên giúp mình nha.",
-    "Chỗ này vướng đồ, bạn dọn giúp mình chút nha.",
-    "Ơ, trước mặt mình có gì chắn lối, bạn coi giúp mình nha.",
-    "Bạn ơi, dời giúp mình món đồ phía trước nha.",
-    "Mình dừng lại vì phía trước có đồ, bạn giúp mình nha.",
-    "Đường bị chắn rồi, bạn dọn lối giúp mình với.",
-    "Khoan, có vật gì ngay lối đi, bạn dời giúp mình nhé.",
-    "Kẹt đường rồi bạn ơi, dẹp giúp mình chút nha.",
-    "Mình chưa qua được, bạn mở lối giúp mình nha.",
-    "Nhờ bạn dẹp đồ phía trước giúp mình xíu nha.")
-THING_AGAIN = (
-    "Lại vướng đồ rồi, bạn dời giùm cho mình đi qua nha.",
-    "Có đồ chắn nữa rồi, bạn coi giúp mình nha.",
-    "Vẫn còn đồ chắn trước mặt nè, bạn dẹp giúp mình nha.")
-NAMED = (
-    "Có {it} chắn đường rồi, bạn dời ra giúp mình nhé.",
-    "Ơ, {it} ở ngay lối mình đi, bạn lấy ra giúp mình nha.",
-    "Mình bị vướng {it} rồi, bạn dẹp qua một bên giúp mình với.",
-    "Phía trước có {it}, bạn dịch ra một chút cho mình qua nhé.")
-FIXED = (   # nobody carries a cabinet away for a robot
-    "Phía trước vướng {it} nên mình dừng ở đây nha, mình chưa biết đi vòng.",
-    "Mình tới trước {it} rồi, không đi thẳng tới được nữa bạn ơi.")
+from hb_voice import sayings
 
 NAMES = {
     "chair": "cái ghế", "office chair": "cái ghế", "stool": "cái ghế", "backpack": "cái ba lô", "suitcase": "cái va li", "handbag": "cái túi",
@@ -63,42 +25,8 @@ FIXED_NAMES = {"desk": "cái bàn", "dining table": "cái bàn", "couch": "cái 
                "bookcase": "cái kệ", "bookshelf": "cái kệ", "shelf": "cái kệ", "refrigerator": "cái tủ lạnh", "washing machine": "cái máy giặt", "drawer": "cái tủ"}
 NAME_SCORE = .6
 TABLES = ("desk", "dining table", "podium", "bench")   # what the camera called one and the same desk
-UNSURE = (   # "podium" and "bench" were a desk, but also a black mat: no name, and nobody is asked to carry it away
-    "Phía trước vướng đồ nên mình dừng ở đây nha, mình chưa biết đi vòng.",
-    "Lối trước mặt bị chắn rồi, mình chưa đi vòng được bạn ơi.")
-
-# Arrived in front of the desk that carries the object. The rest of the sentence shows it: "nó đây nè."
-AT_FURNITURE = (
-    "Tới nơi rồi nè, vướng {it} nên mình đứng đây thôi nha, ",
-    "Mình tới trước {it} rồi nè, ",
-    "Mình dừng trước {it} cho khỏi đụng nha, ")
-
-# A gesture that the arms have no room for. The robot does not step back by itself: nothing looks behind it.
-ROOM_PERSON = (
-    "Bạn đứng gần quá, lùi lại chút xíu cho mình vung tay nha.",
-    "Khoan, mình sợ quơ tay trúng bạn, bạn đứng xa ra một chút nhé.",
-    "Cho mình xin chút chỗ nha, bạn đứng sát tay mình quá.")
-ROOM_THING = (
-    "Trước mặt mình vướng đồ, bạn chừa cho mình chút chỗ rồi mình làm nha.",
-    "Chỗ này chật quá, mình sợ quơ tay trúng đồ, bạn cho mình thêm chút chỗ nhé.",
-    "Mình đứng sát đồ quá nên chưa vung tay được, bạn giúp mình có thêm chỗ nha.")
-ROOM_NAMED = (
-    "Mình đứng gần {it} quá, vung tay là đụng mất, bạn cho mình thêm chút chỗ nha.",
-    "Có {it} ngay trước tay mình rồi, bạn chừa cho mình chút chỗ nhé.",
-    "Vướng {it} nên mình chưa vung tay được, bạn giúp mình có thêm chỗ nha.")
-
-# Without a name, so there are few of them: prepared like the robot's other own sentences.
-PREPARED = (*PERSON, *PERSON_AGAIN, *THING, *THING_AGAIN, *ROOM_PERSON, *ROOM_THING)
 AGAIN_S = 60.  # another stop for the same reason this soon: the sentence shows that it knows of the first one
-_last, _asked = [], {}
-
-
-def _pick(lines):
-    line = random.choice([l for l in lines if l not in _last[-min(3, len(lines) - 1):]])
-    _last.append(line)
-    del _last[:-3]
-    return line
-
+_asked = {}
 
 CLOSE = .5   # the second name has at least this part of the votes of the first: no name
 
@@ -128,7 +56,7 @@ def _is_target(name, query):
 def at_furniture(thing):
     votes = _votes(thing, lambda word: "cái bàn" if word in TABLES else FIXED_NAMES.get(word, "chỗ để đồ"))
     name, _, score, word = votes[0]
-    return _pick(AT_FURNITURE).format(it=name if _clear(votes) and (word in TABLES or score >= NAME_SCORE) else "chỗ để đồ")
+    return sayings.pick(sayings.AT_FURNITURE).format(it=name if _clear(votes) and (word in TABLES or score >= NAME_SCORE) else "chỗ để đồ")
 
 
 def sentence(obstacle, query=""):
@@ -142,22 +70,22 @@ def sentence(obstacle, query=""):
     # A sofa was a "chair": what is as wide as furniture is never to be carried away.
     named = _clear(votes) and not (word != "person" and name and _is_target(name, query))
     if word == "person" and named:
-        lines = PERSON_AGAIN if again else PERSON
+        lines = sayings.WAY_PERSON_AGAIN if again else sayings.WAY_PERSON
     elif word in FIXED_NAMES and named and score >= NAME_SCORE:   # a desk was a "bed" with 0.55
-        lines = FIXED
+        lines = sayings.WAY_FIXED
     elif heavy:
-        lines = UNSURE
+        lines = sayings.WAY_UNSURE
     elif word in NAMES and score >= NAME_SCORE and named:
-        lines = NAMED
+        lines = sayings.WAY_NAMED
     else:
-        lines = THING_AGAIN if again else THING
-    return _pick(lines).format(it=name)
+        lines = sayings.WAY_THING_AGAIN if again else sayings.WAY_THING
+    return sayings.pick(lines).format(it=name)
 
 
 def room(thing):
     """Too near for a gesture: `thing` is a row of arm_room.Front.things or of obstacle_stop."""
     name, _, score, word = (votes := _votes(thing, lambda w: "cái bàn" if w in TABLES else FIXED_NAMES.get(w) or NAMES.get(w) or w))[0]
     if word == "person" and _clear(votes):
-        return _pick(ROOM_PERSON)
+        return sayings.pick(sayings.ROOM_PERSON)
     known = word in TABLES or word in FIXED_NAMES or word in NAMES and not thing.get("wide")
-    return _pick(ROOM_NAMED if known and _clear(votes) and score >= NAME_SCORE else ROOM_THING).format(it=name)
+    return sayings.pick(sayings.ROOM_NAMED if known and _clear(votes) and score >= NAME_SCORE else sayings.ROOM_THING).format(it=name)

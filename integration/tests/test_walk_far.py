@@ -10,6 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "assistant/app"), str(ROOT / "assistant/runtime")]
 from ai_modules.navigation import obstacle_stop, rolling_approach as ra  # noqa: E402
+from hb_voice import sayings  # noqa: E402
 from r1_assistant import far_lines  # noqa: E402
 
 CONFIG = json.loads((ROOT / "assistant/config/approach.json").read_text())
@@ -88,7 +89,7 @@ def test_beyond_the_setting_the_robot_goes_as_far_as_it_may_and_says_what_is_lef
     status, gone, _ = walk(distance, setting=5.)
     assert status["reason"] == "insufficient_motion_budget" and 4.7 < gone <= 5. and status["distance_limit_m"] == 5.
     said = far_lines.sentence({"last_look": {"point": [distance - gone, 0., -.7]}})
-    assert said in far_lines.NEAR or "mét" in said
+    assert said in sayings.FAR_NEAR or "mét" in said
     status, gone, _ = walk(distance - gone, setting=5.)   # "đi tiếp" is a new task with a new 5 m
     assert status["reason"] == "estimated_visual_goal"
 
@@ -250,9 +251,9 @@ def test_the_watch_counts_only_with_fresh_pictures():
 
 def test_the_robot_says_what_is_left_and_nothing_about_a_permission():
     said = [far_lines.sentence({"last_look": {"point": [4.99, .3, -.7]}}) for _ in range(40)]
-    assert all("bốn mét" in line for line in said) and all(a != b for a, b in zip(said, said[1:])) and len(set(said)) == len(far_lines.LEFT)
-    assert far_lines.sentence({"last_look": {"point": [1.5, 0., -.7]}}) in far_lines.NEAR
+    assert all("bốn mét" in line for line in said) and all(a != b for a, b in zip(said, said[1:])) and len(set(said)) == len(sayings.FAR_LEFT)
+    assert far_lines.sentence({"last_look": {"point": [1.5, 0., -.7]}}) in sayings.FAR_NEAR
     for state in ({}, {"last_look": None}, {"last_look": {"point": [40., 0., 0.]}}, {"last_look": {"point": [math.nan, 0., 0.]}}):
-        assert far_lines.sentence(state) in far_lines.UNKNOWN
-    for line in (*far_lines.LEFT, *far_lines.NEAR, *far_lines.UNKNOWN):
+        assert far_lines.sentence(state) in sayings.FAR_UNKNOWN
+    for line in (*sayings.FAR_LEFT, *sayings.FAR_NEAR, *sayings.FAR_UNKNOWN):
         assert "được phép" not in line and "quãng" not in line

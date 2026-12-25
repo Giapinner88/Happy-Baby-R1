@@ -888,10 +888,10 @@ class VisionTaskWorld(VoiceWorld):
         self.patch(self.runtime.Manager, "run", lambda manager, task_id, query, payload, loaded=None: world.manager_run(manager, task_id, query, payload))
         self.patch(self.runtime, "preload", lambda config: None)  # no perception process: Manager.run above is synthetic
         if self.assistant:  # the waiting sentence is picked at random: the same one in every run of a case
-            said = importlib.import_module("r1_assistant.voice")
-            self.patch(said, "random", random.Random(self.case["seed"]))
-            self.patch(sys.modules["r1_assistant.trouble"], "random", random.Random(self.case["seed"]))
-            self.patch(said, "_said_last", [])
+            sayings = importlib.import_module("hb_voice.sayings")
+            self.patch(sayings, "random", random.Random(self.case["seed"]))
+            self.patch(sayings, "_used", type(sayings._used)())
+            self.patch(sayings, "_by_key", type(sayings._by_key)())
         if not self.assistant and self.case.get("marker", True):  # base mode with the marker approach tools
             self.patch(approach_tools, "enabled", lambda: True)
             self.patch(approach_tools, "call", self.base_call)

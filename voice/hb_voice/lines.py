@@ -10,13 +10,14 @@ No Pipecat here: the settings command and the tests read this module, too.
 from __future__ import annotations
 
 import json
-import random
 import re
 import unicodedata
 from collections import deque
 from pathlib import Path
 
 from loguru import logger
+
+from . import sayings
 
 STANDARD = "mac_dinh"
 FOLDER = Path(__file__).resolve().parents[1] / "config" / "lines"
@@ -86,7 +87,7 @@ class LineSet:
     def one(self, text: str) -> str | None:
         """The sentence of this set for exactly these words."""
         if said := self.whole.get(text):
-            return random.choice([line for line in said if line not in _lately] or said)
+            return sayings.pick(said)
         for pattern, said in self._forms:
             if found := pattern.fullmatch(text):
                 out, at = "", 0
@@ -120,7 +121,6 @@ class LineSet:
 
 
 _active: LineSet | None = None
-_lately: deque[str] = deque(maxlen=6)
 _said: deque[tuple[str, str]] = deque(maxlen=64)  # (as it was said, in the standard words)
 
 
@@ -146,7 +146,6 @@ def load(name: str, standard=()) -> LineSet | None:
 def use(found: LineSet | None) -> None:
     global _active
     _active = found
-    _lately.clear()
     logger.info("The robot speaks with the set of sentences {}", active())
 
 
@@ -180,7 +179,6 @@ def out(text: str) -> str:
         said = " ".join(done)
         if said == clean:
             return text
-    _lately.append(said)
     _said.append((said, clean))
     return said
 

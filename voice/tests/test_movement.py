@@ -13,7 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "voice"), str(ROOT / "voice/tests"), str(ROOT / "test/ai_lab/tests")]
 
-from hb_voice import movement, own_lines  # noqa: E402
+from hb_voice import movement, sayings  # noqa: E402
 from hb_voice.camera_consent import CameraConsent, clear_order  # noqa: E402
 from hb_voice.turn_wire import Turn, TurnWire, order_event  # noqa: E402
 from test_hb_speech_night import Server  # noqa: E402
@@ -434,7 +434,7 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(TurnWire, "_local_say", lambda wire, turn, text, own=False: asyncio.sleep(0, said.append(text))):
             await self.heard("dừng lại", answered="Mình đang lùi đây.", _moving=1)
         self.assertEqual(len(said), 1)
-        self.assertIn(said[0], own_lines.STOPPING)
+        self.assertIn(said[0], sayings.STOPPING)
 
     async def heard(self, text, answered="", **consent):
         server = Server()

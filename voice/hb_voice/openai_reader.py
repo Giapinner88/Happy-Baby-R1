@@ -18,7 +18,7 @@ import unicodedata
 import websockets
 from loguru import logger
 from pipecat.audio.utils import create_stream_resampler
-from pipecat.frames.frames import TTSAudioRawFrame, TTSStartedFrame, TTSStoppedFrame
+from pipecat.frames.frames import LLMFullResponseEndFrame, TTSAudioRawFrame, TTSStartedFrame, TTSStoppedFrame
 from pipecat.services.settings import TTSSettings
 from pipecat.services.tts_service import TTSService
 from websockets.protocol import State
@@ -36,6 +36,7 @@ CAREFUL = 0.9  # of the measured rate: too little counts as heard rather than to
 WORD_GAP_S = 0.01  # word times never go back: Pipecat writes the words down in the order of their times
 ATTEMPTS = 3
 ERROR_PREFIX = "OpenAI reader"
+ANSWER_FOLLOWS = "hb_answer_follows"  # on the end of a sentence that only fills the time
 IDLE_S = 120.0  # after 319 s without a sentence the first sound took 3.6 s instead of 0.8 (2026-12-23 23:55:35)
 PACKET_S = 0.1
 INSTRUCTIONS = (
@@ -526,7 +527,26 @@ class OpenAIReader:
                     await self.finish(context_id)
 
 
-class OpenAIReaderTTSService(TTSService):
+class NoGap:
+    """Pipecat reads nothing on until the speaker is silent. Behind a sentence that only fills the time the answer would then begin about
+    1 s late, so here it is read on as soon as all the sound of that sentence has gone to the speaker, which plays one after the other.
+    Not earlier: with two sounds in the making Pipecat loses the end of the second answer and writes its words down twice."""
+
+    _hb_followed = None  # the audio context of such a sentence
+
+    async def process_frame(self, frame, direction):
+        if isinstance(frame, LLMFullResponseEndFrame) and frame.metadata.get(ANSWER_FOLLOWS):
+            self._hb_followed = self._turn_context_id
+        await super().process_frame(frame, direction)
+
+    async def on_audio_context_completed(self, context_id: str):
+        await super().on_audio_context_completed(context_id)
+        if context_id == self._hb_followed:
+            self._hb_followed = None
+            await self._maybe_resume_frame_processing()
+
+
+class OpenAIReaderTTSService(NoGap, TTSService):
     """tts.provider "openai_reader": the same frames as the ElevenLabs service, spoken by the reader."""
 
     speaker_name = "openai_reader"

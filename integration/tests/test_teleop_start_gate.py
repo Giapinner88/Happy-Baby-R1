@@ -13,7 +13,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "assistant/runtime"))
-from r1_assistant import service, trouble  # noqa: E402
+from hb_voice import sayings  # noqa: E402
+from r1_assistant import service  # noqa: E402
 
 
 def load_agent(relative):
@@ -76,7 +77,7 @@ def test_find_and_approach_refused_unless_start_off(tmp_path, action, teleop, co
     hub = coordinator(tmp_path, status(tmp_path, teleop))
     http, reply = hub.submit({"action": action, "query": "bình nước", "request_id": "r1"})
     assert (http, reply["status"], reply["ok"]) == (409, code, False)
-    assert "START" in reply["answer"] if code == "teleop_on" else reply["answer"] in trouble.LINES
+    assert "START" in reply["answer"] if code == "teleop_on" else reply["answer"] in sayings.TROUBLE
     assert hub.active is None and not list((tmp_path / "runs").glob("*/task.json"))
 
 

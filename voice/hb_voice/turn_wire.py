@@ -37,7 +37,7 @@ from pipecat.services.openai.realtime.events import (
     ResponseProperties,
 )
 
-from . import deeds, inner_text, lines, movement
+from . import deeds, inner_text, lines, movement, sayings, waiting
 from .camera_consent import (
     LOOK_TOOLS,
     MOVE_TOOLS,
@@ -51,7 +51,6 @@ from .camera_consent import (
     other_order,
     sequel,
 )
-from .own_lines import ARM_DOWN, CAN, HURRY, IDLE, LAP, LOWERING, NO_GESTURE, NOT_DONE, REPEATED, STILL, STOPPING, pick
 
 # Stopping is safe on half a sentence and must never wait.
 GESTURE_TOOL = "perform_gesture"
@@ -78,11 +77,10 @@ LOOKS = frozenset({"look", "describe", "count_clarify", "no_scene_vision"})  # K
 # An answer that a look would have changed. Not "mình chưa thấy cái ghế", the end of a search.
 BLIND = re.compile(r"\b(?:không|chưa)\s+(?:(?:thể|có thể|có|nhận được|được|xem được|thấy)\s+)*(?:hình\s+ảnh|hình(?=\s*(?:$|[,.!?…]))|ảnh(?!\s+hưởng)|camera)\b"
                    r"|\b(?:không|chưa)\s+(?:thể|có thể)\s+(?:nhìn|thấy|quan sát)\b|\b(?:không|chưa)\s+nhìn\s+(?:thấy\s+)?được\b", re.I)
+LOG_AFTER_S = 4.0  # the times of a turn are written down this long after its answer when no sound came
 TOLD_S = 6.0  # "Mình sẽ tìm ghế nhé" came with the call: no second sentence about it this soon
-LOWERS = {"cancel_requested": LOWERING, "idle": ARM_DOWN}
-NOT_LOWERED = "Mình gặp xíu vấn đề, tay chưa chắc đã dừng, bạn nói dừng lần nữa giúp mình nhé."
-STOPS = {"cancel_requested": STOPPING, "idle": IDLE}
-NOT_STOPPED = "Mình gặp xíu vấn đề, chưa chắc đã dừng hẳn, bạn nói dừng lần nữa giúp mình nhé."
+LOWERS = {"cancel_requested": sayings.LOWERING, "idle": sayings.ARM_DOWN}
+STOPS = {"cancel_requested": sayings.STOPPING, "idle": sayings.IDLE}
 # The model says that it stops; it may only say so when a tool did it ("mình dừng lại đây nhé" without a call, 2026-12-24).
 CLAIMS_STOP = re.compile(r"\b(?:mình|em|tớ|robot)\s+(?:(?:sẽ|xin|đang|đã|vừa|liền|ngay)\s+)*(?:dừng|ngừng|ngưng|(?:hạ|thu|cất|bỏ)\s+(?:cánh\s+)?tay)\b", re.I)
 ANNOUNCEMENT = 25  # words; a longer text is an answer, not a sentence beside a tool call, and is no longer held back
@@ -104,7 +102,6 @@ class Turn:
     final: bool = False      # tools may run
     refused: bool = False    # the end was never heard: tools may not run at all
     acted: bool = False      # a tool has run, so this turn cannot be taken back any more
-    spoken: bool = False     # the robot has started to talk
     merged: bool = False     # speech went on after confirm()
     gap: bool = False        # a word may be missing: the robot asks back before it walks
     stopped: bool = False    # a stop tool ran in this turn
@@ -130,10 +127,29 @@ class Turn:
     covered: bool = False    # KB002 answered after all: the result of a gesture needs no sentence any more
     mended: bool = False     # the model only talked about this order, so it was asked for the tool itself
     began: float = field(default_factory=time.monotonic)
+    ended: float | None = None  # when the person stopped speaking, as far as confirm() knows
+    thinking: waiting.Thinking | None = None  # a language model has to answer
+    times: list = field(default_factory=list)  # (step, when, more about it), see _write_times()
     prepared: int = 0
     failures: int = 0
     held: list = field(default_factory=list)   # (message, owner) in wire order
     calls: list = field(default_factory=list)  # the same, for finished tool calls
+    _spoken: bool = False
+
+    @property
+    def spoken(self) -> bool:
+        """The robot has started to talk. A sentence about thinking is no answer: whoever goes on speaking after it is still in the same turn."""
+        return self._spoken
+
+    @spoken.setter
+    def spoken(self, talks: bool) -> None:
+        alone = self.thinking is not None and self.thinking.alone
+        if talks and alone:
+            self.thinking.sounded = True
+        self._spoken = talks and not alone
+
+    def note(self, step: str, more: str = "") -> None:
+        self.times.append((step, time.monotonic(), more))
 
 
 @dataclass(eq=False)
@@ -163,6 +179,7 @@ class _Ask:
     voiced: bool = False      # handed on, so the robot may be saying it
     voiced_at: float = 0.0
     aside: bool = False       # only fills the time until a task has its result
+    thinking: bool = False    # only fills the time until a model has its answer: it goes into no conversation
     after: str | None = None  # the item before this answer
     keep: str | None = None   # cut off: the part that was heard replaces the answer
     kept_id: str | None = None
@@ -236,6 +253,7 @@ class TurnWire:
         self.hurry = None  # async () -> whether the order that waits for a gesture begins now
         self.deeds = deeds.Deeds()
         self.used_at = time.monotonic()  # the last turn, or the start of the connection
+        self.silence_s = lambda: 0.0  # how long the person has been silent
         self.pressing = lambda: False  # whether the button is held, or what was said with it is still on its way
         self._ready: asyncio.Queue = asyncio.Queue()
         self._ids = 0
@@ -300,6 +318,12 @@ class TurnWire:
             if self.local is not None and not turn.listen_in and (not self.acting or self._words_first()):
                 self._try_local(turn)
                 return
+        elif self.local is not None and turn.text and turn.thinking is not None and turn.thinking.alone:
+            if turn.noted:  # a sound that was nobody cut off the sentence about thinking: the question is still KB002's
+                turn.noted = False
+                self.local.undo()
+            self._try_local(turn)
+            return
         # Asked again after a sound that was nobody: an order that was confirmed stays an order.
         tool = self.local.order(turn.text) if turn.taken and turn.text and self.local is not None else None
         self._own = order_event(tool, turn.text) if tool else ResponseCreateEvent()
@@ -350,10 +374,10 @@ class TurnWire:
             if place:
                 why = "place"
             elif movement.cannot(turn.text or ""):
-                text, why = pick(LAP), "it has no such movement"
+                text, why = sayings.pick(sayings.LAP), "it has no such movement"
                 self.local.note(turn.text, text)
             elif acting and self._hurried(turn) and await self.hurry():
-                text, why = pick(HURRY), "what waited begins now"
+                text, why = sayings.pick(sayings.HURRY), "what waited begins now"
             elif acting and turn.text and self._only_talk(turn.text):
                 text, why = await self._ask_local(turn)
             elif acting:
@@ -370,6 +394,9 @@ class TurnWire:
         if not turn.trying or turn.attempt is not asyncio.current_task():
             return
         turn.trying = False
+        if text:
+            self._answer_ready(turn)
+            await self._drop_unheard_thought(turn)
         logger.info("KB002 {} after {:.0f}ms: {}", "answers" if text else "hands over", (time.monotonic() - began) * 1000, why)
         if text:
             beside = self._quick(turn) if turn.text else None
@@ -387,6 +414,10 @@ class TurnWire:
             if tool is None and (why in LOOKS or acting and self._needs_look(turn)):
                 tool = LOOK_TOOL
             query = arguments.get("query")
+            if tool or why in STOP_TOOLS or why == GESTURE_TOOL:
+                self._answers(turn)  # a task has sentences of its own
+            else:
+                self._think(turn)
             if tool and self._service.has_function(tool):
                 logger.info("The words order {}: {!r} {}", tool, turn.text, arguments or "")
                 self._own = order_event(tool, words, query, arguments)
@@ -459,7 +490,7 @@ class TurnWire:
         turn.trying = False
         if self.hearing or turn is not self.current and turn is not self._pressed or turn.stopped or turn.lowered:
             return
-        await self._local_say(turn, pick(lines) if started else instead or result.get("answer") or NO_GESTURE, own=True)
+        await self._local_say(turn, sayings.pick(lines) if started else instead or result.get("answer") or sayings.NO_GESTURE, own=True)
         self._asks[-1].ran.add(call_id)  # a promised gesture says its sentence later, see remark()
 
     @staticmethod
@@ -558,14 +589,17 @@ class TurnWire:
             self._own = order_event(order[0], self._counted(turn.text), None, order[1])
             await self._send(self._own)
             return
-        line = (pick(LAP) if movement.cannot(turn.text or "") else pick(STILL) if why == "still" else pick(CAN) if why == "denies"
-                else pick(REPEATED) if why == "again" else ask.instead or pick(NOT_DONE))
+        instead = {"still": sayings.STILL, "denies": sayings.CAN, "again": sayings.REPEATED}.get(why)
+        if movement.cannot(turn.text or ""):
+            instead = sayings.LAP
+        line = sayings.pick(instead) if instead else ask.instead or sayings.pick(sayings.NOT_DONE)
         await self._local_say(turn, line, own=True)
 
     async def _ask_local(self, turn: Turn) -> tuple[str | None, str]:
         turn.noted = True
         if self.consent is not None:
             self.local.named = self.consent.named
+        self.local.watch = lambda step, ms=None, models=(): self._model_step(turn, step, ms, models)
         return await self.local.answer(turn.text, turn.over)
 
     def _words_known(self, turn: Turn) -> None:
@@ -579,6 +613,8 @@ class TurnWire:
             turn.late = False
             work = self._answer_late(turn)
         else:
+            if not turn.trying and any(ask.turn is turn and ask.direct and not ask.done and not ask.ordered for ask in self._asks):
+                self._think(turn)  # the server was asked at once, because something has just ended
             return
         task = asyncio.create_task(work, name="hb-words-known")
         self._tasks.add(task)
@@ -593,6 +629,93 @@ class TurnWire:
             return
         if text and await self.aside(text, order=turn):
             logger.info("The order is confirmed before the call: {!r}", text)
+
+    # ------------------------------------------------------------------ while a model thinks
+    def _model_step(self, turn: Turn, step: str, ms: float | None, models) -> None:
+        """KB002 asks its model (ms is None), or has its answer."""
+        if ms is None:
+            self._think(turn, step)
+        else:
+            turn.times.append((step, time.monotonic(), f"{ms:.0f} ms, {' then '.join(models) or 'no model'}"))
+
+    def _think(self, turn: Turn, step: str = "") -> None:
+        """It is certain that a language model has to answer these words, on the robot or elsewhere. The request is on its way already."""
+        find = getattr(self.local, "thinks", None)
+        kind = find(turn.text, step) if find is not None and turn.text and not turn.listen_in else None
+        if kind is None:
+            return
+        if turn.thinking is None:
+            turn.thinking = waiting.Thinking(kind)
+        elif kind == "maths":
+            turn.thinking.kind = kind
+        if turn.confirmed:
+            self._say_that_it_thinks(turn)
+
+    def _say_that_it_thinks(self, turn: Turn) -> None:
+        thinking = turn.thinking
+        if thinking.began is None:
+            thinking.began = time.monotonic()
+        if thinking.task is not None and not thinking.task.done():
+            return
+
+        async def run():
+            while turn.thinking is thinking and (left := thinking.left_s(time.monotonic())) is not None and self._still_thinks(turn):
+                if left > 0:
+                    await asyncio.sleep(left)
+                elif await thinking.say(lambda line: self.aside(line, thinking=turn)):
+                    turn.note("said")
+                    logger.info("The robot says that it thinks ({}, {})", thinking.kind, thinking.count)
+                else:
+                    await asyncio.sleep(waiting.RETRY_S)
+        thinking.task = task = asyncio.create_task(run(), name="hb-thinking")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def _still_thinks(self, turn: Turn) -> bool:
+        if turn is not (self.current if self.on else self._pressed) or turn.stopped or turn.lowered or turn.called_off or turn.acted:
+            return False
+        return (turn.trying or not self.on or self._waiting is not None
+                or any(ask.turn is turn and not ask.dead and not ask.aside and not ask.done for ask in self._asks))
+
+    def _answers(self, turn: Turn) -> None:
+        """Something else than a sentence about thinking is handed on."""
+        if turn.thinking is not None:
+            turn.thinking.answered = True
+
+    async def _drop_unheard_thought(self, turn: Turn) -> None:
+        """The answer is there. A sentence about thinking that has no sound yet would only be in its way; one that plays is said to its end."""
+        thinking = turn.thinking
+        if thinking is None:
+            return
+        last = next((ask for ask in reversed(self._asks) if ask.voiced), None)
+        unheard = thinking.alone and not thinking.sounded and last is not None and last.thinking and not last.dead
+        thinking.answered = True
+        if unheard and not self.speaking() and time.monotonic() - last.voiced_at < QUEUED_S:
+            await self._service.aside_unheard()
+
+    # ------------------------------------------------------------------ where the time goes
+    def sounds(self) -> None:
+        """The first sound of the robot after a turn."""
+        turn = self.current if self.on else self._pressed
+        if turn is not None and turn.confirmed and all(step != "sound" for step, *_ in turn.times):
+            turn.note("sound")
+            self._write_times(turn, late=False)
+
+    def _answer_ready(self, turn: Turn, more: str = "") -> None:
+        async def write():
+            self._write_times(turn)
+        turn.note("answer", more)
+        self._write_times(turn, late=False)
+        self._later(LOG_AFTER_S, write)
+
+    def _write_times(self, turn: Turn, *, late: bool = True) -> None:
+        """One line for each turn, in ms after the end of the speech, once the answer has its sound. No words of anybody."""
+        steps = [step for step, *_ in turn.times]
+        if turn.ended is None or "written" in steps or not late and not {"answer", "sound"} <= set(steps):
+            return
+        logger.info("Turn times, ms after the speech: {}", "; ".join(
+            f"{step} {(at - turn.ended) * 1000:.0f}" + (f" ({more})" if more else "") for step, at, more in turn.times))
+        turn.note("written")
 
     def idle(self) -> bool:
         """Nobody speaks, nothing is being answered and nothing runs."""
@@ -609,9 +732,10 @@ class TurnWire:
         after 9.4 s. KB002 may still answer as long as nothing was said and nothing but a gesture was done."""
         def open_() -> bool:
             asks = [ask for ask in self._asks if ask.turn is turn]
-            return (self.on and turn is self.current and turn.confirmed and not self.hearing and not self.speaking() and not turn.refused
+            thinks = turn.thinking is not None and turn.thinking.alone
+            return (self.on and turn is self.current and turn.confirmed and not self.hearing and (thinks or not self.speaking()) and not turn.refused
                     and not turn.trying and self.checking is None
-                    and not any(ask.voiced and ask.text.strip() and not ask.dead for ask in asks)
+                    and not any(ask.voiced and ask.text.strip() and not ask.dead and not ask.thinking for ask in asks)
                     and all(ask.names.get(call_id) == GESTURE_TOOL for ask in asks for call_id in ask.ran))
         if not open_():
             return
@@ -623,6 +747,8 @@ class TurnWire:
             self.local.undo()
             return
         logger.info("KB002 answers although the words came late: {}", why)
+        self._answer_ready(turn)
+        await self._drop_unheard_thought(turn)
         waved = any(ask.ran for ask in self._asks if ask.turn is turn)
         await self.withdraw(turn, question=False)
         turn.covered = waved
@@ -679,9 +805,9 @@ class TurnWire:
         if self._kept is not None:
             self._kept_after(turn, "")  # KB002 only talks: a question at its end is not about the order
 
-    async def aside(self, text: str, *, order: Turn | None = None) -> bool:
-        """A sentence of the robot's own while a tool runs, or to an `order` before its tool runs. Not while somebody speaks or
-        waits for an answer.
+    async def aside(self, text: str, *, order: Turn | None = None, thinking: Turn | None = None) -> bool:
+        """A sentence of the robot's own while a tool runs, to an `order` before its tool runs, or while a model makes the answer to the
+        turn `thinking`. Not while somebody speaks or, except for the last one, waits for an answer.
 
         The server is not told, but a person who speaks over it must cut this sentence and not the answer before it.
         """
@@ -694,19 +820,26 @@ class TurnWire:
             if (turn is not order or turn.taken or self._running or turn.refused or turn.stopped or turn.lowered or turn.called_off
                     or self.on and not self.may_confirm()):
                 return False
+        elif thinking is not None:
+            if turn is not thinking or self._running or not self._still_thinks(turn):
+                return False
         elif not self._running or turn.trying or not button and not self.has_answer(turn):
             return False
-        if not self.on and (self.pressing() or self._press_open or time.monotonic() - self._press_said_at < TOLD_S):
+        told = self._press_said_at > turn.began if thinking is not None else time.monotonic() - self._press_said_at < TOLD_S
+        if not self.on and (self.pressing() or self._press_open or told):
             return False
         last = next((ask for ask in reversed(self._asks) if ask.voiced and ask.text.strip()), None)
         if self.speaking() or last is not None and time.monotonic() - last.voiced_at < QUEUED_S:
             return False  # the robot talks already, or is about to
         if last is not None and self._called_a_task(last) and time.monotonic() - last.voiced_at < TOLD_S:
             return False
-        turn.taken = True
-        self._asks = [*self._asks[-15:], _Ask(turn, self._id("ask"), response_id=self._id("local"), done=True, whole=True,
-                                              text=text, text_kind="text", voiced=True, voiced_at=time.monotonic(), aside=True)]
-        await self._service.say(text)
+        turn.taken = turn.taken or thinking is None
+        self._asks = [*self._asks[-15:], _Ask(turn, self._id("ask"), response_id=self._id("local"), done=True, whole=True, text=text, text_kind="text",
+                                              voiced=True, voiced_at=time.monotonic(), aside=True, thinking=thinking is not None)]
+        if thinking is not None:
+            await self._service.say(text, answer_follows=True)
+        else:
+            await self._service.say(text)
         return True
 
     async def remark(self, text: str, call_id: str) -> bool | None:
@@ -725,7 +858,7 @@ class TurnWire:
     def _called_a_task(ask: _Ask) -> bool:
         return any(ask.names.get(call_id) in TASK_TOOLS for call_id in ask.ran)
 
-    async def _lower(self, turn: Turn, answers=LOWERS, failed: str = NOT_LOWERED) -> None:
+    async def _lower(self, turn: Turn, answers=LOWERS, failed: str = sayings.NOT_LOWERED) -> None:
         """The person wants the arm down, or the robot to stand still: the stop tool runs now, whatever the model makes of the words.
 
         On half a sentence too: stopping is safe. Another order in the same sentence is still left to the model.
@@ -752,7 +885,7 @@ class TurnWire:
         self._stops.add(task)
         task.add_done_callback(self._stops.discard)
 
-    async def _stop_arm(self, turn: Turn, said=LOWERS, failed: str = NOT_LOWERED) -> None:
+    async def _stop_arm(self, turn: Turn, said=LOWERS, failed: str = sayings.NOT_LOWERED) -> None:
         try:
             result = await self._service.run_stop_tool()
         except Exception as error:
@@ -763,7 +896,7 @@ class TurnWire:
         logger.info("{}: {}", "Lowering the arm" if said is LOWERS else "Stopping", status)
         if turn.lowered and (turn is self.current or turn is self._pressed) and not self.hearing:
             turn.trying = False
-            await self._local_say(turn, pick(said.get(status, (failed,))), own=True)
+            await self._local_say(turn, sayings.pick(said.get(status, (failed,))), own=True)
 
     async def _keep_word(self, ask: _Ask) -> None:
         """The answer said that the robot stops, and called no tool: stop now, and say what came of it."""
@@ -773,7 +906,7 @@ class TurnWire:
         await self._delete(self._forget(ask))
         turn.refused, turn.final, turn.stopped = True, False, True
         turn.lowered = turn.trying = True
-        task = asyncio.create_task(self._stop_arm(turn, STOPS, NOT_STOPPED), name="hb-keep-word")
+        task = asyncio.create_task(self._stop_arm(turn, STOPS, sayings.NOT_STOPPED), name="hb-keep-word")
         self._stops.add(task)
         task.add_done_callback(self._stops.discard)
 
@@ -836,7 +969,7 @@ class TurnWire:
             self.missed = self.hearing
             return self.current is None and not self.hearing
         if event is not self._own and self.current.lowered:
-            return False  # the result of the stopped task: "Ừ, mình hạ tay đây." is the answer to all of it
+            return False  # the result of the stopped task: the sentence about the arm is the answer to all of it
         if event is not self._own and self.current.covered:
             self.current.covered = False
             return False
@@ -884,9 +1017,13 @@ class TurnWire:
         if kind == "response.created":
             self._press_said = ""
         elif kind == "response.output_text.delta":
+            if self._pressed is not None:
+                self._answers(self._pressed)
             self._press_said += event.get("delta") or ""
             self._press_said_at = time.monotonic()
         elif kind == CALL_READY:
+            if self._pressed is not None:
+                self._answers(self._pressed)
             self._running[event.get("call_id")] = time.monotonic()
         elif (kind == "response.done" and self._press_said.strip() and self._pressed is not None and self._pressed.text
               and self.local is not None):
@@ -981,6 +1118,10 @@ class TurnWire:
     def confirm(self, turn: Turn) -> None:
         turn.confirmed = True
         self.used_at = time.monotonic()
+        turn.ended = self.used_at - self.silence_s()
+        turn.note("confirmed")
+        if turn.thinking is not None:
+            self._say_that_it_thinks(turn)
         if turn.over is not None:
             turn.over.set()
         self._words_known(turn)
@@ -1076,6 +1217,10 @@ class TurnWire:
 
     async def withdraw(self, turn: Turn, *, question: bool) -> None:
         """Take back every answer to this turn that nobody has heard and, with `question`, what it answered."""
+        if question:
+            turn.thinking, turn.times = None, []
+        elif turn.thinking is not None and turn.thinking.alone:
+            self.local.unanswered(turn.text)  # the person speaks on over that sentence, and what comes may go on from here
         self._repeat = None
         turn.gesture = None
         turn.held.clear()
@@ -1169,9 +1314,13 @@ class TurnWire:
         for later in self._asks[self._asks.index(ask) + 1:]:
             if later.voiced and not later.dead:
                 later.dead, later.keep = True, ""
+                if later.noted:
+                    self.local.heard(later.text, "")
                 if later.done:
                     await self._replace(later)
-        ask.keep = " ".join(ask.text.split()[:ask.from_word + count])
+        ask.keep = "" if ask.thinking else " ".join(ask.text.split()[:ask.from_word + count])
+        if ask.thinking:
+            ask.turn.thinking.answered = False  # what followed it was not heard, see ask()
         if ask.noted:
             self.local.heard(ask.text, ask.keep)
         ask.dead = True
@@ -1206,7 +1355,7 @@ class TurnWire:
     async def restore(self, ask: _Ask) -> bool:
         """It was not a person after all. True: the robot can say the rest. False: it has to answer again."""
         if self.has_run(ask.turn) or (ask.whole and not self.waits_for_call(ask)):
-            ask.keep = ask.text
+            ask.keep = "" if ask.thinking else ask.text
             if ask.done:
                 await self._replace(ask)
             return True
@@ -1217,7 +1366,7 @@ class TurnWire:
 
     def answers_first(self, ask: _Ask) -> bool:
         """It is the first answer to its question, not the result of a task or a cue."""
-        return ask is next((a for a in self._asks if a.turn is ask.turn and a.voiced and not a.dead), None)
+        return ask is next((a for a in self._asks if a.turn is ask.turn and a.voiced and not a.dead and (a is ask or not a.thinking)), None)
 
     async def listen_in(self, turn: Turn) -> None:
         """Is this short sound a stop order? Nothing else can come of it.
@@ -1382,6 +1531,7 @@ class TurnWire:
         elif kind == "conversation.item.input_audio_transcription.completed" and owner is not None and not owner.dead:
             turn = owner.turn
             turn.text = event.get("transcript") or ""
+            turn.note("words", f"after {self.silence_s():.2f} s of silence" if self.on else "")
             if turn.words is not None:
                 turn.words.set()
             if turn.await_text:
@@ -1394,7 +1544,7 @@ class TurnWire:
             if (lowers_arm(turn.text) or self.acting and may_lower_arm(turn.text)) and self._service.can_stop():
                 await self._lower(turn)
             elif self.consent is not None and self.consent.stops_movement(turn.text) and self._service.can_stop():
-                await self._lower(turn, STOPS, NOT_STOPPED)
+                await self._lower(turn, STOPS, sayings.NOT_STOPPED)
             elif not await self._take_gesture(turn) and not await self._words_decide(turn):
                 self._words_known(turn)
         if owner is None:
@@ -1452,6 +1602,9 @@ class TurnWire:
     def _hand_on(self, message, owner) -> None:
         if owner.turn.confirmed and not owner.turn.await_text:
             if isinstance(owner, _Ask):
+                if not owner.voiced and owner.direct:
+                    self._answer_ready(owner.turn, "server")
+                self._answers(owner.turn)
                 owner.voiced_at = owner.voiced_at if owner.voiced else time.monotonic()
                 owner.voiced = True
             self._pass(message, owner)
@@ -1485,6 +1638,8 @@ class TurnWire:
             turn.calls.append((message, ask))
 
     def _start(self, message, ask: _Ask, call_id: str) -> None:
+        self._answers(ask.turn)
+        self._answer_ready(ask.turn, ask.names.get(call_id) or "tool")
         ask.ran.add(call_id)
         self._running[call_id] = time.monotonic()
         self._last_tool = ask.names.get(call_id)

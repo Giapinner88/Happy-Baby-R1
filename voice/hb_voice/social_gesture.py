@@ -9,7 +9,6 @@ from __future__ import annotations
 import re
 from unicodedata import normalize
 
-INSTEAD = {"wave": "Chào bạn nha, mình vui lắm!", "heart": "Mình cũng quý bạn lắm nha!"}  # when the arm cannot move now
 _YOU = r"(?:bạn|robot|rô bốt|r1|em(?! (?:bé|trai|gái|họ)\b)|cậu)"
 _GREETING = re.compile(
     r"\b(?:xin )?chào\b(?! (?:hỏi|hàng|giá|đón|mừng|cờ|thua|tạm biệt)\b)|^(?:hi|hey)\b|\b(?:hello|hê lô|hế lô|hé lô)\b"

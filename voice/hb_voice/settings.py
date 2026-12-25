@@ -23,7 +23,7 @@ PATH = Path("/etc/hb/giong_noi.conf")
 VOICES = ("marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse")
 LIVE = "đổi ngay khi robot rảnh, không khởi động lại gì"
 VOICE = "khởi động lại dịch vụ giọng nói, khoảng 20 giây"
-PAID = "Tốn tiền: câu cố định chưa có tiếng theo giá trị mới sẽ được làm lại, khoảng 230 câu, mỗi câu trả một lần."
+PAID = "Tốn tiền: câu cố định chưa có tiếng theo giá trị mới sẽ được làm lại, khoảng 260 câu, mỗi câu trả một lần."
 
 
 class Setting(NamedTuple):
@@ -66,10 +66,12 @@ GROUPS = {
         "suy_nghi": Setting("HB_TALK_EFFORT", ("none", "low", "medium", "high"), "none", "none, low, medium, high. Cao thì chậm hơn"),
         "nho_vat_s": Setting("HB_KEEP_THING_S", (10, 120), "60", "Nhớ vật vừa nhắc, 10 đến 120 giây", live=True),
     },
-    "Câu chờ khi đang tìm": {
-        "cau_cho_bat_dau_s": Setting("HB_WAIT_FIRST_S", (1, 20), "2", "Câu chờ đầu tiên sau 1 đến 20 giây", live=True),
-        "cau_cho_cach_nhau_s": Setting("HB_WAIT_EVERY_S", (3, 60), "5", "Các câu sau cách nhau 3 đến 60 giây", live=True),
-        "cau_cho_nhieu_nhat": Setting("HB_WAIT_MOST", (0, 20), "5", "Tối đa 0 đến 20 câu mỗi lần tìm", live=True),
+    "Câu chờ": {
+        "cau_cho_bat_dau_s": Setting("HB_WAIT_FIRST_S", (1, 20), "2", "Khi đang tìm: câu đầu tiên sau 1 đến 20 giây", live=True),
+        "cau_cho_cach_nhau_s": Setting("HB_WAIT_EVERY_S", (3, 60), "5", "Khi đang tìm: các câu sau cách nhau 3 đến 60 giây", live=True),
+        "cau_cho_nhieu_nhat": Setting("HB_WAIT_MOST", (0, 20), "5", "Khi đang tìm: tối đa 0 đến 20 câu mỗi lần", live=True),
+        "cau_cho_khi_nghi": Setting("HB_THINK_LINE", (0, 1), "1", "Nói một câu ngắn khi cần nghĩ câu trả lời: 1 có, 0 không", live=True),
+        "cau_cho_nghi_lau_s": Setting("HB_THINK_LONG_S", (3, 20), "5", "Nghĩ lâu hơn 3 đến 20 giây thì nói thêm một câu", live=True),
     },
 }
 SETTINGS = {name: setting for group in GROUPS.values() for name, setting in group.items()}
@@ -148,7 +150,7 @@ def text(values: dict | None = None) -> str:
     """The whole file, one short line for every setting."""
     out = ["# Giọng nói của robot. Sửa ở đây rồi chạy ./hb_new.sh. Để trống = mặc định.",
            "# [*] khởi động lại phần giọng nói, khoảng 20 giây. Không có dấu: đổi ngay.",
-           "# [$] tốn phí: làm lại khoảng 230 câu."]
+           "# [$] tốn phí: làm lại khoảng 260 câu."]
     for group, members in GROUPS.items():
         out += ["", f"# {group}"]
         for name, setting in members.items():

@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_local_talk import rig_with as plain_rig  # noqa: E402
 from test_turn_interrupt import robot_talks, talking  # noqa: E402
 from test_turn_taking import ACT, LONG, run  # noqa: E402
-from hb_voice import deeds, hearing, local_talk, movement, own_lines  # noqa: E402
+from hb_voice import deeds, hearing, local_talk, movement, sayings  # noqa: E402
 from hb_voice.camera_consent import CameraConsent, clear_order, counted, destination, perhaps_to, sequel  # noqa: E402
 
 def rig_with(tmp_path, **kwargs):
@@ -124,9 +124,9 @@ def test_a_deed_counts_only_when_its_tool_really_ran():
 
 @pytest.mark.parametrize("words, answer, ran, said", [
     ("quay trái đi bạn ơi", "Mình quay trái rồi nha.", ["turn_view"], None),                  # clear words: done instead of claimed
-    ("trời ơi là trời", "Mình vừa đi tới cái ghế rồi nè.", [], own_lines.NOT_DONE),              # nothing to do: the honest sentence
-    ("mình có cách nào mà cho nó đi hay không", "Bạn ơi, mình không thể đi đâu vì mình là robot.", [], own_lines.CAN),
-    ("chạy một vòng quanh phòng", "Mình chạy rồi nha.", [], own_lines.LAP)])
+    ("trời ơi là trời", "Mình vừa đi tới cái ghế rồi nè.", [], sayings.NOT_DONE),              # nothing to do: the honest sentence
+    ("mình có cách nào mà cho nó đi hay không", "Bạn ơi, mình không thể đi đâu vì mình là robot.", [], sayings.CAN),
+    ("chạy một vòng quanh phòng", "Mình chạy rồi nha.", [], sayings.LAP)])
 @pytest.mark.parametrize("before", [False, True])
 def test_a_false_sentence_is_never_said(words, answer, ran, said, before, tmp_path):
     """`before`: shortly after a gesture, when the server is asked at once."""
@@ -188,7 +188,7 @@ def test_only_the_walk_itself_says_that_it_has_arrived(tmp_path):
         await rig.say("được rồi")
         await rig.quiet(ACT)
         await rig.settle(0.1)
-        assert rig.said and rig.said[-1] in own_lines.STILL and rig.ran == ["approach_object"]
+        assert rig.said and rig.said[-1] in sayings.STILL and rig.ran == ["approach_object"]
         rig.tool_wait.set()
         await rig.until(lambda: rig.said[-1] == "xong việc")
     run(rig_with(tmp_path), story)
@@ -202,7 +202,7 @@ def test_the_same_answer_to_the_same_words_is_not_said_twice(tmp_path):
             await rig.say("làm cái kia đi")
             await rig.quiet(ACT + 8)
         await rig.settle(0.1)
-        assert rig.said[0] == "Bạn muốn mình làm gì?" and rig.said[1] in own_lines.REPEATED
+        assert rig.said[0] == "Bạn muốn mình làm gì?" and rig.said[1] in sayings.REPEATED
     run(rig_with(tmp_path), story)
 
 
@@ -253,7 +253,7 @@ def test_what_was_promised_begins_now(works, tmp_path):
         await rig.say(words)
         await rig.quiet(ACT)
         await rig.settle(0.1)
-        assert hurried and (rig.said[-1] in own_lines.HURRY) is works
+        assert hurried and (rig.said[-1] in sayings.HURRY) is works
         rig.tool_wait.set()
         rig.unclean = True
     run(rig_with(tmp_path), story)
@@ -351,7 +351,7 @@ def test_the_gate_never_walks_straight_on_when_a_thing_is_named():
             assert not gate.calls and "answer" not in told and f'approach_object với query "{thing}"' in told["guidance"]
         gate = Gate()
         told = await gate.say("Chạy một vòng quanh", "walk_straight", direction="forward")
-        assert told["answer"] in own_lines.LAP and not gate.calls and not gate.consent.asked_walk
+        assert told["answer"] in sayings.LAP and not gate.calls and not gate.consent.asked_walk
     asyncio.run(story())
 
 
@@ -379,7 +379,7 @@ def test_which_side_is_not_asked_twice_in_the_same_words():
         gate, answers = Gate(), []
         for _ in range(3):
             answers.append((await gate.say("quay đi xem nào", "turn_view", side="left"))["answer"])
-        assert answers == list(own_lines.WHICH_SIDE)
+        assert answers == list(sayings.WHICH_SIDE)
         gate = Gate()
         for tool in ("turn_view", "walk_straight"):  # the wrong tool for a circle: the question of the circle all the same
             told = await gate.say("Quay một vòng tròn.", tool, side="left", direction="forward")
@@ -468,7 +468,7 @@ def test_a_refused_circle_does_not_deny_the_circle():
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "assistant/runtime"))
     from r1_assistant import circle_lines
-    for line in (*circle_lines.NOT_BEGUN, *circle_lines.NO_ROOM):
+    for line in (*sayings.CIRCLE_NOT_BEGUN, *sayings.CIRCLE_NO_ROOM):
         assert not deeds.claimed(line) and not deeds.denies(line)
     did = deeds.Deeds()
     for status, wrong in (("no_room", {"turn"}), ("cannot_see", {"turn"}), ("completed", set())):
@@ -478,8 +478,8 @@ def test_a_refused_circle_does_not_deny_the_circle():
 
 
 def test_every_new_sentence_is_kept_on_disk_and_true():
-    for lines in (own_lines.LAP, own_lines.NOT_DONE, own_lines.STILL, own_lines.REPEATED, own_lines.CAN, own_lines.HURRY, own_lines.WHICH_SIDE):
-        assert len(set(lines)) == len(lines) >= 3 and set(lines) <= set(own_lines.OURS)
+    for lines in (sayings.LAP, sayings.NOT_DONE, sayings.STILL, sayings.REPEATED, sayings.CAN, sayings.HURRY, sayings.WHICH_SIDE):
+        assert len(set(lines)) == len(lines) >= 3 and set(lines) <= set(sayings.PREPARED)
         assert not any(deeds.claimed(line) or deeds.denies(line) for line in lines)
 
 

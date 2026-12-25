@@ -9,11 +9,11 @@ one for the direction, by their sound too, and nothing else that means something
 
 from __future__ import annotations
 
-import random
 import re
 import unicodedata
 from dataclasses import dataclass
 
+from . import sayings
 from .hearing import sound
 
 MOVE_TOOLS = frozenset({"turn_view", "walk_straight", "turn_circle"})
@@ -262,7 +262,7 @@ class Walk:
     answer: int | None = None  # the next turn of the person that had words
 
     def __post_init__(self) -> None:
-        self.question = self.question or random.choice(_ASK[self.direction]).format(far=far(self.metres))
+        self.question = self.question or sayings.pick(_ASK[self.direction]).format(far=far(self.metres))
 
     @property
     def arguments(self) -> dict:
@@ -292,7 +292,7 @@ class Circle(Walk):
     tool = "turn_circle"
 
     def __post_init__(self) -> None:
-        self.question = self.question or random.choice(_ASK_CIRCLE)
+        self.question = self.question or sayings.pick(_ASK_CIRCLE)
 
     @property
     def arguments(self) -> dict:

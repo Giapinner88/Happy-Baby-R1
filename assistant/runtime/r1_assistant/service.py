@@ -6,14 +6,13 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
-import random
 import re
 import sys
 import threading
 import time
 import uuid
 
-from . import trouble
+from hb_voice import sayings
 from .config import GESTURES, write
 
 
@@ -257,7 +256,7 @@ class Coordinator:
             return None
         if teleop not in ("on", "not_armed"):
             print("r1_assistant: %s refused, the status of the controller is missing or old" % action, file=sys.stderr, flush=True)
-            return "teleop_unknown", trouble.say()
+            return "teleop_unknown", sayings.pick(sayings.TROUBLE)
         status, template = {"on": ("teleop_on", TELEOP_ON_ANSWER), "not_armed": ("not_armed", NOT_ARMED_ANSWER)}[teleop]
         return status, template.format(doing=_doing(action, query))
 
@@ -350,7 +349,7 @@ class Coordinator:
             owner = self.backends.start_gesture(task)
         except Exception as exc:
             task.update(status="fault", reason=type(exc).__name__,
-                        answer=trouble.NOT_STOPPED)
+                        answer=sayings.NOT_STOPPED)
             self._persist(task)
             self.changed.notify_all()
             return 503, dict(self.snapshot(), ok=False)
@@ -405,13 +404,13 @@ class Coordinator:
                 return  # stopped, or something newer was asked for
             self.promised = None
             if self.active or self.pending or before.get("status") in NOT_AFTER:
-                self._end_unstarted(record, "not_started", trouble.say())
+                self._end_unstarted(record, "not_started", sayings.pick(sayings.TROUBLE))
                 return
             task.update(waited_s=round(time.monotonic() - task["created_monotonic_s"], 2), created_monotonic_s=time.monotonic())
             self.active = record
             code, _ = self._begin_gesture(task)
             if code is not None:
-                task.setdefault("result", {}).setdefault("answer", trouble.say())
+                task.setdefault("result", {}).setdefault("answer", sayings.pick(sayings.TROUBLE))
                 return
             task["status"] = "running"
             self._persist(task)
@@ -506,7 +505,7 @@ class Coordinator:
             self.backends.check_inputs(task, cancel)
         except Exception as exc:
             if not cancel.is_set():
-                return {"status": "not_ready", "reason": repr(exc), "answer": trouble.say()}
+                return {"status": "not_ready", "reason": repr(exc), "answer": sayings.pick(sayings.TROUBLE)}
         if cancel.is_set():
             return {"status": "cancelled", "answer": "Mình dừng rồi."}
         refusal = self._start_refusal(task["action"], task["query"])
@@ -573,7 +572,7 @@ class Coordinator:
                 stopped = {"status": "unconfirmed"}
             with self.lock:
                 task.update(status="fault", reason=str(exc), stop=stopped,
-                            answer=trouble.NOT_STOPPED)
+                            answer=sayings.NOT_STOPPED)
                 # Retain ownership until recovery confirms idle; do not admit motion.
                 self._persist(task)
                 self.changed.notify_all()
@@ -602,7 +601,7 @@ class Coordinator:
                         return 200, {"status": "cancel_requested", "task_id": waiting["task_id"], "answer": "Mình dừng rồi."}
             if request_id is not None:
                 if record is None or record["task"].get("request_id") != request_id:
-                    return 200, {"status": "cancel_recorded", "answer": random.choice(trouble.STOPPING)}
+                    return 200, {"status": "cancel_recorded", "answer": sayings.pick(sayings.STOPPING)}
             if record is None:
                 look_ahead = getattr(self.backends, "look_ahead", None)
                 if look_ahead is not None:
@@ -627,7 +626,7 @@ class Coordinator:
             except Exception as exc:
                 result = {"status": "stop_unconfirmed", "reason": type(exc).__name__}
         return 200, {"status": "cancel_requested", "task_id": task["task_id"],
-                     "stop": result, "answer": random.choice(trouble.STOPPING)}
+                     "stop": result, "answer": sayings.pick(sayings.STOPPING)}
 
     def reserve_camera(self):
         with self.lock:

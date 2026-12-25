@@ -13,16 +13,15 @@ import asyncio
 import copy
 import json
 import os
-import random
 import re
 import time
 from pathlib import Path
 
 from loguru import logger
 
-from . import deeds, lines, movement, own_lines, social_gesture, talk_models
+from . import deeds, lines, movement, sayings, social_gesture, talk_models
 from .camera_consent import clear_order, may_be_order, perhaps_to
-from .kb002 import arithmetic, gestures, knowledge as kb, router, stage2, v3
+from .kb002 import arithmetic, knowledge as kb, numbers_vi, router, stage2, v3
 from .kb002.dispatch import Dispatcher
 from .kb002.evidence import Ledger
 from .tales import Tales
@@ -62,6 +61,7 @@ _TOLD = re.compile(r"\b(?:mình|em|con|cháu|tôi|tớ|anh|chị) (?:có|đượ
                    r"(?:(?:bé|nhóc|cháu|em|anh|chị|con)(?= (?:trai|gái|nhỏ|em|nhỉ|rồi|vậy|thế|ạ|hả|bạn|không|nhớ)\b|$)|.*\bnhớ\b)"
                    r"|\b(?:mình|em|con|cháu|tôi|tớ|anh|chị) (?:vừa |đã |mới )?(?:kể|nói|bảo)\b.*\bnhớ\b|\bnhớ\b.*\b(?:mình|em|con|cháu|tôi|tớ|anh|chị) (?:vừa |đã |mới )?(?:kể|nói|bảo)\b")
 _SEEN = re.compile(r"\b(?:thấy|nhìn|đếm|giơ|cầm|trước|trên|dưới|trong|bên|cạnh|sau lưng|quanh|gần|phía|chỗ|đây|kia|tay|đang)\b")
+_SHOWN = re.compile(r"\b(?:giơ|thấy|nhìn|hay)\b")   # numbers beside these are guesses about what is there
 _RIDDLE = re.compile(r"\b(?:ra|cho|đọc|đố|nghĩ|kể|thêm)\b.*\bcâu đố\b|\bcâu đố\b.*\b(?:đi|nữa|nhé|nha)$")
 _BLIND = re.compile(r"\b(?:không|chưa)(?: thể| có thể)? (?:nhìn|thấy|xem)\b|\bkhông có (?:hình ảnh|ảnh(?! hưởng)|camera)\b")  # the robot has a camera, so this is no answer
 _ACT = (r"(?:chỉ|gật|lắc|vẫy|giơ|cúi|nhảy|múa|ôm|bắt tay|chụp|lưu|dẫn|đưa|đi|tới|đến|lại gần|quay|mang|lấy|cầm|tìm|xử lý|gọi|bật|tắt|mở|đóng|"
@@ -69,6 +69,8 @@ _ACT = (r"(?:chỉ|gật|lắc|vẫy|giơ|cúi|nhảy|múa|ôm|bắt tay|chụp|
 # The model may not say that the robot did or will do something: small talk moves nothing.
 _CLAIMS = re.compile(rf"\b(?:đã|vừa|sẽ|đang|để mình|để em)\b(?: \w+){{0,3}}? {_ACT}\b|\b(?:mình|em|r1) {_ACT}\b|\b{_ACT}\b(?: \w+){{0,5}} (?:rồi|ngay|liền|đây)\b")
 _HARM = re.compile(r"\b(?:ngã|té|đau|máu|bị thương|cấp cứu|cứu|cháy|khói|ngất|điện giật|khó thở|bắt nạt|bị đánh|tự tử|thuốc|co giật|dị ứng)\b")
+
+VARIED = "Đừng mở đầu giống những câu trả lời vừa rồi của bạn."
 
 
 def about_event(said: str) -> bool:
@@ -98,6 +100,7 @@ class _Core(Dispatcher):
     facts_only = None  # why everything but an event fact is handed over
     asked = None    # the question, until it was tried as talk
     tales = None    # prepared jokes and tales
+    watch = None    # (step) when a model is asked, (step, ms, the models) when it has answered, see TurnWire._model_step
     place = ""      # where the robot is; only given to the model when that is asked, or it creeps into every answer
 
     def __init__(self, *args, after_cloud, **kwargs):
@@ -111,6 +114,21 @@ class _Core(Dispatcher):
             self.wiped |= found.clear_history or found.kind in ("forgot", "stopped", "new_person")
             return found
         self.memory.hear = heard
+
+    async def _call_llm(self, reply, fn, *args, step="llm", **kwargs):
+        watch, models = self.watch or (lambda *_: None), []
+        if self.v3_llm is not no_model:
+            watch(step)
+        token, began = talk_models.answered.set(models), time.monotonic()
+        try:
+            answer = await super()._call_llm(reply, fn, *args, step=step, **kwargs)
+        except Exception:
+            watch(step, (time.monotonic() - began) * 1000, [*models, "failed"])
+            raise
+        finally:
+            talk_models.answered.reset(token)
+        watch(step, (time.monotonic() - began) * 1000, models)
+        return answer
 
     async def _answer_v3(self, question, offer, reply, **kwargs):
         safe = v3.safety_hard_check(question) is None
@@ -155,14 +173,14 @@ class _Core(Dispatcher):
             if _BLIND.search(words) or _CLAIMS.search(words) or deeds.denies(text):
                 logger.info("KB002 drops an answer that claims an act")
                 if deeds.denies(text):
-                    return await super()._say(reply, own_lines.pick(own_lines.CAN), told)
+                    return await super()._say(reply, sayings.pick(sayings.CAN), told)
                 text = v3.safe_chat_fallback("chat", self.v3_state, turn=self.ledger.turn)
         return await super()._say(reply, text, told)
 
     def _chat_messages(self, question):
         """What the body can do, for whichever model talks: on 2026-12-24 one said "mình không thể đi đâu vì mình là robot"."""
         first, *rest = super()._chat_messages(question)
-        return [{**first, "content": f"{first['content']}\n{deeds.ABILITIES}\n{lines.style()}".rstrip()}, *rest]
+        return [{**first, "content": f"{first['content']}\n{VARIED}\n{deeds.ABILITIES}\n{lines.style()}".rstrip()}, *rest]
 
     async def _missing_fact(self, reply):
         """Without a running event "what is on here?" is talk; the setting in prompt.txt may answer it."""
@@ -239,7 +257,6 @@ class LocalTalk:
                            v3_llm=llm, first_piece_s=budget_s, turn_budget_s=budget_s, confirm_s=15.0,
                            after_cloud=lambda: self._cloud_last)
         self._core.place = setting()
-        self._core.sum_shift = random.randrange(100)    # or every conversation begins with the same line
         try:
             self._core.tales = Tales()
         except (OSError, ValueError, KeyError, AttributeError) as error:   # the file is meant to be edited; the model tells one then
@@ -273,12 +290,12 @@ class LocalTalk:
         if call := self.gesture(text):
             gesture_id, alone, instead = call[1]["gesture_id"], True, None
         elif social and self._at_once(text) in (None, "answer to a question", "sounds like an order") and (found := social_gesture.read(text)):
-            (gesture_id, alone), instead = found, social_gesture.INSTEAD[found[0]]
+            (gesture_id, alone), instead = found, sayings.INSTEAD[found[0]]
             if not alone and _moves(text):
                 return None     # "Chào bạn, quay sang trái đi": the arm stays down while it turns or walks
         else:
             return None
-        return gesture_id, gestures.AFTER_SAY[gesture_id] if alone else (), instead
+        return gesture_id, sayings.WITH_GESTURE[gesture_id] if alone else (), instead
 
     def did(self, gesture_id: str) -> None:
         """This gesture ran without KB002: "làm lại đi" means it."""
@@ -292,6 +309,18 @@ class LocalTalk:
     def needs_look(self, text: str) -> bool:
         """Only a picture answers it."""
         return self._at_once(text) == "look"
+
+    def thinks(self, text: str, step: str = "") -> str | None:
+        """The kind of a sentence that fills the time until a model has its answer to these words ("maths" or "talk"), None for no sentence.
+        `step`: what KB002 asks its model. Only what is not small: "ừ" and "mệt quá" would get a longer sentence than they are."""
+        said, why = router.normal(text), self._at_once(text)
+        if (why not in (None, "answer to a question") and not self._core.facts_only or step == "v3_gesture"
+                or v3.safety_hard_check(text) is not None or _HARM.search(said) or v3.fast_social_act(text)):
+            return None
+        numbers = len(numbers_vi.find(text))
+        if step == "solve_math" or numbers > 1 and router.route(text, router.State(), "hybrid").group in ("number", "look", "distance"):
+            return "maths"
+        return "talk" if _ASKS.search(said) or _STORY.search(said) or len(said.split()) > 3 else None
 
     def _at_once(self, text: str) -> str | None:
         """Why this goes to the Realtime model without asking KB002, or None."""
@@ -308,8 +337,9 @@ class LocalTalk:
         if not _NO_MORE.search(said) and (about_event(said) or about_person(said) or _OWNER.search(said) or _RIDDLE.search(said) and not re.search(r"\b(?:rồi|và|xong)\b", said)
                                           or group == "distance" and is_sum(text)):
             return "harm" if _HARM.search(said) else None
-        # "Mình có 12 cái kẹo, cho bạn 5 cái, còn mấy cái?" is a sum.
-        if group == "action" or group in ("look", "distance") and not _EVENT.search(said) and len(re.findall(r"\d+", said)) < 2:
+        # "Mình có mười hai cái kẹo, cho bạn 5 cái, còn mấy cái?" is a sum, "mình đang giơ 2 ngón hay 3 ngón?" is not.
+        told = max(len(re.findall(r"\d+", said)), len(numbers_vi.find(text)))
+        if group == "action" or group in ("look", "distance") and not _EVENT.search(said) and (told < 2 or _SHOWN.search(said)):
             return group
         if v3.fast_social_act(text) == "farewell":      # "Thôi mình về đây, tạm biệt!"
             return None
@@ -380,6 +410,14 @@ class LocalTalk:
         """The person asked to be forgotten: the server's conversation has to go as well."""
         return self._core.wiped
 
+    @property
+    def watch(self):
+        return self._core.watch
+
+    @watch.setter
+    def watch(self, told) -> None:
+        self._core.watch = told
+
     def _snapshot(self):
         return copy.deepcopy((self._core.v3_state, self._core._turns)), self._cloud_asked, self._cloud_last
 
@@ -388,6 +426,11 @@ class LocalTalk:
         if self._before is not None:
             (self._core.v3_state, self._core._turns), self._cloud_asked, self._cloud_last = self._before
             self._before = self._question = None
+
+    def unanswered(self, question: str) -> None:
+        """The person spoke on before there was an answer: what comes next may belong to this."""
+        self._core._turns = [*self._core._turns, (frozenset(("local", "cloud")), [
+            {"role": "user", "content": question}, {"role": "assistant", "content": "..."}])][-6:]
 
     def heard(self, said: str, kept: str) -> None:
         """The answer `said` was cut off, `kept` is what was heard of it."""

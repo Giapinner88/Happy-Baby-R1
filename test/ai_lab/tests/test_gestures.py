@@ -6,7 +6,8 @@ from unicodedata import normalize
 LAB = Path(__file__).resolve().parents[1]
 if str(LAB) not in sys.path:
     sys.path.insert(0, str(LAB))
-from hybrid.gestures import AFTER, CHOOSE, read  # noqa: E402
+from hybrid.gestures import CHOOSE, read  # noqa: E402
+from hb_voice.sayings import WITH_GESTURE  # noqa: E402
 
 
 REQUESTS = {
@@ -219,7 +220,7 @@ class GestureTests(unittest.TestCase):
                 self.assertEqual(read(sentence), gesture)
 
     def test_spoken_responses(self):
-        self.assertEqual(AFTER, {
+        self.assertEqual({gesture: said[0] for gesture, said in WITH_GESTURE.items()}, {
             "wave": "Chào cả nhà nha!",
             "heart": "Tặng bạn một trái tim nè!",
             "handshake": "Rất vui được gặp bạn nha!",

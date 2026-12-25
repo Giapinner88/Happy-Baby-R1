@@ -27,7 +27,8 @@ TARGET = APP / "experiments/r1_target_control"
 URDF = APP / "assets/R1.urdf"
 sys.path[:0] = [str(APP), str(ROOT / "assistant/runtime"), str(ROOT / "voice"), str(Path(__file__).resolve().parent)]
 from experiments.r1_object_grounding.p6_onboard import local_bridge  # noqa: E402
-from r1_assistant import backends, service, trouble, voice as overlay  # noqa: E402
+from hb_voice import sayings  # noqa: E402
+from r1_assistant import backends, service, voice as overlay  # noqa: E402
 from test_w2_runtime import Scene, go, world  # noqa: E402,F401  (the real Manager.run with a scripted camera and owner)
 
 CONTROL = json.loads((TARGET / "config.json").read_text())
@@ -125,7 +126,7 @@ def robot(geometry, tmp_path, monkeypatch):
     return lambda **end: Robot(tmp_path, monkeypatch, **end)
 
 
-ARRIVED = backends._SEARCH_ANSWERS["arrived"]
+ARRIVED = sayings.FOUND["arrived"]
 
 
 def not_pointed(result, kind):
@@ -261,7 +262,7 @@ def missed(robot, action, error=80., phase="moving", cancel=False, replies=True)
 @pytest.mark.parametrize("action", ["approach", "find_and_point"])
 def test_a_sentence_that_promised_a_pointing_is_corrected_when_the_arm_did_not_follow(robot, action):
     said, result = missed(robot(), action)
-    assert len(said) == 1 and result["correction"] in trouble.NOT_POINTED
+    assert len(said) == 1 and result["correction"] in sayings.NOT_POINTED
 
 
 @pytest.mark.parametrize("action", ["approach", "find_and_point"])
@@ -295,7 +296,7 @@ def test_a_pointing_that_broke_off_after_the_sentence_is_corrected(robot, action
             return dict(error)
     robot.answers["pointing"], robot.answers["execute_target"], robot.backend._search = {"phase": "moving"}, execute, search
     result = robot.backend.run(dict(TASK, action=action), robot.cancel, progress)
-    assert len(said) == 1 and result["correction"] in trouble.NOT_POINTED
+    assert len(said) == 1 and result["correction"] in sayings.NOT_POINTED
 
 
 def test_refused_arm_is_still_an_arrival(robot):
@@ -820,7 +821,7 @@ def live(robot, agent, tmp_path, monkeypatch):
     return make
 
 
-@pytest.mark.parametrize("action,sentences", [("approach", ARRIVED), ("find_and_point", backends._SEARCH_ANSWERS["found"])])
+@pytest.mark.parametrize("action,sentences", [("approach", ARRIVED), ("find_and_point", sayings.FOUND["found"])])
 def test_the_sentence_starts_with_the_arm_and_the_arm_waits_for_its_end(live, action, sentences):
     live = live(action)
     live.voice.start()
@@ -908,7 +909,7 @@ def test_an_arm_that_does_not_follow_comes_down_at_once_and_is_corrected(live, a
     live.agent.mode["sag"] = .5   # 29 degrees
     live.voice.start()
     result = live.finish()["result"]
-    assert result["correction"] in trouble.NOT_POINTED
+    assert result["correction"] in sayings.NOT_POINTED
     assert len(live.said) == 1 and "chưa được" not in live.said[0][1]["answer"]   # the early sentence; the correction comes after the task
     assert "hold" not in live.robot.log and live.robot.log[-1] == "release" and live.agent.packets[-1][0] == 0
     if action == "approach":
@@ -947,7 +948,7 @@ def says_that_it_turns(live):
     live.voice.start()
     live.voice.join(15)
     (told, result, active), = live.said
-    assert result["answer"] == backends.TURNING and result["status"] == "found" and active
+    assert result["answer"] == sayings.TURNING and result["status"] == "found" and active
     assert 0 <= told - live.turned_at < .5 and not any(on for on, _, _ in live.agent.packets)
 
 
@@ -960,11 +961,11 @@ def test_a_turn_to_the_object_is_announced_and_the_pointing_adds_no_second_sente
     live.speak(1.)
     result = live.finish()["result"]
     assert result["status"] == "found" and "correction" not in result and any(on for on, _, _ in live.agent.packets)
-    assert offered == [backends.TURNING] and len(live.said) == 1
+    assert offered == [sayings.TURNING] and len(live.said) == 1
 
 
 @pytest.mark.parametrize("status,text", [("target_lost_after_recenter", backends.AFTER_TURN["target_lost_after_recenter"]),
-                                         ("target_unreachable", "Câu của phần tìm."), ("failed", trouble.NOT_POINTED)])
+                                         ("target_unreachable", "Câu của phần tìm."), ("failed", sayings.NOT_POINTED)])
 def test_an_object_that_is_not_confirmed_after_the_turn_is_corrected(live, tmp_path, status, text):
     live = turning(live("find_and_point"), tmp_path, status)
     says_that_it_turns(live)
@@ -978,7 +979,7 @@ def test_an_arm_that_does_not_follow_after_the_turn_is_corrected(live, tmp_path)
     live = turning(live("find_and_point"), tmp_path, "found")
     live.agent.mode["sag"] = .5
     says_that_it_turns(live)
-    assert live.finish()["result"]["correction"] in trouble.NOT_POINTED
+    assert live.finish()["result"]["correction"] in sayings.NOT_POINTED
 
 
 @pytest.mark.parametrize("how", ["replaced", "cancelled"])
