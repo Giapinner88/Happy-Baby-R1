@@ -52,3 +52,12 @@ test/teleop/logs/
 
 # make dance-prune archive (local only)
 _archive/
+
+# Assistant notes and plans: local only, never on GitHub
+/CLAUDE.md
+/AGENTS.md
+/PLAN.md
+/.claude/
+/.agents/
+/.specify/
+/specs/
