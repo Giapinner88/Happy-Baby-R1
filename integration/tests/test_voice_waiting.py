@@ -328,6 +328,53 @@ class CorrectionTest(unittest.TestCase):
         self.assertEqual(self.run_task({}), [])
         self.assertEqual(self.run_task({"correction": "Ơ."}, newer=True), [])
 
+    def test_after_a_turn_say_after_is_delivered_once_while_holding(self):
+        remarks, polls = [], [
+            {"task_id": "t", "active": True, "status": "running"},
+            {"task_id": "t", "active": True, "status": "running", "say_after": {"status": "found", "answer": "Đây nè."}},
+            {"task_id": "t", "active": True, "status": "running", "say_after": {"status": "found", "answer": "Đây nè."}},
+            {"task_id": "t", "active": False, "status": "found", "result": {"status": "found", "answer": "Đây nè."}},
+        ]
+
+        async def remark(text, call_id):
+            remarks.append((text, call_id))
+            return True
+        params = types.SimpleNamespace(tool_call_id="c", llm=types.SimpleNamespace(remark=remark))
+        with patch.object(voice, "AFTER_POLL_S", .01), patch.object(voice, "call", lambda *_: polls.pop(0) if polls else {"task_id": "t", "active": False}):
+            asyncio.run(voice.correct(params, "t"))
+        self.assertEqual(remarks, [("Đây nè.", "c")])
+
+    def test_early_say_marks_task_running_until_inactive(self):
+        seen_busy = []
+        polls = [
+            {"task_id": "t", "active": True, "status": "running"},
+            {"task_id": "t", "active": False, "status": "found", "result": {"status": "found", "answer": "Đây nè."}},
+        ]
+
+        async def got(value):
+            seen_busy.append(await voice.task_runs())
+
+        async def remark(text, call_id):
+            return True
+
+        def fake_call(path, payload):
+            if path == "/tasks":
+                return {"status": "accepted", "task_id": "t"}
+            if path == "/status/wait":
+                return {"task_id": "t", "active": True, "status": "running", "say": {"status": "found", "answer": "Đang quay nè."}}
+            return polls.pop(0) if polls else {"task_id": "t", "active": False}
+
+        async def run():
+            params = types.SimpleNamespace(arguments={"query": "ghế"}, tool_call_id="c", result_callback=got, llm=types.SimpleNamespace(remark=remark))
+            await voice.invoke(params, "find_and_point")
+            seen_busy.append(await voice.task_runs())
+            await asyncio.gather(*voice._after)
+            seen_busy.append(await voice.task_runs())
+        with patch.object(voice, "AFTER_POLL_S", .01), patch.object(voice, "call", fake_call):
+            asyncio.run(run())
+        self.assertEqual(seen_busy, [True, True, False])
+        self.assertEqual(voice._running_after, set())
+
 
 class AsideTest(unittest.TestCase):
     def wire(self):
@@ -442,6 +489,47 @@ class NarrationTest(unittest.TestCase):
         self.step("moving")
         self.step("holding", error=40.)
         self.assertEqual((self.asked, self.narration.refused, self.narration.done), ([("release", None)], 40., True))
+
+    def test_waist_turn_speaks_found_once_and_never_triggers_on_point(self):
+        after, turns = [], []
+        self.narration.on_point = lambda: after.append(self.clock)
+        self.narration.turning(self.narration.say, final=True)
+        self.narration.turning(lambda: turns.append(self.clock), final=False)
+        self.step("moving", talking=True)
+        self.step("holding", talking=False)
+        self.assertEqual((len(self.said), after, turns), (1, [], []))
+        self.assertEqual((self.narration.stage, self.narration.turned, self.narration.done), ("pointing", True, True))
+        self.assertIn("correction", self.narration.correction(ended={"status": "target_lost_after_recenter"}))
+
+    def test_body_turn_resets_heard_and_holds_until_on_point_finishes(self):
+        after, turns = [], []
+        self.narration.on_point = lambda: after.append(self.clock)
+        self.narration.turning(lambda: turns.append(self.clock), final=False)
+        self.step(None, talking=True)
+        self.step(None, talking=False)
+        self.assertTrue(self.narration.heard)
+        self.step("holding", talking=False)
+        self.assertEqual((len(turns), len(after), self.narration.stage, self.narration.heard), (1, 1, "pointing", False))
+        self.assertEqual(self.asked, [("hold", 10.)])
+        self.step("holding", talking=False, after=.2)
+        self.assertFalse(self.narration.done)
+        self.step("holding", talking=True, after=.3)
+        self.step("holding", talking=False, after=1.5)
+        self.assertEqual((self.asked[-1], self.narration.done, self.narration.heard), (("hold", 0), True, True))
+
+    def test_body_turn_while_still_speaking_waits_for_earlier_then_on_point(self):
+        after = []
+        self.narration.on_point = lambda: after.append(self.clock)
+        self.narration.turning(lambda: None, final=False)
+        self.step("holding", talking=True)
+        self.assertEqual((len(after), self.narration.earlier, self.narration.heard), (1, True, False))
+        self.step("holding", talking=False, after=6.)
+        self.assertFalse(self.narration.done)  # START_S restarts once the earlier sentence ends
+        self.step("holding", talking=False, after=1.)
+        self.assertFalse(self.narration.done)
+        self.step("holding", talking=True, after=.2)
+        self.step("holding", talking=False, after=1.)
+        self.assertTrue(self.narration.done and self.narration.heard)
 
 
 class ResultBehindSpeechTest(unittest.IsolatedAsyncioTestCase):

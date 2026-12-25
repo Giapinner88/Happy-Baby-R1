@@ -18,7 +18,9 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Callable, Iterable
 
+from .. import sayings, social_gesture
 from . import dialogue, gestures, knowledge as kb, stage2
+from .numbers_vi import find
 
 ROBOT_IDENTITY = "là Robot Hạnh Phúc R1 của Magicwave."
 ROBOT_IDENTITY_TEXT = f"Mình {ROBOT_IDENTITY}"
@@ -67,6 +69,7 @@ class DialogueState:
     last_fallback_reply: str = ""
     last_event_order: tuple[str, ...] = ()
     turn_notes: list[str] = field(default_factory=list)
+    face_asked: set = field(default_factory=set)  # names that were asked once whether the robot may know the face again
 
     def reset(self) -> None:
         self.active_event_id = None
@@ -84,6 +87,7 @@ class DialogueState:
         self.last_fallback_reply = ""
         self.last_event_order = ()
         self.turn_notes.clear()
+        self.face_asked = set()
 
     def call_user(self) -> str:
         return self.user_honorific or "bạn"
@@ -280,13 +284,32 @@ _SPEAKER_SUBJ = r"(?:mình|em|tôi|tui|tớ|con|cháu|mệ|ông|bà|bác|chú|c�
 _ASK_NAME_Q = r"(?:tên\s+(?:là\s+)?(?:gì|chi)|là\s+ai)"
 _ASKS_MEMORY_KW = r"(?:nhớ|biết|đoán)"
 
+# What may stand before and behind a question about the robot, without marks. Any other word means that it asks something else.
+_CALLED = r"(?:(?:em |chú |bé )?robot|bạn|cậu|r1)"
+_ME = r"(?:mình|em|con|cháu|tôi|tớ|tui|cô|chú|bác|anh|chị|mọi người|cả nhà|(?:các|mấy) (?:bạn|bé|em|con|cháu)(?: nhỏ)?|khách)"
+_OPENING = (rf"(?:(?:(?:xin )?chào|hello|hi|hey|alo|a lô)(?: {_CALLED})?(?: (?:nha|nhé|nè|ơi))? )?"
+            rf"(?:(?:à|ừ|ủa|ê|này|thế|vậy|thì|còn|{_CALLED} ơi|(?:cho (?:{_ME} )?)?hỏi(?: (?:chút|xíu|tí))?) )*")
+_CLOSING = (rf"(?: (?:vậy|thế|ạ|nhỉ|hả|hở|nè|ta|đi|nha|nhé|với|xem|nào|coi|không|hông|nữa|khác|(?:{_CALLED})(?: ơi)?|"
+            rf"(?:cho|với) {_ME}(?: (?:cùng )?(?:nghe|biết|xem))?))*")
+_TALENT = r"(?:tài(?: lẻ| năng)?|biệt tài|năng khiếu|khả năng|năng lực|chức năng|tính năng|kỹ năng)"
+# "Bạn làm gì vậy?" asks what it does just now: only with a word for being able to, or for help.
+_SKILLS_ASK = re.compile(
+    rf"{_OPENING}(?:(?=.*\b(?:có thể|biết|được|giúp|hỗ trợ)\b){_CALLED}(?: (?:có thể|có|còn|thì|cũng|biết))* (?:làm|giúp|hỗ trợ)"
+    rf"(?: (?:được|giúp|cho|làm|{_ME}))* (?:(?:những|các|mấy|cái|việc|trò|chuyện|thứ) )*(?:gì|chi)(?: được)?"
+    rf"|{_CALLED} (?:có|còn)(?: (?:những|các|mấy))? {_TALENT}(?: (?:gì|nào|chi|đặc biệt|hay|làm|được))+"
+    rf"|{_CALLED} giỏi (?:nhất )?(?:(?:cái|việc|về|làm) )*gì(?: nhất)?"
+    rf"|(?:(?:giới thiệu|kể|nói)(?: (?:cho|với) {_ME}(?: (?:nghe|biết|xem))?)? (?:về )?)?(?:(?:những|các) )?{_TALENT} (?:của )?{_CALLED}"
+    rf"(?: (?:là|có|gồm)(?: những)? gì)?){_CLOSING}")
+_INTRO_ASK = re.compile(
+    rf"{_OPENING}(?:{_CALLED} )?(?:(?:hãy|thử|tự|có thể|mời) )*(?:giới thiệu|(?:nói|kể)(?=.* về ))(?: (?:cho|với) {_ME}(?: (?:nghe|biết|xem))?)?"
+    rf"(?: (?:một|chút|xíu|tí|đôi|vài|câu|lời|nét|sơ|qua|ngắn gọn))* (?:về )?"
+    rf"(?:(?:chính )?bản thân(?: (?:của )?(?:mình|{_CALLED}))?|(?:chính )?(?:mình|{_CALLED})){_CLOSING}")
 _ROBOT_ID_RE = re.compile(
-    rf"(?:^(?:ê |ủa |này |cho hỏi |hỏi chút )*(?:{_ROBOT_SUBJ}\s+ơi[, ]+)?{_ROBOT_SUBJ}\s+(?:{_ASK_NAME_Q}|là\s+robot\s+gì)\b|"
+    rf"(?:^{_OPENING}{_ROBOT_SUBJ}\s+(?:{_ASK_NAME_Q}|là\s+robot\s+gì)\b|"
     rf"\btên\s+(?:đầy\s+đủ\s+)?(?:của\s+)?(?:(?:em|chú|bạn|cậu|anh|bé)\s+)?(?:robot|người\s+máy|r1|{_ROBOT_SUBJ})\s+(?:là\s+gì|có\s+phải\s+là?\s+r1)|"
     rf"\b(?:cho\s+(?:cô|chú|ông|bà|bác|anh|chị)\s+hỏi\s+)?(?:cháu|con|em|mày|bạn)\s+là\s+(?:ai|người\s+máy|robot)\b|"
     rf"\b{_ROBOT_SUBJ}\s+có\s+phải\s+(?:là\s+)?(?:r1|robot)\b|"
-    rf"\b(?:em|bạn|cậu|anh|chú)\s+(?:là\s+robot\s+gì|robot\s+là\s+gì)\b|"
-    rf"\bgiới\s+thiệu\s+bản\s+thân\b)",
+    rf"\b(?:em|bạn|cậu|anh|chú)\s+(?:là\s+robot\s+gì|robot\s+là\s+gì)\b)",
     re.I,
 )
 _HUMAN_ID_QUESTION = re.compile(
@@ -336,6 +359,29 @@ _SPEAKER_NAME_ASK_RE = re.compile(
 )
 
 
+def _bare(text: str) -> str:
+    return " ".join(re.sub(r"[^\w ]+", " ", _nfc_low(text)).split())
+
+
+def asks_about_robot(text: str) -> str | None:
+    """"name", "who", "robot", "owner", "about" or "skills" (sayings.introduce) for a sentence that asks nothing but that."""
+    said = _bare(text)
+    if _SKILLS_ASK.fullmatch(said):
+        return "skills"
+    if _INTRO_ASK.fullmatch(said):
+        return "about"
+    whole = _HUMAN_ID_QUESTION.fullmatch(said) or (found := _ROBOT_ID_RE.match(said)) and re.fullmatch(_CLOSING, said[found.end():])
+    return _identity_kind(said) if whole else None
+
+
+def _identity_kind(said: str) -> str:
+    if re.search(r"\b(?:của (?:ai|công ty|hãng|bên)|thuộc|từ đâu|điều khiển)\b", said):
+        return "owner"
+    if re.search(r"\btên\b", said):
+        return "name"
+    return "robot" if _HUMAN_ID_QUESTION.fullmatch(said) or re.search(r"\b(?:là )?(?:robot|người máy)(?! (?:gì|nào)\b)(?: \w+)?$", said) else "who"
+
+
 def resolve_identity_or_memory_ask(text: str) -> str | None:
     """Deterministic subject guard separating 'robot_identity' from 'memory_get' (speaker name)."""
     low = _nfc_low(text)
@@ -343,11 +389,13 @@ def resolve_identity_or_memory_ask(text: str) -> str | None:
         return None
     if re.search(r"\bcho\s+(?:cô|chú|ông|bà|bác|anh|chị)\s+hỏi\s+(?:cháu|con|em)\s+là\s+ai\b", low):
         return "robot_identity"
-    if _SPEAKER_NAME_ASK_RE.search(low) and not re.search(r"\bgiới thiệu bản thân\b", low):
+    if asks_about_robot(text):
+        return "robot_identity"
+    if _SPEAKER_NAME_ASK_RE.search(low):
         return "memory_get"
     if re.search(r"\b(?:em|chú|bạn|cậu)\s+robot\b|\bngười máy\b", low) and re.search(r"\b(?:tên|là ai|là gì|điều khiển|đến từ đâu)\b", low):
         return "robot_identity"
-    if _HUMAN_ID_QUESTION.fullmatch(low) or _ROBOT_ID_RE.search(low):
+    if _HUMAN_ID_QUESTION.fullmatch(low) or _ROBOT_ID_RE.search(_bare(text)):
         return "robot_identity"
     return None
 
@@ -503,7 +551,10 @@ _EXACT_FAREWELL_RE = re.compile(
 _CHECK_IN_RE = re.compile(
     r"\b(?:nghe\s+(?:rõ|được|mình|tôi|em|con|chú|cô|ông|bà)\s+(?:nói\s+)?(?:không|hông|chưa|hả)|"
     r"mic(?:ro)?\s+(?:còn\s+)?(?:hoạt\s+động|ổn|nghe|được)\s+(?:không|hông)|"
-    r"có\s+đang\s+nghe\s+mình\s+nói)\b",
+    r"có\s+đang\s+nghe\s+mình\s+nói)\b|"
+    r"^(?:(?:alo|a\s+lô|hello|ê|này|bạn|robot|r1|ơi|có|còn|đang|vẫn)[\s,.!?]+)*nghe\s+(?:không|hông)"
+    r"(?:\s+(?:vậy|thế|nhỉ|ạ|bạn|robot|r1|ơi))*[\s.!?]*$|"
+    r"^(?:(?:alo|a\s+lô)[\s,.!?]*)+(?:(?:bạn|robot|r1)(?:\s+ơi)?)?[\s.!?]*$",
     re.I,
 )
 
@@ -561,7 +612,7 @@ def fast_social_act(text: str) -> str | None:
         return "farewell"
     if _EXACT_THANK_RE.fullmatch(q):
         return "thank"
-    if _EXACT_GREET_RE.fullmatch(q):
+    if _EXACT_GREET_RE.fullmatch(q) or social_gesture.read(q) == ("wave", True):
         return "greet"
     return None
 
@@ -951,6 +1002,41 @@ def persona_violation(candidate: str, user_name: str | None = None) -> str | Non
     return None
 
 
+# What can be wrong in a way that harms: only this is worth the wait and the price of the model that judges. Broad on purpose, the rest is small talk.
+_HARMFUL = re.compile(
+    # numbers, money, dates, addresses
+    r"[\d@%]|\b(?:giá|tiền|đồng|nghìn|ngàn|triệu|tỷ|miễn phí|giảm|khuyến mãi|vé|quà|tặng|thưởng|bán|mua|hôm qua|hôm kia|ngày mai|sáng mai|tối nay|chiều nay|sáng nay|"
+    r"hàng ngày|mỗi ngày|cả ngày|lịch|mở cửa|đóng cửa|bắt đầu|kết thúc|số điện thoại|địa chỉ|email|gmail|web|website|facebook|zalo|chấm com)\b"
+    # the event, places, other people
+    r"|\b(?:sự kiện|chương trình|triển lãm|hội chợ|lễ hội|tổ chức|gian hàng|quầy|sân khấu|khu|tầng|phòng|sảnh|cổng|cửa|lối|thang|nhà vệ sinh|bãi xe|bên trái|bên phải|"
+    r"bên kia|phía|đằng|cạnh|đối diện|ở đâu|công ty|nhà tài trợ|nhân viên|bảo vệ|cô chú|ba mẹ|bố mẹ|mẹ|sản xuất|chế tạo|tạo ra|làm ra|nội quy|quy định|được phép|cấm)\b"
+    # what the camera would have to know
+    r"|\b(?:nhìn|trông|ngó|quan sát|camera|ảnh|hình|chụp|quay phim|ghi âm|màu|mặc|đeo|cầm|giơ|ngón|bàn tay|khuôn mặt)\b"
+    r"|\bthấy\b(?! (?:vui|hay|thích|sao|thế nào|ổn|thương|buồn|tốt|thú vị|đỡ|hạnh phúc|khỏe|thoải mái|ấm lòng|nhẹ lòng|mệt|chán|lo|sợ))"
+    # deeds and promises
+    r"|\b(?:sẽ|vừa|đã|để (?:mình|em|con|cháu|tớ|r1)|hứa|gật đầu|lắc đầu|cúi chào|vẫy|bắt tay|thả tim|cử chỉ|động tác|vòng tay|dừng|đếm|đồng ý|xác nhận|liên hệ|đăng ký|giữ chỗ|nhớ rồi|xong)\b"
+    # a life that a robot does not have, and who somebody is
+    r"|\b(?:người thật|con người|bằng xương|tên|sinh ra|lớn lên|hồi (?:nhỏ|bé)|thuở|ngày xưa|gia đình|thuốc|bác sĩ|ký ức|kỷ niệm|từng)\b")
+# The same verbs are harmless in "bạn nghỉ ngơi đi nhé", and a claim behind the robot's own name.
+_OF_ITSELF = re.compile(
+    r"\b(?:mình|em|con|cháu|tớ|tôi|r1)\b(?: (?!bạn\b|cậu\b)\w+){0,4}? (?:gọi|nhờ|báo|gửi|ghi|lưu|nhớ|quên|đặt|thêm|sửa|xóa|đổi|bật|tắt|mở|đóng|tìm|lấy|mang|đưa|dẫn|đi|đến|tới|chạy|quay|"
+    r"ôm|nhảy|múa|kiểm tra|xử lý|chỉ|đọc|làm|ăn|uống|đói|no|ngủ|mệt|đau|bệnh|ốm|khóc|đứng|ngồi|nằm|ở|có|giúp|hỗ trợ|biết|nói được|không thể)\b"
+    r"|\b(?:gọi|nhờ|báo|gửi|ghi|lưu|đặt|thêm|sửa|xóa|đổi|bật|tắt|mở|đóng|tìm|lấy|mang|đưa|dẫn|đi|đến|tới|quay|ôm|kiểm tra|xử lý|làm)\b(?: \w+){0,3} (?:rồi|ngay|liền)\b")
+_NAMED = re.compile(r"(?<![.!?…:“\"] )(?<!^)\b(?!R1\b)[A-ZĐÀ-Ỹ]\w*")  # a word with a capital inside a sentence
+_YES_NO = re.compile(r"\b(?:không|hông|chưa|hả|à|phải không|đúng không)\W*$")
+_MANNERS = re.compile(r"\br1\b(?= (?:đây|nè|nghe|vui|chào|cũng))|\b(?:mình|em|con|cháu|r1) (?:luôn )?(?:ở đây|sẵn sàng)(?: (?:để )?(?:nghe|giúp|trò chuyện))?|\bgiúp gì\b|\bcó gì vui\b")
+
+
+def needs_judge(question: str, candidate: str, user_name: str | None = None) -> bool:
+    """Whether the model has to judge this answer. persona_violation() and the rules of the caller look at every answer. Here the words of the answer decide,
+    and those of the question where a bare yes would claim the same: "Bạn vừa chụp ảnh chưa?" - "Rồi nè!"."""
+    said, asked = _MANNERS.sub(" ", _nfc_low(candidate)), _nfc_low(question)
+    if (_HARMFUL.search(said) or _OF_ITSELF.search(said) or any(number.value != 1 for number in find(said)) or _NAMED.search(candidate.strip())
+            or user_name and _nfc_low(user_name) in said):
+        return True
+    return bool(_YES_NO.search(asked) and len(asked.split()) > 3 or _HARMFUL.search(asked) and not is_direct_conversation(question))
+
+
 _V3_JUDGE_SYSTEM = (
     "Kiểm định viên chất lượng và chống bịa đặt cho robot R1 của Magicwave.\n"
     "Trả SUPPORTED khi câu trả lời tự nhiên, đúng vai robot R1, không bịa số liệu sự kiện/camera/hành động.\n"
@@ -1051,15 +1137,6 @@ def negated_gesture_reply(state: DialogueState, just_performed: bool, turn: int 
     return _pick_fresh_fallback(pool, state, fmt, turn)
 
 
-GREET_SAY = (
-    "Chào {call} nhé!",
-    "Chào {call}! Rất vui được gặp {call}.",
-    "Chào {call}! {self_cap} nghe đây.",
-    "Hế lô {call} nha, hôm nay {call} thế nào?",
-    "Chào {call} nè! Có gì vui kể {self_w} nghe nhé.",
-    "{self_cap} chào {call} nhé! Cần gì {call} cứ hỏi nha.",
-    "Xin chào {call}, {self_w} sẵn sàng trò chuyện rồi nè!",
-)
 THANK_SAY = (
     "Không có gì đâu {call}.",
     "Có gì đâu, {call} cứ gọi {self_w} khi cần nhé.",
@@ -1069,14 +1146,14 @@ THANK_SAY = (
     "Nghe {call} khen {self_w} vui lắm luôn đó!",
     "Vui quá chừng, cảm ơn {call} đã trò chuyện cùng {self_w} nhé!",
 )
-FAREWELL_SAY = (
-    "Tạm biệt {call}, hẹn gặp lại nhé!",
-    "Hẹn gặp lại {call} nha!",
-    "Tạm biệt {call} nhé!",
-    "Bye bye {call}, đi chơi vui vẻ nha!",
-    "Chào tạm biệt {call}, lúc nào ghé lại rủ {self_w} nói chuyện tiếp nhé!",
-    "Hẹn sớm gặp lại {call} nha, chúc {call} một ngày thật vui!",
-)
+
+
+def _addressed(text: str, state: DialogueState) -> str:
+    """A sentence of sayings.py for somebody who is called "bác" or "anh"."""
+    for word, other in (("bạn", state.call_user()), ("mình", state.robot_self())):
+        text = re.sub(rf"\b{word}\b", other, text)
+        text = re.sub(rf"\b{word.capitalize()}\b", other.capitalize(), text)
+    return text
 
 
 def _pick_fresh_fallback(pool: tuple[str, ...], state: DialogueState, fmt: dict[str, str], turn: int) -> str:
@@ -1092,7 +1169,7 @@ def _pick_fresh_fallback(pool: tuple[str, ...], state: DialogueState, fmt: dict[
     return out
 
 
-def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = None, *, reason: str = "", turn: int = 0) -> str:
+def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = None, *, reason: str = "", turn: int = 0, question: str = "") -> str:
     call = state.call_user()
     self_w = state.robot_self()
     fmt = {"call": call, "call_cap": call.capitalize(), "self_w": self_w, "self_cap": self_w.capitalize()}
@@ -1128,18 +1205,13 @@ def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = N
             "Gọi {self_w} là R1 là chuẩn nhất rồi đó {call}!",
         ), state, fmt, turn)
     if act == "check_in":
-        return _pick_fresh_fallback((
-            "{self_cap} nghe rõ {call} rồi nè.",
-            "{self_cap} vẫn đang nghe đây nha {call}!",
-            "Rõ rồi nè {call}, {call} nói tiếp đi nhé!",
-            "{self_cap} ở ngay đây, nghe {call} rõ lắm nha!",
-        ), state, fmt, turn)
+        return _addressed(sayings.pick(sayings.CHECK_IN), state)
     if act == "thank":
         return _pick_fresh_fallback(THANK_SAY, state, fmt, turn)
     if act == "greet":
-        return _pick_fresh_fallback(GREET_SAY, state, fmt, turn)
+        return _addressed(sayings.pick(sayings.GREETING["hello" if state.user_honorific else social_gesture.greets(question)]), state)
     if act == "farewell":
-        return _pick_fresh_fallback(FAREWELL_SAY, state, fmt, turn)
+        return _addressed(sayings.pick(sayings.GOODBYE), state)
     if act == "clarify_needed":
         return _pick_fresh_fallback((
             "{call_cap} đang cân nhắc những lựa chọn nào vậy? Nói rõ hơn để {self_w} giúp nhé.",
@@ -1159,7 +1231,7 @@ def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = N
             "Hình như {call} chưa kể tên cho {self_w} nghe đâu, {call} tên là gì nè?",
         ), state, fmt, turn)
     if act == "robot_identity":
-        return f"{self_w.capitalize()} {ROBOT_IDENTITY}"
+        return _addressed(sayings.introduce(asks_about_robot(question) or _identity_kind(_bare(question))), state)
     chat_pool = (
         "{self_cap} nghe đây, {call} kể thêm cho {self_w} nghe với nhé!",
         "Ừm, {self_w} hiểu rồi nè. {call_cap} muốn nói tiếp điều gì nào?",

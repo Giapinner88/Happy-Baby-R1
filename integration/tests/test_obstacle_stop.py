@@ -21,6 +21,20 @@ from ai_modules.navigation.rolling_approach import DWELL_S, RollingApproach  # n
 SIZE = (1280, 720)
 
 
+@pytest.fixture(autouse=True)
+def cut_surfaces_count(monkeypatch):
+    """The rule for furniture without its foot in the picture is off for now (IGNORE_CUT_SURFACES). It is tested as it is when on."""
+    monkeypatch.setattr(way, "IGNORE_CUT_SURFACES", False)
+
+
+def test_cut_off_furniture_is_passed_over_while_the_switch_is_on(monkeypatch):
+    seen = [(.8, (300, 240, 900, 719), "desk")], SIZE, floor
+    assert [t["word"] for t in way.things_on_floor(*seen)] == ["desk"]
+    monkeypatch.setattr(way, "IGNORE_CUT_SURFACES", True)
+    assert way.things_on_floor(*seen) == []
+    assert [t["word"] for t in way.things_on_floor([(.8, (300, 240, 900, 719), "person")], SIZE, floor)] == ["person"]   # people always count
+
+
 def floor(x, y):
     """A camera without a lens: row 720 is 0.6 m away, row 360 the horizon, 1 m is 500 px wide."""
     return None if y <= 370 else (.6 * 360 / (y - 360), (640 - x) / 500)
@@ -589,7 +603,7 @@ def test_the_sentence_at_the_desk_asks_for_nothing_and_changes():
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
-def test_the_arm_stays_at_the_side_when_the_object_stands_on_something(side):
+def test_the_arm_extends_and_the_elbow_does_not_stay_behind(side):
     folder = ROOT / "assistant/app/experiments/r1_target_control"
     sys.path.insert(0, str(folder))
     from vision_geometry import plan_point
@@ -597,12 +611,11 @@ def test_the_arm_stays_at_the_side_when_the_object_stands_on_something(side):
     control, vision = (json.loads((folder / n).read_text()) for n in ("config.json", "vision_config.json"))
     from control import JOINTS
     joints = dict(zip(JOINTS, control["default_arm_rad"] + [0., 0.]), waist_roll_joint=0., waist_yaw_joint=0.)
-    urdf, reach = ROOT / "assistant/app/assets/R1.urdf", {}
-    for tucked in (False, True):
-        plan = plan_point([1.2, .3 if side == "left" else -.3, .1], joints, urdf, control, vision, head_required=False, tucked=tucked)
+    urdf = ROOT / "assistant/app/assets/R1.urdf"
+    for height in (.1, -.5):   # until 2026-12-26 a hanging arm got the pose nearest to it: the elbow behind the body
+        plan = plan_point([1.2, .3 if side == "left" else -.3, height], joints, urdf, control, vision, head_required=False)
         assert plan["status"] == "planned" and plan["details"]["selected_arm"] == side
-        reach[tucked] = point_fk(urdf, side, plan["joints_rad"], control)[0][0]
-    assert reach[True] < reach[False] - .12
+        assert point_fk(urdf, side, plan["joints_rad"], control)[0][0] > .4
 
 
 def test_the_sentences_name_what_is_sure_and_never_repeat_the_last_one():
@@ -800,3 +813,37 @@ def test_a_refusal_and_time_end_it():
     run_tool(c, "approach_object", "bình cứu hỏa", {"status": "blocked", "answer": "x"})
     c._way = (*c._way[:2], c._way[2] - 61)
     assert c.expected("đi tiếp đi") is None
+
+
+def test_one_stray_tall_label_does_not_erase_low_or_latch_wide():
+    slippers = dict(thing(.5, .15, -.15, "slippers", .446, cut=True), low=True, wide=False)
+    shoes = dict(thing(.5, .15, -.15, "shoes", .35, cut=True), low=True, wide=False)
+    chair = dict(thing(.5, .4, -.4, "office chair", .358, cut=True), low=False, wide=True)
+    c = corridor(pictures=[[slippers], [shoes], [chair]])
+    (t,) = c.things
+    assert t["word"] == "slippers" and t["low"] and not t["wide"]
+    # A real chair seen consistently flips low=False and wide=True
+    c.see(.8, [dict(chair, score=.55)], .8)
+    assert not c.things[0]["low"] and c.things[0]["wide"]
+    # A person always overrides low immediately
+    c2 = corridor(pictures=[[slippers], [dict(thing(.5, word="person", score=.3), low=False)]])
+    assert c2.things[0]["word"] == "person" and not c2.things[0]["low"]
+
+
+def test_bare_floor_accounts_for_jammed_left_camera_rim():
+    import numpy as np
+    # Synthetic jammed left rim: dark corner (0..120), bright rim (120..200), dark floor (200..1280)
+    img = np.full((720, 1280, 3), 38, dtype=np.uint8)
+    img[560:, :120] = 10
+    img[560:, 120:200] = 95
+    rim = way.left_bezel(img)
+    assert 195 <= rim <= 210
+    # Unobstructed frame returns 0
+    assert way.left_bezel(np.full((720, 1280, 3), 80, dtype=np.uint8)) == 0
+    # Real live detections from approach1 (0.275) and approach3 (0.771) are dropped as bare floor with the rim offset
+    assert way.things_on_floor([(0.771, (189.6, 392.4, 1249.4, 718.1), "desk")], SIZE, floor, left_edge=rim) == []
+    assert way.things_on_floor([(0.275, (218.4, 327.0, 1233.4, 717.7), "desk")], SIZE, floor, left_edge=rim) == []
+    # Without a rim, the same wide close boxes are still kept
+    assert len(way.things_on_floor([(0.771, (189.6, 392.4, 1249.4, 718.1), "desk")], SIZE, floor, left_edge=0)) == 1
+    # A real desk in front (not spanning to the right edge) stays an obstacle even with the rim
+    assert len(way.things_on_floor([(0.75, (220, 240, 920, 719), "desk")], SIZE, floor, left_edge=rim)) == 1

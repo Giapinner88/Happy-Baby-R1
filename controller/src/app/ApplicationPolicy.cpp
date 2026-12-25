@@ -201,7 +201,9 @@ void Application::RunPolicy(const InputCommand& cmd) {
         move_intent > tuning_.gesture_history_move_threshold;
     const bool history_gesture_ready =
         UpdateHistoryGestureDwell(rs, caps.history_gesture, history_gesture_move_requested);
-    UpdateBaseCommand(cmd, caps, holding);
+    const float search_move_intent = UpdateBaseCommand(cmd, caps, holding);
+    const bool autonomous_base_requested =
+        search_move_intent > tuning_.gesture_history_move_threshold;
 
     // Giữ hướng khi đi thẳng: có thể ghi đè cmd_yaw_ bằng lệnh sửa (no-op nếu tắt).
     ApplyHeadingHold(rs);
@@ -209,7 +211,8 @@ void Application::RunPolicy(const InputCommand& cmd) {
 
     const UpperBodyCommand ub = UpdateUpperBody(
         cmd, rs, caps, holding, move_intent,
-        history_gesture_ready, history_gesture_move_requested);
+        history_gesture_ready, history_gesture_move_requested,
+        autonomous_base_requested);
 
     if (tick_ % spec::kPolicyDecimation == 0 && !StepPolicy(rs, caps, ub)) return;
 
@@ -342,8 +345,8 @@ void Application::OnWalkOwnerChange() {
 }
 
 // Lệnh vận tốc cho chân: chỉ theo cần analog khi locomotion không bị giữ.
-void Application::UpdateBaseCommand(const InputCommand& cmd, const PolicyOverlayCaps& caps,
-                                    bool holding) {
+float Application::UpdateBaseCommand(const InputCommand& cmd, const PolicyOverlayCaps& caps,
+                                     bool holding) {
     const bool legacy_arm_overlay_supported = caps.legacy_arm;
     const bool h4_overlay_supported = caps.h4;
     const bool history_gesture_contract = caps.history_gesture;
@@ -359,11 +362,12 @@ void Application::UpdateBaseCommand(const InputCommand& cmd, const PolicyOverlay
                                std::abs(requested_yaw) > .05f;
     // Drain the search socket even while the mode refuses it (AssistModeAllowed), so a
     // queued packet cannot be replayed later.
-    search_yaw_.Apply(
+    const bool search_yaw_applied = search_yaw_.Apply(
         requested_vx, requested_vy, requested_yaw, manual_motion,
         cmd.is_active && state_ == AppState::kLocomotion &&
             AssistModeAllowed() && !holding,
         cmd.want_emergency_stop);
+    const float search_move_intent = search_yaw_applied ? std::abs(requested_yaw) : 0.0f;
     const bool teleop_locks_base = tuning_.teleop_lock_base && teleop_runtime_on_ &&
         (legacy_arm_overlay_supported || h4_overlay_supported);
     // APV1 is opt-in, zero-only by default. Preserve manual/START/history/
@@ -384,6 +388,7 @@ void Application::UpdateBaseCommand(const InputCommand& cmd, const PolicyOverlay
     } else {
         cmd_vx_ = cmd_vy_ = cmd_yaw_ = 0.0f;
     }
+    return search_move_intent;
 }
 
 void Application::UpdateWaist(const InputCommand& cmd, const RobotState& rs, bool holding) {
@@ -399,8 +404,10 @@ void Application::UpdateWaist(const InputCommand& cmd, const RobotState& rs, boo
                        !AssistModeAllowed() || !cmd.is_active ||
                        !input_.gamepad().InputActive() || !input_.gamepad().packet_valid();
     // Checked in simulation with the Flat-Plus gait contract only; legs-only policies (R2+X) are not.
+    // Never twist the waist while an arm gesture/manner is still out or handing over.
     const bool may_start = active_ && active_->SupportsWaistYawOverlay() &&
         blend_alpha_ >= 1.0f && cmd_vx_ == 0.0f && cmd_vy_ == 0.0f && cmd_yaw_ == 0.0f &&
+        arm_gesture_.Idle() && gesture_history_release_s_ <= 0.0f &&
         rs.gyro.norm() <= tuning_.gait_stability_gyro_norm &&
         JointVelocityRms(rs) <= tuning_.gait_stability_joint_velocity_rms;
     if (waist_.Update(rs.q[spec::kWaistYawPolicyIdx], may_start, abort, spec::kLoopDt)) {
@@ -414,7 +421,7 @@ void Application::UpdateWaist(const InputCommand& cmd, const RobotState& rs, boo
 Application::UpperBodyCommand Application::UpdateUpperBody(
         const InputCommand& cmd, const RobotState& rs, const PolicyOverlayCaps& caps,
         bool holding, float move_intent, bool history_gesture_ready,
-        bool history_gesture_move_requested) {
+        bool history_gesture_move_requested, bool autonomous_base_requested) {
     const bool legacy_arm_overlay_supported = caps.legacy_arm;
     const bool h4_overlay_supported = caps.h4;
     const bool history_gesture_contract = caps.history_gesture;
@@ -555,16 +562,18 @@ Application::UpperBodyCommand Application::UpdateUpperBody(
                 arm_gesture_.Cancel();
             }
         } else if (guard_bad || h4_history_release_s_ > 0.0f ||
-                   h4_head_release_s_ > 0.0f || history_gesture_move_requested) {
-            // Guard, lệnh di chuyển hoặc H4 handover yêu cầu thu an toàn. Lệnh
-            // lặp mỗi tick phải idempotent để không reset tiến độ quỹ đạo return.
+                   h4_head_release_s_ > 0.0f || history_gesture_move_requested ||
+                   autonomous_base_requested || waist_.Wanted()) {
+            // Guard, lệnh di chuyển, yêu cầu xoay thân/eo hoặc H4 handover yêu cầu thu an toàn.
+            // Lệnh lặp mỗi tick phải idempotent để không reset tiến độ quỹ đạo return.
             arm_gesture_.RetractSafety();
         // Sau khi gesture đã bắt đầu, vẫn cho phép nút/voice yêu cầu thu hoặc
         // đổi gesture. Cửa đứng-yên chỉ chặn lần BẮT ĐẦU từ trạng thái idle.
         } else if (!history_gesture_contract || history_gesture_ready || !arm_gesture_.Idle()) {
             const bool battery_low = tuning_.battery_monitor_enabled &&
                 battery_.Fresh(tuning_.battery_stale_s) && battery_.Soc() <= tuning_.battery_warn_pct;
-            HandleVoiceGesture(voice_gesture_movement_blocked_ || waist_.Owned() || battery_low);
+            HandleVoiceGesture(voice_gesture_movement_blocked_ || autonomous_base_requested ||
+                               waist_.Owned() || waist_.Wanted() || battery_low);
             HandleGestureTrigger(cmd);
         } else if (cmd.want_gesture) {
             std::cout << "[Gesture] bỏ qua slot " << cmd.want_gesture

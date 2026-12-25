@@ -157,7 +157,8 @@ def pause(text, verdict=0.3, prepared=1):
 
 
 def test_a_clear_question_ends_sooner_and_a_bare_sum_a_little_later():
-    assert pause("mười lăm nhân mười lăm bằng bao nhiêu")[0] == 0.85
+    assert pause("mười lăm nhân mười lăm bằng bao nhiêu")[0] == 0.55
+    assert pause("tìm cái ghế đi")[0] == 0.85
     assert pause("mười lăm nhân mười lăm")[0] == 1.1
     assert pause("mười lăm nhân")[0] == pause(None)[0] == 1.3
     assert pause("mười lăm nhân mười lăm", verdict=0.8)[0] == 0.6  # the sound may still end it sooner

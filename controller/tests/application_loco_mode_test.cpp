@@ -285,9 +285,19 @@ struct ApplicationTestAccess {
             Step();
             CHECK(!a.arm_gesture_.MannerActive() || !a.arm_gesture_.MovesArms(a.arm_gesture_.ActiveName()));
         }
-        manner("think");
-        for (int i = 0; i < 2000 && !active("think"); ++i) Step();
-        CHECK(active("think"));
+        manner("listen");   // listening moves only the head
+        for (int i = 0; i < 6000; ++i) {
+            Step();
+            CHECK(!a.arm_gesture_.MannerActive() || !a.arm_gesture_.MovesArms(a.arm_gesture_.ActiveName()));
+        }
+        manner("think");    // thinking moves only the head (never think_nghi_tay_cam)
+        bool saw_think = false;
+        for (int i = 0; i < 6000; ++i) {
+            Step();
+            CHECK(!a.arm_gesture_.MannerActive() || !a.arm_gesture_.MovesArms(a.arm_gesture_.ActiveName()));
+            saw_think |= active("think");
+        }
+        CHECK(saw_think);
         manner("talk");
         for (int i = 0; i < 20000 && !(active("talk") && ArmOffset() > 0.05f); ++i) Step();
         CHECK(active("talk") && ArmOffset() > 0.05f);
@@ -826,7 +836,57 @@ struct ApplicationTestAccess {
         while (!a.arm_gesture_.Idle()) Step();
         joint_dq = 1.0f; Step(); joint_dq = 0.0f;   // the arms still swing out: the dwell starts again
         CHECK(accepted(wave("just_back")));
-        WaitForGestureIdle();
+        WaitForGestureIdle(); Wait(500);
+
+        // Waist turn requested while talk manner is active must retract arms first and never twist early.
+        start_manner();
+        uint32_t waist_seq = 0;
+        auto send_waist = [&](float rad, uint32_t enable) {
+            const WaistYawReceiver::Packet wp{WaistYawReceiver::kMagic, ++waist_seq, rad, enable};
+            sockaddr_in to{};
+            to.sin_family = AF_INET;
+            to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            to.sin_port = htons(static_cast<uint16_t>(std::atoi(std::getenv("P4_WAIST_PORT"))));
+            CHECK(::sendto(fd, &wp, sizeof(wp), 0, reinterpret_cast<sockaddr*>(&to), sizeof(to)) ==
+                  static_cast<ssize_t>(sizeof(wp)));
+        };
+        send_waist(0.5f, 1);
+        for (int i = 0; i < 5; ++i) Step();
+        CHECK(a.waist_.Wanted() && !a.waist_.Owned());
+        int waist_wait = 0;
+        while (!a.waist_.Owned() && waist_wait < 1200) {
+            if (waist_wait % 25 == 0) send_waist(0.5f, 1);
+            Step();
+            if (!a.arm_gesture_.Idle()) CHECK(!a.waist_.Owned());
+            ++waist_wait;
+        }
+        CHECK(waist_wait < 1000 && a.arm_gesture_.Idle() && a.waist_.Owned());
+        for (int i = 0; i < 2000 && a.waist_.Owned(); ++i) {
+            if (i % 25 == 0) send_waist(0.0f, 0);
+            Step();
+        }
+        CHECK(!a.waist_.Owned());
+        manner(""); Wait(500);
+
+        // Search yaw (circle/body turn) requested while talk manner is still marked active must retract fast.
+        start_manner();
+        int yaw_wait = 0;
+        while (std::fabs(a.cmd_yaw_) <= 1e-4f && yaw_wait < 1200) {
+            if (yaw_wait % 25 == 0) {
+                const WaistYawReceiver::Packet p{0x31593450, ++seq, 0.3f, 1};
+                sockaddr_in to{};
+                to.sin_family = AF_INET;
+                to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                to.sin_port = htons(static_cast<uint16_t>(std::atoi(std::getenv("P4_YAW_PORT"))));
+                CHECK(::sendto(fd, &p, sizeof(p), 0, reinterpret_cast<sockaddr*>(&to), sizeof(to)) ==
+                      static_cast<ssize_t>(sizeof(p)));
+            }
+            Step();
+            if (!a.arm_gesture_.Idle()) CHECK(a.cmd_yaw_ == 0.0f);
+            ++yaw_wait;
+        }
+        CHECK(yaw_wait < 1000 && a.arm_gesture_.Idle() && std::fabs(a.cmd_yaw_) > 1e-4f);
+        manner("");
         a.voice_gesture_owner_.Close();
         ::close(fd);
     }

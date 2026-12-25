@@ -164,17 +164,23 @@ class Models:
     def ahead(self, *questions) -> None:
         """Ask (messages, options) now; the same question later gets this answer. Qwen has one slot, so there it would only queue."""
         self._early = {}
-        if self._awake() == "openai":
-            self._early = {_key(messages, options): self._pool.submit(self._ask, messages, **options) for messages, options in questions}
+        if self._awake() == "openai":  # and nobody else: when it fails, only the question that is needed goes to Qwen, not all of them at once
+            self._early = {_key(messages, options): self._pool.submit(self._ask, messages, others=False, **options) for messages, options in questions}
 
     def __call__(self, messages, **options):
         early = self._early.pop(_key(messages, options), None)
-        text, names = early.result() if early is not None else self._ask(messages, **options)
+        failed = []
+        try:
+            text, names = early.result() if early is not None else self._ask(messages, **options)
+        except Exception:
+            if early is None or self._awake() is None:
+                raise
+            failed, (text, names) = ["openai"], self._ask(messages, **options)
         if (told := answered.get()) is not None:
-            told += names
+            told += [*failed, *names]
         return text
 
-    def _ask(self, messages, **options):
+    def _ask(self, messages, *, others=True, **options):
         """(the answer, the models that were asked for it)"""
         failure, asked = None, []
         for name, ask in self._models:
@@ -188,6 +194,8 @@ class Models:
                 rest = REST_S if len(self._models) > 1 else REST_ALONE_S
                 self._resting[name] = time.monotonic() + rest
                 logger.warning("KB002: {} failed ({}: {}), not asked for {:.0f}s", name, type(error).__name__, error, rest)
+                if not others:
+                    break
         raise failure or TimeoutError("every model rests")
 
 

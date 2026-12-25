@@ -116,7 +116,7 @@ def test_no_look_without_a_plain_request(text):
 
 def test_sum_needs_no_model_and_no_camera():
     w = World()
-    assert "âm 61" in w.ask("92 trừ 153 bằng bao nhiêu?").said[0]
+    assert "âm 61" in w.ask("92 trừ 153 bằng bao nhiêu?").said[0].lower()
     assert "13 phút" in w.ask("14 giờ 35 bắt đầu, mất 48 phút, lúc 15 giờ 10 còn mấy phút?").said[0]
     assert w.asked == [] and w.looks == 0
 

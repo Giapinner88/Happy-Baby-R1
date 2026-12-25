@@ -67,7 +67,8 @@ def waits(verdict=0.3, prepared=1, **turn):
 
 
 def test_the_waits_are_those_of_the_servers_words():
-    assert waits(local_text=WHOLE)[0] == waits(text=WHOLE)[0] == 0.85
+    assert waits(local_text=WHOLE)[0] == waits(text=WHOLE)[0] == 0.55
+    assert waits(text="tìm cái ghế đi")[0] == 0.85
     assert waits(local_text=SUM)[0] == waits(text=SUM)[0] == 1.1
     assert waits(local_text="mười tám nhân")[0] == waits(local_text="")[0] == waits()[0] == 1.3
     assert waits(local_text=WHOLE, prepared=3)[0] == waits(text=WHOLE, prepared=3)[0] == 2.4
@@ -75,7 +76,7 @@ def test_the_waits_are_those_of_the_servers_words():
 
 def test_the_servers_words_count_as_soon_as_they_are_there():
     assert waits(text=SUM, local_text=WHOLE)[0] == 1.1
-    assert waits(text=WHOLE, local_text="mười tám nhân")[0] == 0.85
+    assert waits(text=WHOLE, local_text="mười tám nhân")[0] == 0.55
     assert waits(text="", local_text=WHOLE)[0] == 1.3
 
 
@@ -88,7 +89,7 @@ def test_local_words_end_the_turn_before_the_servers_are_there(tmp_path):
     async def story(rig):
         rig.server.late = []
         await rig.say(WHOLE)
-        await rig.quiet(0.75)
+        await rig.quiet(0.45)
         assert not rig.turns.wire.current.confirmed
         await rig.quiet(0.2)
         assert rig.turns.wire.current.confirmed and rig.turns.wire.current.text is None and rig.said == []
@@ -203,7 +204,7 @@ def test_later_words_win_while_nothing_was_said(tmp_path, soon):
     async def story(rig):
         rig.server.late = []
         await rig.say("bạn thích màu gì")
-        await rig.quiet(0.6)
+        await rig.quiet(0.4)
         await rig.until(lambda: rig.local.asked)
         rig.server.release()
         await rig.quiet(LONG)

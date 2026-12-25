@@ -24,9 +24,9 @@ from test_evidence_dispatch import World  # noqa: E402  the same fake camera, mo
 
 # Every file of kb002/ and hybrid/ is in one of these lists, so that a new one cannot slip in unchecked.
 CORE_RUNTIME = ("__init__.py", "arithmetic.py", "claim_check.py", "counting.py", "dialogue.py", "digits.py", "dispatch.py", "evidence.py",
-                "eyes.py", "gestures.py", "hand_model.py", "knowledge.py", "looking.py", "memory.py", "numbers_vi.py", "people.py", "router.py", "stage2.py", "v3.py", "rag_v4.py", "tts_norm_vi.py")
+                "eyes.py", "face_model.py", "gestures.py", "hand_model.py", "knowledge.py", "looking.py", "memory.py", "numbers_vi.py", "people.py", "router.py", "stage2.py", "v3.py", "rag_v4.py", "tts_norm_vi.py")
 LAB_RUNTIME = ("__init__.py", "budget.py", "filler.py", "perception.py", "trace.py", "vlm.py")
-LOOKING = ("counting.py", "digits.py", "hand_model.py", "people.py", "perception.py")  # they load models, in a process of their own
+LOOKING = ("counting.py", "digits.py", "face_model.py", "hand_model.py", "people.py", "perception.py")  # they load models, in a process of their own
 RUNTIME = [*(CORE / n for n in CORE_RUNTIME), *(HYBRID / n for n in LAB_RUNTIME)]
 # Offline tools and judges. They have no need of a particular machine either, so they are held to the same rule.
 TOOLS_CHECKED = ("knowledge_import.py", "metrics.py", "oracle.py", "splits.py", "vision_split.py", "person_admin.py")

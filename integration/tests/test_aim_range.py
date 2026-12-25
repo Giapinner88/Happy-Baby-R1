@@ -262,9 +262,9 @@ def test_the_bare_floor_called_a_desk_carries_nothing(code):
     box = box_of(code, q, 2., 0., .75, SIZES["laptop"])
     with np.load(CALIBRATION) as cal:
         lens = cal["camera_matrix"], cal["dist_coeffs"]
-    alone, floor, desk = (object_range("laptop", box, WH, *lens, body_camera(code, q), furniture=f) for f in (
-        (), [(.86, (5., box[3] - 40, 1275., 720.), "desk")], [(.86, (90., box[3] - 40, 1275., 720.), "desk")]))
-    assert alone == floor and floor["furniture"] is None and desk["furniture"] == "desk"
+    alone, floor, cut, desk = (object_range("laptop", box, WH, *lens, body_camera(code, q), furniture=f) for f in (
+        (), [(.86, (5., box[3] - 40, 1275., 720.), "desk")], [(.86, (90., box[3] - 40, 1275., 720.), "desk")], [(.86, (90., box[3] - 40, 1275., 700.), "desk")]))
+    assert alone == floor == cut and floor["furniture"] is None and desk["furniture"] == "desk"   # `cut`: for now a desk without its foot carries nothing
 
 
 def test_a_nearer_target_never_takes_anything_out_of_the_way_of_the_obstacle_stop():

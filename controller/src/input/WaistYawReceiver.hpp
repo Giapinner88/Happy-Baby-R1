@@ -30,6 +30,7 @@ public:
     ~WaistYawReceiver(){if(fd_>=0)::close(fd_);}
 
     bool Owned() const {return owned_;}
+    bool Wanted() const {return enable_ && !latched_;}
     float Target() const {return pos_;}
 
     // Once per control tick of the policy. measured: waist yaw now. may_start: standing, zero velocity command and a

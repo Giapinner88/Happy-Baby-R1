@@ -17,12 +17,15 @@ BELOW_M = .30    # a thing whose foot was only ever below the picture, or a pers
 SIDE_M = .30      # nothing of an arm that is more than 0.2 m ahead is farther to the side, except the hands of the heart
 FRESH_S = 5.      # the watcher makes two pictures a second
 TURNED_DEG = 5.
+FLOOR_FOOTWEAR = frozenset({"slippers", "shoes", "shoe", "sandal", "sandals", "flip-flops", "sock", "socks"})
 
 
 def hit(gesture, things):
     """The nearest of `things` ({'distance_m', ...}) that the arms would reach, or None. They pass over what is low."""
     room = REACH_M.get(gesture, max(REACH_M.values())) + MARGIN_M
-    return min((t for t in things if t["distance_m"] < room and not t.get("low")), key=lambda t: t["distance_m"], default=None)
+    return min((t for t in things if t["distance_m"] < room and not t.get("low")
+                and not (t.get("word") in FLOOR_FOOTWEAR and "person" not in t.get("votes", {}))),
+               key=lambda t: t["distance_m"], default=None)
 
 
 class Front:
@@ -46,7 +49,7 @@ class Front:
         """The robot stands somewhere else now."""
         self.corridor, self.seen_s, self.heading = obstacle_stop.Corridor(), -math.inf, None
 
-    def see(self, record, heading_deg, found, size, moved_s=-math.inf):
+    def see(self, record, heading_deg, found, size, moved_s=-math.inf, left_edge=0):
         """One picture of the watcher with the state of the robot. `moved_s`: when it was last moved by somebody else."""
         from ai_modules.vision.range_calibration import ground_plane_distance
         stamp = record["rpc_midpoint_proxy_monotonic_s"]
@@ -62,7 +65,7 @@ class Front:
         if self.heading is None:
             self.heading = heading_deg
         self.corridor.move(stamp, 0., 0.)
-        self.corridor.see(stamp, obstacle_stop.things_on_floor(found, size, floor), stamp)
+        self.corridor.see(stamp, obstacle_stop.things_on_floor(found, size, floor, left_edge=left_edge), stamp)
         self.seen_s = stamp
 
     def things(self, now):

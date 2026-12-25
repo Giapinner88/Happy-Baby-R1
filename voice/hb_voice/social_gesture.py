@@ -50,6 +50,16 @@ def read(text: str) -> tuple[str, bool] | None:
     return None
 
 
+_SEVERAL = re.compile(r"\b(?:chúng|tụi|bọn|các|cả nhà|cả lớp|mọi người)\b")
+_CHILD = re.compile(r"\b(?:con|cháu|bé)\b")
+
+
+def greets(text: str) -> str:
+    """Who greets: a group of sayings.GREETING."""
+    said = normalize("NFC", text or "").lower()
+    return "several" if _SEVERAL.search(said) else "child" if _CHILD.search(said) else "hello"
+
+
 def _robot_meant(words: list[str]) -> bool | None:
     """Who the last person in these words is: the robot, somebody else, or None for nobody."""
     if "ơi" in words:

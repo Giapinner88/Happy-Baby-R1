@@ -212,6 +212,8 @@ async def confirm_order(tool):
 
 async def task_runs():
     """Whether a walk, a search, pointing or a gesture runs. Not known counts as yes."""
+    if _running_after:
+        return True
     try:
         return (await asyncio.to_thread(call, "/status", {})).get("active") is not False
     except Exception:
@@ -227,24 +229,30 @@ async def begin_now():
         return False
 
 
-AFTER_S, AFTER_POLL_S = 60., .5  # the longest hold of the arm is 12 s
+AFTER_S, AFTER_POLL_S = 60., .25  # the longest hold of the arm is 12 s
 REMARK_S = 8.  # how long the sentence about a failed arm waits for the end of the one before it
 _after = set()
+_running_after = set()  # task_ids that already returned an early "say" result while still active in r1_assistant
 
 
 async def correct(params, task_id):
-    """The answer was given while the arm was on its way. If the arm then did not follow, the end of the task says so, once."""
+    """The answer was given while turning or while the arm was on its way. After a turn, announce the object once the arm holds on it;
+    if the arm then did not follow or the object was lost, the end of the task says so, once."""
     remark = getattr(getattr(params, "llm", None), "remark", None)
     try:
-        end, text = time.monotonic() + AFTER_S, None
+        end, text, said_after = time.monotonic() + AFTER_S, None, False
         while remark is not None and time.monotonic() < end:
             await asyncio.sleep(AFTER_POLL_S)  # not /status/wait: that returns at once while "say" is there
             state = await asyncio.to_thread(call, "/status", {"task_id": task_id})
             if state.get("task_id") != task_id or state.get("replaced_by"):
                 return
+            if not said_after and (say_after := (state.get("say_after") or {}).get("answer")):
+                if await remark(say_after, params.tool_call_id) is not False:
+                    said_after = True
             if not state.get("active"):
                 text = (state.get("result") or {}).get("correction")
                 break
+        _running_after.discard(task_id)
         end = time.monotonic() + REMARK_S
         while text and _newest[0] == params.tool_call_id and time.monotonic() < end:
             if await remark(text, params.tool_call_id) is not False:  # said, or the person has begun something new
@@ -252,6 +260,8 @@ async def correct(params, task_id):
             await asyncio.sleep(min(.2, AFTER_POLL_S))
     except Exception as exc:
         print("r1_assistant: end of the task: %r" % exc, file=sys.stderr, flush=True)
+    finally:
+        _running_after.discard(task_id)
 
 
 PROMISE_S = 125.  # a little longer than the service waits
@@ -336,7 +346,14 @@ async def invoke(params, action, move=None):
             if ended or "say" in state:
                 await waiting.end(params)
                 # "say": the arm is on its way to the object; the task goes on and lowers it without this call
-                await params.result_callback(spoken(dict(state.get("result", state) if ended else state["say"], task_id=task_id)))
+                if not ended:
+                    _running_after.add(task_id)
+                try:
+                    await params.result_callback(spoken(dict(state.get("result", state) if ended else state["say"], task_id=task_id)))
+                except BaseException:
+                    if not ended:
+                        _running_after.discard(task_id)
+                    raise
                 if not ended:
                     after = asyncio.create_task(correct(params, task_id))
                     _after.add(after)

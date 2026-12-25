@@ -62,30 +62,39 @@ class Narration:
     START_S = 5.
     MAX_JOINT_ERROR_DEG = 20.  # arm sag is below 8 deg per joint; beyond this the owner did not let the arm follow
 
-    def __init__(self, agent, say, marker):
-        self.agent, self.say, self.marker = agent, say, Path(marker)
-        self.since = None      # when the sentence was handed over
+    def __init__(self, agent, say, marker, on_point=None):
+        self.agent, self.say, self.marker, self.on_point = agent, say, Path(marker), on_point
+        self.stage = None      # None -> "turning" -> "pointing" (or None -> "pointing"): at most one final sentence
+        self.since = None      # when the current sentence got the speaker
+        self.earlier = False   # whether another sentence was already playing when the current one was handed over
         self.refused = None    # joint error of an arm that did not follow
         self.done = self.heard = self.arrived = self.turned = False
 
-    def start(self, say):
+    def _announce(self, stage, say):
+        """Move speech state forward and start tracking playback of THIS sentence only."""
+        self.stage = stage
         self.earlier = self.speaking()  # another sentence is still playing: ours comes after it
+        self.heard = False              # never reuse heard=True from an earlier utterance such as TURNING
         self.since = time.monotonic()
         say()
 
-    def turning(self, say):
-        """The object was accepted and the body starts to turn to it: `say` replaces the sentence at the start of the arm."""
-        if self.since is None:
+    def turning(self, say, *, final=False):
+        """The object was accepted and a waist or body turn begins: `say` replaces the sentence at the start of the arm.
+        final=False means `say` is only the preliminary TURNING notice, so `on_point` speaks the found sentence at hold.
+        final=True means `say` already is the found/arrived sentence, so `on_point` must never fire after it."""
+        if self.stage is None:
             self.turned = True
-            self.start(say)
+            self._announce("pointing" if final else "turning", say)
 
     def correction(self, error_deg=None, ended=None):
         """{"correction": ...} for the result when the sentence promised a pointing that did not come, else {}.
         The sentence is already the answer of the call, so whoever spoke it says this once the task has ended.
         `ended` is the result of a search, None for a pointing after a walk that failed."""
         error = error_deg if self.refused is None else self.refused
-        if self.since is None:
+        if self.stage is None:
             return {}
+        if ((ended or {}).get("action") or {}).get("status") == "arm_stuck":
+            return {"correction": sayings.pick(sayings.ARM_STUCK)}
         if error is not None and not error <= self.MAX_JOINT_ERROR_DEG:
             return {"correction": sayings.pick(sayings.NOT_POINTED)}
         status = (ended or {}).get("status")
@@ -106,7 +115,7 @@ class Narration:
             if not self.arrived:
                 arm = self.agent("pointing")
                 phase = arm.get("phase")
-                if self.since is None and phase not in ("moving", "holding"):
+                if self.stage is None and phase not in ("moving", "holding"):
                     return
                 if phase == "holding":
                     if not arm["max_joint_error_deg"] <= self.MAX_JOINT_ERROR_DEG:
@@ -115,12 +124,17 @@ class Narration:
                         return
                     self.arrived = True
                     self.agent("hold", seconds=self.HOLD_S)
-                if self.since is None:
-                    self.start(self.say)
+                    if self.stage == "turning" and self.on_point is not None:
+                        self._announce("pointing", self.on_point)
+                        return
+                if self.stage is None:
+                    self._announce("pointing", self.say)
                     return
             speaking = self.speaking()
             if self.earlier:
                 self.earlier = speaking
+                if not speaking:
+                    self.since = time.monotonic()  # START_S counts from when the speaker is free for this sentence
             elif speaking:
                 self.heard = True
             elif self.arrived and (self.heard or time.monotonic() - self.since > self.START_S):
@@ -172,16 +186,21 @@ class RobotBackends:
             raise ValueError("invalid gesture owner reply")
         return result
 
+    # Temporarily disable camera-based front-room refusal for gestures and 360-degree circles (pre-2026-12-25 behavior).
+    # Verbal confirmation before circling still runs in hb_voice. Flip back to True once arm_room is redesigned.
+    FRONT_ROOM_CHECK_ENABLED = False
+
     def start_gesture(self, task):
         if self.config["mode"] == "shadow":
             return {"ok": True, "status": "shadow", "executed": False}
-        things = self._seen_near()
-        if things is None:
-            return {"ok": False, "status": "cannot_see", "answer": sayings.NO_GESTURE}
-        from ai_modules.navigation import arm_room
-        thing = arm_room.hit(task["gesture_id"], things)
-        if thing:
-            return {"ok": False, "status": "no_room", "answer": way_lines.room(thing), "obstacle": thing}
+        if self.FRONT_ROOM_CHECK_ENABLED:
+            things = self._seen_near()
+            if things is None:
+                return {"ok": False, "status": "cannot_see", "answer": sayings.NO_GESTURE}
+            from ai_modules.navigation import arm_room
+            thing = arm_room.hit(task["gesture_id"], things)
+            if thing:
+                return {"ok": False, "status": "no_room", "answer": way_lines.room(thing), "obstacle": thing}
         self.look_ahead(wait=False)
         return self.owner("play", task["request_id"], task["gesture_id"])
 
@@ -403,13 +422,14 @@ class RobotBackends:
 
     def circle_refusal(self):
         """Why the robot cannot turn all the way round where it stands, or None. Asked twice: before the robot asks the person, and before it turns."""
-        if self.config["mode"] == "shadow":
+        if self.config["mode"] == "shadow" or not self.FRONT_ROOM_CHECK_ENABLED:
             return None
         things = self._seen_near()
         if things is None and os.environ.get("HB_SIM_NETNS") != "1":  # only the simulation, which sets this, may turn without that look
             return {"status": "cannot_see", "answer": sayings.pick(sayings.CIRCLE_NOT_BEGUN)}
         thing = min((t for t in things or () if t["distance_m"] < self.TURN_ROOM_M), key=lambda t: t["distance_m"], default=None)
         if thing:
+            print("r1_assistant: circle refused (no_room): %s" % json.dumps(thing, ensure_ascii=False), file=sys.stderr, flush=True)
             return {"status": "no_room", "obstacle": thing, "answer": sayings.pick(sayings.CIRCLE_NO_ROOM)}
         return None
 
@@ -678,6 +698,8 @@ class RobotBackends:
                     closed = self._closed() if state.get("arrived") else state
                 state = dict(closed, legs_used=state.get("legs_used", 0), approach_rounds=rounds)
                 answer = arrived if pointing["status"] == "pointed" else intro + self.POINT_ANSWERS.get(pointing["status"], "")
+                if pointing["status"] == "stuck":  # nothing was said yet: where it is, and then what happened to the arm
+                    answer = pointing.get("correction") or arrived + " " + sayings.pick(sayings.ARM_STUCK)
                 cancelled = pointing["status"] == "cancelled"
                 return dict(state, status="cancelled" if cancelled else "estimated_goal", camera_confirmed=True, object_moved=moved,
                             physical_arrival_verified=False, pointing=pointing, pointing_accuracy_verified=False,
@@ -724,6 +746,7 @@ class RobotBackends:
     WAIST_MAX_DEG = 95.      # what the arm agent accepts
     HEAD_ROOM_DEG = 5.       # as in the search: the waist turns only so far that the head keeps this much of its range
     RELEASE_RETRY_S = 5.     # the arm agent restarts in about 3 s
+    LOWER_S = 9.             # a cancelled arm returns over a desk in 7 s at most; after this it is released where it is
     VOICE_MARKER = "/run/hb/voice_speaking"
     POINT_ANSWERS = {   # when it is "pointed", the answer is the arrival sentence
         "no_position": "mà mình chưa nhìn rõ vị trí nên không chỉ tay được.",
@@ -735,6 +758,13 @@ class RobotBackends:
     def _agent(self, method, timeout_s=2, **params):
         from experiments.r1_object_grounding.p6_onboard.local_bridge import call_agent
         return call_agent({"method": method, "params": params}, timeout_s=timeout_s)
+
+    def _lower_arm(self):
+        """End a pointing after a cancel. Over a desk the arm goes back the way it came ("lowering"), else it is released at once."""
+        try:
+            return self._agent("lower")
+        except Exception:
+            return self._agent("release")
 
     def _release_arm(self, retry_s=0.):
         """The arm counts as free only once the agent confirms that it stopped sending; raises otherwise."""
@@ -766,16 +796,20 @@ class RobotBackends:
         def say():
             said["said"] = _search_answer(task, "found", self._found_distance())  # only now is it known which view was accepted
             progress({"phase": "pointing", "say": {"status": "found", "answer": said["said"]}})
-        narration = Narration(self._agent, say, self.VOICE_MARKER)
+
+        def say_point():
+            said["said"] = _search_answer(task, "found", self._found_distance())
+            progress({"phase": "pointing", "say_after": {"status": "found", "answer": said["said"]}})
+        narration = Narration(self._agent, say, self.VOICE_MARKER, on_point=say_point)
 
         def watch():
             while not over.wait(self.config["poll_s"]):
                 if not cancel.is_set():
-                    if narration.since is None and self._search_wrote("TARGET_TURN"):
-                        narration.turning(lambda: progress({"phase": "turning", "say": {"status": "found", "answer": sayings.TURNING}}))
-                    elif narration.since is None and self._search_wrote("WAIST_TO_TARGET"):
+                    if narration.stage is None and self._search_wrote("TARGET_TURN"):
+                        narration.turning(lambda: progress({"phase": "turning", "say": {"status": "found", "answer": sayings.TURNING}}), final=False)
+                    elif narration.stage is None and self._search_wrote("WAIST_TO_TARGET"):
                         # The waist takes 1.5 to 2.5 s and the first sound 2 s: the voice then comes with the arm, not after it.
-                        narration.turning(narration.say)
+                        narration.turning(narration.say, final=True)
                     narration.step()
         watcher = threading.Thread(target=watch, daemon=True)
         watcher.start()
@@ -829,7 +863,6 @@ class RobotBackends:
         x, y, z = look["point"]
         return [x * math.cos(turned) - y * math.sin(turned), x * math.sin(turned) + y * math.cos(turned), z]
 
-    RAISED_M = -.38  # an object higher than this in the pelvis frame (0.35 m above the floor) stands on something: the arm must not sweep into that
     at_desk = False  # the walk ended in front of furniture
 
     def _point_plan(self, body_point, arm):
@@ -842,16 +875,13 @@ class RobotBackends:
         from vision_geometry import body_to_waist, plan_point
         control, vision = (json.loads((folder / name).read_text()) for name in ("config.json", "vision_config.json"))
         joints = dict(zip(JOINTS, arm["q"]), waist_roll_joint=arm["waist_roll_rad"], waist_yaw_joint=arm["waist_yaw_rad"])
-        def planned(tucked):
-            return plan_point(body_to_waist(body_point, joints, urdf), joints, urdf, control, vision, head_required=False, tucked=tucked)
-        plan = planned(self.at_desk or body_point[2] > self.RAISED_M)
-        if plan["status"] != "planned" and not self.at_desk:
-            plan = planned(False)
+        plan = plan_point(body_to_waist(body_point, joints, urdf), joints, urdf, control, vision, head_required=False)
         if plan["status"] != "planned":
             raise ValueError(plan["status"])
         return {"schema": "r1_target_control.v1", "kind": "arrival_body_point", "joints_rad": plan["joints_rad"],
                 "selected_arm": plan["details"]["selected_arm"], "policy_sha256": control["policy_sha256"],
                 "approximate_target_waist_xyz_m": plan["details"]["approximate_target_waist_xyz_m"],
+                "at_desk": self.at_desk,  # the arm then lifts before it extends; the agent does the same for a raised object nearer than 1 m
                 "range_is_measured": True, "collision_checked": False, "balance_validated": False}
 
     def _point(self, state, cancel, progress, sentence):
@@ -919,13 +949,15 @@ class RobotBackends:
             self.pointing = False
             return {"status": "cancelled", "reason": "cancelled before the arm moved"}
         if waist:  # it takes 1.5 to 2.5 s and the first sound 2 s: the voice then comes with the arm, not after it
-            narration.turning(narration.say)
+            narration.turning(narration.say, final=True)
         worker = threading.Thread(target=execute, daemon=True)
         worker.start()
+        lower_until = None
         while worker.is_alive():
             if cancel.is_set():  # again on every poll: a release that arrives before the target does stops nothing
+                lower_until = lower_until or time.monotonic() + self.LOWER_S
                 try:
-                    self._agent("release")
+                    self._lower_arm() if time.monotonic() < lower_until else self._agent("release")
                 except Exception:
                     pass
             else:
@@ -935,6 +967,9 @@ class RobotBackends:
         error = reply.get("max_joint_error_deg") if narration.refused is None else narration.refused
         if cancel.is_set():
             return {"status": "cancelled", "reason": reply.get("error", "cancelled")}
+        if reply.get("status") == "arm_stuck":
+            return {"status": "stuck", "reason": "something holds the arm",
+                    **({"correction": sayings.pick(sayings.ARM_STUCK)} if narration.stage else {})}
         if narration.refused is not None or reply.get("status") == "command_completed" and (error is None or not error <= narration.MAX_JOINT_ERROR_DEG):
             return {"status": "failed", "reason": "the arm did not follow the command", "max_joint_error_deg": error,
                     **narration.correction(error)}
@@ -995,7 +1030,7 @@ class RobotBackends:
             if self.approach and self.approach.cancel:
                 self.approach.cancel.set()
             if self.pointing:
-                return self._agent("release")
+                return self._lower_arm()
             active = self.search.ACTIVE if self.search else None
             if active:  # still in the find-and-face phase
                 active["cancel"].touch()
@@ -1009,8 +1044,7 @@ class RobotBackends:
             if active:
                 active["cancel"].touch()
             # Release sender promptly even while vision/cloud is finishing.
-            from experiments.r1_object_grounding.p6_onboard.local_bridge import call_agent
-            return call_agent({"method": "release"}, timeout_s=2)
+            return self._lower_arm()
         return {"status": "cancel_requested"}
 
     def free(self, task):

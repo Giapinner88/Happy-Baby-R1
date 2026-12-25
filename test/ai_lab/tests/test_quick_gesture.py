@@ -59,7 +59,7 @@ def test_it_runs_once_and_no_model_is_asked(words, gesture, tmp_path):
         await rig.say(words)
         await rig.quiet(ACT)
         await rig.until(lambda: rig.said)
-        assert rig.ran == ["perform_gesture"] and rig.said[0] in sayings.WITH_GESTURE[gesture] and len(rig.said) == 1
+        assert rig.ran == ["perform_gesture"] and rig.said[0] in (sayings.GREETING["hello"] if gesture == "wave" else sayings.WITH_GESTURE[gesture]) and len(rig.said) == 1
         assert rig.server.asked == [] and rig.server.errors == []
         assert rig.server.conversation == [("user", words), ("assistant", rig.said[0])]
     run(rig_with(tmp_path, answers=STARTED), story)
@@ -107,15 +107,15 @@ def test_a_stop_order_after_it_still_stops(tmp_path):
 
 
 @pytest.mark.parametrize("words, answer, said", [
-    ("vẫy tay đi", {"ok": False, "status": "busy", "answer": "Mình đang dở tay xíu nha."}, "Mình đang dở tay xíu nha."),
-    ("vẫy tay đi", {"ok": False, "status": "disabled"}, "Mình chưa làm động tác đó được, bạn đợi mình xíu rồi thử lại nha."),
-    ("xin chào robot", {"ok": False, "status": "busy", "answer": "Mình đang dở tay xíu nha."}, sayings.INSTEAD["wave"])])
+    ("vẫy tay đi", {"ok": False, "status": "busy", "answer": "Mình đang dở tay xíu nha."}, ("Mình đang dở tay xíu nha.",)),
+    ("vẫy tay đi", {"ok": False, "status": "disabled"}, ("Mình chưa làm động tác đó được, bạn đợi mình xíu rồi thử lại nha.",)),
+    ("xin chào robot", {"ok": False, "status": "busy", "answer": "Mình đang dở tay xíu nha."}, sayings.GREETING["hello"])])
 def test_when_it_does_not_start_the_robot_does_not_claim_it(words, answer, said, tmp_path):
     async def story(rig):
         await rig.say(words)
         await rig.quiet(ACT)
         await rig.until(lambda: rig.said)
-        assert rig.said == [said]
+        assert len(rig.said) == 1 and rig.said[0] in said
     run(rig_with(tmp_path, answers={"perform_gesture": answer}), story)
 
 

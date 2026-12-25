@@ -77,10 +77,10 @@ def test_an_old_picture_never_replaces_a_newer_one():
 
 
 # ---- one turn of the watcher ----
-def record(stamp, head=0., waist=0., speed=0., yaw=0.):
+def record(stamp, head=0., waist=0., speed=0., yaw=0., pitch_speed=0.):
     return {"rpc_midpoint_proxy_monotonic_s": stamp, "state_near_rpc_midpoint_proxy": {
         "q_rad": {"head_yaw_joint": math.radians(head), "waist_yaw_joint": math.radians(waist)},
-        "dq_rad_s": {"head_yaw_joint": 0., "waist_yaw_joint": math.radians(speed)},
+        "dq_rad_s": {"head_yaw_joint": 0., "head_pitch_joint": math.radians(pitch_speed), "waist_yaw_joint": math.radians(speed)},
         "imu_quaternion_wxyz": [math.cos(math.radians(yaw) / 2), 0, 0, math.sin(math.radians(yaw) / 2)], "imu_gyroscope_rad_s": [0, 0, 0]}}
 
 
@@ -143,6 +143,14 @@ def test_it_steps_aside(eye, cause):
 def test_a_fast_turn_is_only_looked_at_while_following(eye):
     w, state = eye
     state.glance = {"record": record(time.monotonic(), speed=60)}
+    assert w.step() and not w.detector.looks
+    w.answer({"op": "follow", "seconds": 5})
+    assert w.step() and w.detector.looks == 1
+
+
+def test_a_fast_pitch_nod_is_only_looked_at_while_following(eye):
+    w, state = eye
+    state.glance = {"record": record(time.monotonic(), pitch_speed=40)}
     assert w.step() and not w.detector.looks
     w.answer({"op": "follow", "seconds": 5})
     assert w.step() and w.detector.looks == 1

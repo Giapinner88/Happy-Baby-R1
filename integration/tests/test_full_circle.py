@@ -200,6 +200,7 @@ def assistant(monkeypatch):
     robot.config = {"mode": "execute", "poll_s": .01, "app_root": str(APP)}
     robot.asked, robot.states, robot.things = [], [], []
     robot.CIRCLE_REST_S = .15
+    robot.FRONT_ROOM_CHECK_ENABLED = True   # off on the robot for now; the check is tested as it is when on
 
     def agent(method, timeout_s=2, **params):
         robot.asked.append((method, params))
@@ -245,6 +246,12 @@ def test_a_thing_that_is_too_near_stops_it_before_it_begins(assistant):
     assistant.things = [{"word": "box", "distance_m": .59}]
     assert assistant.go()["status"] == "no_room"
     assistant.things = [{"word": "box", "distance_m": .6}]
+    assert assistant.go()["status"] == "completed"
+
+
+def test_without_the_front_check_nothing_near_refuses_the_circle(assistant):
+    assistant.FRONT_ROOM_CHECK_ENABLED = False
+    assistant.states, assistant.things = [state(357, "ended")], [{"word": "box", "distance_m": .5}]
     assert assistant.go()["status"] == "completed"
 
 

@@ -170,11 +170,9 @@ def combined_target(ray,capture,urdf,control,vision,*,range_sample=None):
     return {**planned,'details':{**details,**planned['details']}}
 
 
-def plan_point(point,q,urdf,control,vision,*,head_required=True,tucked=False):
+def plan_point(point,q,urdf,control,vision,*,head_required=True):
     """Head and arm joints that aim at a waist_yaw_link point, from the measured joints q.
-    head_required=False: a point below the head range still gets the arm, with the head at its limit.
-    tucked: the elbow stays at the side and only the forearm points, so that the arm does not sweep into a desk right in front:
-    on its way it keeps 0.13 m from an edge that is 0.20 m before the body."""
+    head_required=False: a point below the head range still gets the arm, with the head at its limit."""
     point=np.asarray(point,dtype=float)
     head=solve_head_point(urdf,point,[q['head_pitch_joint'],q['head_yaw_joint']],control,vision)
     details={'approximate_target_waist_xyz_m':point.tolist(),'head':head}
@@ -187,17 +185,13 @@ def plan_point(point,q,urdf,control,vision,*,head_required=True,tucked=False):
     for candidate in sides:
         measured=[q.get(f'{candidate}_{part}_joint') for part in ARM_NAMES]
         seeds=[('configured',None)]
-        if tucked:seeds=[('tucked',[.5,.35 if candidate=='left' else -.35,0.,-.9,0.])]
-        elif vision['try_measured_arm_seed'] and all(v is not None for v in measured):seeds.insert(0,('measured_at_capture',measured))
-        solved=[]
+        # From the hanging arm the solver finds a pose with the elbow behind the body, which hardly looks like pointing: only when the other fails.
+        if vision['try_measured_arm_seed'] and all(v is not None for v in measured):seeds.append(('measured_at_capture',measured))
         for seed_name,seed in seeds:
             arm=point_arm(urdf,candidate,point,control,seed)
             attempts.append({'side':candidate,'seed':seed_name,'angular_error_deg':arm['angular_error_deg'],'solved':arm['solved']})
-            if arm['solved']:solved.append(arm)
-        if not solved:continue
-        if all(v is not None for v in measured):
-            arm=min(solved,key=lambda r:sum((r['joints_rad'][f'{candidate}_{part}_joint']-v)**2 for part,v in zip(ARM_NAMES,measured)))
-        else:arm=min(solved,key=lambda r:r['angular_error_deg'])
+            if arm['solved']:break
+        if not arm['solved']:continue
         joints={**head['joints_rad'],**arm['joints_rad']};validate_target(joints,limits(urdf,control))
         details.update(selected_arm=candidate,arm_fallback_used=candidate!=side,arm=arm,ik_attempts=attempts,
                        untouched_arm_behavior='Held at fresh encoder at stream start by existing sender')

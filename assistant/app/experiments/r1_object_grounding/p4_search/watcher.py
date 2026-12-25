@@ -105,7 +105,8 @@ def view_of(record, heading_deg=None):
     if heading_deg is None:
         w, x, y, z = state["imu_quaternion_wxyz"]
         heading_deg = math.degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
-    speed = math.degrees(max(abs(dq["head_yaw_joint"]), abs(dq["waist_yaw_joint"]), abs(state["imu_gyroscope_rad_s"][2])))
+    speed = math.degrees(max(abs(dq["head_yaw_joint"]), abs(dq.get("head_pitch_joint", 0.)),
+                             abs(dq["waist_yaw_joint"]), abs(state["imu_gyroscope_rad_s"][2])))
     view = {"captured_at_s": record["rpc_midpoint_proxy_monotonic_s"], "body_deg": heading_deg,
             "waist_deg": math.degrees(q["waist_yaw_joint"]), "head_deg": math.degrees(q["head_yaw_joint"])}
     if not all(math.isfinite(v) for v in (speed, *view.values())):
@@ -226,8 +227,11 @@ class Watcher:
         found = self.detector.everything(image, self.floors, tiles, stop=self.paused)
         if record is not None and self.front and still:
             try:
+                from ai_modules.navigation import obstacle_stop
+                left_edge = obstacle_stop.left_bezel(image)
                 with self.front_lock:
-                    self.front.see(record, view["body_deg"], found, (width, height), self.memory.moved_s)
+                    extra = {"left_edge": left_edge} if left_edge else {}
+                    self.front.see(record, view["body_deg"], found, (width, height), self.memory.moved_s, **extra)
             except Exception as error:   # the memory of the search goes on without it
                 self.say("no view of the room for the arms: %r" % error)
         self.memory.add(view, [(score, (x0 / width, y0 / height, x1 / width, y1 / height), word)

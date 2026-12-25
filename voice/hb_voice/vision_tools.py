@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import fcntl
+from contextlib import contextmanager
 import itertools
 import tempfile
 import threading
@@ -127,6 +128,7 @@ class VisionToolController:
         self._capture_lock = asyncio.Lock()
         self._capture_queue = asyncio.Lock()
         self._captures: set[asyncio.Task[CameraCapture]] = set()
+        self._looking_holds = 0
         self._turns = itertools.count(1)
         self._permit = _Permit(next(self._turns))
         self._latency_tracker = latency_tracker
@@ -154,6 +156,10 @@ class VisionToolController:
         permit.check()
         self._taken = permit, capture
         return capture
+
+    def forget_picture(self) -> None:
+        """The words were others after all: no answer is made from the picture that was taken for them."""
+        self._taken = None
 
     def _start_capture(self, permit: _Permit) -> asyncio.Task[CameraCapture]:
         """Capture in a task of its own, which owns the camera until the read ends.
@@ -207,7 +213,16 @@ class VisionToolController:
     @property
     def looking(self) -> bool:
         """A picture is being taken, or waits for the camera: the head stays still, see manners.py."""
-        return bool(self._captures)
+        return bool(self._captures or self._looking_holds)
+
+    @contextmanager
+    def hold_still(self):
+        """Keep `looking` True across multi-shot local look retries so manners do not restart in the gap."""
+        self._looking_holds += 1
+        try:
+            yield
+        finally:
+            self._looking_holds = max(0, self._looking_holds - 1)
 
     async def close_camera_worker(self) -> None:
         await asyncio.to_thread(self._camera_worker.close)

@@ -185,13 +185,14 @@ private:
     PolicyOverlayCaps PolicyCaps() const;
     bool UpdateHistoryGestureDwell(const RobotState& rs, bool history_gesture_contract,
                                    bool history_gesture_move_requested);
-    void UpdateBaseCommand(const InputCommand& cmd, const PolicyOverlayCaps& caps, bool holding);
+    float UpdateBaseCommand(const InputCommand& cmd, const PolicyOverlayCaps& caps, bool holding);
     // HB_new search: waist yaw owned by waist_ (P4_WAIST_PORT); while owned there is no walking velocity.
     void UpdateWaist(const InputCommand& cmd, const RobotState& rs, bool holding);
     UpperBodyCommand UpdateUpperBody(const InputCommand& cmd, const RobotState& rs,
                                      const PolicyOverlayCaps& caps, bool holding,
                                      float move_intent, bool history_gesture_ready,
-                                     bool history_gesture_move_requested);
+                                     bool history_gesture_move_requested,
+                                     bool autonomous_base_requested);
     bool StepPolicy(const RobotState& rs, const PolicyOverlayCaps& caps,
                     const UpperBodyCommand& ub);
     void ShapeMimicTarget(MimicController* mimic,

@@ -70,6 +70,8 @@ Câu nhận lời, câu chờ và câu báo kết quả đi qua một hệ thố
 
 - `voice/hb_voice/sayings.py`: các câu robot tự nói khi làm việc, xếp theo tình huống, và một hàm chọn ngẫu nhiên có trí nhớ chung để không
   lặp. Muốn thêm câu thì thêm vào nhóm ở đây, rồi thêm câu tiếng Nghệ tương ứng vào `voice/config/lines/nghe_an.json`.
+- Câu hỏi robot là ai, tên gì, của ai, làm được gì, "giới thiệu về bản thân đi", lời chào, "alo" và tạm biệt được trả lời ngay bằng câu có sẵn trong
+  `INTRO`, `GREETING`, `CHECK_IN`, `GOODBYE` của file này, không hỏi mô hình. Mỗi câu một ý vì tiếng được giữ theo từng câu. Không đưa thông tin sự kiện vào đây.
 - Câu ở nơi khác: câu trả lời của KB002 trong `voice/hb_voice/kb002/`, câu hỏi trước khi đi hoặc quay vòng trong `voice/hb_voice/movement.py`.
   Các câu này cũng cần câu tiếng Nghệ trong cùng file đó.
 - `voice/hb_voice/waiting.py`: khi nào nói câu đầu, bao lâu nói thêm, khi nào thôi. `Search` cho lúc tìm, `Thinking` cho lúc nghĩ.
@@ -260,17 +262,52 @@ không tự trả lời.
 
 ### Câu có sẵn của robot
 
-Khoảng 260 câu cố định (xác nhận, câu chờ, câu lúc nghĩ, đã thấy, nhờ tránh đường, dừng) được đọc sẵn một lần rồi giữ trên đĩa, nên phát ra
+Khoảng 300 câu cố định (giới thiệu, chào, xác nhận, câu chờ, câu lúc nghĩ, đã thấy, nhờ tránh đường, dừng) được đọc sẵn một lần rồi giữ trên đĩa, nên phát ra
 ngay, không phải chờ giọng đọc 0,8 đến 1,2 giây.
 
 - Chỗ giữ: `/var/lib/hbnew_voice/own_lines` của HB_new. Systemd tạo thư mục này từ `StateDirectory=hbnew_voice`. Bản HB gốc không
   có thư mục này. Gỡ hay quay lại bản cũ cũng không xóa nó, vì âm thanh đã trả tiền.
 - Mỗi giọng có một bộ riêng, tên theo giọng, mô hình đọc và `INSTRUCTIONS` trong `voice/hb_voice/openai_reader.py`. Với giọng tốn phí, đổi một trong các
-  thứ đó thì khoảng 260 câu phải trả tiền làm lại; đổi về giá trị cũ thì dùng lại tiếng cũ. Bộ của ElevenLabs chỉ được làm sau khi ElevenLabs đã nói trong phiên đó.
+  thứ đó thì khoảng 300 câu phải trả tiền làm lại; đổi về giá trị cũ thì dùng lại tiếng cũ. Bộ của ElevenLabs chỉ được làm sau khi ElevenLabs đã nói trong phiên đó.
 - Với giọng tốn phí, các câu còn thiếu được làm lúc yên tĩnh, từng câu một, sau khi robot đã nói câu đầu tiên. Mỗi phiên tối đa 300 lần gọi, mỗi câu
   tối đa 3 lần gọi tính qua mọi phiên. Khi hết tiền thì dừng sau một lần gọi.
 - `chuan_bi_cau = none` tắt việc làm sẵn. Mặc định `auto`: chỉ làm sẵn khi có thư mục cố định.
 - Câu trả lời tự do và lời người nói không bao giờ được giữ.
+
+### Nhớ mặt người quen
+
+Robot gọi tên người đã đăng ký khi người đó chào. Ảnh chỉ được xem trên robot, không gửi đi đâu và không được lưu. Robot chỉ giữ tên,
+đặc trưng khuôn mặt (512 số) và thời điểm gặp gần nhất trong `/var/lib/hbnew_voice/people.json`, quyền 0600. Tên thì nằm trong câu robot nói, nên giọng đọc và mô hình
+trò chuyện trên mạng có thể nhận được tên.
+
+- **Tự đăng ký:** đứng một mình trước robot và giới thiệu "Mình là Nam". Robot hỏi lại tên và xin nhìn mặt để lần sau nhận ra, mỗi tên một lần
+  trong cuộc trò chuyện. Đồng ý bằng lời nào cũng được ("ừ", "đúng rồi, mình là Nam", "Nam đây") trong 30 giây thì robot mới chụp. Từ chối hoặc
+  nói sang chuyện khác thì không chụp và không lưu. Trẻ em phải do người lớn đăng ký bằng ảnh.
+- **Cách chào:** tên gọi có "anh", "chị" thì robot chào "Em chào anh Khánh ạ!", có "cô", "chú", "bác", "ông", "bà" thì xưng "cháu". Chỉ câu chào đổi,
+  các câu sau vẫn "mình" và "bạn". Câu nói nằm ở mục `KNOWN` và `FACE_...` trong `voice/hb_voice/sayings.py`.
+- **Lâu ngày mới gặp:** robot nhớ lần gần nhất nhận ra mỗi người, không giữ lịch sử các lần trước. Từ 12 giờ đến 1 ngày thì chào "hôm nay lại gặp
+  anh", từ 1 ngày trở đi thì "lâu ngày quá". Đổi mốc ở `TODAY_S`, `LONG_S` trong `sayings.py`. Đồng hồ robot chưa đúng giờ thì robot chào như thường.
+- **Tắt máy không mất:** danh sách nằm trên ổ đĩa, còn nguyên khi khởi động lại robot, dịch vụ hoặc cài bản mới.
+- **Đăng ký bằng ảnh**, chạy trên robot bằng người dùng `unitree`:
+
+```bash
+cd /home/unitree/HB_new/voice
+.venv/bin/python tools/nguoi_quen.py them --ma khanh --ten "Khánh" --goi "anh Khánh" anh1.jpg anh2.jpg
+.venv/bin/python tools/nguoi_quen.py xem
+.venv/bin/python tools/nguoi_quen.py thu anh3.jpg
+.venv/bin/python tools/nguoi_quen.py xoa --ma khanh
+```
+
+- Nên dùng 3 đến 5 ảnh nhìn thẳng, khác ánh sáng. Voice đang chạy tự đọc lại danh sách, không cần khởi động lại.
+- Robot chỉ chụp khi có người chào, hỏi "bạn có nhận ra mình không" hoặc đồng ý đăng ký. Danh sách trống thì lời chào không chụp gì.
+- Khi nhận ra, mặt quay nghiêng vừa phải vẫn được. Khi khách tự đăng ký thì phải nhìn thẳng.
+- Không chắc thì robot chào chung: mặt quay đi quá nhiều, ảnh mờ, mặt nhỏ hơn 24 pixel, có hai người đứng ngang nhau, hoặc quá 0,9 giây.
+- Ngưỡng giống nhau là 0,45 (`MATCH` trong `voice/hb_voice/faces.py`). Đo trên 1.000 cặp ảnh LFW: người khác nhau cao nhất 0,265, cùng một
+  người đạt ngưỡng 91 đến 93 %. LFW có ít người Việt và trẻ em, nên cần đo lại bằng người thật trước robot.
+- Đây không phải khóa bảo mật: ảnh in của một người cũng có thể được nhận là người đó.
+
+Mô hình là `buffalo_sc` của InsightFace (SCRFD-500M và MobileFaceNet), **chỉ được dùng phi thương mại**. Đặt hai tệp `faces/` ghi trong
+`voice/config/models.sha256` vào `voice/models/faces/` rồi chạy `./hb_new.sh`. Thiếu tệp thì robot không nhận mặt, mọi thứ khác vẫn như cũ.
 
 ## 2. Yêu cầu trước khi chạy
 

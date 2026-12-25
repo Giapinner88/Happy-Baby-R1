@@ -338,9 +338,9 @@ struct Tuning {
     std::string gesture_voice_marker = "/run/hb/voice_manner";  // hb_voice ghi: listen, think, talk (+ " head")
     float gesture_voice_stale_s  = 1.0f;   // marker cũ hơn ngưỡng này -> coi voice đã dừng/crash
     bool  gesture_voice_auto_start = false; // false: phải double-click A mới bật
-    float gesture_manner_return_min_duration_s = 0.35f;
-    float gesture_manner_return_max_velocity_rad_s = 2.8f;
-    float gesture_manner_return_max_acceleration_rad_s2 = 13.5f;
+    float gesture_manner_return_min_duration_s = 0.55f;
+    float gesture_manner_return_max_velocity_rad_s = 1.8f;
+    float gesture_manner_return_max_acceleration_rad_s2 = 7.0f;
     float gesture_manner_handover_dwell_s = 0.1f;
     float gesture_voice_move_threshold = 0.05f; // có lệnh locomotion lớn hơn ngưỡng -> tắt tay voice
     float gesture_voice_resume_threshold = 0.02f;

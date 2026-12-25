@@ -134,7 +134,10 @@ class Turn:
     loud: float = 0.0        # typical peak of its speech
     trying: bool = False     # KB002 has the question, the server was not asked for an answer yet
     attempt: asyncio.Task | None = None
-    over: asyncio.Event | None = None  # set by confirm(): KB002 may speak and remember
+    over: asyncio.Event | None = None  # see _let_out(): KB002 may speak and remember
+    said_ahead: str | None = None  # the local words that KB002 works on while the server's are still on their way, see _begin_ahead()
+    ahead: asyncio.Task | None = None
+    ready: tuple[str, str] | None = None  # (a sentence of KB002, how the robot says it) whose sound is being made, see _sound_ahead()
     words: asyncio.Event | None = None  # `text` is there
     noted: bool = False      # KB002 keeps something of this turn, see LocalTalk.undo
     went_on: bool = False    # its next answer replaces one that a sound without words cut off
@@ -268,6 +271,7 @@ class TurnWire:
         self.recheck = lambda turn: False  # TurnTaker: the server's words are there. True: the turn is open again
         self.taken_back = lambda turn: False  # TurnTaker: a faint voice took its order back. True: it is heard again as a whole
         self.consent = None  # CameraConsent: it knows which thing was not found
+        self.sound_ahead = lambda text: None  # the reader makes the first sound of this text and keeps it; None: it is not wanted any more
         self.speaking = lambda: False  # whether the speaker plays
         self.may_confirm = lambda: True  # hands-free: the end of the sentence is certain, and "thôi đừng" would be heard
         self.order_line = None  # async (tool) -> the confirmation of an order, see own_lines.py
@@ -338,7 +342,7 @@ class TurnWire:
             if paused and self.ears is not None and not turn.listen_in:
                 self._read_here(turn)
             await self._send(InputAudioBufferCommitEvent(event_id=record.event_id))
-            if self.local is not None and not turn.listen_in and (not self.acting or self._words_first()):
+            if self.local is not None and not turn.listen_in and (not self.acting or self.words_first()):
                 self._try_local(turn)
                 return
         elif self.local is not None and turn.text and turn.thinking is not None and turn.thinking.alone:
@@ -362,6 +366,7 @@ class TurnWire:
                 turn.note("local", f"{ms:.0f} ms" + (f", {self.ears.compare(turn.text, text)}" if turn.text is not None else ""))
                 if self.acting:
                     self._stop_from_here(turn)
+                self._begin_ahead(turn)
         self.ears.read(bytes(turn.audio), lambda: turn.reading is reading, done)
 
         async def late() -> None:
@@ -396,7 +401,7 @@ class TurnWire:
         """No words from the server: KB002 may answer talk that was read here. Single words and numbers are often read wrong, and what the
         robot has just asked, an order or a look needs the server's words, so all that goes to the server as before."""
         said, talk = turn.local_text or "", getattr(self.local, "is_talk", None)
-        if (not self.on or talk is None or len(said.split()) < 2 or self.acting or self._words_first() or numbers_vi.find(said) or not talk(said)):
+        if (not self.on or talk is None or len(said.split()) < 2 or self.acting or self.words_first() or numbers_vi.find(said) or not talk(said)):
             return None, "no words"
         turn.heard_here = said
         try:
@@ -457,7 +462,7 @@ class TurnWire:
         recent = GESTURE_RUNS_S if self._last_tool == GESTURE_TOOL else ACTING_S
         return now - self._ran_at < recent or any(now - began < TOOL_LIMIT_S for began in self._running.values())
 
-    def _words_first(self) -> bool:
+    def words_first(self) -> bool:
         """Nothing runs that a stop order could be for, and the robot has just asked where a thing is or whether it may walk, or it has
         just moved: the words decide."""
         return self.consent is not None and not self._running and (
@@ -468,18 +473,71 @@ class TurnWire:
     def _try_local(self, turn: Turn) -> None:
         self._stop_trying(turn)
         turn.trying, turn.over = True, asyncio.Event()
-        if turn.confirmed:
-            turn.over.set()
+        self._let_out(turn)
         turn.attempt = attempt = asyncio.create_task(self._local_answer(turn), name="hb-local-talk")
         self._tasks.add(attempt)
         attempt.add_done_callback(self._tasks.discard)
 
-    @staticmethod
-    def _stop_trying(turn: Turn | None) -> None:
-        if turn is not None and turn.trying:
+    def _stop_trying(self, turn: Turn | None) -> None:
+        if turn is None:
+            return
+        if turn.trying:
             turn.trying = False
             if turn.attempt is not None:
                 turn.attempt.cancel()
+        self._drop_ahead(turn)
+        if turn.ready is not None:
+            turn.ready = None
+            self.sound_ahead(None)
+
+    # What each step of a turn waits for. Everything else goes on side by side:
+    #     local words      a short pause
+    #     server's words   the same pause
+    #     rules, a look    any words, so the local ones; no order, no tool
+    #     sound (Nano)     the text of the answer
+    #     a paid model     the server's words
+    #     being heard      the end of the turn, the server's words if the answer was made from others, the verdict of the judge if it was asked
+    #     a tool           the server's words and the longer silence of an action, see allow_actions()
+    def _let_out(self, turn: Turn) -> None:
+        """The one place where an answer gets its way out: the person has finished, and the words that it answers are certain."""
+        if turn.over is not None and turn.confirmed and turn.said_ahead is None:
+            turn.over.set()
+
+    def _begin_ahead(self, turn: Turn) -> None:
+        """The robot has read the words itself, and the server's come 0.3 to 0.9 s later. KB002 begins with what needs no paid model: a sum, a fixed
+        answer, a look. It waits before anything can be heard or remembered, and all of it is undone when the server writes other words."""
+        begin, said = getattr(self.local, "prepare", None), turn.local_text or ""
+        if (begin is None or not self.on or not turn.trying or turn.text is not None or turn.ahead is not None or turn.stopped_here
+                or turn is not self.current or not said.strip() or self.acting or self.words_first()
+                or movement.cannot(said) or self._place_in(said)):
+            return
+        turn.said_ahead = said
+        turn.ahead = task = asyncio.create_task(self._put_to_local(turn, said, begin), name="hb-ahead")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def _drop_ahead(self, turn: Turn) -> None:
+        """Nobody will hear what was begun with the local words, and KB002 has never been asked."""
+        task, turn.ahead, turn.said_ahead = turn.ahead, None, None
+        if task is None:
+            return
+        task.cancel()
+        turn.over = asyncio.Event()  # the old one stays shut for whoever still waits at it
+        self._let_out(turn)
+        if turn.noted:
+            turn.noted = False
+            self.local.undo()
+        if turn.ready is not None:
+            turn.ready = None
+            self.sound_ahead(None)
+
+    def _sound_ahead(self, turn: Turn, text: str) -> str:
+        """KB002 has a sentence that it may not say yet: its sound is made meanwhile. Returns the sentence as the active set of lines says it."""
+        if turn.ready is None or text not in turn.ready:
+            turn.ready = text, lines.out(text)
+            turn.note("sentence")
+            self.sound_ahead(turn.ready[1])
+        return turn.ready[1]
 
     async def _local_answer(self, turn: Turn) -> None:
         began, text, why, place, gesture = time.monotonic(), None, "no words", None, None
@@ -490,7 +548,7 @@ class TurnWire:
                 self.local.ready()
                 await asyncio.wait_for(turn.words.wait(), TEXT_S)
             if turn.text and turn.text.strip():
-                place = self.consent.expected(turn.text) if self._words_first() else None
+                place = self.consent.expected(turn.text) if self.words_first() else None
                 place = place or self._place_in(turn.text)
             if place:
                 why = "place"
@@ -510,6 +568,7 @@ class TurnWire:
         except asyncio.TimeoutError:
             turn.late = True
             if self._stop_from_here(turn):
+                self._drop_ahead(turn)
                 return  # _lower() says what came of it
             text, why = await self._answer_from_here(turn)
         except Exception as error:
@@ -517,6 +576,7 @@ class TurnWire:
             why = "failed"
         if not turn.trying or turn.attempt is not asyncio.current_task():
             return
+        self._drop_ahead(turn)  # something else than KB002 has decided
         turn.trying = False
         if text:
             turn.late, turn.answered_here = False, turn.heard_here is not None
@@ -556,7 +616,7 @@ class TurnWire:
         find = getattr(self.local, "quick_gesture", None)
         if find is None or not self._service.has_function(GESTURE_TOOL):
             return None
-        return find(turn.text, social=not self._running and not self._words_first())
+        return find(turn.text, social=not self._running and not self.words_first())
 
     async def _take_gesture(self, turn: Turn) -> bool:
         """The words have just arrived and a rule knows the gesture: no model is asked, or its answer is taken back."""
@@ -597,7 +657,7 @@ class TurnWire:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def _run_gesture(self, turn: Turn, call_id: str, gesture_id: str, lines: tuple[str, ...], instead: str | None) -> None:
+    async def _run_gesture(self, turn: Turn, call_id: str, gesture_id: str, lines: tuple[str, ...], instead: tuple[str, ...] | None) -> None:
         try:
             result = await self._service.run_gesture_tool(call_id, gesture_id)
         except Exception as error:
@@ -615,7 +675,8 @@ class TurnWire:
         turn.trying = False
         if self.hearing or turn is not self.current and turn is not self._pressed or turn.stopped or turn.lowered:
             return
-        await self._local_say(turn, sayings.pick(lines) if started else instead or result.get("answer") or sayings.NO_GESTURE, own=True)
+        said = lines if started else instead
+        await self._local_say(turn, sayings.pick(said) if said else result.get("answer") or sayings.NO_GESTURE, own=True)
         self._asks[-1].ran.add(call_id)  # a promised gesture says its sentence later, see remark()
 
     @staticmethod
@@ -721,25 +782,54 @@ class TurnWire:
         await self._local_say(turn, line, own=True)
 
     async def _ask_local(self, turn: Turn, said: str | None = None) -> tuple[str | None, str]:
+        """KB002 has these words for certain now. What it has begun with the same words goes on, and anything else begins anew."""
+        said = said or turn.text
+        if turn.ahead is not None:
+            if same_words(said, turn.said_ahead) and not turn.ahead.done():
+                task, turn.ahead, turn.said_ahead = turn.ahead, None, None
+                self._let_out(turn)
+                text, why = await task
+                if why != "a model":
+                    return text, why
+                self.local.undo()
+            else:
+                self._drop_ahead(turn)
+        return await self._put_to_local(turn, said, self.local.answer)
+
+    async def _put_to_local(self, turn: Turn, said: str, answer) -> tuple[str | None, str]:
         turn.noted = True
         if self.consent is not None:
             self.local.named = self.consent.named
         if getattr(self.local, "look", None) is not None:
-            self.local.look.may_look = lambda: self._may_look(turn)
+            self.local.look.may_look = lambda: self._may_look(turn, said)
+            self.local.look.may_tell = lambda: self._may_tell(turn, said)
+        if getattr(self.local, "faces", None) is not None:
+            self.local.faces.may_look = lambda: self._may_look(turn, said)
         self.local.watch = lambda step, ms=None, models=(): self._model_step(turn, step, ms, models)
-        return await self.local.answer(said or turn.text, turn.over)
+        self.local.sound_ahead = lambda text: self._sound_ahead(turn, text)
+        return await answer(said, turn.over)
 
-    async def _may_look(self, turn: Turn) -> bool:
-        """The robot may take a picture for itself once the turn has ended, and not while its own arm may be in it. It need not wait for the longer
-        silence before a tool: this picture goes nowhere, and if the person speaks on, there is a new turn with a new picture."""
-        while not turn.confirmed or self._held_back():
+    async def _may_look(self, turn: Turn, said: str) -> bool:
+        """The robot may take a picture for itself as soon as these words ask for it, and not while its own arm may be in it. It need not wait for the
+        end of the turn or for the longer silence before a tool: this picture goes nowhere, and nothing of it is told before _may_tell()."""
+        while self._held_back():
             if turn.refused or turn is not self.current and turn is not self._pressed:
                 return False
             await asyncio.sleep(0.02)
         arm = self._last_tool not in (None, LOOK_TOOL) and time.monotonic() - self._ran_at < GESTURE_RUNS_S
-        if self._running or arm:
+        if self._running or arm or turn.refused or turn is not self.current and turn is not self._pressed:
             return False
-        return self.consent is None or await self.consent.lets_robot_look(turn.text or "")
+        return self.consent is None or self.consent.lets_robot_prepare(said)
+
+    async def _may_tell(self, turn: Turn, said: str) -> tuple[bool, float]:
+        """(whether the robot may use what it saw, when the person had finished). The words are certain now, and they pass every rule of the consent."""
+        over = turn.over
+        while over is not None and not over.is_set() or self._held_back():
+            if turn.refused or turn is not self.current and turn is not self._pressed:
+                return False, 0.0
+            await asyncio.sleep(0.02)
+        ended = time.monotonic()
+        return not turn.refused and (self.consent is None or await self.consent.lets_robot_look(turn.text or said)), ended
 
     def _words_known(self, turn: Turn) -> None:
         """Called when the words of a turn arrive and when the turn ends: with both, the robot can already say something."""
@@ -869,8 +959,8 @@ class TurnWire:
         if self.hearing:
             return "listen"
         turn = self.current if self.on else self._pressed
-        if turn is not None and (turn.stopped or turn.lowered or turn.called_off):
-            return ""  # it says that it stands still, or that its arm is down
+        if turn is not None and (turn.stopped or turn.lowered or turn.called_off or getattr(turn, "taken", False)):
+            return ""  # it stands still, lowers its arm, or just confirmed an order whose tool is about to start
         thinking = turn.thinking if turn is not None else None
         if thinking is not None and thinking.began is not None and not thinking.answered and self._still_thinks(turn):
             return "think"  # also while it says that it thinks
@@ -1160,7 +1250,7 @@ class TurnWire:
             self._commits.append(_Commit(self._pressed, event.event_id))
         elif isinstance(event, ResponseCreateEvent) and event is not self._own and self._press_open:
             self._press_open = False
-            if not self.acting or self._words_first():
+            if not self.acting or self.words_first():
                 self._try_local(self._pressed)
                 return False
         elif isinstance(event, ResponseCreateEvent) and event is not self._own and self._pressed is not None and self._pressed.lowered:
@@ -1277,8 +1367,7 @@ class TurnWire:
         turn.note("confirmed")
         if turn.thinking is not None:
             self._say_that_it_thinks(turn)
-        if turn.over is not None:
-            turn.over.set()
+        self._let_out(turn)
         self._words_known(turn)
         if not turn.await_text:
             held, turn.held = turn.held, []

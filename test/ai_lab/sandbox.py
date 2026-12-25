@@ -78,7 +78,11 @@ def sandbox(loop, counters, latency_s):
     async def async_process(*_args, **_kwargs):
         process()
 
+    from hb_voice import manners
+
     with contextlib.ExitStack() as stack:
+        # Before a picture the voice asks the robot agent how fast the head moves. No robot here: "unavailable", as on a robot without it.
+        stack.enter_context(patch.object(manners, "head_state", lambda *_: None))
         for name in ("connect", "connect_ex", "sendto"):
             stack.enter_context(patch.object(socket.socket, name, network))
         stack.enter_context(patch.object(socket, "getaddrinfo", network))

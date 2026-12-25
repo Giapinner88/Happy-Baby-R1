@@ -59,11 +59,11 @@ def test_id02_self_enroll_restart_and_recognize_new_session(tmp_path):
 
     w = _world(store, cap)
     r1 = w.ask("Mình là An, nhớ tên mình nhé.")
-    assert "An" in r1.said[0] and "đồng ý" in r1.said[0].lower()
+    assert "An" in r1.said[0] and "lần" in r1.said[0]  # it says what the look is for
     assert not calls  # Must NOT capture before consent!
 
     r2 = w.ask("Ừ, được.")
-    assert "đã lưu" in r2.said[0].lower() and "An" in r2.said[0]
+    assert r2.why == "identity_enrolled" and "An" in r2.said[0] and "lưu" not in r2.said[0]
     assert calls == ["enroll"]
 
     # Restart completely new Dispatcher + PersonStore (no chat history!)
@@ -93,11 +93,11 @@ def test_id04_missing_name_then_self_correction_creates_one_profile(tmp_path):
     r1 = w.ask("Nhớ tên mình nhé")
     assert "gọi là gì" in r1.said[0].lower()
     r2 = w.ask("An")
-    assert "An" in r2.said[0] and "đồng ý" in r2.said[0].lower()
+    assert "An" in r2.said[0] and r2.why == "identity_ask_consent"
     r3 = w.ask("Mình là An, à nhầm, Ân")
-    assert "Ân" in r3.said[0] and "đồng ý" in r3.said[0].lower()
+    assert "Ân" in r3.said[0] and r3.why == "identity_confirm_rename"
     r4 = w.ask("Đồng ý")
-    assert "Ân" in r4.said[0] and "đã lưu" in r4.said[0].lower()
+    assert "Ân" in r4.said[0] and r4.why == "identity_enrolled"
     assert len(store.active_profiles()) == 1
     assert store.active_profiles()[0].display_name == "Ân"
 
@@ -128,12 +128,12 @@ def test_id06_third_party_and_multi_face_refused(tmp_path):
 
     w.ask("Mình là An, nhớ tên mình nhé.")
     r_multi = w.ask("Ừ")
-    assert "nhiều người" in r_multi.said[0].lower() and not store.active_profiles()
+    assert "nhiều người" in r_multi.said[0].lower() and r_multi.why == "identity_enroll_failed" and not store.active_profiles()
 
     w2 = _world(store, lambda p: FaceSample(faces=1, quality=0.9, vector=VEC_AN, speaker_confirmed_single=False))
     w2.ask("Mình là An, nhớ tên mình nhé.")
     r_other = w2.ask("Ừ")
-    assert "chưa lưu" in r_other.said[0].lower() or "xác nhận" in r_other.said[0].lower()
+    assert r_other.why == "identity_enroll_failed"
     assert not store.active_profiles()
 
 
@@ -142,18 +142,18 @@ def test_id07_blurry_camera_error_and_write_error_never_claim_saved(tmp_path):
     w_blur = _world(store, lambda p: FaceSample(faces=1, quality=0.2, vector=VEC_AN))
     w_blur.ask("Mình là An, nhớ tên mình nhé.")
     rb = w_blur.ask("Ừ")
-    assert "đã lưu" not in rb.said[0].lower() and "mờ" in rb.said[0].lower() and w_blur.memory_name() == "An"
+    assert rb.why == "identity_enroll_failed" and "chưa" in rb.said[0].lower() and w_blur.memory_name() == "An"
 
     w_err = _world(store, lambda p: FaceSample(error="camera_error"))
     w_err.ask("Mình là An, nhớ tên mình nhé.")
     re_ = w_err.ask("Ừ")
-    assert "đã lưu" not in re_.said[0].lower() and w_err.memory_name() == "An"
+    assert re_.why == "identity_enroll_failed" and "chưa" in re_.said[0].lower() and w_err.memory_name() == "An"
 
     store._inject_write_error = True
     w_disk = _world(store, lambda p: FaceSample(faces=1, quality=0.9, vector=VEC_AN))
     w_disk.ask("Mình là An, nhớ tên mình nhé.")
     rd = w_disk.ask("Ừ")
-    assert "đã lưu" not in rd.said[0].lower() and not store.active_profiles()
+    assert rd.why == "identity_enroll_failed" and "chưa" in rd.said[0].lower() and not store.active_profiles()
 
 
 def test_id08_request_id_dedup_prevents_duplicate_profiles(tmp_path):
@@ -281,7 +281,7 @@ def test_id15_explicit_full_consent_enrolls_directly(tmp_path):
     calls = []
     w = _world(store, lambda p: calls.append(p) or FaceSample(faces=1, quality=0.9, vector=VEC_AN))
     r = w.ask("Mình là An, chụp và lưu đặc trưng mặt mình để lần sau nhận ra nhé")
-    assert "đã lưu" in r.said[0].lower() and "An" in r.said[0]
+    assert r.why == "identity_enrolled" and "An" in r.said[0]
     assert calls == ["enroll"]
     assert len(store.active_profiles()) == 1
 

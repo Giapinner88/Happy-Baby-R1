@@ -1,6 +1,6 @@
 """Every fixed sentence that the robot says of its own, by situation, and the one picker for them.
 
-An answer to a question is not here: that is KB002, a tale or a model. The voice, the assistant service and the simulation all read this
+An answer to a question is not here, only who the robot is and what it can do: the rest is KB002, a tale or a model. The voice, the assistant service and the simulation all read this
 file, so it needs the standard library only and knows nothing of either. Each process has its own memory of what was said.
 
 The sound of PREPARED is made once and kept under the exact words (own_lines.py): another word here is paid for again. Each of them has
@@ -123,6 +123,19 @@ NOT_POINTED = ("Ơ, mà mình chỉ tay chưa được.",
                "À, mà tay mình chưa chỉ được nha.",
                "Tiếc ghê, mình chưa chỉ tay được.",
                "Mà khoan, mình chưa chỉ tay được.")
+# The arm met something on its way: it goes back, so none of them says what it met or that the arm is down already. Rare, so not in PREPARED.
+ARM_STUCK = ("Ui, tay mình vướng rồi, mình không chỉ nữa nha.",
+             "Ơ, tay mình chạm phải cái gì rồi, mình thu tay lại nha.",
+             "Vướng tay rồi, thôi mình không chỉ nữa nha.",
+             "Khoan, tay mình bị vướng, để mình rút tay về nha.",
+             "À, có gì cản tay mình rồi, mình hạ tay xuống nha.",
+             "Chỗ này hơi chật, tay mình vướng nên mình thôi chỉ nha.",
+             "Tay mình mắc rồi bạn ơi, mình không chỉ tiếp đâu.",
+             "Úi, đụng tay rồi, mình dừng chỉ cho an toàn nha.",
+             "Mình đưa tay không tới được, vướng mất rồi, mình thu về nha.",
+             "Ấy, tay mình bị chặn rồi, mình không cố chỉ nữa nha.",
+             "Tiếc ghê, tay mình vướng nên chưa chỉ được, mình bỏ tay xuống nha.",
+             "Hình như tay mình kẹt rồi, bạn đợi mình thu tay lại nha.")
 
 # ---------------------------------------------------------------- to stop, to lower the arm
 # Said to "dừng" and "hạ tay xuống" while the robot begins to do it: none of them says that it is done.
@@ -133,6 +146,32 @@ STOPPED = ("Mình dừng rồi nhé.", "Xong, mình dừng rồi nè.", "Mình n
 IDLE, ARM_DOWN = ("Mình đang đứng yên nè.",), ("Tay mình để xuống sẵn rồi nè.",)
 NOT_STOPPED = "Mình gặp xíu vấn đề, chưa chắc đã dừng hẳn, bạn nói dừng lần nữa giúp mình nhé."  # true, and it does not name the hand controller
 NOT_LOWERED = "Mình gặp xíu vấn đề, tay chưa chắc đã dừng, bạn nói dừng lần nữa giúp mình nhé."
+
+# ---------------------------------------------------------------- who it is, greetings
+# One sentence each, because the reader finds its sound sentence by sentence: introduce() puts two or three of them together.
+# Only what config/prompt.txt says and the code can do. Nothing of an event here, that is only true while it runs. No shaking hands.
+INTRO = {
+    "who": ("Mình là Hạnh Phúc R1, robot của Magicwave nè.", "Mình là robot Hạnh Phúc R1, rất vui được gặp bạn.",
+        "Mình là Hạnh Phúc R1, bạn robot thích trò chuyện nè.", "Hạnh Phúc R1 đây, mình là robot của Magicwave nha.",
+        "Mình là robot Hạnh Phúc R1, đang nói chuyện với bạn nè."),
+    "name": ("Mình tên là Hạnh Phúc R1 nè.", "Tên mình là Hạnh Phúc R1, bạn nhớ nha.", "Bạn cứ gọi mình là Hạnh Phúc R1 nha."),
+    "robot": ("Mình là robot Hạnh Phúc R1, không phải người thật đâu.", "Mình là robot thiệt đó, tên là Hạnh Phúc R1 nha."),
+    "owner": ("Mình là robot của Magicwave nè.", "Mình là Hạnh Phúc R1 của Magicwave nha."),
+    "skills": ("Mình biết trò chuyện, kể chuyện và đố vui nè.", "Mình tìm được đồ vật rồi chỉ tay cho bạn xem nha.",
+        "Mình đi tới được món đồ mà bạn gọi tên nè.", "Mình đếm được ngón tay và đọc được số bạn giơ lên.",
+        "Mình biết làm toán, bạn đố mình thử nha.", "Mình biết vẫy tay, thả tim và tạo dáng chụp hình nè."),
+    "invite": ("Bạn muốn thử cái nào trước nè?", "Bạn muốn mình làm gì thì cứ nói nha.", "Bạn thích gì thì nói mình nghe nha.")}
+_PARTS = {"about": "who skills invite", "skills": "skills skills invite"}
+# None of them says that it waves: the arm may be busy.
+GREETING = {
+    "hello": ("Chào bạn nha, mình vui lắm!", "Xin chào bạn, vui quá trời luôn!", "Chào bạn nhé, hôm nay mình chơi vui nha!",
+        "Chào bạn nha, gặp bạn mình vui ghê!", "Chào bạn, hôm nay bạn vui không nè?", "Chào bạn, mình nghe bạn nói nè.",
+        "Chào bạn nè, nói chuyện với mình nha!", "Chào bạn, bạn muốn chơi gì nào?", "Chào bạn, bạn muốn mình giúp gì nè?"),
+    "several": ("Chào cả nhà nha!", "Chào mọi người, vui quá đi!", "Chào các bạn nha, đông vui ghê!", "Xin chào cả nhà, mình là Hạnh Phúc R1 nè!"),
+    "child": ("Chào bạn nhỏ nha, mình vui lắm!", "Chào bạn nhỏ, bạn muốn nghe kể chuyện không?", "Chào bạn nhỏ nè, chơi với mình nha!")}
+CHECK_IN = ("Mình nghe rõ bạn nè.", "Mình nghe rõ rồi, bạn nói đi nha!", "Mình ở đây nè, nghe rõ bạn lắm.", "Bạn cứ nói nha, mình nghe rõ lắm!")
+GOODBYE = ("Tạm biệt bạn, hẹn gặp lại nha!", "Hẹn gặp lại bạn nha!", "Tạm biệt bạn, chúc bạn một ngày thật vui!",
+    "Chào bạn nha, lúc nào rảnh ghé chơi với mình nữa nhé!")
 
 # ---------------------------------------------------------------- gestures
 WITH_GESTURE = {
@@ -170,7 +209,7 @@ WITH_GESTURE = {
 PROMISED_GESTURE = {  # a gesture that was promised begins
     "wave": "Chào cả nhà nha!", "heart": "Tặng bạn một trái tim nè!", "handshake": "Rất vui được gặp bạn nha!",
     "cool_pose": "Tới lượt tạo dáng ngầu nè!", "determined": "Cố lên nào!", "give_gift": "Một món quà dành cho bạn nè!"}
-INSTEAD = {"wave": "Chào bạn nha, mình vui lắm!", "heart": "Mình cũng quý bạn lắm nha!"}  # when the arm cannot move now
+INSTEAD = {"heart": ("Mình cũng quý bạn lắm nha!",)}  # when the arm cannot move now; a greeting is the same without it
 NO_GESTURE = "Mình chưa làm động tác đó được, bạn đợi mình xíu rồi thử lại nha."
 
 # ---------------------------------------------------------------- something went wrong, or was not understood
@@ -298,15 +337,127 @@ FAR_UNKNOWN = (
     "Mình dừng ở đây chút nha, vẫn chưa tới nơi đâu.")
 
 
+# ---------------------------------------------------------------- people the robot knows again
+# {name}: how the person is called, {you}: anh, chị, cô..., {me}: em or cháu. The question always says what the look is for: to know the face again.
+# KNOWN says nothing about the last meeting: it is also for the first one, and for when the robot does not know how long ago it was.
+KNOWN = {
+    "elder": (
+        "{Me} chào {name} ạ!", "A, {name}! {Me} chào {you} ạ!", "{Me} chào {name}, gặp {you} {me} vui quá!", "Dạ {me} chào {name} ạ, {you} khỏe không ạ?",
+        "{Me} chào {name} nha, hôm nay {you} thế nào ạ?", "Ơ, {name} đây rồi! {Me} chào {you} ạ!", "{Me} chào {name}, {me} nhận ra {you} liền luôn!",
+        "A, {me} chào {name}! Thấy {you} là {me} vui rồi!", "{Me} chào {name} ạ, chúc {you} một ngày thật vui!", "Dạ, {me} chào {name}! {You} ghé chơi với {me} ạ?",
+        "{Me} chào {name} nè, hôm nay trông {you} tươi ghê!", "Dạ {name} ơi, {me} chào {you} ạ!"),
+    "friend": (
+        "Chào {name}, rất vui được gặp lại!", "A, {name} nè! Chào {name} nha!", "Chào {name}, gặp bạn mình vui ghê!", "{name} ơi, chào {name} nha!",
+        "Ơ, {name} đây rồi! Chào bạn nha!", "Chào {name}, mình nhận ra bạn liền luôn!", "Chào {name} nè, hôm nay bạn thế nào?", "A, chào {name}! Bạn ghé chơi với mình hả?",
+        "Chào {name} nha, chúc bạn một ngày thật vui!", "{name} đó hả? Chào {name}, vui quá trời luôn!", "Chào {name}, thấy bạn là mình vui rồi!",
+        "Xin chào {name}, hôm nay mình chơi gì nè?")}
+TODAY_S, LONG_S = 12 * 3600, 24 * 3600  # since the robot last recognised them
+KNOWN_AGAIN = {  # later on the same day, beside KNOWN
+    "elder": (
+        "Lại gặp {name} rồi! {Me} chào {you} ạ!",
+        "{Me} chào {name} ạ, lại gặp {you} rồi, vui ghê!",
+        "A, {name} quay lại rồi! {Me} chào {you} nha!"),
+    "friend": (
+        "Lại gặp {name} rồi! Chào bạn nha!",
+        "Chào {name}, lại gặp bạn rồi, vui ghê!",
+        "A, {name} quay lại rồi nè! Chào {name}!")}
+KNOWN_TODAY = {  # after TODAY_S
+    "elder": (
+        "{Me} chào {name}, hôm nay lại gặp {you} rồi!",
+        "A, hôm nay lại gặp {name}! {Me} chào {you} ạ!",
+        "{Me} chào {name} ạ, hôm nay lại được gặp {you}, {me} vui quá!",
+        "Dạ {me} chào {name}, hôm nay {you} lại ghé chơi với {me} ạ?",
+        "Ơ, {name}! {Me} chào {you}, hôm nay lại gặp {you} rồi ạ!",
+        "{Me} chào {name} nha, hôm nay gặp lại {you} là {me} vui rồi!"),
+    "friend": (
+        "Chào {name}, hôm nay lại gặp bạn rồi!",
+        "A, hôm nay lại gặp {name} nè! Chào bạn nha!",
+        "{name} ơi, hôm nay mình lại gặp nhau rồi, vui ghê!",
+        "Chào {name}, hôm nay bạn lại ghé chơi với mình hả?",
+        "Ơ, {name}! Hôm nay lại được gặp bạn, mình vui quá!",
+        "Chào {name} nha, hôm nay gặp lại bạn vui quá trời!")}
+KNOWN_LONG = {  # after LONG_S
+    "elder": (
+        "Ồ, lâu ngày quá nhỉ {name}? {Me} chào {you} ạ!",
+        "{Me} chào {name} nhá, lâu ngày quá, giờ mới gặp!",
+        "{Me} chào {name}, lâu ngày {you} khỏe không ạ?",
+        "A, {name}! Lâu quá rồi {me} mới gặp lại {you}!",
+        "Ơ, {name} đây rồi! Lâu quá không gặp, {you} khỏe không ạ?",
+        "{Me} chào {name} ạ, lâu quá rồi {you} mới ghé chơi với {me}!",
+        "Lâu ngày quá {name} ơi! {Me} chào {you}, dạo này {you} thế nào ạ?",
+        "Dạ {me} chào {name}, lâu rồi không gặp, {me} nhớ {you} ghê!"),
+    "friend": (
+        "Ồ, lâu ngày quá nhỉ {name}? Chào bạn nha!",
+        "Chào {name} nhá, lâu ngày quá, giờ mới gặp!",
+        "Chào {name}, lâu ngày bạn khỏe không?",
+        "A, {name}! Lâu quá rồi mình mới gặp lại bạn!",
+        "Ơ, {name} đây rồi! Lâu quá không gặp, bạn khỏe không?",
+        "Chào {name}, lâu quá rồi bạn mới ghé chơi với mình!",
+        "Lâu ngày quá {name} ơi! Dạo này bạn thế nào?",
+        "Chào {name}, lâu rồi không gặp, mình nhớ bạn ghê!")}
+YES_KNOWN = (
+    "Có chứ, {name} đây mà!", "Nhận ra chứ, {name} nè!", "Nhớ chứ, đây là {name}!", "Sao mà quên được, {name} chứ ai!", "Dĩ nhiên rồi, {name} đúng không nè?",
+    "Nhìn là biết liền, {name}!", "Mình nhớ mặt mà, {name} nè!", "{name} chứ còn ai nữa!")
+NOT_KNOWN = (
+    "Mình nhìn chưa chắc lắm nên không dám đoán đâu. Bạn tên gì nè?", "Ơ, mình chưa nhận ra bạn. Bạn cho mình biết tên nha?", "Mình chưa nhớ ra, bạn tên là gì nhỉ?",
+    "Mình thấy chưa rõ lắm, bạn nói tên cho mình biết nha?", "Ui, mình chịu rồi, chưa nhận ra bạn. Bạn tên gì vậy?")
+FACE_ASK = (
+    "Bạn tên là {name} nhỉ? Cho mình nhìn rõ mặt bạn một xíu, để lần sau gặp là mình nhận ra liền nha!",
+    "{name} đúng không nè? Bạn nhìn mình một chút nha, để lần sau mình nhận ra {name}.",
+    "A, bạn là {name} hả? Cho mình ngắm mặt bạn một xíu, lần tới gặp mình nhận ra ngay, chịu không?",
+    "Tên {name} nghe hay ghê! Mình nhìn mặt bạn một chút để lần sau nhận ra bạn được không?",
+    "Bạn là {name} phải không? Đứng gần mình xíu cho mình nhìn rõ mặt, để lần sau gặp mình còn nhận ra nha!",
+    "Rất vui được gặp {name}! Cho mình nhìn kỹ mặt bạn chút xíu để lần sau mình nhận ra bạn nhé?",
+    "{name} hả, mình nghe đúng tên chưa? Nếu đúng thì nhìn mình một xíu, để lần sau mình nhận ra bạn nha!",
+    "Ồ, {name}! Mình muốn lần sau gặp là nhận ra bạn luôn, cho mình nhìn mặt bạn một chút nha?")
+FACE_RENAMED = (
+    "À, {name}, mình nghe nhầm xíu! Cho mình nhìn mặt bạn để lần sau nhận ra {name} nha?",
+    "Ồ, là {name} hả? Vậy {name} nhìn mình một xíu, để lần sau mình nhận ra bạn nhé?",
+    "Mình sửa lại rồi, {name} nha! Cho mình nhìn rõ mặt bạn để lần tới nhận ra được không?")
+FACE_KEPT = (
+    "Rồi nè, rất vui được quen {name}! Lần sau gặp là mình nhận ra liền.", "Xong rồi, mình nhớ mặt {name} rồi nha!",
+    "Mình nhớ {name} rồi nè, lần sau ghé chơi mình chào liền!", "Tuyệt quá, giờ mình biết mặt {name} rồi!", "Nhớ rồi nha {name}, hẹn lần sau mình gọi đúng tên luôn!")
+FACE_ALREADY = ("A, mình biết {name} rồi mà!", "{name} thì mình nhớ mặt từ trước rồi nè!")
+FACE_UNCLEAR = (
+    "{name} nhìn thẳng vào mình chút xíu nha, mình chưa thấy rõ. Được chưa nè?", "Mình chưa nhìn rõ lắm, {name} đứng gần thêm xíu rồi nói mình nghe nha?",
+    "Ơ, mình chưa thấy rõ mặt {name}. Bạn nhìn mình thêm lần nữa được không?")
+FACE_CROWD = ("Đông vui quá, mình thấy nhiều người nên chưa biết ai là {name}. {name} đứng một mình trước mặt mình xíu được không?",
+              "Có nhiều người quá nè! {name} đứng riêng ra cho mình nhìn một chút nha?")
+FACE_FAILED = ("Mình chưa nhìn rõ được nên chưa nhớ mặt {name}, lát nữa mình thử lại nha. Mình vẫn nhớ tên {name} nè!",
+               "Tiếc ghê, mình chưa nhớ được mặt {name}. Mình nhớ tên trước, lần khác mình nhìn lại nhé!")
+FACE_DECLINED = ("Không sao, mình gọi {name} là được rồi nha!", "Dạ được, vậy mình chỉ nhớ tên {name} lúc này thôi nhé!", "Ok {name}, mình không nhớ mặt đâu, mình nói chuyện tiếp nha!")
+
+_ELDERS = {"anh": "em", "chị": "em", "cô": "cháu", "chú": "cháu", "bác": "cháu", "ông": "cháu", "bà": "cháu", "dì": "cháu"}
+
+
+def person(lines, name: str) -> str:
+    """One of these about somebody with a name. The robot is "em" only in the greeting, see KNOWN."""
+    return pick(lines).format(name=name)
+
+
+def known(name: str, away: float | None = None) -> str:
+    """The greeting for somebody the robot knows: "Em chào anh Khánh ạ!", "Chào Nam, rất vui được gặp lại!".
+    `away`: seconds since they were here before, None: not known."""
+    def of(kind):
+        if away is None:
+            return KNOWN[kind]
+        return KNOWN_LONG[kind] if away >= LONG_S else KNOWN_TODAY[kind] if away >= TODAY_S else (*KNOWN[kind], *KNOWN_AGAIN[kind])
+
+    you = name.split()[0].lower() if len(name.split()) > 1 else ""
+    if me := _ELDERS.get(you):
+        return pick(of("elder")).format(name=name, you=you, You=you.capitalize(), me=me, Me=me.capitalize())
+    return person(of("friend"), name)
+
+
 def _flat(*groups) -> tuple[str, ...]:
     return tuple(dict.fromkeys(line for group in groups for line in ((group,) if isinstance(group, str) else group)))
 
 
 # Their sound is made in advance, in this order. The others hold a name or a number, or are rare.
 PREPARED = _flat(
-    *TAKEN.values(), *SEARCHING, STOPPED, *(FOUND[status] for status in ("found", "found_near", "found_far", "arrived", "arrived_again")), TURNING,
+    *TAKEN.values(), *INTRO.values(), *GREETING.values(), CHECK_IN, GOODBYE, *SEARCHING, STOPPED, *(FOUND[status] for status in ("found", "found_near", "found_far", "arrived", "arrived_again")), TURNING,
     WAY_PERSON, WAY_PERSON_AGAIN, WAY_THING, WAY_THING_AGAIN, ROOM_PERSON, ROOM_THING, PROMISED_GESTURE.values(), TROUBLE, NOT_POINTED,
-    DEAF.values(), STOPPING, LOWERING, IDLE, ARM_DOWN, LAP, NOT_DONE, STILL, REPEATED, CAN, HURRY, WHICH_SIDE, NO_GESTURE, INSTEAD.values(),
+    DEAF.values(), STOPPING, LOWERING, IDLE, ARM_DOWN, LAP, NOT_DONE, STILL, REPEATED, CAN, HURRY, WHICH_SIDE, NO_GESTURE, *INSTEAD.values(),
     *WITH_GESTURE.values(), *THINKING.values())
 
 # ---------------------------------------------------------------- which one of them
@@ -345,6 +496,11 @@ def pick(lines, key: tuple | None = None) -> str:
             while len(_by_key) > _KEYS:
                 _by_key.popitem(last=False)
         return line
+
+
+def introduce(kind: str) -> str:
+    """A group of INTRO, or "about": who it is, what it can do and an invitation."""
+    return " ".join(pick(INTRO[part]) for part in _PARTS.get(kind, kind).split())
 
 
 def again(line: str) -> str:

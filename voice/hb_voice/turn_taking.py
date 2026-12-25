@@ -31,7 +31,7 @@ from loguru import logger
 from pipecat.audio.utils import create_stream_resampler
 
 from .camera_consent import agrees
-from .request_end import CLOSED, HUM, said_in_full
+from .request_end import CLOSED, HUM, moves_robot, said_in_full
 from .talk_over import Heard, is_listening, loudness, nothing_said, words
 from .turn_wire import Turn, TurnWire
 
@@ -71,10 +71,13 @@ class Rules:
     merge: bool              # speech after the end, before the robot talks, belongs to the same turn
     # Silence that ends a turn, by what the model says; `unknown_s` also bounds a model that is slow or broken.
     complete_s: float
+    # The words say themselves that they are over, and the robot will only talk or look. The longest pause inside a sentence in the two robot
+    # tests of 2026-12-23 was 0.83 s, so this can be too soon. Then nothing was heard yet: the sound needs the server's words, too, and until
+    # the first sound whoever goes on is still in the same turn (_goes_on). An order waits for `unknown_s`.
+    closed_s: float
     unknown_s: float
     incomplete_s: float
-    # The words are a whole request that may still go on: "18 nhân 18 ... cộng 5", "tìm cái ghế ... màu đỏ". The longest pause inside a
-    # sentence in the two robot tests of 2026-12-23 was 0.83 s, so 0.85 s is for sentences that say themselves that they are over.
+    # The words are a whole request that may still go on: "18 nhân 18 ... cộng 5", "tìm cái ghế ... màu đỏ".
     may_go_on_s: float
     action_silence_s: float = 1.5
     uncertain_action_silence_s: float = 2.5
@@ -88,9 +91,9 @@ class Rules:
 
 # s3 may wait longer for the end: the model needs 0.5 to 1.2 s for its first word in any case.
 STRUCTURES = {
-    "s1": Rules(prepare_s=None, merge=False, complete_s=0.4, unknown_s=0.7, incomplete_s=1.2, may_go_on_s=0.95),
-    "s2": Rules(prepare_s=None, merge=True, complete_s=0.4, unknown_s=0.7, incomplete_s=1.2, may_go_on_s=0.95),
-    "s3": Rules(prepare_s=0.2, merge=True, complete_s=0.6, unknown_s=0.85, incomplete_s=1.3, may_go_on_s=1.1),
+    "s1": Rules(prepare_s=None, merge=False, complete_s=0.4, closed_s=0.7, unknown_s=0.7, incomplete_s=1.2, may_go_on_s=0.95),
+    "s2": Rules(prepare_s=None, merge=True, complete_s=0.4, closed_s=0.55, unknown_s=0.7, incomplete_s=1.2, may_go_on_s=0.95),
+    "s3": Rules(prepare_s=0.2, merge=True, complete_s=0.6, closed_s=0.55, unknown_s=0.85, incomplete_s=1.3, may_go_on_s=1.1),
 }
 
 
@@ -491,10 +494,14 @@ class TurnTaker:
         return again
 
     def _ended_at_s(self) -> float:
-        by_sound, whole = self._ended_by_sound_s(), said_in_full(self._first_words())
+        by_sound, words = self._ended_by_sound_s(), self._first_words()
+        whole = said_in_full(words)
         if whole is None:
             return by_sound
-        return min(by_sound, self.rules.unknown_s if whole == CLOSED else self.rules.may_go_on_s)
+        if whole != CLOSED:
+            return min(by_sound, self.rules.may_go_on_s)
+        only_talk = not (moves_robot(words) or self.wire.acting or self.wire.words_first())
+        return min(by_sound, self.rules.closed_s if only_talk else self.rules.unknown_s)
 
     def _ended_by_sound_s(self) -> float:
         if self._verdict is None:

@@ -52,6 +52,17 @@ _BY_HAND = re.compile(r"\b(?:tay|ngón)\b")
 _PAPER = re.compile(r"\b(?:tờ|giấy|bảng|thẻ|màn hình|điện thoại|sách|tấm|ghi|viết|đọc)\b")
 
 
+_MISHEARD = re.compile(r"\b((?:mấy|bao nhiêu|nhiêu)) (?:ngon|ngong|(?:ngọn|ngôn)(?= tay\b))(?!\w)", re.I)
+
+
+def fingers_meant(text):
+    """The words with "ngón" where a recogniser has written "đây là mấy ngon" (2026-12-25). Only where every other word belongs to a question about
+    what is shown now, so "mấy món ngon", "món này ngon không" and "quán nào ngon" stay as they are."""
+    fixed = _MISHEARD.sub(r"\1 ngón", text)
+    said = " ".join(re.findall(r"\w+", fixed.lower()))
+    return fixed if fixed != text and _plain(said) and ("ngón tay" in said or _SHOWN.search(said)) and not _NO.search(said) else text
+
+
 def _number(said):
     """"Đây là số mấy?", "tờ giấy này ghi số mấy?". A hand without a sheet: fingers. "Nhà số mấy?" is none."""
     if not (_WHICH_NUMBER.search(said) and (_SHOWN.search(said) or _PAPER.search(said)) and all(w in _FILL or w in _ON_PAPER for w in said.split())):

@@ -50,7 +50,7 @@ _THINGS = {
     'floor': 'backpack .35 .45, umbrella .3 .8, sports ball .22 .22, skis .2 1.6, snowboard .3 1.5, baseball bat .1 .8, skateboard .8 .12, '
              'tennis racket .3 .65, potted plant .6 .9, potted plant .9 1.7, lamp .35 1.5, speaker .35 .9, vase .3 .6, cardboard box .45 .35, box .35 .3, fire extinguisher .2 .5, basket .35 .3, '
              'bucket .3 .3, fan .4 1.1, toolbox .45 .25, shoes .28 .12, slippers .27 .08, shopping bag .35 .4, drum .4 .4, guitar .4 1, extension cord .3 .05, '
-             'power strip .3 .05, sign .4 .6, flower pot .25 .25',
+             'power strip .3 .05, sign .4 .6, flower pot .25 .25, water jug .27 .45',
     'table': 'potted plant .22 .32, lamp .28 .48, fan .3 .45, bottle .08 .25, water bottle .08 .25, wine glass .08 .2, cup .1 .1, paper cup .08 .1, fork .18 .01, knife .22 .01, spoon .18 .01, bowl .16 .07, banana .19 .05, '
              'apple .08 .08, sandwich .14 .06, orange .08 .08, broccoli .15 .12, carrot .17 .03, hot dog .17 .05, pizza .3 .03, donut .1 .04, cake .22 .12, laptop .34 .23, '
              'mouse .11 .04, remote .17 .03, remote control .17 .03, keyboard .42 .03, cell phone .15 .02, microwave .5 .3, toaster .3 .2, book .22 .04, vase .15 .28, '
@@ -60,7 +60,7 @@ _THINGS = {
              'hammer .3 .04, screwdriver .22 .03, pliers .18 .03, roll of tape .1 .05, glasses .14 .04, face mask .17 .03, wallet .11 .03, keys .09 .02, pen .14 .01, '
              'pencil .17 .01, eraser .05 .02, notebook .21 .02, sheet of paper .28 .01, magazine .28 .01, newspaper .36 .01, drink can .066 .12, milk carton .08 .2, '
              'rubik cube .06 .06, candle .07 .14, trophy .15 .3, router .22 .1, tissue box .23 .1, stapler .14 .06, folder .31 .03, paper box .25 .15, gift box .22 .15, '
-             'sink .5 .2, name tag .09 .06, power outlet .09 .09, water jug .27 .45',
+             'sink .5 .2, name tag .09 .06, power outlet .09 .09',
     'screen': 'tv .85 .5, computer monitor .56 .42, desktop computer .3 .42, speaker .2 .32',
     'any': 'bird .18 .15, bear .3 .35, teddy bear .28 .32, handbag .3 .28, frisbee .25 .03, kite .8 .6, baseball glove .28 .2, tie .1 .5, pillow .45 .3, blanket .6 .2, doll .15 .35, '
            'helmet .28 .24, hat .28 .14, jacket .5 .7, shirt .5 .6, trousers .4 .9, towel .4 .4, lanyard .1 .4, bouquet of flowers .3 .4, paper bag .28 .33, '
@@ -125,7 +125,9 @@ def object_range(word, box, wh, camera_matrix, dist_coeffs, T_body_camera, imu_q
     if eye < .3:
         return None
     mid, low = ((x0 + x1) / 2, (y0 + y1) / 2), min(y1, h - 1.)
-    carriers = [c for c in carriers_of(box, furniture) if not bare_floor(*c, wh)]
+    # Temporarily skip cut-off carrier boxes (y1 >= h - 4) so bare dark floor misclassified as "desk" never acts as a
+    # 0.74 m table under floor objects (which shrunk 2.5 m water jugs down to ~1.0 m).
+    carriers = [c for c in carriers_of(box, furniture) if not bare_floor(*c, wh) and c[1][3] < h - 4]
     # YOLO also calls the empty floor a desk, and a near desk hides the foot of what stands behind it: a box without an end at the sides or below
     # says nothing about a thing that often stands on the floor. Half the range would be a false arrival, so the floor stays.
     if any(place == 'floor' for _, _, place in known):

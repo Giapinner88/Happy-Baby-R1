@@ -127,8 +127,9 @@ def test_the_paid_calls_have_a_limit(monkeypatch):
 
 
 def test_the_rules_for_the_sentences():
+    asks = {*sayings.WHICH_SIDE, *sayings.INTRO["invite"], *sayings.GREETING["hello"], *sayings.GREETING["child"]}
     for line in sayings.PREPARED:
-        assert not re.search(r"[–—;:]|\.\.\.", line) and line[-1] in (".!?" if line in sayings.WHICH_SIDE else ".!") and line == line.strip(), line
+        assert not re.search(r"[–—;:]|\.\.\.", line) and line[-1] in (".!?" if line in asks else ".!") and line == line.strip(), line
         assert not re.search(r"tác vụ|yêu cầu|xác nhận|trạng thái|hệ thống|tay cầm|quyền", line, re.I), line
     for lines in sayings.TAKEN.values():
         assert len(set(lines)) == len(lines) >= 10

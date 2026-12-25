@@ -95,7 +95,9 @@ int main() {
     // Standing is required to start, not to go on.
     t.Send(95.f);
     assert(!t.Tick(false));
+    assert(t.r.Wanted() && !t.r.Owned());
     assert(t.Tick(true) && t.Tick(false));
+    assert(t.r.Wanted() && t.r.Owned());
     // Full travel: limited speed and acceleration, never past the target.
     assert(t.Run(2.0f, true, 95.f) && Near(t.r.Target(), 95.f));
     assert(t.Run(3.0f, true, -85.f) && Near(t.r.Target(), -85.f));

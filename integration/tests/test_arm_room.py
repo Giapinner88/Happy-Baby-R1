@@ -19,6 +19,12 @@ DESK = {"word": "desk", "score": .8, "votes": {"desk": [2.4, .8]}, "wide": True,
 PERSON = {"word": "person", "score": .7, "votes": {"person": [2., .7]}, "wide": False, "distance_m": .5}
 
 
+@pytest.fixture(autouse=True)
+def cut_surfaces_count(monkeypatch):
+    """The check of the front and the rule for furniture without its foot are off on the robot for now. They are tested as they are when on."""
+    monkeypatch.setattr(obstacle_stop, "IGNORE_CUT_SURFACES", False)
+
+
 # ---- how much room ----
 def test_every_gesture_needs_the_room_of_its_own_arms():
     from r1_assistant.service import GESTURES
@@ -161,6 +167,8 @@ def test_the_question_costs_no_time(eye, tmp_path):   # noqa: F811
 
 # ---- the assistant ----
 class Robot(backends.RobotBackends):
+    FRONT_ROOM_CHECK_ENABLED = True
+
     def __init__(self):
         self.config, self.played, self.moved = {"mode": "execute", "app_root": str(ROOT / "assistant/app")}, [], {"stick": False, "turned_deg": 0.}
 
@@ -345,3 +353,10 @@ def test_the_sentences_ask_for_room_and_promise_nothing():
     assert len(set(lines)) == 9 and not any(mark in line for line in lines for mark in ("—", "–", ", và", ";"))
     assert not any("mình lùi" in line for line in lines)          # nothing looks behind, so it offers no step back
     assert set(sayings.ROOM_PERSON + sayings.ROOM_THING) <= set(sayings.PREPARED)
+
+
+def test_footwear_alone_does_not_block_arm_gestures():
+    slippers = {"word": "slippers", "score": .446, "votes": {"shoes": [.657, .35], "slippers": [.793, .446], "office chair": [.358, .358]}, "wide": True, "distance_m": .3}
+    assert all(arm_room.hit(gesture, [slippers]) is None for gesture in arm_room.REACH_M)
+    with_person = dict(slippers, votes={**slippers["votes"], "person": [.4, .4]})
+    assert arm_room.hit("heart", [with_person]) is with_person

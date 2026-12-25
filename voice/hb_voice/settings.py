@@ -24,7 +24,7 @@ LOCAL_VOICES = ("truc_ly", "be_trai")  # made on the robot, see nano_voice.py
 VOICES = ("marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse")
 LIVE = "đổi ngay khi robot rảnh, không khởi động lại gì"
 VOICE = "khởi động lại dịch vụ giọng nói, khoảng 20 giây"
-PAID = "Tốn tiền: câu cố định chưa có tiếng theo giá trị mới sẽ được làm lại, khoảng 260 câu, mỗi câu trả một lần."
+PAID = "Tốn tiền: câu cố định chưa có tiếng theo giá trị mới sẽ được làm lại, khoảng 300 câu, mỗi câu trả một lần."
 
 
 class Setting(NamedTuple):
@@ -154,7 +154,7 @@ def text(values: dict | None = None) -> str:
     """The whole file, one short line for every setting."""
     out = ["# Giọng nói của robot. Sửa ở đây rồi chạy ./hb_new.sh. Để trống = mặc định trong mã, có thể khác số ghi ở đây.",
            "# [*] khởi động lại phần giọng nói, khoảng 20 giây. Không có dấu: đổi ngay.",
-           "# [$] tốn phí: làm lại khoảng 260 câu."]
+           "# [$] tốn phí: làm lại khoảng 300 câu."]
     for group, members in GROUPS.items():
         out += ["", f"# {group}"]
         for name, setting in members.items():

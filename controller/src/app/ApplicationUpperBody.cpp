@@ -276,8 +276,10 @@ void Application::PollVoiceManner() {
 void Application::HandleVoiceGesture(bool blocked) {
     std::string state;
     if (voice_gesture_auto_enabled_ && !blocked) state = voice_manner_;
-    const bool head_only = state.size() > 5 && state.compare(state.size() - 5, 5, " head") == 0;
-    if (head_only) state.resize(state.size() - 5);
+    const bool marked_head = state.size() > 5 && state.compare(state.size() - 5, 5, " head") == 0;
+    if (marked_head) state.resize(state.size() - 5);
+    // Khi đang nghe hoặc suy nghĩ chỉ cử động đầu; chỉ khi nói mới kết hợp đầu và tay.
+    const bool head_only = marked_head || state != "talk";
     const auto fits = [&](const std::string& clip) {
         return clip.compare(0, clip.find('_'), state) == 0 &&
                !(head_only && arm_gesture_.MovesArms(clip));
@@ -299,7 +301,7 @@ void Application::HandleVoiceGesture(bool blocked) {
         if (arm_gesture_.PendingName().empty() &&
             (!fits(arm_gesture_.ActiveName()) || arm_gesture_.ActiveClipFinished())) {
             if (fits(arm_gesture_.ActiveName())) manner_pause_s_ = pause(false);
-            arm_gesture_.Retract(!state.empty());   // không còn trạng thái: có thể sắp có lệnh cần tay
+            arm_gesture_.Retract(!state.empty() && !blocked);   // chuyển trạng thái hội thoại: thu êm; hết trạng thái/bị chặn mới thu nhanh
         }
         return;
     }

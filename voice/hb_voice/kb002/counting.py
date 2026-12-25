@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -48,6 +49,7 @@ HAND_CERTAIN = .85  # from here a hand cannot be left out because the detector k
 CLOSER = (.7, 1., 1.4)  # how much of a person is looked at: small hands need the small part, stretched arms the large one
 TILE = 360  # pixels, the parts in which the whole picture is searched
 NEARER = 1.5  # times larger: then the hands of this person are meant and not those behind
+LARGE, LARGE_ALONE = 30, 45  # pixels like SMALL: from here two hands, or one alone, need no search through all the parts of the picture
 SMALL = 16  # pixels from the wrist to the middle knuckle: below this the hands alone settle nothing
 FITS, USUAL = (.07, .35), .14  # a hand against the width of its person. Somebody behind has a box in which the hand of the one in front is too large
 TOGETHER = 6  # times the hand: closer than this two hands may be one person's without a look at the people
@@ -333,57 +335,95 @@ class Counter:
             ms["no_detector:" + type(error).__name__] = 0.
             return [], []
 
-    def pairs(self, image, regions, twice=True):
+    def pairs(self, image, regions, twice=True, stop=lambda: False):
         """Every hand with what its fingers say in the picture and in the mirror image. The same model on the mirror image is the second
         witness: fingers that it invented seldom survive it. `twice`: both look for palms, so a palm that one of them misses is still
         looked at. In all the parts of a picture that takes 60 % longer and finds hardly more."""
+        from PIL import Image
+        palms = self.palms(image, regions, stop)
+        if twice:
+            width, mirror = image.size[0], image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            palms += [(score, _turned(row, width)) for score, row in
+                      self.palms(mirror, [(width - x1, y0, width - x0, y1) for x0, y0, x1, y1 in regions], stop)]
+        return self.read_hands(image, palms, stop)
+
+    def palms(self, image, regions, stop=lambda: False):
+        return [palm for region in regions if not stop() for palm in self._model("hands").palms(image, HAND_FOUND, region)]
+
+    def read_hands(self, image, palms, stop=lambda: False):
+        """What pairs() returns, for palms that are known."""
+        if not palms or stop():
+            return []
         import numpy as np
         from PIL import Image
         from .hand_model import merged
         model, width = self._model("hands"), image.size[0]
-        mirror = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-
-        def turned(row):
-            row = row.copy()
-            row[0], row[2] = width - row[2], width - row[0]
-            row[4::2] = width - row[4::2]
-            return row
-        palms = [palm for region in regions for palm in model.palms(image, HAND_FOUND, region)]
-        palms += [(score, turned(row)) for x0, y0, x1, y1 in (regions if twice else ())
-                  for score, row in model.palms(mirror, HAND_FOUND, (width - x1, y0, width - x0, y1))]
-        if not palms:
-            return []
-        out = []
+        mirror, out = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT), []
         for score, row in merged(np.array([row for _, row in palms]), np.array([score for score, _ in palms]))[:8]:
-            one, two = model.landmarks(image, (score, row)), model.landmarks(mirror, (score, turned(row)))
+            one, two = model.landmarks(image, (score, row)), model.landmarks(mirror, (score, _turned(row, width)))
             if two is not None:
                 two = two._replace(points=tuple((width - x, y, z) for x, y, z in two.points), side={"Left": "Right", "Right": "Left"}[two.side])
             if one or two:
                 out.append((one or two, how_many(one), how_many(two)))
         return out
 
-    def _fingers(self, image, ms):
-        """(reading, hands, sheets). The hands alone come first. Only when they leave open what the people can settle, the detector is
-        asked, and the hands of each person are looked at from nearer. Sheets are None when nobody looked for them."""
-        pairs, sheets = _timed(ms, "hands", self.pairs, image, tiles(*image.size), False), None
+    def _near(self, image, ms, stop):
+        """(palms in the whole picture, people, sheets, what the hands of the nearest person say or None when that leaves anything open). Few looks:
+        the whole picture while the detector looks for people on the GPU, then the surroundings of the nearest one."""
+        with ThreadPoolExecutor(1) as beside:
+            finding = beside.submit(self.find, image, ms)
+            whole = _timed(ms, "whole", self.palms, image, [(0, 0, *image.size)], stop)
+            people, sheets = _timed(ms, "people: wait", finding.result)
+        if not people:
+            return whole, people, sheets, None
+
+        def look():
+            palms = whole + self.palms(image, [around(people[0], share) for share in CLOSER], stop)
+            pairs = self.read_hands(image, palms, stop)
+            return pairs, judge_shown(pairs, people, sheets, image.size)
+        pairs, reading = _timed(ms, "near", look)
+        if reading.count is None:
+            return whole, people, sheets, None
+        mine = [hand for hand, one, two in pairs if one is not None and two is not None or hand.palm >= HAND_WEAK]
+        mine, _ = shown(mine, people)
+        # Both hands of this person count. One alone is only believed when it is so large that the other could not be overlooked beside it.
+        least = LARGE if len(mine) == 2 else LARGE_ALONE
+        sure = all(hand.palm >= HAND_CERTAIN and hand_size(hand) >= least for hand in mine)
+        whose = owner(mine[0], people)
+        alone = len(mine) == 2 or all(owner(hand, people) != whose for hand in distinct([hand for hand, *_ in pairs]) if hand not in mine)
+        return whole, people, sheets, (reading, pairs) if sure and alone else None
+
+    def _fingers(self, image, ms, stop):
+        """(reading, hands, sheets). The nearest person comes first. When that leaves anything open, all the parts of the picture are searched, and
+        only when the hands alone leave open what the people can settle, each person is looked at from nearer. Without the detector the search
+        through the parts is all there is. Sheets are None when nobody looked for them."""
+        whole, people, sheets, near = self._near(image, ms, stop) if self.finder is not None else (None, [], None, None)
+        if near is not None:
+            reading, pairs = near
+            return reading, [hand for hand, *_ in pairs if hand.palm >= HAND_WEAK], sheets
+
+        def look():
+            all_, *parts = tiles(*image.size)
+            palms = self.palms(image, [all_], stop) if whole is None else whole
+            return self.read_hands(image, palms + self.palms(image, parts, stop), stop)
+        pairs = _timed(ms, "hands", look)
         reading = judge_shown(pairs, [], [], image.size)
-        if self.finder is not None and reading.reason in ASK_PEOPLE:
-            people, sheets = self.find(image, ms)
+        if reading.reason in ASK_PEOPLE:
             if people:
                 alone = [hand for hand, *_ in pairs]
-                pairs = _timed(ms, "closer", self.pairs, image, [around(p, share) for p in people for share in CLOSER])
+                pairs = _timed(ms, "closer", self.pairs, image, [around(p, share) for p in people for share in CLOSER], True, stop)
                 front = max((hand_size(h) for h in alone if h.palm >= HAND_CERTAIN and not hangs(h)), default=0)
                 reading = judge_shown(pairs, people, sheets, image.size, front)
         return reading, [hand for hand, *_ in pairs if hand.palm >= HAND_WEAK], sheets
 
     def count_fingers(self, image, stop=lambda: False):
         ms = {}
-        return _with_ms(self._fingers(image, ms)[0], ms)
+        return _with_ms(self._fingers(image, ms, stop)[0], ms)
 
     def read_number(self, image, stop=lambda: False):
         """"Đây là số mấy?" may be about fingers or about a sheet."""
         ms = {}
-        fingers, hands, sheets = self._fingers(image, ms)
+        fingers, hands, sheets = self._fingers(image, ms, stop)
         if stop():
             return Reading(None, "cancelled", ms=ms)
         lines = _timed(ms, "digits", self._model("digits"), image)
@@ -399,7 +439,8 @@ class Counter:
         if not _is_frame(frame):
             return Reading(None, "bad_frame")
         try:
-            return getattr(self, self.KINDS[kind])(picture(frame), stop)
+            reading = getattr(self, self.KINDS[kind])(picture(frame), stop)
+            return Reading(None, "cancelled", ms=reading.ms) if stop() else reading  # what a stop left unseen is no count
         except Exception as error:  # a broken model must end in evidence, not in a silent turn
             return Reading(None, "detector_error:%s" % type(error).__name__)
 
@@ -409,6 +450,14 @@ class Counter:
         reading = self.count(kind, frame, stop=lambda: not _live(ledger, link))
         evidence = _evidence(link, reading, taken)
         return evidence if ledger.post(evidence) else None
+
+
+def _turned(row, width):
+    """A palm in the mirror image."""
+    row = row.copy()
+    row[0], row[2] = width - row[2], width - row[0]
+    row[4::2] = width - row[4::2]
+    return row
 
 
 def _timed(ms, stage, work, *args):
@@ -543,6 +592,7 @@ class Worker:
         self._sock, self._buffer = None, bytearray()
         self._heard = 0.0  # when the worker said something last, started, or got work after a rest
         self._pending, self._accepted, self._sent = {}, [], 0  # pending: request -> _Sent
+        self.last_ms = {}  # stage -> milliseconds of the last picture, for the log
         self._late = set()  # numbers of the requests that nobody waits for any more and that the worker has not answered
 
     def start(self):
@@ -706,6 +756,7 @@ class Worker:
             self.ready = True
             return
         self._late.discard(message["id"])
+        self.last_ms = message.get("ms") or {}
         sent = next((sent for sent in self._pending.values() if sent.number == message["id"]), None)
         if sent is None:  # too late, or of an earlier conversation
             return

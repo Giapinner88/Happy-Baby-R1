@@ -41,12 +41,16 @@ SLOW_S, UNSEEN_S = 1., 2.   # without a new picture for the first long at most 0
 RETRY_S = .5            # after an error of the watch
 MIN_SCORE = .25        # on the pictures of 2026-12-24 nothing was wrongly in the way down to 0.25, once the two floor rules below are applied
 MAYBE_CUT = .4          # furniture without its foot in the picture, whatever stands on it and wherever the target is
+# Temporarily skip cut-off SURFACES (9151ef1 behavior): bare dark floor + bright doorway gets misclassified as a cut-off
+# "desk"/"podium" and blocks clear approaches. Flip back to False once floor/depth separation is verified.
+IGNORE_CUT_SURFACES = True
 # The bare floor is called one of these, up to 0.86, and its box goes from one side of the picture to the other. In 611 pictures of four rooms
 # and 150 of the walks no real one did: a desk of 1.4 m fills 0.55 of the width from 0.4 m away. One of more than 2.5 m would.
 # On the robot (2026-12-24) the floor went from 0.039 to 0.977 of the width; the nearest real furniture in the pictures from 0.063 to 0.980.
 # A desk 0.1 m before the body reaches from 0.058 to 1. So the left side alone says floor up to 0.02, and up to 0.045 only a score that the
 # floor had on the robot does.
-FLOOR_NAMES, FLOOR_FROM, FLOOR_MAYBE_FROM, FLOOR_TO, FLOOR_SCORE = ('desk', 'bed', 'dining table', 'podium', 'bench'), .02, .045, .975, .75
+FLOOR_NAMES, FLOOR_FROM, FLOOR_MAYBE_FROM, FLOOR_TO, FLOOR_MAYBE_TO, FLOOR_SCORE = ('desk', 'bed', 'dining table', 'podium', 'bench'), .02, .045, .975, .96, .75
+FLOOR_MAYBE_TO_SCORE = .50
 # Furniture at an angle: the lowest point of its box is one corner, and the part that is really in the way can be 1 m farther. Only for
 # such a thing the strip of the picture that shows the way is looked at once more, and the thing becomes a part beside and a part in the way.
 STRIP_M = .40           # half of that strip: the way and a little more
@@ -87,10 +91,38 @@ def trigger_m(speed):
     return FRONT_M + GAP_M + stop_travel_m(speed) + (.15 + .05) * speed + .03
 
 
-def bare_floor(score, box, word, size):
-    """The empty floor that YOLO calls furniture, see FLOOR_NAMES. Also for what a thing may stand on (object_range)."""
+def left_bezel(image):
+    """Right edge (px) of a dark-corner + bright-rim camera housing occlusion at the bottom-left, or 0 when unobstructed."""
+    if image is None or image.ndim < 2 or image.size == 0:
+        return 0
+    height, width = image.shape[:2]
+    gray = image.mean(axis=2) if image.ndim == 3 else image
+    dark_w, max_x, rim_limit = max(8, int(.03 * width)), int(.25 * width), int(.22 * width)
+    xs = []
+    for y in range(int(.82 * height), height - 4, max(2, height // 90)):
+        row = gray[y, :max_x]
+        if row[:dark_w].mean() >= 28:
+            continue
+        hi = (row[:rim_limit] > 55).nonzero()[0]
+        if not len(hi):
+            continue
+        rim_end = int(hi[-1])
+        after = (row[rim_end:] < 50).nonzero()[0]
+        if len(after):
+            xs.append(rim_end + int(after[0]))
+    if len(xs) < 4:
+        return 0
+    xs.sort()
+    return xs[min(len(xs) - 1, int(.9 * len(xs)))]
+
+
+def bare_floor(score, box, word, size, left_edge=0):
+    """The empty floor that YOLO calls furniture, see FLOOR_NAMES. `left_edge`: pixels occluded by the camera rim on the left.
+    Also for what a thing may stand on (object_range)."""
     width, height = size
-    return word in FLOOR_NAMES and box[3] >= height - 4 and box[2] >= FLOOR_TO * width and box[0] <= (FLOOR_FROM if score >= FLOOR_SCORE else FLOOR_MAYBE_FROM) * width
+    from_x = left_edge + (FLOOR_FROM if score >= FLOOR_SCORE else FLOOR_MAYBE_FROM) * width
+    to_x = (FLOOR_TO if score >= FLOOR_MAYBE_TO_SCORE else FLOOR_MAYBE_TO) * width
+    return word in FLOOR_NAMES and box[3] >= height - 4 and box[2] >= to_x and box[0] <= from_x
 
 
 def _overlap(a, b):
@@ -149,14 +181,15 @@ def _at_the_feet(size, floor, again):
     return []
 
 
-def things_on_floor(found, size, floor, again=None, middle=False):
+def things_on_floor(found, size, floor, again=None, middle=False, left_edge=0):
     """What `found` [(score, pixel box, word)] says about the floor: near edge and sides in metres in the pelvis frame.
 
     `floor`(x, y) is the floor point (ahead, left) under a pixel, or None. `cut`: the foot of the thing is below the picture, so it is at
     most that far away. `table`: furniture without a foot, which counts only when it carries the target (see Corridor).
-    `again`(x0, x1) finds the things in these columns of the picture alone, see STRIP_M. `middle`: look at the middle too, see MIDDLE."""
+    `again`(x0, x1) finds the things in these columns of the picture alone, see STRIP_M. `middle`: look at the middle too, see MIDDLE.
+    `left_edge`: occluded pixels on the left edge of the camera frame (see left_bezel)."""
     width, height = size
-    found = [f for f in found if f[0] >= MIN_SCORE and f[2] not in NOT_IN_THE_WAY and not bare_floor(*f, size)]
+    found = [f for f in found if f[0] >= MIN_SCORE and f[2] not in NOT_IN_THE_WAY and not bare_floor(*f, size, left_edge=left_edge)]
     tables = [box for score, box, word in found if word in SURFACES and score >= .8]
     kept = []
     for score, box, word in sorted(found, key=lambda f: (f[2] != 'person', -f[0])):
@@ -170,7 +203,7 @@ def things_on_floor(found, size, floor, again=None, middle=False):
     for score, (x0, y0, x1, y1), word in kept:
         cut = y1 >= height - 4
         table = cut and word in SURFACES
-        if table and score < MAYBE_CUT:
+        if table and (IGNORE_CUT_SURFACES or score < MAYBE_CUT):
             continue
         y = min(y1, height - 2.)
         inset = .08 * (x1 - x0)
@@ -193,7 +226,7 @@ def things_on_floor(found, size, floor, again=None, middle=False):
         angled = thing.get('wide') and not cut and thing['near'] < STRIP_FROM_M and thing['right'] < STRIP_M and thing['left'] > -STRIP_M \
             and max(thing['left'], -thing['right']) > STRIP_M + .15
         things += _in_the_strip(thing, (x0, y0, x1, y1), y, size, floor, again) if angled and again else [thing]
-    if middle and again and not any(t['cut'] and t['right'] < HALF_WIDTH_M and t['left'] > -HALF_WIDTH_M for t in things):
+    if middle and again and not IGNORE_CUT_SURFACES and not any(t['cut'] and t['right'] < HALF_WIDTH_M and t['left'] > -HALF_WIDTH_M for t in things):
         things += _at_the_feet(size, floor, again)
     return things
 
@@ -256,7 +289,11 @@ class Corridor:
                 if away < off:
                     best, off, place = i, away, near
             if best is None:
-                self.things.append(dict(word=new['word'], score=new['score'], votes={}, wide=bool(new.get('wide')), low=bool(new.get('low')), cut=new['cut'], came=0, hits=1, misses=0, footless=bool(new.get('table')), unsure=bool(new.get('unsure')), right=self._out(pose, new['near'], new['right']),
+                is_low, is_wide = bool(new.get('low')), bool(new.get('wide'))
+                self.things.append(dict(word=new['word'], score=new['score'], votes={}, wide=is_wide, low=is_low, cut=new['cut'], came=0, hits=1, misses=0,
+                                        low_score=new['score'] if is_low else 0., tall_score=0. if is_low else new['score'],
+                                        wide_score=new['score'] if is_wide else 0., narrow_score=0. if is_wide else new['score'],
+                                        footless=bool(new.get('table')), unsure=bool(new.get('unsure')), right=self._out(pose, new['near'], new['right']),
                                         left=self._out(pose, new['near'], new['left'])))
                 matched.add(len(self.things) - 1)
                 self._vote(self.things[-1], new)
@@ -267,8 +304,18 @@ class Corridor:
             old['hits'], old['misses'] = old['hits'] + 1, 0
             if new['word'] == 'person' or new['score'] > old['score'] and old['word'] != 'person':
                 old['word'], old['score'] = new['word'], new['score']
-            old['low'] = bool(new.get('low'))
-            old['unsure'], old['wide'] = bool(new.get('unsure')), old['wide'] or bool(new.get('wide'))
+            # Score-weighted shape: one weaker stray label (e.g. "office chair" on "slippers")
+            # must neither erase `low` nor latch `wide` permanently. A person is never low.
+            if new.get('low'):
+                old['low_score'] += new['score']
+            else:
+                old['tall_score'] += new['score']
+            if new.get('wide'):
+                old['wide_score'] += new['score']
+            else:
+                old['narrow_score'] += new['score']
+            old['low'] = old['word'] != 'person' and old['low_score'] > old['tall_score']
+            old['unsure'], old['wide'] = bool(new.get('unsure')), old['wide_score'] >= old['narrow_score']
             # The foot leaves the picture when the robot goes on: then the last place that was measured, carried on, is better. By that place the foot
             # should still be in the picture? Then the thing has moved, which only a person does by itself, and is as near as a foot below the picture.
             old['came'] = old['came'] + 1 if new['cut'] and not old['cut'] and old['word'] == 'person' and place > new['near'] else 0
@@ -418,7 +465,7 @@ class Camera:
         def floor(x, y):
             g = ground_plane_distance((x, y), *self.lens, pose['T_body_camera'], imu_quaternion_wxyz=pose.get('imu_quaternion_wxyz'))
             return tuple(g['point_body_m'][:2]) if g['status'] == 'estimated' else None
-        return self.detector.everything(image, [MIN_SCORE] * len(self.detector.names)), (image.shape[1], image.shape[0]), floor, strip_of(self.detector, image)
+        return self.detector.everything(image, [MIN_SCORE] * len(self.detector.names)), (image.shape[1], image.shape[0]), floor, strip_of(self.detector, image), left_bezel(image)
 
 
 def strip_of(detector, image):
@@ -466,7 +513,8 @@ def _watch(eyes, frames, poses, seen, cancel, middle=0):
             continue
         found = eyes.look(header, payload[4 + size:], poses)
         if found is not None:
-            things = things_on_floor(*found, middle=middle > 0)
+            left_edge = found[4] if len(found) > 4 else 0
+            things = things_on_floor(*found[:4], middle=middle > 0, left_edge=left_edge)
             middle -= 1
             seen.publish(json.dumps({'stamp': stamp, 'took_s': round(time.monotonic() - began, 3), 'things': things[:40]}).encode())
 

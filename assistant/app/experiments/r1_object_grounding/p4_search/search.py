@@ -183,7 +183,7 @@ class Search:
                 ok=(abs(s['head_yaw_deg']-head)<=self.c['head_tolerance_deg'] and
                     (body is None or abs(s['body_heading_deg']-body)<=self.c['body_tolerance_deg']) and
                     abs(s['waist_yaw_deg']-waist)<=self.c['waist_tolerance_deg'] and
-                    max(abs(s['head_speed_deg_s']),abs(s['body_speed_deg_s']),abs(s['waist_speed_deg_s']))<=self.c['speed_tolerance_deg_s'])
+                    max(abs(s['head_speed_deg_s']),abs(s.get('head_pitch_speed_deg_s',0.)),abs(s['body_speed_deg_s']),abs(s['waist_speed_deg_s']))<=self.c['speed_tolerance_deg_s'])
                 good=good+1 if ok else 0
                 diagnostic={'head_target_deg':head,'body_target_deg':body,
                     'head_actual_deg':s['head_yaw_deg'],'body_actual_deg':s['body_heading_deg'],

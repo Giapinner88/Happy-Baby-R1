@@ -979,6 +979,12 @@ class CameraConsent:
         self._again = self._next_reply = None  # a yes is for this question now
         return self._walk.question
 
+    def lets_robot_prepare(self, said: str) -> bool:
+        """These words are enough to take the picture, though the server's may still be on their way: a stop of the operator, a look that this turn has
+        had and words that take it back forbid it here, too. What is seen may only be told after lets_robot_look()."""
+        text = _normalise(said)
+        return bool(text.strip()) and not self._used and self._text in (None, text) and not (is_refusal(text) or is_withdrawal(text))
+
     async def lets_robot_look(self, said: str) -> bool:
         """KB002 has understood that these words ask for a look, and the picture stays on the robot. Words that take it back, a stop of the
         operator and a turn that is over forbid that as well. The permission is not spent: a picture that is sent away needs it still."""

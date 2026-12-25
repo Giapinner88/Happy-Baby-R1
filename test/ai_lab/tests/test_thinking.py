@@ -27,8 +27,10 @@ WORDY = "lan có 12 cái kẹo cho em một nửa rồi mẹ cho thêm 7 cái h�
 # ---------------------------------------------------------------- the catalogue
 def test_nothing_that_was_paid_for_has_another_word():
     """The 229 sentences that were registered on 2026-12-24, from seven modules. The name of a sound is made of the words."""
-    old = [line for line in sayings.PREPARED if line not in ALL]
-    assert len(old) == 229 and len(set(sayings.PREPARED)) == len(sayings.PREPARED) == 259 <= own_lines.FILL_MOST
+    greeted = {line for group in (*sayings.INTRO.values(), *sayings.GREETING.values(), sayings.CHECK_IN, sayings.GOODBYE) for line in group}
+    greeted -= {*sayings.WITH_GESTURE["wave"], "Chào bạn nha, mình vui lắm!"}    # these had their sound before
+    old = [line for line in sayings.PREPARED if line not in ALL | greeted]
+    assert len(old) == 229 and len(set(sayings.PREPARED)) == len(sayings.PREPARED) == 300 <= own_lines.FILL_MOST
     assert hashlib.sha256("\n".join(sorted(old)).encode()).hexdigest() == "20900bc1f85dc34eeb8aca658358ef9f7c049881d8b9f188d04e1f8bbf90a25a"
     assert own_lines.LINES == sayings.PREPARED and ALL <= set(sayings.PREPARED)
 

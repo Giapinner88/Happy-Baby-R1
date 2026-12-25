@@ -1,7 +1,7 @@
 """Where people and sheets of paper are in a picture, by the YOLOE that the assistant service keeps on the GPU of the robot.
 
-It is asked only when the hands alone leave the answer open (counting.py): they are far away or not found, or nobody knows whose they are.
-The box of the person says where to look closer, and which hands belong together. A sheet in a hand says that its fingers show no number.
+It is asked while the hands in the whole picture are looked for (counting.py). The box of the nearest person says where to look closer, and
+which hands belong together. A sheet in a hand says that its fingers show no number.
 """
 from __future__ import annotations
 

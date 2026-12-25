@@ -38,7 +38,9 @@ class Owner:
         self.head_goal = 0.
         self.command, self.heard = None, 0.
         self.support, self.stuck_at, self.quiet_at = True, None, 0.
-        self.packets, self.lost = [], False
+        self.packets, self.arm_packets, self.lost = [], [], False
+        self.arm_q = list(json.loads((APP / "agent/target_control/config.json").read_text())["default_arm_rad"])
+        self.arm_dq = [0.] * 10
         self.stick_s, self.tick = -math.inf, 0
         self.waist_socket, self.arm_socket = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
         for s in (self.waist_socket, self.arm_socket):
@@ -66,6 +68,7 @@ class Owner:
                 self.command, self.heard = (rad if enable else None), now
             for data in self.read(self.arm_socket):
                 values = struct.unpack("<II4B12f", data)
+                self.arm_packets.append(values)
                 if values[2]:
                     self.head_goal = values[6 + 10]
             goal = self.command if self.command is not None and now - self.heard < .3 else 0.
@@ -83,9 +86,9 @@ class Owner:
     def latest(self):
         if self.lost:
             raise TimeoutError("no fresh LowState")
-        q = [0.] * 12
-        q[10] = self.head
-        return {"time_s": time.monotonic(), "q": q, "body_heading_deg": 0., "head_yaw_deg": math.degrees(self.head),
+        q = list(self.arm_q) + [self.head, 0.]
+        dq = list(self.arm_dq) + [self.head_speed, 0.]
+        return {"time_s": time.monotonic(), "q": q, "dq": dq, "body_heading_deg": 0., "head_yaw_deg": math.degrees(self.head),
                 "head_speed_deg_s": math.degrees(self.head_speed), "waist_roll_rad": 0., "waist_yaw_rad": self.waist,
                 "waist_yaw_deg": math.degrees(self.waist), "waist_speed_deg_s": math.degrees(self.waist_speed)}
 
@@ -150,6 +153,38 @@ def test_waist_and_head_turn_together_and_the_contract_holds(robot):
     assert result["waist_yaw_deg"] == pytest.approx(-85, abs=8)
     turn(agent, 0, 0)
     assert abs(math.degrees(owner.waist)) <= 8
+    enabled_utl = [p for p in owner.arm_packets if p[2]]
+    assert enabled_utl and all(p[3] == 0 and p[4] == 1 for p in enabled_utl)   # head-only: never locks arms
+
+
+@linux
+def test_move_head_and_rest_arms_never_lock_raised_arms(robot, monkeypatch):
+    agent, owner, m = robot
+    monkeypatch.setattr(m, "check_runtime_processes", lambda *_: None)
+    agent.a.runtime_root = "/"
+    default = list(agent.cfg["default_arm_rad"])
+
+    # Fast path when arms are already rested.
+    began = time.monotonic()
+    assert agent.request("rest_arms", {}) == {"status": "rest_commanded_without_tracking_gate"}
+    assert time.monotonic() - began < .35
+
+    # When arms are raised, rest_arms waits past enabled_at until arms settle back to default.
+    agent.request("release", {})
+    owner.arm_q = [default[0] - .5, *default[1:]]
+    owner.arm_packets.clear()
+
+    def lower():
+        time.sleep(.6)
+        owner.arm_q = list(default)
+    threading.Thread(target=lower, daemon=True).start()
+    began = time.monotonic()
+    agent.request("rest_arms", {})
+    assert .55 < time.monotonic() - began < 1.5
+    agent.request("move_head", {"yaw_deg": 20.})
+    time.sleep(.15)
+    enabled_utl = [p for p in owner.arm_packets if p[2]]
+    assert enabled_utl and all(p[3] == 0 and p[4] == 1 for p in enabled_utl)
 
 
 @linux

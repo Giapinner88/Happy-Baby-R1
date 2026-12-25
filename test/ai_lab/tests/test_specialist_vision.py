@@ -263,8 +263,14 @@ class Fake(P.Perception):
         self.during()
         return list(self.held)
 
-    def pairs(self, image, regions, twice=True):
-        return [(h, sum(P.raised(h.points)), sum(P.raised(h.points))) for h in self.hands(image)]
+    def palms(self, image, regions, stop=lambda: False):
+        return [] if stop() or not self.held else [(1.0, region) for region in regions[:1]]
+
+    def read_hands(self, image, palms, stop=lambda: False):
+        return [] if stop() else [(h, sum(P.raised(h.points)), sum(P.raised(h.points))) for h in self.hands(image)]
+
+    def pairs(self, image, regions, twice=True, stop=lambda: False):
+        return self.read_hands(image, self.palms(image, regions, stop), stop)
 
 
 class Seen(Fake):
@@ -280,19 +286,29 @@ class Seen(Fake):
             return list(people), list(sheets)
         self.finder = finder
 
-    def pairs(self, image, regions, twice=True):
-        hands = self.held if regions == P.tiles(*image.size) else self.near
-        return [(h, P.how_many(h), P.how_many(h)) for h in hands]
+    def palms(self, image, regions, stop=lambda: False):
+        if stop():
+            return []
+        whole = regions == [(0, 0, *image.size)]
+        all_tiles = regions == P.tiles(*image.size)
+        hands = self.held if (whole or all_tiles) else self.near
+        return [(1.0, h) for h in hands]
+
+    def read_hands(self, image, palms, stop=lambda: False):
+        if stop():
+            return []
+        seen = {id(h): h for _, h in palms}.values()
+        return [(h, P.how_many(h), P.how_many(h)) for h in seen]
 
 
-def test_the_detector_is_asked_only_when_the_hands_leave_it_open():
+def test_the_detector_runs_beside_the_whole_picture():
     front, far_off = box(x0=100, y0=60, w=440, h=420), box(x0=250, y0=300, w=150, h=180)
     clear = hand("im", at=(320, 400))
     small = hand("im", at=(320, 400), scale=.14)
-    for far, near, person, count, asked in (([clear], [], front, 2, 0), ([hand("imrl", at=(200, 150))], [], front, None, 0), ([], [clear], front, 2, 1),
-                                            ([small], [small], far_off, 2, 1), ([], [], front, None, 1)):
+    for far, near, person, count in (([clear], [], front, 2), ([hand("imrl", at=(200, 150))], [], front, None), ([], [clear], front, 2),
+                                     ([small], [small], far_off, 2), ([], [], front, None)):
         look = Seen(far, near, [person])
-        assert (look.count("fingers", FRAME).count, look.asked) == (count, asked)
+        assert (look.count("fingers", FRAME).count, look.asked) == (count, 1)
 
 
 def test_a_certain_hand_in_front_is_not_lost_when_only_the_people_behind_are_known():
@@ -302,13 +318,13 @@ def test_a_certain_hand_in_front_is_not_lost_when_only_the_people_behind_are_kno
     assert (look.count("fingers", FRAME).reason, look.asked) == ("who", 1)
 
 
-def test_a_number_in_a_hand_needs_no_detector():
+def test_a_number_in_a_hand_checks_for_a_sheet_beside_the_whole_picture():
     sheet = box(x0=200, y0=180, w=200, h=140)
     for held, count in (([], 2), ([box(x0=270, y0=200, w=100, h=140)], None)):  # fingers around a sheet show no number
         look = Seen([hand("im", at=(320, 400))], sheets=held)
         assert (look.count("number", FRAME).count, look.asked) == (count, 1)
     look = Seen([hand("", at=(320, 400))], lines=[line("28")])
-    assert (look.count("number", FRAME).count, look.asked) == (28, 0)
+    assert (look.count("number", FRAME).count, look.asked) == (28, 1)
     look = Seen([], sheets=[sheet], lines=[line("28")])
     assert (look.count("number", FRAME).count, look.asked) == (28, 1)
 

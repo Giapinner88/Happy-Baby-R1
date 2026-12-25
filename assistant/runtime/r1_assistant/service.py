@@ -558,6 +558,12 @@ class Coordinator:
                 task["progress"] = copy.deepcopy(value)
                 if value.get("say") and "say" not in task and not cancel.is_set():
                     task["say"] = dict(value["say"])  # an answer to speak while the task goes on
+                    record["say_phase"] = value.get("phase")
+                    self.changed.notify_all()
+                if (value.get("say_after") and "say_after" not in task and not cancel.is_set()
+                        and record.get("say_phase") == "turning"
+                        and value["say_after"].get("answer") != (task.get("say") or {}).get("answer")):
+                    task["say_after"] = dict(value["say_after"])  # spoken only after a preliminary turning announcement
                     self.changed.notify_all()
 
         try:
@@ -631,6 +637,8 @@ class Coordinator:
             record["cancel"].set()
             task = record["task"]
             task.pop("say", None)  # nobody has asked for it yet, and it must not be said after a cancel
+            task.pop("say_after", None)
+            record.pop("say_phase", None)
             # Keep admission locked until the bounded cancel RPC returns. A new
             # task must not replace the backend that this cancellation targets.
             try:

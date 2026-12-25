@@ -56,24 +56,29 @@ def test_one_line_switches_them_off_while_it_runs(tmp_path, monkeypatch):
 
 
 def test_the_file_follows_the_conversation(tmp_path):
-    path, word = tmp_path / "voice_manner", ["listen"]
+    path, word, room_calls = tmp_path / "voice_manner", ["listen"], []
+
+    def room():
+        room_calls.append(word[0])
+        return True
 
     async def talk():
-        task = asyncio.create_task(manners.follow(lambda: word[0], path, lambda: word[0] != "think"))
+        task = asyncio.create_task(manners.follow(lambda: word[0], path, room))
         await asyncio.sleep(.15)
-        assert path.read_text() == "listen\n"
+        assert path.read_text() == "listen head\n"
         os.utime(path, (0, 0))
         await asyncio.sleep(.6)
         assert time.time() - path.stat().st_mtime < .7   # kept fresh
         word[0] = "think"
-        await asyncio.sleep(1.2)
+        await asyncio.sleep(.25)
         assert path.read_text() == "think head\n"
+        assert room_calls == []   # listen and think never need room_for_arms
         word[0] = ""
         await asyncio.sleep(.25)
         assert not path.exists()
         word[0] = "talk"
         await asyncio.sleep(.25)
-        assert path.exists()
+        assert path.read_text() == "talk\n" and room_calls == ["talk"]
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         assert not path.exists()
@@ -94,9 +99,9 @@ def test_the_word_comes_from_the_state_of_the_turn(tool, hearing, thinks, speaki
         assert TurnWire.manner(wire) == ("talk" if speaking else "")   # the answer is there
 
 
-@pytest.mark.parametrize("why", ["stopped", "lowered", "called_off"])
+@pytest.mark.parametrize("why", ["stopped", "lowered", "called_off", "taken"])
 def test_no_motion_while_it_says_that_it_stands_still(why):
-    turn = Some(thinking=None, **{**dict(stopped=False, lowered=False, called_off=False), why: True})
+    turn = Some(thinking=None, **{**dict(stopped=False, lowered=False, called_off=False, taken=False), why: True})
     wire = Some(_running={}, hearing=False, on=True, current=turn, _pressed=None, speaking=lambda: True)
     assert TurnWire.manner(wire) == ""
 
@@ -118,6 +123,55 @@ def test_a_picture_waits_until_the_head_is_home(tmp_path, monkeypatch):
         word[0] = ""
         assert .15 < await waited() < .4
         assert await waited() < .1
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(talk())
+
+
+def test_stale_talk_is_not_written_after_room_check(tmp_path, monkeypatch):
+    path = tmp_path / "voice_manner"
+    word = ["talk"]
+    entered, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(manners, "_moved_at", float("-inf"))
+
+    def slow_room():
+        entered.set()
+        release.wait(1.)
+        return True
+
+    async def talk():
+        task = asyncio.create_task(manners.follow(lambda: word[0], path, slow_room))
+        assert await asyncio.to_thread(entered.wait, 1.)
+        word[0] = ""   # e.g. vision_controller.looking became True while room_for_arms ran
+        release.set()
+        await asyncio.sleep(.15)
+        assert not path.exists()
+        assert manners._moved_at == float("-inf")
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(talk())
+
+
+def test_manners_stay_off_while_assistant_task_is_busy(tmp_path, monkeypatch):
+    path = tmp_path / "voice_manner"
+    active = [True]
+    monkeypatch.setattr(manners, "BUSY_S", .08)
+    monkeypatch.setattr(manners, "_moved_at", float("-inf"))
+
+    async def is_busy():
+        return active[0]
+
+    async def talk():
+        task = asyncio.create_task(manners.follow(lambda: "talk", path, lambda: True, busy=is_busy))
+        await asyncio.sleep(.2)
+        assert not path.exists()
+        assert manners._moved_at == float("-inf")
+        active[0] = False
+        await asyncio.sleep(.25)
+        assert path.read_text() == "talk\n"
+        active[0] = True
+        await asyncio.sleep(.25)
+        assert not path.exists()
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     asyncio.run(talk())

@@ -67,6 +67,7 @@ from .gesture_response import GestureResponseGuard
 from .inner_text import InnerTextFilter
 from .input import AlsaMicBridge, RobotMicFallback, UnitreeMicBridge
 from .hearing import Transcriber
+from .faces import Faces, service_memory
 from .local_look import LocalLook, service_worker
 from .local_talk import from_env as local_talk_from_env
 from .local_words import LocalWords
@@ -686,6 +687,7 @@ async def run_bot(
         _paired_user_aggregator=user_aggregator,
     )
 
+    known = None  # who the robot knows again, the same in every session
     counter = None  # the process that reads fingers and numbers, the same one in every session
     turns: TurnTaker | None = None
     if turn_rules is not None:
@@ -705,6 +707,8 @@ async def run_bot(
             turns.wire.local = local_talk_from_env()
         if turns.wire.local is not None and (counter := service_worker()) is not None:
             turns.wire.local.look = LocalLook(vision_controller, consent, counter)
+        if turns.wire.local is not None and (known := service_memory()) is not None:
+            turns.wire.local.faces = Faces(vision_controller, known)
         logger.info("Hands-free turns are decided on the robot: {} model={}", turn_rules, turn_model or "bundled")
     connect_transcripts(llm, user_aggregator, consent, latency_tracker, local_turns=turns is not None)
 
@@ -1006,6 +1010,8 @@ async def run_bot(
             turns.wire.order_line, turns.wire.hurry = own_lines.order_line, own_lines.hurry
             if external_tts:
                 llm.reader = external_tts.reader
+                if isinstance(external_tts, OpenAIReaderTTSService):  # beside ElevenLabs the reader only waits in reserve
+                    turns.wire.sound_ahead = llm.reader.prepare
                 if llm.reader is not None:
                     llm.reader.idle = lambda: turns.wire.idle() and not gate.snapshot.ptt and gate.snapshot.speaker_allowed
             llm.silence = speaker_processor.stop_now
@@ -1281,6 +1287,7 @@ async def run_bot(
 
     watchdog_task: asyncio.Task | None = None
     camera_warm_task: asyncio.Task | None = None
+    face_task: asyncio.Task | None = None
     turn_load_task: asyncio.Task | None = None
     lines_task: asyncio.Task | None = None
     manners_task: asyncio.Task | None = None
@@ -1305,6 +1312,8 @@ async def run_bot(
             await talk_over.use(active_mic_source)
         if counter is not None:
             await asyncio.to_thread(counter.start)  # only in the first session, or when it died: its models stay loaded
+        if known is not None:
+            face_task = asyncio.create_task(known.warm(), name="hb-faces")
         # Warm in the background; the Realtime connection does not wait for it.
         camera_warm_task = asyncio.create_task(vision_controller.start_camera_worker(), name="hb-camera-warm")
         await runner.add_workers(worker)
@@ -1316,7 +1325,8 @@ async def run_bot(
             idle=nothing_said, busy=own_lines.busy, sound_missing=external_tts.sound_missing if external_tts else None, changed=new_lines,
             take=new_loudness), name="hb-settings")
         manners_task = asyncio.create_task(manners.follow(
-            lambda: "" if vision_controller.looking else turns.wire.manner() if turns is not None else "talk" if gate.snapshot.voice_speaking else ""),
+            lambda: "" if vision_controller.looking else turns.wire.manner() if turns is not None else "talk" if gate.snapshot.voice_speaking else "",
+            busy=own_lines.busy),
             name="hb-manners")
         await runner.run()
     finally:
@@ -1338,6 +1348,9 @@ async def run_bot(
             turns.close()
         if talk_over is not None:
             talk_over.close()
+        if face_task is not None:
+            face_task.cancel()
+            await asyncio.gather(face_task, return_exceptions=True)
         if counter is not None:
             counter.forget()  # the questions of this session, not the models
         await vision_controller.close_camera_worker()

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from dataclasses import dataclass
 
 from loguru import logger
 
@@ -23,6 +24,7 @@ LONGEST = 140           # signs in one piece: the model has learned sentences of
 SHORTEST = 12           # a shorter piece sounds cut off
 SENTENCE_GAP_S, CLAUSE_GAP_S = 0.25, 0.12
 SLOW_S, SLOW_TIMES = 3.0, 3   # so many pieces one after the other took longer than this and than their own sound
+_SENTENCE = re.compile(r"(?<=[.!?…])\s+")
 _PLACE = re.compile(r"(?<=[,;:.!?…])\s+|\s+(?=[-–(])")
 
 
@@ -45,11 +47,19 @@ def cut(text: str, most: int) -> tuple[str, str]:
     return text[:at].strip(), text[at:].strip()
 
 
+@dataclass(eq=False)
+class _Ahead:
+    """The first piece of a text that may be said soon."""
+    piece: str
+    work: asyncio.Task  # of NanoProcess.make
+
+
 class NanoReader(OpenAIReader):
     def __init__(self, *, local: str, backup: bool = True, nano: NanoProcess | None = None, **openai) -> None:
         self.local: str | None = local  # None: the OpenAI voice has taken over
         self._chosen, self._backup, self._nano = local, backup, nano or NanoProcess()
         self._slow = 0
+        self._ahead: _Ahead | None = None
         super().__init__(**openai)
 
     def store_of(self, found: lines.LineSet | None) -> tuple[str, OwnLines]:
@@ -94,6 +104,7 @@ class NanoReader(OpenAIReader):
             logger.error("GIỌNG ĐANG DÙNG: không có. {} hỏng và giong_du_phong = khong: {}", self._chosen, why)
             return
         self.local = None
+        self.prepare(None)
         self.instructions, self.lines = self.store_of(lines.current())
         logger.error("GIỌNG ĐANG DÙNG: {} (dự phòng, OpenAI, tốn phí), KHÔNG phải {}: {}", self.voice, self._chosen, why)
         mine, found = self.lines, lines.current()
@@ -116,7 +127,7 @@ class NanoReader(OpenAIReader):
                     quiet = 0.0
                     while quiet < own_lines.FILL_QUIET_S * (made == 0) + 0.5:
                         await asyncio.sleep(0.5)
-                        free = self.idle() and self._current is None and self._jobs.empty() and not (own_lines.busy is not None and await own_lines.busy())
+                        free = self.idle() and self._current is None and self._ahead is None and self._jobs.empty() and not (own_lines.busy is not None and await own_lines.busy())
                         quiet = quiet + 0.5 if free else 0.0
                         made = made if free else 0
                         if self.local is None or self.lines is not mine:
@@ -142,8 +153,37 @@ class NanoReader(OpenAIReader):
 
     # Reading
 
+    def prepare(self, text: str | None) -> None:
+        """Make the first piece of this text now and keep it for say(). None, or another text: what was made before is not wanted any more."""
+        ahead, self._ahead = self._ahead, None
+        if ahead is not None:
+            if not ahead.work.done():
+                self._nano.stop()
+            ahead.work.cancel()
+        # Never beside a sentence that is being read: the one process would make that wait.
+        if not text or not text.strip() or self.local is None or self._current is not None or not self._jobs.empty():
+            return
+        sentence = _SENTENCE.split(text.strip(), maxsplit=1)[0]
+        if self.lines.get(sentence) is not None or self.lines.get(text) is not None:
+            return  # its sound is there already
+        self._nano.stop()  # a sentence for later makes way
+        piece, _ = cut(sentence, self._first_signs(FIRST_S))
+        self._ahead = _Ahead(piece, self._host.create_task(self._nano.make(piece, self._chosen)))
+
+    def _first_signs(self, left_s: float) -> int:
+        return int((left_s / self._nano.pace - STARTING_S) * SIGNS_PER_S)
+
+    def _made(self, text: str) -> _Ahead | None:
+        """What prepare() has made, if this text begins with it. It is good for one time."""
+        ahead = self._ahead
+        if ahead is None or not (text == ahead.piece or text.startswith(ahead.piece + " ")):
+            return None
+        self._ahead = None
+        return ahead
+
     async def say(self, text: str, context_id: str) -> None:
-        if self._current is None and self.local is not None:
+        if self._current is None and self.local is not None and (self._ahead is None or not text.strip().startswith(self._ahead.piece)):
+            self.prepare(None)
             self._nano.stop()  # a sentence for later makes way
         await super().say(text, context_id)
 
@@ -176,8 +216,13 @@ class NanoReader(OpenAIReader):
         turn = self._turns.get(job.context_id)
         while job.text and job.cancelled_at is None and turn is not None:
             left = getattr(turn, "until", 0.0) - time.monotonic()
-            piece, rest = cut(job.text, int((max(FIRST_S, left - 0.15) / self._nano.pace - STARTING_S) * SIGNS_PER_S))
-            sound, work = await self._nano.make(piece, self._chosen)
+            if (ahead := self._made(job.text.strip())) is not None:
+                piece, rest = ahead.piece, job.text.strip()[len(ahead.piece):].strip()
+                logger.info("The first piece was begun before it was certain, ready={}", ahead.work.done())
+                sound, work = await ahead.work
+            else:
+                piece, rest = cut(job.text, self._first_signs(max(FIRST_S, left - 0.15)))
+                sound, work = await self._nano.make(piece, self._chosen)
             if sound is None:
                 if job.cancelled_at is None:
                     continue  # the stop was meant for a sentence that was made in advance

@@ -20,13 +20,14 @@ from loguru import logger
 
 from . import deeds, lines, movement, sayings, social_gesture, talk_models
 from .camera_consent import about_bodies, clear_order, may_be_order, perhaps_to
-from .kb002 import arithmetic, knowledge as kb, numbers_vi, router, stage2, v3
+from .kb002 import arithmetic, knowledge as kb, looking, numbers_vi, person_identity, router, stage2, v3
 from .kb002.dispatch import Dispatcher
 from .kb002.evidence import Ledger
 from .tales import Tales
 
 BUDGET_S = 6.0      # all model steps of one turn, then a stock sentence
 GESTURE_TOOL = "perform_gesture"
+LOOKUP_S = 0.9      # a greeting waits this long for a name; most of it passes while the server writes down the words
 GESTURE_S = 1.5     # for the model to say which gesture is meant
 CLOUD_TALK_S = 30.0  # a short reply this long after a question of the Realtime model is for that model
 EVENTS = Path(__file__).resolve().parents[1] / "config/events"  # approved and running events are used, see docs/voice.md
@@ -102,6 +103,8 @@ class _Core(Dispatcher):
     facts_only = None  # why everything but an event fact is handed over
     asked = None    # the question, until it was tried as talk
     tales = None    # prepared jokes and tales
+    ahead = False   # the words are not certain yet, see LocalTalk.prepare
+    ready = None    # (text) -> the text as it is said, when only the end of the turn is missing, see TurnWire._sound_ahead
     watch = None    # (step) when a model is asked, (step, ms, the models) when it has answered, see TurnWire._model_step
     place = ""      # where the robot is; only given to the model when that is asked, or it creeps into every answer
 
@@ -117,7 +120,17 @@ class _Core(Dispatcher):
             return found
         self.memory.hear = heard
 
+    def _needs_model(self):
+        """A model is only asked about words that are certain."""
+        if self.ahead:
+            raise HandOver("a model")
+
+    def _ask_ahead(self, question):
+        self._needs_model()
+        super()._ask_ahead(question)
+
     async def _call_llm(self, reply, fn, *args, step="llm", **kwargs):
+        self._needs_model()
         watch, models = self.watch or (lambda *_: None), []
         if self.v3_llm is not no_model:
             watch(step)
@@ -142,7 +155,7 @@ class _Core(Dispatcher):
         said = router.normal(question)
         if tale is None and safe and (owner := _OWNER.search(said)) and not self.active:
             reply.why = self.v3_state.last_speech_act = "identity"
-            return await self._rule(reply, v3.safe_chat_fallback("robot_identity", self.v3_state))
+            return await self._rule(reply, v3.safe_chat_fallback("robot_identity", self.v3_state, question=question))
         if tale is None and safe and (about_event(said) or owner):
             reply.why = "fact"
             reply.trace.update({"llm_calls": 0, "llm_attempts": 0, "llm_timeouts": 0})
@@ -166,13 +179,13 @@ class _Core(Dispatcher):
             raise HandOver(self.facts_only)
         guessed = reply.trace.get("llm_calls", 0) > 0
         if why == "look" and told:
-            return await super()._say(reply, text, told)    # it has looked itself
+            return await self._tell(reply, text, told)    # it has looked itself
         if why in TOOLS and self._is_told():
             return await self._as_talk(reply)
         # "How heavy is an elephant?" and "how many weeks has a year?" are no sums.
         if (why == "math_unknown" or why == "number" and guessed) and self.asked is not None:
             return await self._as_talk(reply)
-        if why in TOOLS or why.startswith("identity_") or (why == "correction_ack" and self._after_cloud()):
+        if why in TOOLS or why.startswith("identity_") and self.person_store is None or (why == "correction_ack" and self._after_cloud()):
             raise HandOver(why)
         if why == "memory" and guessed and not self.memory.facts().get("name"):
             raise HandOver(why)     # "I will remember that", but nothing was understood
@@ -181,9 +194,18 @@ class _Core(Dispatcher):
             if _BLIND.search(words) or _CLAIMS.search(words) or deeds.denies(text):
                 logger.info("KB002 drops an answer that claims an act")
                 if deeds.denies(text):
-                    return await super()._say(reply, sayings.pick(sayings.CAN), told)
+                    return await self._tell(reply, sayings.pick(sayings.CAN), told)
                 text = v3.safe_chat_fallback("chat", self.v3_state, turn=self.ledger.turn)
-        return await super()._say(reply, text, told)
+        return await self._tell(reply, text, told)
+
+    async def _tell(self, reply, text, told):
+        return await super()._say(reply, self.sound_ahead(text) if not reply.said else text, told)
+
+    def sound_ahead(self, text):
+        return text if self.ready is None else self.ready(text)
+
+    def _greet_unknown(self, question):
+        return v3.safe_chat_fallback("greet", self.v3_state, turn=self.ledger.turn, question=question)
 
     def _chat_messages(self, question):
         """What the body can do, for whichever model talks: on 2026-12-24 one said "mình không thể đi đâu vì mình là robot"."""
@@ -207,6 +229,7 @@ class _Core(Dispatcher):
 
     def shown(self, text):
         """What these words want to have looked at, when the robot can judge that itself: "ngón", "số" or None."""
+        text = looking.fingers_meant(text)
         said = router.normal(text)
         if self.look is None or about_person(said) or about_bodies(text):
             return None
@@ -261,6 +284,7 @@ def _moves(text: str) -> bool:
 
 class LocalTalk:
     named: tuple[str, ...] = ()  # things that the tools were asked for lately
+    _faces = None
     call = None  # (tool, arguments) of the last turn that was handed over, when it is known beyond doubt
 
     def __init__(self, llm=no_model, *, events: Path = EVENTS, budget_s: float = BUDGET_S, wall_clock=time.time) -> None:
@@ -305,21 +329,29 @@ class LocalTalk:
         gesture_id = None if clear_order(text) else v3.fast_gesture_id(text)
         return (GESTURE_TOOL, {"gesture_id": gesture_id}) if gesture_id else None
 
-    def quick_gesture(self, text: str, *, social: bool = True) -> tuple[str, tuple[str, ...], str | None] | None:
-        """(gesture_id, what to say with it, what to say when it cannot run) by rule alone. No sentences: the words also need an answer, the gesture goes beside it.
+    def quick_gesture(self, text: str, *, social: bool = True) -> tuple[str, tuple[str, ...], tuple[str, ...] | None] | None:
+        """(gesture_id, one of these to say with it, one of these when it cannot run) by rule alone. No sentences: the words also need an answer, the gesture goes beside it.
         social: a greeting and kind words count as well, not only a request for a gesture."""
-        said = router.normal(text)
-        if v3.safety_hard_check(text) is not None or _HARM.search(said):
+        if v3.safety_hard_check(text) is not None or _HARM.search(router.normal(text)):
             return None
+        core = self._core
+        if core._may_ask_face(text) or core.v3_state.pending_enrollment and person_identity.introduces(text):
+            return None     # no arm in the picture that comes next
         if call := self.gesture(text):
             gesture_id, alone, instead = call[1]["gesture_id"], True, None
+            said = sayings.WITH_GESTURE[gesture_id]
         elif social and self._at_once(text) in (None, "answer to a question", "sounds like an order") and (found := social_gesture.read(text)):
-            (gesture_id, alone), instead = found, sayings.INSTEAD[found[0]]
+            gesture_id, alone = found
+            said = instead = sayings.GREETING[social_gesture.greets(text)]
+            if gesture_id != "wave":
+                said, instead = sayings.WITH_GESTURE[gesture_id], sayings.INSTEAD[gesture_id]
+            if alone and gesture_id == "wave" and self._may_know(text):
+                alone = False   # KB002 answers, perhaps with a name
             if not alone and _moves(text):
                 return None     # "Chào bạn, quay sang trái đi": the arm stays down while it turns or walks
         else:
             return None
-        return gesture_id, sayings.WITH_GESTURE[gesture_id] if alone else (), instead
+        return gesture_id, said if alone else (), instead
 
     def did(self, gesture_id: str) -> None:
         """This gesture ran without KB002: "làm lại đi" means it."""
@@ -334,10 +366,37 @@ class LocalTalk:
     def look(self, look) -> None:
         self._core.look = look
 
+    @property
+    def faces(self):
+        """faces.Faces, or None: then nobody is known again."""
+        return self._faces
+
+    @faces.setter
+    def faces(self, faces) -> None:
+        core, self._faces = self._core, faces
+        core.face_capture, core.person_store = (faces.capture, faces.store) if faces else (None, None)
+        core.face_lookup_timeout_s = LOOKUP_S
+
+    def _may_know(self, text: str) -> bool:
+        store = self._core.person_store
+        return store is not None and v3.fast_social_act(text) == "greet" and self._at_once(text) is None and store.has_active_profiles()
+
+    def _about_face(self, text: str) -> bool:
+        """To be remembered or known again, or the answer to the robot's question about that."""
+        core = self._core
+        if core.person_store is None:
+            return False
+        intent, told = person_identity.classify_identity_intent(text)
+        if intent or core._may_ask_face(text):
+            return True
+        pending = core.v3_state.pending_enrollment
+        return pending is not None and bool(told.get("name") or person_identity.is_confirm_yes(text, pending["name"]) or person_identity.is_confirm_no(text)
+                                            or pending["step"] == "await_name" and len(text.split()) <= 4)
+
     def only_talk(self, text: str) -> bool:
-        """"Alo, nghe rõ không?" wants an answer. The Realtime model has waved a second time to it (2026-12-24). A look of the robot
-        itself needs no model either."""
-        return v3.fast_social_act(text) == "check_in" or self._core.shown(text) is not None and self._at_once(text) in COUNTABLE
+        """"Alo, nghe rõ không?" wants an answer. The Realtime model has waved a second time to it (2026-12-24). So do
+        "bạn tên gì?" and "bạn làm được gì?". A look of the robot itself needs no model either."""
+        return v3.fast_social_act(text) == "check_in" or v3.asks_about_robot(text) is not None or self._core.shown(text) is not None and self._at_once(text) in COUNTABLE
 
     def needs_look(self, text: str) -> bool:
         """Only a picture answers it."""
@@ -361,12 +420,16 @@ class LocalTalk:
 
     def _at_once(self, text: str) -> str | None:
         """Why this goes to the Realtime model without asking KB002, or None."""
-        text = _TEACH.sub(r"dạy\1", text)
+        text = _TEACH.sub(r"dạy\1", looking.fingers_meant(text))
         said = router.normal(text)
         if v3.safety_hard_check(text) is not None:
             return None
         if router.stops(text):
             return "stop"
+        if self._about_face(text) and not _HARM.search(said):
+            return None
+        if v3.asks_about_robot(text):
+            return None
         said = re.sub(r"\b(?:cứu (?:hỏa|hoả)|chữa cháy)\b", "đỏ", said)   # an extinguisher is a thing, no call for help
         if clear_order(text) and not _HARM.search(said):
             return "action"
@@ -393,10 +456,15 @@ class LocalTalk:
             return "sounds like an order"  # the Realtime model heard the voice, KB002 only sees the words
         return None
 
-    async def answer(self, text: str, over) -> tuple[str | None, str]:
+    async def prepare(self, text: str, over) -> tuple[str | None, str]:
+        """Like answer(), with words that the server has not confirmed: `over` is set once it has. Asks no model; "a model": answer() has to."""
+        return await self.answer(text, over, ahead=True)
+
+    async def answer(self, text: str, over, *, ahead: bool = False) -> tuple[str | None, str]:
         """(what to say or None, why). `over` is set once the person has really finished; nothing is remembered before."""
+        text = looking.fingers_meant(text)
         core, self._said, self.call = self._core, [], None
-        core.wiped = False
+        core.wiped, core.ahead, core.enrolled, core.met = False, ahead, None, None
         self._question = text
         self._before = self._snapshot()
         why = self._at_once(text)
@@ -405,10 +473,13 @@ class LocalTalk:
         running, said = self.events, router.normal(text)
         # "Gửi xe ở đâu?" sounds like a search, but the event may have the answer.
         core.facts_only = why if running and why in ("look", "action", "distance") and not _ORDER.search(said) else None
+        if ahead and (why is not None and core.facts_only is None or _GREET.search(said)):
+            return None, "a model"  # perhaps a gesture in other words
         if why is not None and core.facts_only is None:
+            core.v3_state.pending_enrollment = None  # a later "ừ" is not for that question any more
             self._known(await self._which_gesture(text) if why in ("action", "look", "sounds like an order") and _ARMS.search(said) else None)
             return None, why
-        if why is None and _GREET.search(said) and (call := await self._which_gesture(text)):
+        if why is None and _GREET.search(said) and not self._about_face(text) and (call := await self._which_gesture(text)):
             self._known(call)
             return None, "gesture"
         if running != self._knowledge.active_event_ids():
@@ -430,6 +501,8 @@ class LocalTalk:
     async def _which_gesture(self, text: str) -> tuple[str, dict] | None:
         """In whatever words: the rules first, then the model of KB002. None: no gesture, or not certain; the Realtime model decides then."""
         call = self.gesture(text)
+        if self._core.ahead:
+            return call
         if call or clear_order(text) or self._core.v3_llm is no_model or _REMARK.search(router.normal(text)):
             return call
         try:
@@ -457,14 +530,32 @@ class LocalTalk:
     def watch(self, told) -> None:
         self._core.watch = told
 
+    @property
+    def sound_ahead(self):
+        return self._core.ready
+
+    @sound_ahead.setter
+    def sound_ahead(self, ready) -> None:
+        self._core.ready = ready
+
     def _snapshot(self):
-        return copy.deepcopy((self._core.v3_state, self._core._turns)), self._cloud_asked, self._cloud_last
+        core = self._core
+        return copy.deepcopy((core.v3_state, core._turns, core._unit, core._offer, core._unseen)), self._cloud_asked, self._cloud_last
 
     def undo(self) -> None:
         """The person went on speaking before they heard the answer: the last question never came."""
         if self._before is not None:
-            (self._core.v3_state, self._core._turns), self._cloud_asked, self._cloud_last = self._before
+            core = self._core
+            (core.v3_state, core._turns, core._unit, core._offer, core._unseen), self._cloud_asked, self._cloud_last = self._before
             self._before = self._question = None
+            if pending := core.v3_state.pending_enrollment:
+                pending["turn"] = core.ledger.turn  # the question of the robot is the last thing that was said again
+            if core.enrolled:   # "ừ ... à thôi": nobody has heard that the face is kept, and it is not
+                core.person_store.delete_profile(core.enrolled, verified=True)
+                core.enrolled = None
+            elif core.met:      # the greeting was not heard, and the next one still says that it was a long time
+                core.person_store.set_met(*core.met)
+            core.met = None
 
     def unanswered(self, question: str) -> None:
         """The person spoke on before there was an answer: what comes next may belong to this."""
@@ -483,6 +574,7 @@ class LocalTalk:
         core = self._core
         if question != self._question:  # KB002 was not asked
             self._question, self._before = question, self._snapshot()
+            core.v3_state.pending_enrollment, core.enrolled, core.met = None, None, None
         if core.memory.rest(question) is not None:
             core.memory.hear(question, core.memory.version)
         if core.memory.stopped:

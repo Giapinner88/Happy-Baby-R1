@@ -91,10 +91,10 @@ gesture_voice_folder: tro_chuyen
 gesture_voice_marker: /run/hb/voice_manner
 gesture_voice_stale_s: 1.0
 gesture_voice_auto_start: true
-# Thu về nhanh hơn gesture thường vì đi rất ít; vẫn dưới arm_overlay_max_*.
-gesture_manner_return_min_duration_s: 0.35
-gesture_manner_return_max_velocity_rad_s: 2.8
-gesture_manner_return_max_acceleration_rad_s2: 13.5
+# Giới hạn tốc độ thu tay sau khi nói/nghe/nghĩ: đủ êm khi vừa nói xong nhưng vẫn kịp dưới timeout quay eo/vòng.
+gesture_manner_return_min_duration_s: 0.55
+gesture_manner_return_max_velocity_rad_s: 1.8
+gesture_manner_return_max_acceleration_rad_s2: 7.0
 gesture_manner_handover_dwell_s: 0.1
 gesture_voice_move_threshold: 0.05
 gesture_voice_resume_threshold: 0.02

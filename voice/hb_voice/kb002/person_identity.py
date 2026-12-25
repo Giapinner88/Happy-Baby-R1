@@ -99,6 +99,9 @@ class MatchResult:
     margin: float = 0.0
 
 
+CLOCK_SET = 1_735_689_600  # 2025. Before that the clock of the robot is not set: it starts in 1970 without a battery or network
+
+
 class IdentityError(Exception):
     pass
 
@@ -138,8 +141,25 @@ class PersonStore:
         self.revoked_ids: set[str] = set()
         self.pending_admin_reviews: list[dict] = []
         self._inject_write_error = False
-        if self.path.exists():
-            self._load()
+        self.steady = time.monotonic  # is right also while the clock of a robot without network is not
+        self._met: dict[str, float] = {}  # person_id -> steady time of the last meeting since the service started
+        self._read = None  # the state of the file when it was read or written here
+        self.refresh()
+
+    def _stamp(self):
+        try:
+            now = self.path.stat()
+        except OSError:
+            return None
+        return now.st_mtime_ns, now.st_size, now.st_ino
+
+    def refresh(self) -> None:
+        """The admin tool writes the same file while the voice runs."""
+        with self._lock:
+            stamp = self._stamp()
+            if stamp is not None and stamp != self._read:
+                self._load()
+                self._read = stamp
 
     def _load(self) -> None:
         raw = json.loads(self.path.read_text(encoding="utf-8"))
@@ -208,6 +228,7 @@ class PersonStore:
             except OSError:
                 pass
             os.replace(tmp_name, self.path)
+            self._read = self._stamp()
         except Exception:
             try:
                 os.unlink(tmp_name)
@@ -220,6 +241,7 @@ class PersonStore:
             return [p for p in self.profiles.values() if p.status == "active" and p.person_id not in self.revoked_ids and p.templates]
 
     def has_active_profiles(self) -> bool:
+        self.refresh()
         return bool(self.active_profiles())
 
     def get(self, person_id: str) -> Profile | None:
@@ -228,6 +250,40 @@ class PersonStore:
             if p and p.person_id not in self.revoked_ids and p.status != "deleted":
                 return p
             return None
+
+    def last_met(self, person_id: str) -> tuple[float | None, float | None]:
+        """What set_met() takes back."""
+        p = self.get(person_id)
+        return (p.extra.get("met_at") if p else None), self._met.get(person_id)
+
+    def met(self, person_id: str) -> float | None:
+        """This person is here now. Seconds since the time before, None: not known. Only the last time is kept."""
+        with self._lock:
+            self.refresh()
+            at, steady = self.last_met(person_id)
+            now, tick = self.clock(), self.steady()
+            self.set_met(person_id, (now if now >= CLOCK_SET else at, tick))
+            if steady is not None:
+                return tick - steady
+            return now - at if at is not None and now >= max(at, CLOCK_SET) else None
+
+    def set_met(self, person_id: str, last: tuple[float | None, float | None]) -> None:
+        """A disk that cannot be written costs the memory of this meeting, not the greeting."""
+        with self._lock:
+            p = self.get(person_id)
+            if p is None:
+                return
+            at, steady = last
+            self._met.pop(person_id, None)
+            p.extra.pop("met_at", None)
+            if steady is not None:
+                self._met[person_id] = steady
+            if at is not None:
+                p.extra["met_at"] = at
+            try:
+                self._save()
+            except (OSError, IdentityError):
+                pass
 
     def match_sample(self, sample: FaceSample) -> MatchResult:
         """Match a single-face capture against active profiles (no Qwen, no raw image stored)."""
@@ -242,6 +298,7 @@ class PersonStore:
         except ValueError:
             return MatchResult("low_quality")
 
+        self.refresh()
         actives = self.active_profiles()
         if not actives:
             return MatchResult("empty")
@@ -297,7 +354,7 @@ class PersonStore:
         call_name: str | None = None,
         samples: list[FaceSample],
         extra: dict | None = None,
-        consistency_min: float = 0.65,
+        consistency_min: float | None = None,
     ) -> dict:
         """Idempotent admin registration from one or more validated face samples."""
         if not admin_id or not display_name.strip():
@@ -310,12 +367,15 @@ class PersonStore:
             valid_vecs.append({"vector": vec, "quality": s.quality, "encoder_version": s.encoder_version})
         if not valid_vecs:
             return {"status": "rejected", "reason": "no_samples"}
-        # Check multi-image consistency
-        for i in range(1, len(valid_vecs)):
-            if _cosine(valid_vecs[0]["vector"], valid_vecs[i]["vector"]) < consistency_min:
-                return {"status": "rejected", "reason": "inconsistent_samples"}
+        # All photos must show one person. They are compared with the photo closest to the others, because a turned face
+        # can match the front view well and still be far from a face turned the other way.
+        consistency_min = self.match_threshold if consistency_min is None else consistency_min
+        vectors = [v["vector"] for v in valid_vecs]
+        if max(min(_cosine(one, other) for other in vectors) for one in vectors) < consistency_min:
+            return {"status": "rejected", "reason": "inconsistent_samples"}
 
         with self._lock:
+            self.refresh()
             # Idempotent re-import by admin_id (ID01!)
             if admin_id in self.admin_to_person:
                 pid = self.admin_to_person[admin_id]
@@ -382,6 +442,7 @@ class PersonStore:
         vec = _normalize_vec(sample.vector)
 
         with self._lock:
+            self.refresh()
             # Idempotent retry dedup (ID08!)
             if request_id in self.request_to_person:
                 pid = self.request_to_person[request_id]
@@ -457,6 +518,7 @@ class PersonStore:
         if not verified:
             return {"status": "verification_required"}
         with self._lock:
+            self.refresh()
             p = self.profiles.pop(person_id, None)
             self.revoked_ids.add(person_id)
             if p is not None:
@@ -474,10 +536,15 @@ _FULL_CONSENT_RE = re.compile(
     r"\b(?:chụp|lưu).*\b(?:khuôn mặt|đặc trưng mặt|mặt\s+(?:mình|em|con|tôi|anh|chị))\b.*\b(?:lần sau|nhận ra)\b",
     re.I,
 )
+_SELF = r"(?:mình|tôi|tớ|tui|em|con|cháu|anh|chị|chú|cô|bác|ông|bà)"
+# "Nhớ mặt mình nhé", but not "con nhớ bà quá", "nhớ tên cô ấy" or "nhớ tên bạn".
 _REMEMBER_REQ_RE = re.compile(
-    r"\b(?:nhớ|lưu)\s+(?:tên|mặt|mình|con|em|anh|chị|chú|cô|bác|ông|bà)\b",
+    rf"\b(?:nhớ|lưu)\s+(?:lấy\s+)?(?:(?:tên|mặt|khuôn mặt)(?:\s+(?:của\s+)?{_SELF}\b(?!\s+(?:ấy|đó|kia|này|trai|gái))|\s+(?:nhé|nha|đi)\b|\W*$)"
+    rf"|{_SELF}\s+(?:nhé|nha|nhá|đi|với|giúp|để)\b)",
     re.I,
 )
+# "Bạn có nhớ tên mình không?" asks, and "mình không nhớ tên" tells.
+_REMEMBER_ASKED_RE = re.compile(r"\b(?:có|còn|không|chưa|chẳng|chả|đã)\s+(?:\w+\s+)?nhớ\b|\bnhớ\b.*\b(?:không|chưa|chứ)(?:\s+(?:ạ|nhỉ|vậy|thế|hả|bạn|r1))*\W*$", re.I)
 _SESSION_ONLY_RE = re.compile(
     r"\b(?:đừng chụp|không chụp|chỉ nhớ tên|nhớ tên .* thôi|đừng lưu mặt|không lưu mặt|trong phiên này thôi)\b",
     re.I,
@@ -487,7 +554,7 @@ _THIRD_PARTY_RE = re.compile(
     re.I,
 )
 _CHECK_REC_RE = re.compile(
-    r"\b(?:còn nhận ra|nhận ra|nhớ mặt)\s+(?:mình|em|con|tôi|anh|chị|chú|cô|bác|ông|bà)\s+(?:không|hông|chưa|chứ)\b",
+    rf"\b(?:nhận ra|nhớ mặt|nhớ)\s+{_SELF}\s+(?:là ai\s+)?(?:không|hông|chưa|chứ)\b|\bbiết\s+{_SELF}\s+là ai\s+(?:không|hông|chưa|chứ)\b",
     re.I,
 )
 _DENY_IDENTITY_RE = re.compile(
@@ -510,7 +577,7 @@ _CHILD_SELF_RE = re.compile(
     re.I,
 )
 _NAME_EXTRACT_RE = re.compile(
-    r"(?:(?i:mình|tôi|em|con|cháu|anh|chị|chú|cô|bác|ông|bà)\s+(?i:là|tên(?:\s+là)?)|(?i:gọi\s+(?:mình|em|con|tôi)\s+là))\s+([ABCDEFGHIJKLMNOPQRSTUVWXYZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞĀĂĄĆĈĊČĎĐĒĔĖĘĚĜĞĠĢĤĦĨĪĬĮİĲĴĶĹĻĽĿŁŃŅŇŊŌŎŐŒŔŖŘŚŜŞŠŢŤŦŨŪŬŮŰŲŴŶŸŹŻŽƁƂƄƆƇƉƊƋƎƏƐƑƓƔƖƗƘƜƝƟƠƢƤƦƧƩƬƮƯƱƲƳƵƷƸƼǄǇǊǍǏǑǓǕǗǙǛǞǠǢǤǦǨǪǬǮǱǴǶǷǸǺǼǾȀȂȄȆȈȊȌȎȐȒȔȖȘȚȜȞȠȢȤȦȨȪȬȮȰȲȺȻȽȾɁɃɄɅɆɈɊɌɎͰͲͶͿΆΈΉΊΌΎΏΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΪΫϏϒϓϔϘϚϜϞϠϢϤϦϨϪϬϮϴϷϹϺϽϾϿЀЁЂЃЄЅІЇЈЉЊЋЌЍЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯѠѢѤѦѨѪѬѮѰѲѴѶѸѺѼѾҀҊҌҎҐҒҔҖҘҚҜҞҠҢҤҦҨҪҬҮҰҲҴҶҸҺҼҾӀӁӃӅӇӉӋӍӐӒӔӖӘӚӜӞӠӢӤӦӨӪӬӮӰӲӴӶӸӺӼӾԀԂԄԆԈԊԌԎԐԒԔԖԘԚԜԞԠԢԤԦԨԪԬԮԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔՕՖႠႡႢႣႤႥႦႧႨႩႪႫႬႭႮႯႰႱႲႳႴႵႶႷႸႹႺႻႼႽႾႿჀჁჂჃჄჅჇჍᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩᎪᎫᎬᎭᎮᎯᎰᎱᎲᎳᎴᎵᎶᎷᎸᎹᎺᎻᎼᎽᎾᎿᏀᏁᏂᏃᏄᏅᏆᏇᏈᏉᏊᏋᏌᏍᏎᏏᏐᏑᏒᏓᏔᏕᏖᏗᏘᏙᏚᏛᏜᏝᏞᏟᏠᏡᏢᏣᏤᏥᏦᏧᏨᏩᏪᏫᏬᏭᏮᏯᏰᏱᏲᏳᏴᏵᲐᲑᲒᲓᲔᲕᲖᲗᲘᲙᲚᲛᲜᲝᲞᲟᲠᲡᲢᲣᲤᲥᲦᲧᲨᲩᲪᲫᲬᲭᲮᲯᲰᲱᲲᲳᲴᲵᲶᲷᲸᲹᲺᲽᲾᲿḀḂḄḆḈḊḌḎḐḒḔḖḘḚḜḞḠḢḤḦḨḪḬḮḰḲḴḶḸḺḼḾṀṂṄṆṈṊṌṎṐṒṔṖṘṚṜṞṠṢṤṦṨṪṬṮṰṲṴṶṸṺṼṾẀẂẄẆẈẊẌẎẐẒẔẞẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ][^\s,?.!]+(?:\s+[ABCDEFGHIJKLMNOPQRSTUVWXYZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞĀĂĄĆĈĊČĎĐĒĔĖĘĚĜĞĠĢĤĦĨĪĬĮİĲĴĶĹĻĽĿŁŃŅŇŊŌŎŐŒŔŖŘŚŜŞŠŢŤŦŨŪŬŮŰŲŴŶŸŹŻŽƁƂƄƆƇƉƊƋƎƏƐƑƓƔƖƗƘƜƝƟƠƢƤƦƧƩƬƮƯƱƲƳƵƷƸƼǄǇǊǍǏǑǓǕǗǙǛǞǠǢǤǦǨǪǬǮǱǴǶǷǸǺǼǾȀȂȄȆȈȊȌȎȐȒȔȖȘȚȜȞȠȢȤȦȨȪȬȮȰȲȺȻȽȾɁɃɄɅɆɈɊɌɎͰͲͶͿΆΈΉΊΌΎΏΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΪΫϏϒϓϔϘϚϜϞϠϢϤϦϨϪϬϮϴϷϹϺϽϾϿЀЁЂЃЄЅІЇЈЉЊЋЌЍЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯѠѢѤѦѨѪѬѮѰѲѴѶѸѺѼѾҀҊҌҎҐҒҔҖҘҚҜҞҠҢҤҦҨҪҬҮҰҲҴҶҸҺҼҾӀӁӃӅӇӉӋӍӐӒӔӖӘӚӜӞӠӢӤӦӨӪӬӮӰӲӴӶӸӺӼӾԀԂԄԆԈԊԌԎԐԒԔԖԘԚԜԞԠԢԤԦԨԪԬԮԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔՕՖႠႡႢႣႤႥႦႧႨႩႪႫႬႭႮႯႰႱႲႳႴႵႶႷႸႹႺႻႼႽႾႿჀჁჂჃჄჅჇჍᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩᎪᎫᎬᎭᎮᎯᎰᎱᎲᎳᎴᎵᎶᎷᎸᎹᎺᎻᎼᎽᎾᎿᏀᏁᏂᏃᏄᏅᏆᏇᏈᏉᏊᏋᏌᏍᏎᏏᏐᏑᏒᏓᏔᏕᏖᏗᏘᏙᏚᏛᏜᏝᏞᏟᏠᏡᏢᏣᏤᏥᏦᏧᏨᏩᏪᏫᏬᏭᏮᏯᏰᏱᏲᏳᏴᏵᲐᲑᲒᲓᲔᲕᲖᲗᲘᲙᲚᲛᲜᲝᲞᲟᲠᲡᲢᲣᲤᲥᲦᲧᲨᲩᲪᲫᲬᲭᲮᲯᲰᲱᲲᲳᲴᲵᲶᲷᲸᲹᲺᲽᲾᲿḀḂḄḆḈḊḌḎḐḒḔḖḘḚḜḞḠḢḤḦḨḪḬḮḰḲḴḶḸḺḼḾṀṂṄṆṈṊṌṎṐṒṔṖṘṚṜṞṠṢṤṦṨṪṬṮṰṲṴṶṸṺṼṾẀẂẄẆẈẊẌẎẐẒẔẞẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ][^\s,?.!]+){0,2})"
+    r"(?:(?i:mình|tôi|em|con|cháu|anh|chị|chú|cô|bác|ông|bà)\s+(?i:là|tên(?:\s+là)?)|(?i:gọi\s+(?:mình|em|con|tôi)\s+là))\s+(?:(?i:anh|chị|chú|cô|bác|ông|bà)\s+)?([ABCDEFGHIJKLMNOPQRSTUVWXYZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞĀĂĄĆĈĊČĎĐĒĔĖĘĚĜĞĠĢĤĦĨĪĬĮİĲĴĶĹĻĽĿŁŃŅŇŊŌŎŐŒŔŖŘŚŜŞŠŢŤŦŨŪŬŮŰŲŴŶŸŹŻŽƁƂƄƆƇƉƊƋƎƏƐƑƓƔƖƗƘƜƝƟƠƢƤƦƧƩƬƮƯƱƲƳƵƷƸƼǄǇǊǍǏǑǓǕǗǙǛǞǠǢǤǦǨǪǬǮǱǴǶǷǸǺǼǾȀȂȄȆȈȊȌȎȐȒȔȖȘȚȜȞȠȢȤȦȨȪȬȮȰȲȺȻȽȾɁɃɄɅɆɈɊɌɎͰͲͶͿΆΈΉΊΌΎΏΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΪΫϏϒϓϔϘϚϜϞϠϢϤϦϨϪϬϮϴϷϹϺϽϾϿЀЁЂЃЄЅІЇЈЉЊЋЌЍЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯѠѢѤѦѨѪѬѮѰѲѴѶѸѺѼѾҀҊҌҎҐҒҔҖҘҚҜҞҠҢҤҦҨҪҬҮҰҲҴҶҸҺҼҾӀӁӃӅӇӉӋӍӐӒӔӖӘӚӜӞӠӢӤӦӨӪӬӮӰӲӴӶӸӺӼӾԀԂԄԆԈԊԌԎԐԒԔԖԘԚԜԞԠԢԤԦԨԪԬԮԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔՕՖႠႡႢႣႤႥႦႧႨႩႪႫႬႭႮႯႰႱႲႳႴႵႶႷႸႹႺႻႼႽႾႿჀჁჂჃჄჅჇჍᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩᎪᎫᎬᎭᎮᎯᎰᎱᎲᎳᎴᎵᎶᎷᎸᎹᎺᎻᎼᎽᎾᎿᏀᏁᏂᏃᏄᏅᏆᏇᏈᏉᏊᏋᏌᏍᏎᏏᏐᏑᏒᏓᏔᏕᏖᏗᏘᏙᏚᏛᏜᏝᏞᏟᏠᏡᏢᏣᏤᏥᏦᏧᏨᏩᏪᏫᏬᏭᏮᏯᏰᏱᏲᏳᏴᏵᲐᲑᲒᲓᲔᲕᲖᲗᲘᲙᲚᲛᲜᲝᲞᲟᲠᲡᲢᲣᲤᲥᲦᲧᲨᲩᲪᲫᲬᲭᲮᲯᲰᲱᲲᲳᲴᲵᲶᲷᲸᲹᲺᲽᲾᲿḀḂḄḆḈḊḌḎḐḒḔḖḘḚḜḞḠḢḤḦḨḪḬḮḰḲḴḶḸḺḼḾṀṂṄṆṈṊṌṎṐṒṔṖṘṚṜṞṠṢṤṦṨṪṬṮṰṲṴṶṸṺṼṾẀẂẄẆẈẊẌẎẐẒẔẞẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ][^\s,?.!]+(?:\s+[ABCDEFGHIJKLMNOPQRSTUVWXYZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞĀĂĄĆĈĊČĎĐĒĔĖĘĚĜĞĠĢĤĦĨĪĬĮİĲĴĶĹĻĽĿŁŃŅŇŊŌŎŐŒŔŖŘŚŜŞŠŢŤŦŨŪŬŮŰŲŴŶŸŹŻŽƁƂƄƆƇƉƊƋƎƏƐƑƓƔƖƗƘƜƝƟƠƢƤƦƧƩƬƮƯƱƲƳƵƷƸƼǄǇǊǍǏǑǓǕǗǙǛǞǠǢǤǦǨǪǬǮǱǴǶǷǸǺǼǾȀȂȄȆȈȊȌȎȐȒȔȖȘȚȜȞȠȢȤȦȨȪȬȮȰȲȺȻȽȾɁɃɄɅɆɈɊɌɎͰͲͶͿΆΈΉΊΌΎΏΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΪΫϏϒϓϔϘϚϜϞϠϢϤϦϨϪϬϮϴϷϹϺϽϾϿЀЁЂЃЄЅІЇЈЉЊЋЌЍЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯѠѢѤѦѨѪѬѮѰѲѴѶѸѺѼѾҀҊҌҎҐҒҔҖҘҚҜҞҠҢҤҦҨҪҬҮҰҲҴҶҸҺҼҾӀӁӃӅӇӉӋӍӐӒӔӖӘӚӜӞӠӢӤӦӨӪӬӮӰӲӴӶӸӺӼӾԀԂԄԆԈԊԌԎԐԒԔԖԘԚԜԞԠԢԤԦԨԪԬԮԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔՕՖႠႡႢႣႤႥႦႧႨႩႪႫႬႭႮႯႰႱႲႳႴႵႶႷႸႹႺႻႼႽႾႿჀჁჂჃჄჅჇჍᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩᎪᎫᎬᎭᎮᎯᎰᎱᎲᎳᎴᎵᎶᎷᎸᎹᎺᎻᎼᎽᎾᎿᏀᏁᏂᏃᏄᏅᏆᏇᏈᏉᏊᏋᏌᏍᏎᏏᏐᏑᏒᏓᏔᏕᏖᏗᏘᏙᏚᏛᏜᏝᏞᏟᏠᏡᏢᏣᏤᏥᏦᏧᏨᏩᏪᏫᏬᏭᏮᏯᏰᏱᏲᏳᏴᏵᲐᲑᲒᲓᲔᲕᲖᲗᲘᲙᲚᲛᲜᲝᲞᲟᲠᲡᲢᲣᲤᲥᲦᲧᲨᲩᲪᲫᲬᲭᲮᲯᲰᲱᲲᲳᲴᲵᲶᲷᲸᲹᲺᲽᲾᲿḀḂḄḆḈḊḌḎḐḒḔḖḘḚḜḞḠḢḤḦḨḪḬḮḰḲḴḶḸḺḼḾṀṂṄṆṈṊṌṎṐṒṔṖṘṚṜṞṠṢṤṦṨṪṬṮṰṲṴṶṸṺṼṾẀẂẄẆẈẊẌẎẐẒẔẞẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ][^\s,?.!]+){0,2})"
 )
 _SLIP_NAME_RE = re.compile(
     r"(?i:à\s+nhầm|à\s+không|à\s+lộn|nhầm\s+rồi|lộn\s+rồi|sửa\s+lại)\s*[, ]*(?:(?i:mình|em|con|tôi)\s+(?i:tên|là)\s+)?([ABCDEFGHIJKLMNOPQRSTUVWXYZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞĀĂĄĆĈĊČĎĐĒĔĖĘĚĜĞĠĢĤĦĨĪĬĮİĲĴĶĹĻĽĿŁŃŅŇŊŌŎŐŒŔŖŘŚŜŞŠŢŤŦŨŪŬŮŰŲŴŶŸŹŻŽƁƂƄƆƇƉƊƋƎƏƐƑƓƔƖƗƘƜƝƟƠƢƤƦƧƩƬƮƯƱƲƳƵƷƸƼǄǇǊǍǏǑǓǕǗǙǛǞǠǢǤǦǨǪǬǮǱǴǶǷǸǺǼǾȀȂȄȆȈȊȌȎȐȒȔȖȘȚȜȞȠȢȤȦȨȪȬȮȰȲȺȻȽȾɁɃɄɅɆɈɊɌɎͰͲͶͿΆΈΉΊΌΎΏΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΪΫϏϒϓϔϘϚϜϞϠϢϤϦϨϪϬϮϴϷϹϺϽϾϿЀЁЂЃЄЅІЇЈЉЊЋЌЍЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯѠѢѤѦѨѪѬѮѰѲѴѶѸѺѼѾҀҊҌҎҐҒҔҖҘҚҜҞҠҢҤҦҨҪҬҮҰҲҴҶҸҺҼҾӀӁӃӅӇӉӋӍӐӒӔӖӘӚӜӞӠӢӤӦӨӪӬӮӰӲӴӶӸӺӼӾԀԂԄԆԈԊԌԎԐԒԔԖԘԚԜԞԠԢԤԦԨԪԬԮԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔՕՖႠႡႢႣႤႥႦႧႨႩႪႫႬႭႮႯႰႱႲႳႴႵႶႷႸႹႺႻႼႽႾႿჀჁჂჃჄჅჇჍᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩᎪᎫᎬᎭᎮᎯᎰᎱᎲᎳᎴᎵᎶᎷᎸᎹᎺᎻᎼᎽᎾᎿᏀᏁᏂᏃᏄᏅᏆᏇᏈᏉᏊᏋᏌᏍᏎᏏᏐᏑᏒᏓᏔᏕᏖᏗᏘᏙᏚᏛᏜᏝᏞᏟᏠᏡᏢᏣᏤᏥᏦᏧᏨᏩᏪᏫᏬᏭᏮᏯᏰᏱᏲᏳᏴᏵᲐᲑᲒᲓᲔᲕᲖᲗᲘᲙᲚᲛᲜᲝᲞᲟᲠᲡᲢᲣᲤᲥᲦᲧᲨᲩᲪᲫᲬᲭᲮᲯᲰᲱᲲᲳᲴᲵᲶᲷᲸᲹᲺᲽᲾᲿḀḂḄḆḈḊḌḎḐḒḔḖḘḚḜḞḠḢḤḦḨḪḬḮḰḲḴḶḸḺḼḾṀṂṄṆṈṊṌṎṐṒṔṖṘṚṜṞṠṢṤṦṨṪṬṮṰṲṴṶṸṺṼṾẀẂẄẆẈẊẌẎẐẒẔẞẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ][^\s,?.!]+(?:\s+[ABCDEFGHIJKLMNOPQRSTUVWXYZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞĀĂĄĆĈĊČĎĐĒĔĖĘĚĜĞĠĢĤĦĨĪĬĮİĲĴĶĹĻĽĿŁŃŅŇŊŌŎŐŒŔŖŘŚŜŞŠŢŤŦŨŪŬŮŰŲŴŶŸŹŻŽƁƂƄƆƇƉƊƋƎƏƐƑƓƔƖƗƘƜƝƟƠƢƤƦƧƩƬƮƯƱƲƳƵƷƸƼǄǇǊǍǏǑǓǕǗǙǛǞǠǢǤǦǨǪǬǮǱǴǶǷǸǺǼǾȀȂȄȆȈȊȌȎȐȒȔȖȘȚȜȞȠȢȤȦȨȪȬȮȰȲȺȻȽȾɁɃɄɅɆɈɊɌɎͰͲͶͿΆΈΉΊΌΎΏΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΪΫϏϒϓϔϘϚϜϞϠϢϤϦϨϪϬϮϴϷϹϺϽϾϿЀЁЂЃЄЅІЇЈЉЊЋЌЍЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯѠѢѤѦѨѪѬѮѰѲѴѶѸѺѼѾҀҊҌҎҐҒҔҖҘҚҜҞҠҢҤҦҨҪҬҮҰҲҴҶҸҺҼҾӀӁӃӅӇӉӋӍӐӒӔӖӘӚӜӞӠӢӤӦӨӪӬӮӰӲӴӶӸӺӼӾԀԂԄԆԈԊԌԎԐԒԔԖԘԚԜԞԠԢԤԦԨԪԬԮԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔՕՖႠႡႢႣႤႥႦႧႨႩႪႫႬႭႮႯႰႱႲႳႴႵႶႷႸႹႺႻႼႽႾႿჀჁჂჃჄჅჇჍᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩᎪᎫᎬᎭᎮᎯᎰᎱᎲᎳᎴᎵᎶᎷᎸᎹᎺᎻᎼᎽᎾᎿᏀᏁᏂᏃᏄᏅᏆᏇᏈᏉᏊᏋᏌᏍᏎᏏᏐᏑᏒᏓᏔᏕᏖᏗᏘᏙᏚᏛᏜᏝᏞᏟᏠᏡᏢᏣᏤᏥᏦᏧᏨᏩᏪᏫᏬᏭᏮᏯᏰᏱᏲᏳᏴᏵᲐᲑᲒᲓᲔᲕᲖᲗᲘᲙᲚᲛᲜᲝᲞᲟᲠᲡᲢᲣᲤᲥᲦᲧᲨᲩᲪᲫᲬᲭᲮᲯᲰᲱᲲᲳᲴᲵᲶᲷᲸᲹᲺᲽᲾᲿḀḂḄḆḈḊḌḎḐḒḔḖḘḚḜḞḠḢḤḦḨḪḬḮḰḲḴḶḸḺḼḾṀṂṄṆṈṊṌṎṐṒṔṖṘṚṜṞṠṢṤṦṨṪṬṮṰṲṴṶṸṺṼṾẀẂẄẆẈẊẌẎẐẒẔẞẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ][^\s,?.!]+){0,2})"
@@ -542,16 +609,58 @@ def classify_identity_intent(text: str) -> tuple[str | None, dict]:
         return "session_only", {"name": name, "is_child": is_child}
     if _FULL_CONSENT_RE.search(low):
         return "direct_enroll", {"name": name, "is_child": is_child}
-    if _REMEMBER_REQ_RE.search(low):
+    if _REMEMBER_REQ_RE.search(low) and not _REMEMBER_ASKED_RE.search(low):
         return "request_enroll", {"name": name, "is_child": is_child}
     if name:
         return None, {"name": name, "is_child": is_child}
     return None, {}
 
 
-def is_confirm_yes(text: str) -> bool:
-    return bool(_CONFIRM_YES_RE.fullmatch((text or "").strip()))
+# What may be said to "bạn là Nam nhỉ, cho mình nhìn mặt để lần sau nhận ra nha?", in whatever words.
+_FINE = re.compile(r"\b(?:không|chẳng|hông) (?:sao|vấn đề|thành vấn đề|có gì|ngại|phiền)\b(?: (?:gì|đâu|cả))*|\bsao (?:lại )?không\b|\bđược không\b")
+_AGREES = re.compile(r"\b(?:ừ|ừm|ừa|ờ|uh|um|ok|oke|okay|okê|ô kê|yes|được|đồng ý|nhất trí|vâng|dạ|có|đúng|chuẩn|chính xác|phải|tất nhiên|đương nhiên|dĩ nhiên|"
+                     r"thoải mái|tự nhiên|chịu|sẵn sàng|triển|rồi|nhìn đi|nhìn nè|chụp đi|lưu đi|làm đi|nhớ (?:đi|nha|nhé)|đây nè|không sao)\b")
+_REFUSES = re.compile(r"\b(?:không|hông|khum|đừng|thôi|chưa|khỏi|chẳng|chả|hủy|huỷ|ngại|sai|nhầm|để sau|lát|lúc khác|khoan|từ từ|nhưng)\b")
+_NEW_QUESTION = re.compile(r"\b(?:mấy|bao nhiêu|gì|đâu|nào|ai|tại sao|vì sao|bằng|kể|hát)\b")
+_HONOURED = re.compile(r"\b(anh|chị|chú|cô|bác|ông|bà)\s+(?:(?:là|tên(?:\s+là)?)\s+)?$", re.I)
+_INTRO_WORDS = frozenset("xin chào hi hello alo r1 robot rô bốt bạn em cậu ơi à ạ nha nhé nè này đây đó mình tôi tớ tui anh chị cô chú bác ông bà là tên thì rất vui được "
+                         "gặp làm quen còn của dạ ừ".split())
+
+
+def _plainly(text: str) -> str:
+    return " ".join(re.findall(r"\w+", _FINE.sub(" ừ ", _nfc_low(text))))
+
+
+def is_confirm_yes(text: str, name: str | None = None) -> bool:
+    """Yes to the robot's question, also as "đúng rồi, mình là Nam" or "Nam đây". Anything that sounds like a refusal or another question is none."""
+    if _CONFIRM_YES_RE.fullmatch((text or "").strip()):
+        return True
+    said = _plainly(text)
+    if not said or len(said.split()) > 12 or _REFUSES.search(said) or _NEW_QUESTION.search(said):
+        return False
+    return bool(_AGREES.search(said) or name and re.search(rf"\b{re.escape(_nfc_low(name))}\b", said))
 
 
 def is_confirm_no(text: str) -> bool:
-    return bool(_CONFIRM_NO_RE.fullmatch((text or "").strip()))
+    return bool(_CONFIRM_NO_RE.fullmatch((text or "").strip())) or len(_plainly(text).split()) <= 12 and bool(_REFUSES.search(_plainly(text)))
+
+
+def same_name(one: str | None, other: str | None) -> bool:
+    return bool(one and other) and _nfc_low(one).split()[-1] == _nfc_low(other).split()[-1]
+
+
+def call_name(text: str, name: str) -> str:
+    """"Anh là Nam" and "mình là anh Nam" want to be called "anh Nam"."""
+    before = (text or "")[:(text or "").find(name)] if name in (text or "") else ""
+    found = _HONOURED.search(before)
+    return f"{found[1].lower()} {name}" if found else name
+
+
+def introduces(text: str) -> str | None:
+    """The name in "chào robot, mình là Nam", when nothing else is said. A child gives only its name, see ID13."""
+    intent, told = classify_identity_intent(text)
+    name = told.get("name")
+    if intent or not name or told.get("is_child") or _REFUSES.search(_plainly(text)):
+        return None
+    rest = _nfc_low(text).replace(_nfc_low(name), " ", 1)
+    return name if set(re.findall(r"\w+", rest)) <= _INTRO_WORDS else None

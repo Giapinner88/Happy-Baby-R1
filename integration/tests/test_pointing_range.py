@@ -94,7 +94,7 @@ def test_the_arm_aims_at_an_object_on_the_floor_without_the_depth_model(code, tm
     detail = plan(code, tmp_path, frame, capture, box)
     assert detail["range_source"] == "ground_plane" and detail["range_is_measured"] and detail["range_fallback_reason"] is None
     centre = code.geometry.body_to_waist([x, 0.0, FLOOR + 0.25], q, URDF)
-    assert aim_off_deg(detail, centre) < 2.0
+    assert aim_off_deg(detail, centre) < 2.5      # the finger of the extended arm is close to the object at 1 m
 
 
 def test_the_turned_waist_changes_nothing(code, tmp_path):

@@ -13,7 +13,7 @@ import unicodedata
 from functools import lru_cache
 
 from . import camera_consent, movement
-from .kb002 import arithmetic, gestures, router, stage2
+from .kb002 import arithmetic, gestures, looking, router, stage2
 from .kb002.numbers_vi import parse_at, tokens, unit_at
 
 CLOSED, MAY_GO_ON = "closed", "may_go_on"
@@ -131,8 +131,18 @@ def _is_order(clause: str) -> bool:
     return tool is not None and bool(camera_consent._wanted_thing(camera_consent._last_wish(clause), tool) or camera_consent.thing_asked_for(clause))
 
 
+@lru_cache(maxsize=64)
+def moves_robot(text: str) -> bool:
+    """The body may move, stop or be told yes or no by these words. In doubt True: that costs a third of a second, a cut order more."""
+    clauses = [clause for clause in _CLAUSE.split(camera_consent._normalise(text)) if clause.strip(" ,…")]
+    return (router.stops(text) or camera_consent.agrees(text) or camera_consent.is_withdrawal(text) or router.route(text, router.State(), "hybrid").group == "action"
+            or any(_is_order(clause) or camera_consent.may_be_order(clause) or camera_consent.perhaps_to(clause)
+                   or any(camera_consent.orders(clause, tool) for tool in ("approach_object", "find_and_point")) for clause in clauses))
+
+
 @lru_cache(maxsize=64)  # asked for again with every 20 ms of a pause
 def said_in_full(text: str) -> str | None:
+    text = looking.fingers_meant(text)
     if not text or len(text) > MAX_CHARS or text.rstrip().endswith((",", "…", "...", "-")):
         return None
     if camera_consent.agrees(text):

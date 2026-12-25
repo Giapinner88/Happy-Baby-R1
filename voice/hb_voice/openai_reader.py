@@ -182,6 +182,9 @@ class OpenAIReader:
             await self._host.append_to_audio_context(context_id, TTSStartedFrame(context_id=context_id))
         return turn
 
+    def prepare(self, text: str | None) -> None:
+        """This will perhaps be said soon. A voice that costs money makes nothing before it is certain."""
+
     async def say(self, text: str, context_id: str) -> None:
         turn = await self.adopt(context_id)
         job = _Job(text, context_id)

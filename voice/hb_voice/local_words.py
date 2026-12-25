@@ -230,9 +230,13 @@ def _at_16k(audio: bytes) -> np.ndarray:
     return np.fft.irfft(np.fft.rfft(x[:third * 3])[:third + 1] * (2 / 3), third * 2).astype(np.float32)
 
 
+_SIGNS = {"×": "nhân", "*": "nhân", "x": "nhân", "÷": "chia", ":": "chia", "/": "chia", "+": "cộng", "-": "trừ", "−": "trừ", "=": "bằng", "%": "phần trăm"}
+_SIGN = re.compile(r"[×÷=%]|(?<=\d)(?: [*x:/+−-] |[*x+])(?=\d)")
+
+
 def _words(text: str) -> list[str]:
-    """Numbers as digits, no marks: "18 nhân 18?" and "mười tám nhân mười tám" are the same."""
-    said = numbers_vi.normalise(unicodedata.normalize("NFC", text).lower())
+    """Numbers as digits, no marks: "18 nhân 18?" and "mười tám nhân mười tám" are the same, and so is "18 × 18"."""
+    said = numbers_vi.normalise(_SIGN.sub(lambda sign: f" {_SIGNS[sign[0].strip()]} ", unicodedata.normalize("NFC", text).lower()))
     for number in reversed(numbers_vi.find(said)):
         said = f"{said[:number.start]} {number.value} {said[number.end:]}"
     return re.findall(r"\w+", said)

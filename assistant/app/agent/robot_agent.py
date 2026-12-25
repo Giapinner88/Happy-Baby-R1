@@ -36,7 +36,23 @@ ARRIVE_S=.4        # from the end of the ramp until the arm counts as on the tar
 SAG_GAIN=1.        # the arm is corrected once, so by all it hangs below the command: with .8 it still pointed 2 to 3 deg low (2026-12-23)
 SWAY_MAX_RAD=.05   # an arm that moves more than this in the hold is not hanging still enough to be corrected
 REAIM_MAX_RAD=.2   # a bigger change of a joint is another pose of the arm, not the same aim from a body that leaned
+RAISED_M=-.38      # an object higher than this in the pelvis frame (0.35 m above the floor) stands on something with an edge
+POINT_FAR_M=1.     # from here on the arm points directly, whatever carries the object
+# Shoulder pitch, roll, yaw, elbow, wrist: the hand comes up close to the body before the arm extends over a desk. The arm bends by this
+# pose without a stop. The two values are the shortest way whose hand stays as high over an edge 0.35 to 0.45 m ahead as in the end pose,
+# also with 5 deg of sag and an elbow that lags 0.1 s behind (kinematic simulation, 2026-12-26).
+LIFT_RAD={'right':(-.24,-.3,0.,-1.2,0.),'left':(-.24,.3,0.,-1.2,0.)}
+LIFT_OVERLAP=.3    # the arm begins to extend at this part of the lift
+TURN_PLAN_S=.3     # time to work out the way back while the arm still moves
+# A raised arm that meets something: the command keeps running, the force grows and the arm jumps free. So the command never leads the
+# measured joint by more than this, and an arm that stays that far behind goes back (simulation, 2026-12-26: a free arm lagged 14 deg at most).
+STUCK_RAD=math.radians(15.)
+STUCK_S=.3
+STUCK_MOVED_RAD=math.radians(5.)   # an arm that never left its place is one that nobody listens for, not a stuck one
 HOLD_LIMIT_S=12.   # an arm on its target comes back after this long, whatever the caller asked or if it died
+ARM_REST_TOL_RAD=.16       # ~9 deg around default_arm_rad: tolerates gravity sag while catching raised/stuck arms
+ARM_REST_SPEED_RAD_S=.25   # arm joints still enough to count as rested
+ARM_REST_WAIT_S=2.5        # bounded wait when rest_arms finds arms still raised or moving
 LOWSTATE_PERIOD_S=.006   # about 150 states per second; the arm stream, the turns and the settling need fewer
 IDLE_LOWSTATE_PERIOD_S=.02   # nothing asked of this agent for a second, for example while the robot walks to an object
 CAPTURE_BUDGET_S=12.   # no further one-shot camera attempt starts after this long
@@ -288,6 +304,48 @@ def require_walk_search_mode(path=Path('/run/hb/status.env'), now_s=None):
     return values
 
 
+class Lowered(Exception):
+    """The order was cancelled while the arm points over a desk: it goes back the way it came."""
+
+
+class Stuck(Exception):
+    """The arm does not follow because something holds it: it goes back the way it came."""
+
+
+def bend(start,via,end,cfg):
+    """(duration, at): one smooth way from start to end that bends towards via and never stops there; at(t) gives the joints.
+
+    Two quintic ramps overlap, so speed and acceleration have no steps. The time is stretched until both stay within the limits."""
+    first,second=ramp_duration(start,via,cfg),ramp_duration(via,end,cfg);begin=LIFT_OVERLAP*first
+    total=max(first,begin+second)
+    def way(t):
+        return [a+b-c for a,b,c in zip(interpolate(start,via,t,first),interpolate(via,end,t-begin,second),via)]
+    scale=max(stretch(way,total,cfg),cfg['ramp_min_s']/total)
+    return total*scale,lambda t:way(t/scale)
+
+
+def stretch(way,total,cfg,steps=150):
+    """How many times longer the way must take to stay within the speed and acceleration limits (below 1: it could be faster)."""
+    h=total/steps;rows=[way(i*h) for i in range(steps+1)];scale=0.
+    for i,values in enumerate(zip(*rows)):
+        kind='arm_max' if i<len(ARM_JOINTS) else 'max'
+        speed=max(abs(b-a) for a,b in zip(values,values[1:]))/h
+        change=max(abs(a-2*b+c) for a,b,c in zip(values,values[1:],values[2:]))/h/h
+        scale=max(scale,speed/cfg[kind+'_velocity_rad_s'],math.sqrt(change/cfg[kind+'_acceleration_rad_s2']))
+    return scale
+
+
+def turn_back(way,reached,cfg):
+    """(duration, at): from the running way(t) at t=reached smoothly back to its start on the same path. The arm goes on a little first."""
+    turn=1.
+    while True:
+        def at(t,turn=turn):
+            u=min(1.,t/turn)   # the pace falls from +1 to -1 as a quintic; this is its integral
+            return way(max(0.,reached+turn*(u-2*u**4*(2.5+u*(u-3)))-max(0.,t-turn)))
+        if turn>=4. or stretch(at,turn+reached,cfg)<=1.02:return turn+reached,at
+        turn+=.25
+
+
 class RobotState:
     def __init__(self,interface):
         from unitree_sdk2py.core.channel import ChannelFactoryInitialize,ChannelSubscriber
@@ -311,6 +369,7 @@ class RobotState:
                     self.item={'time_s':now,'tick':int(msg.tick),'q':q,'dq':dq,
                         'legs':[float(msg.motor_state[i].q) for i in LEG_IDL],'quaternion':[float(v) for v in msg.imu_state.quaternion],
                         'head_yaw_deg':math.degrees(q[10]),'head_speed_deg_s':math.degrees(dq[10]),
+                        'head_pitch_deg':math.degrees(q[11]),'head_pitch_speed_deg_s':math.degrees(dq[11]),
                         'body_heading_deg':heading,'body_speed_deg_s':speed,
                         'waist_roll_rad':float(msg.motor_state[12].q),
                         'waist_yaw_rad':float(msg.motor_state[13].q),
@@ -386,27 +445,47 @@ class Agent:
         self.reader=RobotState(a.interface);self.camera=Camera(a.interface);self.lock=threading.RLock();self.cancel=threading.Event()
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);self.seq=0
         self.goal=None;self.body_goal=None;self.last_rpc=time.monotonic();self.last_error=None;self.stops=0
-        self.enabled_at=None;self.pointing=self.point_band=None
+        self.enabled_at=None;self.pointing=self.point_band=self.guard=None
         self.waist_goal=None;self.waist_band=None   # (target rad, commanded at); allowed deg while the waist may be off centre
         self.reader.idle=self.idle
         self.thread=threading.Thread(target=self.loop,daemon=True);self.thread.start()
     def idle(self):
         """Nothing moves on behalf of this agent and nobody has asked it anything for a second."""
         return not (self.goal or self.body_goal or self.waist_goal or self.pointing) and time.monotonic()-self.last_rpc>1.
-    def set_joints(self,joints,head_scan=False,follow=None):
-        """Returns the new goal. follow: go on from the end of that goal (no step back to the sagged arm), only while it is still the current one."""
+    def arms_at_rest(self,s):
+        """Whether the measured arm joints are near default_arm_rad and still."""
+        default=self.cfg['default_arm_rad']
+        q_err=max(abs(a-b) for a,b in zip(s['q'][:len(ARM_JOINTS)],default))
+        dq=s.get('dq')
+        dq_max=max((abs(v) for v in dq[:len(ARM_JOINTS)]),default=0.) if dq else 0.
+        return q_err<=ARM_REST_TOL_RAD and dq_max<=ARM_REST_SPEED_RAD_S
+    def set_joints(self,joints,head_scan=False,follow=None,via=None,back=False):
+        """Returns the new goal. via: arm joints to bend by; back: the same way backwards. follow: go on from the end of that goal (no step back to the sagged arm), only while it is still the current one."""
         require_walk_search_mode()
         validate_target(joints,self.bounds);s=self.safe_waist()
+        arms=any(n in ARM_JOINTS for n in joints)
         with self.lock:
             if follow:self.require(follow)
-            start=follow[1] if follow else s['q'];validate_target(dict(zip(JOINTS,start)),self.bounds)
-            end=[joints.get(n,q) for n,q in zip(JOINTS,start)]
+            if arms:
+                start=follow[1] if follow else s['q'];validate_target(dict(zip(JOINTS,start)),self.bounds)
+                end=[joints.get(n,q) for n,q in zip(JOINTS,start)]
+            else:
+                # Head-only commands never lock or claim the 10 arm joints (packet arms=False).
+                head_start=(follow[1] if follow else s['q'])[len(ARM_JOINTS):]
+                default_arm=list(self.cfg['default_arm_rad'])
+                start=default_arm+list(head_start)
+                end=default_arm+[joints.get(n,q) for n,q in zip(HEAD_JOINTS,head_start)]
             validate_target(dict(zip(JOINTS,end)),self.bounds)
             now=time.monotonic()
             if self.enabled_at is None:self.enabled_at=now+.4
             # A head search turn starts at once, but never before this sender has upper-body authority.
             begin=max(now,self.enabled_at) if head_scan else now+.4
-            self.goal=goal=(start,end,begin,ramp_duration(start,end,head_scan_limits(self.cfg) if head_scan else self.cfg))
+            duration,way=ramp_duration(start,end,head_scan_limits(self.cfg) if head_scan else self.cfg),None
+            if via:
+                a,b=(end,start) if back else (start,end)
+                duration,way=bend(a,[via.get(n,q) for n,q in zip(JOINTS,b)],b,self.cfg)
+                if back:way=lambda t,forth=way:forth(duration-t)
+            self.goal=goal=(start,end,begin,duration,arms,way)
             self.last_error=None
         return goal
     def safe_waist(self):
@@ -547,9 +626,11 @@ class Agent:
                     if waist:
                         self.sock.sendto(WAIST.pack(WAIST_MAGIC,self.seq&0xffffffff,waist[0],1),('127.0.0.1',WAIST_PORT));self.seq+=1
                     if self.goal:
-                        start,end,begin,duration=self.goal
-                        values=interpolate(start,end,max(0,now-begin),duration)
-                        self.sock.sendto(packet(self.seq,values,now>=self.enabled_at),('127.0.0.1',self.cfg['udp_port']));self.seq+=1
+                        start,end,begin,duration,arms,way=self.goal
+                        t=min(max(0.,now-begin),duration)
+                        values=way(t) if way else interpolate(start,end,t,duration)
+                        if arms and getattr(self,'guard',None):values=self.hold_back(values,state['q'],now)
+                        self.sock.sendto(packet(self.seq,values,now>=self.enabled_at,arms=arms,head=True),('127.0.0.1',self.cfg['udp_port']));self.seq+=1
             except Exception as exc:
                 with self.lock:
                     self.last_error=str(exc);self.end_circle(str(exc));self.drop_waist()
@@ -558,11 +639,39 @@ class Agent:
                         self.sock.sendto(packet(self.seq,[0.]*12,False),('127.0.0.1',self.cfg['udp_port']));self.seq+=1
                     except OSError:pass
                     self.goal=None;self.enabled_at=None
+    def hold_back(self,values,q,now):
+        """Under the lock. The raised arm's command stays within STUCK_RAD of the measured joints; a pointing that stays there is stuck."""
+        guard,values,over=self.guard,list(values),False
+        for i in guard['joints']:
+            if abs(values[i]-q[i])>STUCK_RAD:values[i]=q[i]+math.copysign(STUCK_RAD,values[i]-q[i]);over=True
+        if not over:guard['since']=None
+        elif self.pointing and self.pointing['phase']!='returning' and max(abs(q[i]-guard['from'][i]) for i in guard['joints'])>STUCK_MOVED_RAD:
+            guard['since']=guard['since'] or now
+            if now-guard['since']>=STUCK_S:self.pointing['stuck']=True
+        guard['sent']=values
+        return values
+    def back_out(self,goal,first):
+        """A stuck arm goes back along the way it was sent, starting from where it got to and not from where it was told to be."""
+        start,end,_,duration,arms,way=first
+        way=way or (lambda t:interpolate(start,end,t,duration))
+        q=self.reader.latest()['q'];joints,sent=self.guard['joints'],self.guard['sent']
+        reached=min((duration*i/60 for i in range(61)),key=lambda s:max(abs(way(s)[i]-q[i]) for i in joints))
+        turn=max(1.875*reached,self.cfg['ramp_min_s'])
+        def at(t):   # it begins with the last command that was sent, so that nothing steps
+            left=1.-interpolate([0.],[1.],t,turn)[0]
+            return [a+(s-c)*left for a,s,c in zip(way(reached*left),sent,way(reached))]
+        scale=max(stretch(at,turn,self.cfg),self.cfg['ramp_min_s']/turn)
+        with self.lock:
+            self.require(goal);self.goal=goal=(at(0.),start,time.monotonic(),turn*scale,arms,lambda t:at(t/scale))
+        self.wait_motion_window(goal,goal[3]+.4)
+        return goal
     def wait_motion_window(self,goal,duration_s):
         """Watch this goal for duration_s; returns the measured joints of the window."""
         began=time.monotonic();rows=[]
         while time.monotonic()-began<duration_s:
             self.require(goal)
+            if self.pointing and self.pointing.get('lower') and self.pointing['phase']!='returning':raise Lowered()
+            if self.pointing and self.pointing.get('stuck') and self.pointing['phase']!='returning':raise Stuck()
             self.last_rpc=time.monotonic()
             rows.append(dict(zip(JOINTS,self.safe_waist()['q'])))
             time.sleep(.03)
@@ -583,10 +692,37 @@ class Agent:
         arm=point_arm(urdf,side,point,self.cfg,[t['joints_rad'][n] for n in names])
         if not arm['solved'] or max(abs(arm['joints_rad'][n]-t['joints_rad'][n]) for n in names)>REAIM_MAX_RAD:return None
         return {**t['joints_rad'],**arm['joints_rad']}
+    def lift(self,t,s):
+        """The joints to bend by when the straight way would sweep into what carries the object, else None."""
+        from vision_geometry import waist_to_body
+        point,side=t.get('approximate_target_waist_xyz_m'),t['selected_arm'];raised=False
+        if point is not None:
+            x,y,z=waist_to_body(point,{'waist_roll_joint':s['waist_roll_rad'],'waist_yaw_joint':s['waist_yaw_rad']},self.info['urdf'])
+            raised=z>RAISED_M and math.hypot(x,y)<POINT_FAR_M
+        if not (raised or t.get('at_desk')):return None
+        return dict(zip([n for n in ARM_JOINTS if n.startswith(side)],LIFT_RAD[side]))
+    def lower(self,goal,via):
+        """After a cancel: the arm goes back over the desk edge, from the middle of the way or from the object. Returns when it is down."""
+        start,_,begin,duration,arms,way=goal;turning=time.monotonic()+TURN_PLAN_S;reached=turning-begin
+        if way and reached<duration:
+            if reached<=TURN_PLAN_S:return goal   # it has not moved yet
+            back,at=turn_back(way,reached,self.cfg)   # the arm goes on meanwhile
+            self.wait_motion_window(goal,max(0.,turning-time.monotonic()))
+            with self.lock:
+                self.require(goal);self.goal=goal=(at(0.),start,turning,back,arms,at)
+            self.wait_motion_window(goal,turning+back-time.monotonic())
+            return goal
+        self.wait_motion_window(goal,begin+duration-time.monotonic())   # a correction that still runs ends first
+        return self.retract(goal,via)
+    def retract(self,goal,via):
+        goal=self.set_joints(dict(zip(ARM_JOINTS,self.cfg['default_arm_rad'])),follow=goal,via=via,back=True)
+        self.wait_motion_window(goal,goal[3]+.4)
+        return goal
     def point(self,t,since_s):
         """Ramp to the target, hold, aim again and correct the sag once from the measured pose, back to neutral. Every way out releases the arm.
 
-        While the arm is on the target (phase 'holding') a 'hold' request keeps it there longer or lowers it, up to HOLD_LIMIT_S."""
+        While the arm is on the target (phase 'holding') a 'hold' request keeps it there longer or lowers it, up to HOLD_LIMIT_S.
+        Near something raised the arm goes and returns over the lift; there a 'lower' request ends the pointing the same way back."""
         from vision_geometry import compensate_point
         vision=dict(json.loads((POINTING/'vision_config.json').read_text()),point_compensation_gain=SAG_GAIN);side=t['selected_arm']
         names=[n for n in ARM_JOINTS if n.startswith(side)];before=self.reader.latest()
@@ -597,10 +733,12 @@ class Agent:
         if t['policy_sha256']!=self.info['policy_sha256']:raise ValueError('policy mismatch')
         def off_target(rows):
             return max(abs(statistics.median(r[n] for r in rows)-t['joints_rad'][n]) for n in names)
-        state={'phase':'moving','since_s':since_s,'until_s':0.,'max_joint_error_deg':None};goal=None
+        via=self.lift(t,before)
+        state={'phase':'moving','since_s':since_s,'until_s':0.,'max_joint_error_deg':None,'lifted':via is not None};goal=None
         try:
             self.pointing=state;self.point_band=min(low,waist-WAIST_ENVELOPE_DEG),max(high,waist+WAIST_ENVELOPE_DEG)
-            goal=self.set_joints(t['joints_rad'])
+            self.guard={'joints':[JOINTS.index(n) for n in names],'from':before['q'],'since':None}
+            goal=first=self.set_joints(t['joints_rad'],via=via)
             rows=self.wait_motion_window(goal,.4+goal[3]+ARRIVE_S);arrived=time.monotonic()
             state.update(phase='holding',max_joint_error_deg=math.degrees(off_target(rows[-5:])))
             # The arm hangs a few degrees below its command: correct once from the encoders, as soon as it hangs still.
@@ -624,11 +762,16 @@ class Agent:
             error=off_target(rows)
             while time.monotonic()<max(arrived+self.cfg['hold_s']-ARRIVE_S,min(state['until_s'],arrived+HOLD_LIMIT_S)):self.wait_motion_window(goal,.05)
             state['phase']='returning';held=time.monotonic()-arrived
-            goal=self.set_joints(dict(zip(ARM_JOINTS,self.cfg['default_arm_rad'])),follow=goal)
-            self.wait_motion_window(goal,goal[3]+.4)
+            goal=self.retract(goal,via)
+        except Lowered:
+            state['phase']='returning';goal=self.lower(goal,via)
+            raise InterruptedError('target cancelled') from None
+        except Stuck:
+            state['phase']='returning';goal=self.back_out(goal,first)
+            return {'status':'arm_stuck','encoder_tracking_verified':False,'owner_policy_ack_available':False}
         finally:
             with self.lock:
-                if self.pointing is state:self.pointing=self.point_band=None
+                if self.pointing is state:self.pointing=self.point_band=self.guard=None
                 if self.goal is goal or self.goal is None:self.release()
         return {'status':'command_completed','encoder_tracking_verified':False,'held_s':round(held,2),
                 'compensation':{k:v for k,v in fix.items() if k!='joints_rad'},'max_joint_error_deg':math.degrees(error),
@@ -643,10 +786,22 @@ class Agent:
                         'stick_s':max(self.reader.motion.stick_s,-1.)}
             except Exception as exc:return {'unavailable':str(exc)}
         if method=='pointing':return dict(self.pointing or {'phase':None})
+        if method=='head_state':
+            try:
+                s=self.reader.latest()
+                return {'pitch_rad':s['q'][11],'yaw_rad':s['q'][10],'dpitch_rad_s':s['dq'][11],'dyaw_rad_s':s['dq'][10],'age_s':time.monotonic()-s['time_s']}
+            except Exception as exc:return {'unavailable':str(exc)}
         if method=='hold':
             state=self.pointing
             if state:state['until_s']=time.monotonic()+float(params['seconds'])
             return {'status':state['phase'] if state else None}
+        if method=='lower':   # a cancelled order: the arm returns over the desk edge when it went over it, else like 'release'
+            with self.lock:
+                state=self.pointing
+                if state and state['lifted'] and self.goal is not None:
+                    state['lower']=True
+                    return {'status':'lowering'}
+            method='release'
         self.last_rpc=time.monotonic()
         if method in ('stop','release'):self.stops+=1
         if method=='clock':return {'time_s':time.monotonic()}
@@ -667,16 +822,26 @@ class Agent:
         if method=='rest_arms':
             check_runtime_processes(self.a.runtime_root)
             require_walk_search_mode();self.center_waist()
-            self.stop();j=dict(zip(ARM_JOINTS,self.cfg['default_arm_rad']));j.update(head_yaw_joint=0.,head_pitch_joint=0.)
-            # Neutral arm placement is preparation, not evidence that pointing
-            # succeeded. Give the owner a short command window, then continue: settle() decides when to take the picture,
-            # regardless of residual arm error. Pointing still uses the strict
-            # encoder tracking check in execute_target below.
-            goal=self.set_joints(j)
-            began=time.monotonic()
-            while time.monotonic()-began<self.cfg.get('rest_command_s',.1):
+            self.stop()
+            # Head-only packet (arms=False): triggers run_r1 H4 authorization so any active
+            # gesture/manner retracts cleanly via RetractSafety() without locking arm encoders.
+            # When the arms are already at rest, keep the short command window; when raised or
+            # moving, wait (bounded) past enabled_at until they return near default_arm_rad.
+            goal=self.set_joints({'head_yaw_joint':0.,'head_pitch_joint':0.})
+            began=time.monotonic();min_wait=self.cfg.get('rest_command_s',.1)
+            max_wait=max(min_wait,self.cfg.get('rest_wait_s',ARM_REST_WAIT_S))
+            good=0;seen=None;already_rested=self.arms_at_rest(self.reader.latest())
+            while True:
                 self.require(goal)
-                self.last_rpc=time.monotonic()
+                now=time.monotonic();self.last_rpc=now
+                s=self.reader.latest()
+                if s['time_s']!=seen:
+                    seen=s['time_s']
+                    good=good+1 if self.arms_at_rest(s) else 0
+                elapsed=now-began
+                if already_rested and good>=1 and elapsed>=min_wait:break
+                if now>=(self.enabled_at or 0.) and good>=3 and elapsed>=min_wait:break
+                if elapsed>=max_wait:break
                 time.sleep(.03)
             return {'status':'rest_commanded_without_tracking_gate'}
         if method=='move_waist':return self.move_waist(float(params['waist_deg']),float(params['head_yaw_deg']))
