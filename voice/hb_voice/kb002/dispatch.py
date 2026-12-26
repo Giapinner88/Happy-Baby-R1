@@ -928,10 +928,12 @@ class Dispatcher:
         return self.v3_llm is not None
 
     def _clear_linked_person(self) -> None:
-        """Unlink active person and reset link-derived honorific back to neutral 'mình / bạn'."""
-        if self.v3_state.person_link is not None:
+        """Unlink active person; reset user_honorific only when it came from face recognition (preserve spoken honorifics)."""
+        link = self.v3_state.person_link
+        if link is not None:
             self.v3_state.person_link = None
-            self.v3_state.user_honorific = None
+            if link.get("set_honorific", True):
+                self.v3_state.user_honorific = None
 
     def _expire_stale_person(self, *, touch: bool = True) -> None:
         """Drop stale person_link + honorific after PERSON_IDLE_S of inactivity."""
@@ -959,25 +961,28 @@ class Dispatcher:
             if now - seen_at >= PERSON_ABSENT_S:
                 self._clear_linked_person()
 
-    def _meet(self, m) -> float | None:
-        """Somebody was recognised or has just been added: the name is used from now on. Seconds since they were here before, None: not known."""
+    def _link_person(self, m) -> None:
         now = self.ledger.clock()
+        old = self.v3_state.person_link
+        spoken_before = self.v3_state.user_honorific is not None and not (old and old.get("set_honorific"))
+        before_hon = self.v3_state.user_honorific
         self.v3_state.person_link = {
             "person_id": m.person_id, "call_name": m.call_name, "version": m.version,
-            "seen_at": now, "active_at": now,
+            "seen_at": now, "active_at": now, "set_honorific": False,
         }
         v3.sync_honorific_from_link(self.v3_state)
+        if not spoken_before and self.v3_state.user_honorific is not None:
+            self.v3_state.person_link["set_honorific"] = (before_hon is None or bool(old and old.get("set_honorific")))
+
+    def _meet(self, m) -> float | None:
+        """Somebody was recognised or has just been added: the name is used from now on. Seconds since they were here before, None: not known."""
+        self._link_person(m)
         self.met = m.person_id, self.person_store.last_met(m.person_id)
         return self.person_store.met(m.person_id)
 
     def sync_external_person(self, m) -> None:
         """Record a person recognised by an external camera tool (e.g. inspect_camera) so dialogue stays aligned."""
-        now = self.ledger.clock()
-        self.v3_state.person_link = {
-            "person_id": m.person_id, "call_name": m.call_name, "version": m.version,
-            "seen_at": now, "active_at": now,
-        }
-        v3.sync_honorific_from_link(self.v3_state)
+        self._link_person(m)
         if self.person_store is not None:
             self.person_store.met(m.person_id)
 
@@ -1412,6 +1417,8 @@ class Dispatcher:
             return await self._rule(reply, msg)
 
         self._expire_stale_person(touch=True)
+        if self.v3_state.person_link is not None and v3.detect_honorific(question) is not None:
+            self.v3_state.person_link["set_honorific"] = False  # speaker actively set honorific by speech
         v3.update_honorific(self.v3_state, question)
         call = self.v3_state.call_user()
         self_w = self.v3_state.robot_self()

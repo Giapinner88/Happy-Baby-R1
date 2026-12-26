@@ -304,13 +304,16 @@ class VisionToolController:
                 # The person has only said where to look, see CameraConsent.open_question.
                 result["guidance"] += f' Ảnh chụp {asked.get("where")}. Câu cần trả lời: "{question}". Chỉ nói về phần nhìn thấy trong ảnh.'
             recognized_name: str | None = None
-            had_linked_before = bool(self.current_person and self.current_person()[0])
+            local_looked = False
+            local_people_count = 0
             if self.face_memory is not None and self.face_memory.store.has_active_profiles():
                 try:
                     sample = await asyncio.wait_for(self.face_memory.sample(capture.jpeg, "lookup"), timeout=0.60)
                     permit.check()
                     matcher = getattr(self.face_memory, "match_sample", self.face_memory.store.match_sample)
                     match = matcher(sample)
+                    local_looked = not sample.error
+                    local_people_count = max(int(getattr(sample, "faces", 0) or 0), int(getattr(sample, "body_persons", 0) or 0))
                     if match.status == "matched" and match.call_name:
                         recognized_name = match.call_name
                         if self.on_person_seen is not None:
@@ -332,15 +335,30 @@ class VisionToolController:
                     f"không nói 'không thể biết bạn là ai chỉ từ hình ảnh'. "
                     f"Nếu khách chỉ hỏi đồ vật, màu sắc, số đếm hoặc cảnh vật thì trả lời thẳng câu hỏi đó và giữ xưng '{self_w}' — '{call_u}'."
                 )
-            elif self.current_person is not None:
-                sess_name, sess_call, sess_self = self.current_person()
-                if sess_name or sess_self != "mình":
-                    target = sess_name or sess_call
-                    result["addressing"] = {"robot_self": sess_self, "call_user": target}
-                    result["guidance"] += f" Giữ xưng hô nhất quán trong phiên: xưng '{sess_self}', gọi '{target}'."
-                elif had_linked_before:
-                    result["addressing"] = {"robot_self": "mình", "call_user": "bạn"}
-                    result["guidance"] += " Không xác nhận được người quen trước camera; hãy quay về xưng hô trung lập 'mình' — gọi 'bạn', không tiếp tục xưng 'em'."
+            else:
+                if local_looked:
+                    result["recognized_person"] = None
+                    result["people_detected"] = local_people_count
+                    if local_people_count == 0:
+                        result["guidance"] += (
+                            " Nhận diện cục bộ trong khung hình MỚI NHẤT này: 0 khuôn mặt, 0 người trước camera. "
+                            "TUYỆT ĐỐI KHÔNG tự bịa hay khẳng định có người quen (như tên từng nhắc ở lượt trước) trong ảnh mới này; "
+                            "chỉ mô tả đúng những gì thật sự nhìn thấy trong ảnh mới."
+                        )
+                    else:
+                        result["guidance"] += (
+                            " Nhận diện cục bộ trong khung hình MỚI NHẤT này: chưa nhận diện được tên người quen nào. "
+                            "TUYỆT ĐỐI KHÔNG tự đoán hay lấy lại tên người quen từ các lượt trước để gán cho người trong ảnh mới."
+                        )
+                if self.current_person is not None:
+                    sess_name, sess_call, sess_self = self.current_person()
+                    if sess_name or sess_self != "mình":
+                        target = sess_name or sess_call
+                        result["addressing"] = {"robot_self": sess_self, "call_user": target}
+                        result["guidance"] += f" Giữ xưng hô nhất quán trong phiên: xưng '{sess_self}', gọi '{target}'."
+                    else:
+                        result["addressing"] = {"robot_self": "mình", "call_user": "bạn"}
+                        result["guidance"] += " Dùng xưng hô trung lập: xưng 'mình', gọi 'bạn' (không tự xưng 'em' theo lượt cũ)."
             logger.info(
                 "Vision tool got camera frame bytes={} capture_ms={:.1f} sha256={}",
                 len(capture.jpeg),

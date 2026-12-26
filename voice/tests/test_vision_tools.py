@@ -253,5 +253,52 @@ class VisionToolControllerTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("recognized_person", r2)
             self.assertEqual(r2["addressing"], {"robot_self": "em", "call_user": "anh Khánh"})
 
+
+    async def test_inspect_camera_grounds_zero_people_against_hallucination_and_preserves_spoken_honorific(self):
+        import tempfile
+        from hb_voice.kb002.person_identity import FaceSample, PersonStore
+        from hb_voice.vision_tools import CameraCapture
+
+        with tempfile.TemporaryDirectory() as td:
+            store = PersonStore(f"{td}/people.json", match_threshold=0.6, margin_threshold=0.1)
+            store.import_admin(
+                admin_id="k1",
+                display_name="Khánh",
+                call_name="anh Khánh",
+                samples=[FaceSample(faces=1, quality=0.9, vector=[1.0, 0.0, 0.0])],
+            )
+
+            class EmptyFrameFaceMemory:
+                def __init__(self, st):
+                    self.store = st
+
+                async def sample(self, jpeg, purpose):
+                    return FaceSample(faces=0, quality=0.0, vector=None, body_persons=0)
+
+            # Case 1: 0 people + neutral session -> recognized_person=None, people_detected=0, neutral 'mình/bạn'
+            c1 = self.controller()
+            c1._capture_authorized = lambda *a, **kw: CameraCapture(jpeg=b"\xff\xd8\xff\xd9", elapsed_ms=10.0, sha256="d" * 64)
+            c1.face_memory = EmptyFrameFaceMemory(store)
+            c1.current_person = lambda: (None, "bạn", "mình")
+            p1 = FakeParams()
+            await c1.inspect_camera(p1)
+            r1 = p1.result_callback.await_args.args[0]
+            self.assertIsNone(r1["recognized_person"])
+            self.assertEqual(r1["people_detected"], 0)
+            self.assertIn("0 khuôn mặt, 0 người", r1["guidance"])
+            self.assertEqual(r1["addressing"], {"robot_self": "mình", "call_user": "bạn"})
+
+            # Case 2: 0 people + speaker actively spoke "anh/em" -> STILL blocks hallucinating name, YET keeps "em / anh"!
+            c2 = self.controller()
+            c2._capture_authorized = lambda *a, **kw: CameraCapture(jpeg=b"\xff\xd8\xff\xd9", elapsed_ms=10.0, sha256="e" * 64)
+            c2.face_memory = EmptyFrameFaceMemory(store)
+            c2.current_person = lambda: (None, "anh", "em")
+            p2 = FakeParams()
+            await c2.inspect_camera(p2)
+            r2 = p2.result_callback.await_args.args[0]
+            self.assertIsNone(r2["recognized_person"])
+            self.assertEqual(r2["people_detected"], 0)
+            self.assertEqual(r2["addressing"], {"robot_self": "em", "call_user": "anh"})
+
 if __name__ == "__main__":
     unittest.main()

@@ -249,3 +249,44 @@ def test_absence_stranger_and_idle_timeout_reset_em_back_to_minh(tmp_path):
     r_idle = w.ask("Robot giới thiệu bản thân đi")
     assert w.d.v3_state.person_link is None and w.d.v3_state.user_honorific is None
     assert any("mình" in s.lower() for s in r_idle.said)
+
+
+def test_spoken_honorific_survives_camera_absence_and_idle_person_unlink(tmp_path):
+    store = PersonStore(tmp_path / "people.json", match_threshold=0.65, margin_threshold=0.10)
+    store.import_admin(
+        admin_id="k1",
+        display_name="Khánh",
+        call_name="anh Khánh",
+        samples=[FaceSample(faces=1, quality=0.9, vector=VEC_KHANH)],
+    )
+    now = [2000.0]
+    samples = [
+        FaceSample(faces=1, quality=0.9, vector=VEC_KHANH, body_persons=1),
+        FaceSample(faces=0, quality=0.0, vector=None, body_persons=0),
+    ]
+    w = World(
+        sees=[],
+        v3_llm=lambda *a, **kw: "social",
+        prefer=lambda g: "local",
+        person_store=store,
+        face_capture=lambda p: samples.pop(0),
+        face_lookup_timeout_s=0.5,
+    )
+    w.ledger.clock = lambda: now[0]
+
+    # 1) Recognized by face -> person_link + user_honorific='anh'
+    w.ask("Chào R1")
+    assert w.d.v3_state.person_link is not None and w.d.v3_state.user_honorific == "anh"
+
+    # 2) Speaker explicitly uses spoken "anh" -> now honorific belongs to speech!
+    now[0] += 2.0
+    w.ask("Anh muốn hỏi bạn tên gì?")
+    assert w.d.v3_state.user_honorific == "anh"
+    assert w.d.v3_state.person_link["set_honorific"] is False
+
+    # 3) Speaker leaves frame >= 15s -> person_link clears, YET spoken "em / anh" stays intact!
+    now[0] += 25.0
+    w.ask("Biết mình là ai không?")
+    assert w.d.v3_state.person_link is None
+    assert w.d.v3_state.user_honorific == "anh"
+    assert w.d.v3_state.robot_self() == "em"
