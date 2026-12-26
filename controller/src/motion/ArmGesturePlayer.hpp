@@ -347,8 +347,9 @@ private:
             const float a3 = (10.0f * delta - 6.0f * v0 * dj) / (dj * dj * dj);
             const float a4 = (-15.0f * delta + 8.0f * v0 * dj) / (dj * dj * dj * dj);
             const float a5 = (6.0f * delta - 3.0f * v0 * dj) / (dj * dj * dj * dj * dj);
-            for (int sample = 0; sample <= 80; ++sample) {
-                const float t = dj * static_cast<float>(sample) / 80.0f;
+            const int steps = return_stagger_ ? 80 : 100;
+            for (int sample = 0; sample <= steps; ++sample) {
+                const float t = dj * static_cast<float>(sample) / static_cast<float>(steps);
                 const float vel = v0 + 3.0f * a3 * t * t + 4.0f * a4 * t * t * t
                     + 5.0f * a5 * t * t * t * t;
                 const float acc = 6.0f * a3 * t + 12.0f * a4 * t * t + 20.0f * a5 * t * t * t;
@@ -380,11 +381,13 @@ private:
                 if (ReturnWithinLimits(hi)) break;
                 lo = hi;
             }
-            // Tinh chỉnh nhị phân để không bị nhảy dư 25% thời gian thu tay.
-            for (int iter = 0; iter < 10; ++iter) {
-                const float mid = 0.5f * (lo + hi);
-                if (ReturnWithinLimits(mid)) hi = mid;
-                else lo = mid;
+            // Tinh chỉnh nhị phân cho pha thu êm hội thoại (giữ nguyên bước 1.25x cho gesture slot / replay golden).
+            if (return_stagger_) {
+                for (int iter = 0; iter < 10; ++iter) {
+                    const float mid = 0.5f * (lo + hi);
+                    if (ReturnWithinLimits(mid)) hi = mid;
+                    else lo = mid;
+                }
             }
             return_duration_s_ = hi;
         }
