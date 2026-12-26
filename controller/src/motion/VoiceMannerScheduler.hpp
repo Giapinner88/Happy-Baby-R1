@@ -91,9 +91,9 @@ public:
             if (state == "listen") return first ? between(0.8f, 2.0f) : between(2.0f, 5.0f);
             if (state == "think") return first ? between(0.1f, 0.4f) : between(0.3f, 1.2f);
             if (state == "agree" || state == "decline")
-                return first ? between(0.05f, 0.15f) : between(0.25f, 0.8f);
-            if (state == "story") return first ? between(0.08f, 0.25f) : between(0.10f, 0.55f);
-            return first ? between(0.1f, 0.4f) : between(0.1f, 1.0f);
+                return first ? between(0.05f, 0.15f) : between(0.10f, 0.20f);
+            if (state == "story") return first ? between(0.08f, 0.20f) : between(0.08f, 0.15f);
+            return first ? between(0.08f, 0.20f) : between(0.08f, 0.18f);
         };
 
         if (state != state_) {

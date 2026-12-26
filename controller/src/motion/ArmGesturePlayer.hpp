@@ -370,7 +370,21 @@ private:
             return_start_velocity_[j] = std::clamp(command_velocity_[j], -v_lim, v_lim);
         }
         return_goal_arm_ = policy_arm;
-        const float min_d = Limits().min_duration_s;
+        float min_d = Limits().min_duration_s;
+        if (return_stagger_) {
+            float max_delta = 0.0f;
+            float max_v0 = 0.0f;
+            for (int j = 0; j < kNumArm; ++j) {
+                max_delta = std::max(max_delta, std::fabs(return_goal_arm_[j] - return_start_arm_[j]));
+                max_v0 = std::max(max_v0, std::fabs(return_start_velocity_[j]));
+            }
+            if (max_delta <= 0.06f && max_v0 <= 0.25f) {
+                // Natural end of clip (or head-only clip) already at default pose:
+                // skip the artificial 1.05s calm lowering so consecutive clips flow smoothly.
+                return_stagger_ = false;
+                min_d = 0.08f;
+            }
+        }
         if (ReturnWithinLimits(min_d)) {
             return_duration_s_ = min_d;
         } else {

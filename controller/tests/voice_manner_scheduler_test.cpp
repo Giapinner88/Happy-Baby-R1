@@ -30,7 +30,8 @@ void AddDummyClip(ArmGesturePlayer& player, VoiceMannerScheduler& sched,
     std::vector<std::array<float, 2>> heads(n, {0.0f, 0.0f});
     for (int i = 0; i < n; ++i) {
         const float u = static_cast<float>(i) / static_cast<float>(n - 1);
-        const float bell = std::sin(3.14159265f * u);
+        const float s = std::sin(3.14159265f * u);
+        const float bell = s * s;
         heads[i][0] = 0.15f * bell;
         if (moves_arms) {
             frames[i][8] = kDef[8] - 0.55f * bell;
@@ -280,9 +281,54 @@ void TestMidClipInterruptions() {
 
 }  // namespace
 
+void TestNaturalTransitionGap() {
+    ArmGesturePlayer player;
+    VoiceMannerScheduler sched;
+    SetupLibrary(player, sched);
+    sched.Seed(7);
+
+    std::string first_clip;
+    for (int t = 0; t < 200; ++t) {
+        const std::string c = Tick(player, sched, "story", true, false);
+        if (!c.empty() && player.MovesArms(c)) {
+            first_clip = c;
+            break;
+        }
+    }
+    CHECK(!first_clip.empty());
+
+    // Run until the first clip naturally finishes.
+    bool finished = false;
+    for (int t = 0; t < 200; ++t) {
+        Tick(player, sched, "story", true, false);
+        if (player.ActiveClipFinished()) {
+            finished = true;
+            break;
+        }
+    }
+    CHECK(finished);
+
+    // Next clip should start within 0.45s (<= 23 ticks @ 50Hz), targeting ~0.3s.
+    int gap_ticks = 0;
+    std::string second_clip;
+    for (int t = 0; t < 60; ++t) {
+        const std::string c = Tick(player, sched, "story", true, false);
+        ++gap_ticks;
+        if (!c.empty()) {
+            second_clip = c;
+            break;
+        }
+    }
+    CHECK(!second_clip.empty());
+    CHECK(gap_ticks <= 23);
+    std::cout << "[PASS] Natural story transition gap (" << first_clip
+              << " -> " << second_clip << " in " << gap_ticks * kDt << "s)\n";
+}
+
 int main() {
     TestStoryRhythmCadence();
     TestMidClipInterruptions();
+    TestNaturalTransitionGap();
     std::cout << "voice_manner_scheduler_test OK\n";
     return 0;
 }
