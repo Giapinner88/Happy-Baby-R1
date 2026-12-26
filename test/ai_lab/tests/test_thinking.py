@@ -391,3 +391,17 @@ def test_a_task_counts_before_a_sentence_about_thinking():
 def test_a_word_problem_needs_no_picture_however_its_numbers_are_written(text, kind):
     talk = local_talk.LocalTalk()
     assert talk.thinks(text) == kind and (talk._at_once(text) is None) == (kind is not None)
+
+
+@pytest.mark.parametrize("text, kind", [
+    ("Robot giới thiệu bản thân đi", None),
+    ("Robot giới thiệu về bản thân cho mọi người nghe chút đi", None),
+    ("Xin chào robot nhé", None),
+    ("Xin chào bạn robot ơi", None),
+    ("Alo alo, bạn biết mình là ai không?", None),
+    ("Đây, thấy mình live chưa?", None),
+    ("Chào R1, tại sao bầu trời lại có màu xanh?", "talk"),
+    ("Xin chào robot, kể chuyện cho mình nghe đi", "talk"),
+])
+def test_no_thinking_filler_for_greetings_intro_and_identity(text, kind):
+    assert local_talk.LocalTalk().thinks(text) == kind

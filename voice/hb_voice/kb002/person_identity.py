@@ -642,8 +642,19 @@ def is_confirm_yes(text: str, name: str | None = None) -> bool:
     return bool(_AGREES.search(said) or name and re.search(rf"\b{re.escape(_nfc_low(name))}\b", said))
 
 
+_STATUS_Q_RE = re.compile(r"\b(?:thấy|nhìn|nhận|biết|nghe|rõ|ổn)\b.*\b(?:chưa|không)$")
+
+
 def is_confirm_no(text: str) -> bool:
-    return bool(_CONFIRM_NO_RE.fullmatch((text or "").strip())) or len(_plainly(text).split()) <= 12 and bool(_REFUSES.search(_plainly(text)))
+    raw = (text or "").strip()
+    if _CONFIRM_NO_RE.fullmatch(raw):
+        return True
+    said = _plainly(raw)
+    if not said or len(said.split()) > 12:
+        return False
+    if raw.endswith("?") or _STATUS_Q_RE.search(said) or _NEW_QUESTION.search(said):
+        return False
+    return bool(_REFUSES.search(said))
 
 
 def same_name(one: str | None, other: str | None) -> bool:

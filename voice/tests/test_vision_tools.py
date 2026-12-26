@@ -163,5 +163,95 @@ class VisionToolControllerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(params.result_callback.await_args.args[0]["status"], "camera_unavailable")
 
 
+
+    async def test_inspect_camera_recognizes_known_person_and_syncs_callback(self):
+        import tempfile
+        from hb_voice.kb002.person_identity import FaceSample, PersonStore
+        from hb_voice.vision_tools import CameraCapture
+
+        with tempfile.TemporaryDirectory() as td:
+            store = PersonStore(f"{td}/people.json", match_threshold=0.6, margin_threshold=0.1)
+            store.import_admin(
+                admin_id="k1",
+                display_name="Khánh",
+                call_name="anh Khánh",
+                samples=[FaceSample(faces=1, quality=0.9, vector=[1.0, 0.0, 0.0])],
+            )
+
+            class FakeFaceMemory:
+                def __init__(self, st):
+                    self.store = st
+                    self.calls = 0
+
+                async def sample(self, jpeg, purpose):
+                    self.calls += 1
+                    return FaceSample(faces=1, quality=0.95, vector=[0.99, 0.05, 0.0])
+
+            fake_mem = FakeFaceMemory(store)
+            synced = []
+            controller = self.controller()
+            controller._capture_authorized = lambda *a, **kw: CameraCapture(jpeg=b"\xff\xd8\xff\xd9", elapsed_ms=12.0, sha256="a" * 64)
+            controller.face_memory = fake_mem
+            controller.on_person_seen = lambda m: synced.append(m.call_name)
+
+            params = FakeParams()
+            await controller.inspect_camera(params)
+
+            result = params.result_callback.await_args.args[0]
+            self.assertEqual(fake_mem.calls, 1)
+            self.assertEqual(synced, ["anh Khánh"])
+            self.assertEqual(result["recognized_person"], "anh Khánh")
+            self.assertEqual(result["addressing"], {"robot_self": "em", "call_user": "anh Khánh"})
+            self.assertIn("anh Khánh", result["guidance"])
+            self.assertNotIn("0.99", str(result))
+
+    async def test_inspect_camera_skips_when_empty_and_fails_open_with_session_addressing(self):
+        import tempfile
+        from hb_voice.kb002.person_identity import FaceSample, PersonStore
+        from hb_voice.vision_tools import CameraCapture
+
+        with tempfile.TemporaryDirectory() as td:
+            empty_store = PersonStore(f"{td}/empty.json")
+
+            class ExplodingFaceMemory:
+                def __init__(self, st):
+                    self.store = st
+                    self.calls = 0
+
+                async def sample(self, jpeg, purpose):
+                    self.calls += 1
+                    raise RuntimeError("onnx failed")
+
+            mem_empty = ExplodingFaceMemory(empty_store)
+            c1 = self.controller()
+            c1._capture_authorized = lambda *a, **kw: CameraCapture(jpeg=b"\xff\xd8\xff\xd9", elapsed_ms=10.0, sha256="b" * 64)
+            c1.face_memory = mem_empty
+            p1 = FakeParams()
+            await c1.inspect_camera(p1)
+            r1 = p1.result_callback.await_args.args[0]
+            self.assertEqual(mem_empty.calls, 0)
+            self.assertTrue(r1["ok"])
+            self.assertNotIn("recognized_person", r1)
+
+            filled_store = PersonStore(f"{td}/filled.json")
+            filled_store.import_admin(
+                admin_id="k1",
+                display_name="Khánh",
+                call_name="anh Khánh",
+                samples=[FaceSample(faces=1, quality=0.9, vector=[1.0, 0.0, 0.0])],
+            )
+            mem_err = ExplodingFaceMemory(filled_store)
+            c2 = self.controller()
+            c2._capture_authorized = lambda *a, **kw: CameraCapture(jpeg=b"\xff\xd8\xff\xd9", elapsed_ms=10.0, sha256="c" * 64)
+            c2.face_memory = mem_err
+            c2.current_person = lambda: ("anh Khánh", "anh", "em")
+            p2 = FakeParams()
+            await c2.inspect_camera(p2)
+            r2 = p2.result_callback.await_args.args[0]
+            self.assertEqual(mem_err.calls, 1)
+            self.assertTrue(r2["ok"])
+            self.assertNotIn("recognized_person", r2)
+            self.assertEqual(r2["addressing"], {"robot_self": "em", "call_user": "anh Khánh"})
+
 if __name__ == "__main__":
     unittest.main()

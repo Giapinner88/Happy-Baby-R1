@@ -210,9 +210,12 @@ class _Core(Dispatcher):
     def _greet_unknown(self, question):
         return v3.safe_chat_fallback("greet", self.v3_state, turn=self.ledger.turn, question=question)
 
-    def _chat_messages(self, question):
+    def _has_chat_llm(self) -> bool:
+        return self.v3_llm is not None and self.v3_llm is not no_model
+
+    def _chat_messages(self, question, **kwargs):
         """What the body can do, for whichever model talks: on 2026-12-24 one said "mình không thể đi đâu vì mình là robot"."""
-        first, *rest = super()._chat_messages(question)
+        first, *rest = super()._chat_messages(question, **kwargs)
         return [{**first, "content": f"{first['content']}\n{VARIED}\n{deeds.ABILITIES}\n{lines.style()}".rstrip()}, *rest]
 
     async def _missing_fact(self, reply):
@@ -415,16 +418,34 @@ class LocalTalk:
         """KB002 answers it itself, without the tools."""
         return self._at_once(text) is None
 
+    def note_person(self, match) -> None:
+        """Sync a person recognised by inspect_camera into KB002 session state."""
+        self._core.sync_external_person(match)
+
+    def current_person(self) -> tuple[str | None, str, str]:
+        """Return (linked_call_name, call_user, robot_self) for Realtime vision addressing."""
+        st = self._core.v3_state
+        linked = st.person_link["call_name"] if st.person_link else None
+        return linked, st.call_user(), st.robot_self()
+
     def thinks(self, text: str, step: str = "") -> str | None:
         """The kind of a sentence that fills the time until a model has its answer to these words ("maths" or "talk"), None for no sentence.
         `step`: what KB002 asks its model. Only what is not small: "ừ" and "mệt quá" would get a longer sentence than they are."""
         said, why = router.normal(text), self._at_once(text)
         if (why not in (None, "answer to a question") and not self._core.facts_only or step == "v3_gesture"
-                or v3.safety_hard_check(text) is not None or _HARM.search(said) or v3.fast_social_act(text)):
+                or v3.safety_hard_check(text) is not None or _HARM.search(said) or v3.fast_social_act(text)
+                or v3.asks_about_robot(text) is not None or self._about_face(text)
+                or person_identity.classify_identity_intent(text)[0] is not None
+                or re.search(r"\bgiới thiệu\b.*\b(?:bản thân|về (?:bạn|mình|robot|r1))\b", said)):
             return None
         numbers = len(numbers_vi.find(text))
         if step == "solve_math" or numbers > 1 and router.route(text, router.State(), "hybrid").group in ("number", "look", "distance"):
             return "maths"
+        # Extended pure greetings ("Xin chào robot nhé", "Xin chào bạn robot ơi") never need a thinking filler.
+        if (re.match(r"^(?:(?:ồ|ờ|ơ|ừ|à|ô|ê|này|ơi|dạ) )*(?:xin chào|chào|hello|hi)\b", said)
+                and not _ASKS.search(said) and not _STORY.search(said) and not about_event(said)
+                and numbers == 0 and len(said.split()) <= 7):
+            return None
         return "talk" if _ASKS.search(said) or _STORY.search(said) or len(said.split()) > 3 else None
 
     def _at_once(self, text: str) -> str | None:

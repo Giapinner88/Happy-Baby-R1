@@ -902,11 +902,23 @@ class Dispatcher:
             return await self._rule(reply, self._greet_unknown(question))
         return await self._rule(reply, v3.safe_chat_fallback("greet", self.v3_state, self.memory.facts().get("name"), turn=self.ledger.turn, question=question))
 
+    def _has_chat_llm(self) -> bool:
+        """Whether a real conversational LLM is available (subclasses override when v3_llm is a no-op sentinel)."""
+        return self.v3_llm is not None
+
     def _meet(self, m) -> float | None:
         """Somebody was recognised or has just been added: the name is used from now on. Seconds since they were here before, None: not known."""
         self.v3_state.person_link = {"person_id": m.person_id, "call_name": m.call_name, "version": m.version}
+        v3.sync_honorific_from_link(self.v3_state)
         self.met = m.person_id, self.person_store.last_met(m.person_id)
         return self.person_store.met(m.person_id)
+
+    def sync_external_person(self, m) -> None:
+        """Record a person recognised by an external camera tool (e.g. inspect_camera) so dialogue stays aligned."""
+        self.v3_state.person_link = {"person_id": m.person_id, "call_name": m.call_name, "version": m.version}
+        v3.sync_honorific_from_link(self.v3_state)
+        if self.person_store is not None:
+            self.person_store.met(m.person_id)
 
     async def _capture_face(self, reply, purpose, timeout_s=None):
         """Capture one frame strictly for 'lookup' or 'enroll' (never background, never leaks vectors)."""
@@ -1049,11 +1061,13 @@ class Dispatcher:
         # 2. Check new identity intents on original text
         if intent == "delete_profile":
             self.v3_state.person_link = None
+            self.v3_state.user_honorific = None
             self.memory.forget("name", version=self.memory.version)
             reply.why = "identity_delete_pending"
             return await self._rule(reply, "Mình đã ngừng dùng tên nhận diện của bạn ngay rồi nhé. Để xóa hẳn hồ sơ lưu lâu dài, cần xác minh qua quản trị viên hoặc công cụ quản lý hồ sơ.")
         if intent == "deny_identity":
             self.v3_state.person_link = None
+            self.v3_state.user_honorific = None
             self.memory.forget("name", version=self.memory.version)
             reply.why = "identity_denied_link"
             return await self._rule(reply, "Xin lỗi mình nhận nhầm rồi, mình ngừng dùng tên đó ngay nhé. Bạn tên là gì nhỉ?")
@@ -1065,13 +1079,53 @@ class Dispatcher:
             if self.person_store is None or not self.person_store.has_active_profiles():
                 reply.why = "identity_check"
                 return await self._ask_who(reply)
+            if self._has_chat_llm() and getattr(self, "ahead", False):
+                self._needs_model()
             sample = await self._capture_face(reply, "lookup")
             m = self.person_store.match_sample(sample)
             reply.why = "identity_check"
             if m.status == "matched":
                 self._meet(m)
-                return await self._rule(reply, sayings.person(sayings.YES_KNOWN, m.call_name))
-            return await self._ask_who(reply)
+                fallback = v3._addressed(sayings.person(sayings.YES_KNOWN, m.call_name), self.v3_state)
+                if not self._has_chat_llm():
+                    return await self._rule(reply, fallback)
+                me, you = self.v3_state.robot_self(), m.call_name
+                note = (
+                    f"Kết quả nhận diện khuôn mặt cục bộ vừa quét: ĐÃ NHẬN RA người đứng trước mặt là {you}. "
+                    f"Hãy xưng '{me}', gọi '{you}' và xác nhận tự nhiên trong 1 câu ngắn, nhắc đúng tên {you}, "
+                    f"không chào lại dài dòng nếu khách chỉ hỏi có nhận ra không."
+                )
+                return await self._answer_v3_chat(
+                    reply, question, face_note=note, fallback=fallback, require_name=m.call_name, why="identity_check"
+                )
+            # Clear single front-facing stranger: may ask name; nobody/blur/turned/several/error must NOT arm await_name!
+            unclear = bool(sample.error or sample.faces != 1 or sample.vector is None)
+            if unclear:
+                self.v3_state.pending_enrollment = None
+                if sample.faces > 1:
+                    fallback = f"Trước mặt đang có nhiều người quá nên {self_w} chưa chắc ai đang hỏi, từng người đứng gần camera chút rồi hỏi lại {self_w} nha!"
+                    note = (
+                        f"Kết quả nhận diện khuôn mặt cục bộ vừa quét: CÓ NHIỀU NGƯỜI trước camera nên chưa xác định chắc một người. "
+                        f"Không đoán tên; hãy nói tự nhiên trong 1 câu ngắn (xưng '{self_w}') mời từng người đứng gần camera rồi hỏi lại."
+                    )
+                else:
+                    fallback = f"{self_w.capitalize()} chưa thấy rõ mặt {call} trong camera, {call} nhìn thẳng vào giữa camera chút rồi hỏi lại {self_w} nha!"
+                    note = (
+                        f"Kết quả nhận diện khuôn mặt cục bộ vừa quét: CHƯA THẤY RÕ KHUÔN MẶT trước camera (có thể bị lệch góc, khuất hoặc chưa vào khung hình). "
+                        f"Không đoán tên; hãy nói tự nhiên trong 1 câu ngắn (xưng '{self_w}', gọi '{call}') mời khách đứng vào giữa nhìn thẳng camera rồi hỏi lại."
+                    )
+                if not self._has_chat_llm():
+                    return await self._rule(reply, fallback)
+                return await self._answer_v3_chat(reply, question, face_note=note, fallback=fallback, why="identity_check")
+            # Clear single unknown face (not in store)
+            if not self._has_chat_llm():
+                return await self._ask_who(reply)
+            fallback = v3._addressed(sayings.pick(sayings.NOT_KNOWN), self.v3_state)
+            note = (
+                f"Kết quả nhận diện khuôn mặt cục bộ vừa quét: thấy một người đứng rõ trước camera nhưng CHƯA CÓ TRONG DANH SÁCH NGƯỜI QUEN. "
+                f"Không đoán tên; hãy trả lời tự nhiên trong 1 câu ngắn rằng {self_w} chưa nhận ra và mời khách giới thiệu tên nếu muốn."
+            )
+            return await self._answer_v3_chat(reply, question, face_note=note, fallback=fallback, why="identity_check")
         if intent == "session_only":
             nm = info.get("name")
             if nm:
@@ -1430,6 +1484,7 @@ class Dispatcher:
                 had_link = self.v3_state.person_link is not None
                 if heard.kind == "forgot" and had_link:
                     self.v3_state.person_link = None
+                    self.v3_state.user_honorific = None
                     return await self._rule(reply, "Mình đã quên tên trong phiên này rồi nhé. Bạn có muốn xóa cả hồ sơ nhận diện lưu lâu dài không?")
                 q_msg = heard.say or f"{self_w.capitalize()} đã quên thông tin đó rồi nhé."
                 if self_w != "mình":
@@ -1984,13 +2039,22 @@ class Dispatcher:
             v3.classify_social(question, lambda messages, **options: asked.append((messages, options)))
         ahead(*asked)
 
-    def _chat_messages(self, question):
-        user_name = self.memory.facts().get("name")
+    def _chat_messages(self, question, *, face_note: str | None = None):
+        link = self.v3_state.person_link
+        linked_call = link["call_name"] if link else None
+        user_name = self.memory.facts().get("name") or linked_call
         role_note = f"Khách gọi là '{self.v3_state.call_user()}', robot xưng '{self.v3_state.robot_self()}'."
-        if user_name:
+        if linked_call:
+            role_note += (
+                f" Người đang trò chuyện đã được nhận diện cục bộ là {linked_call} "
+                f"(tên robot là R1, KHÔNG phải {linked_call}). "
+                f"Hãy luôn xưng '{self.v3_state.robot_self()}' và gọi '{linked_call}' (hoặc '{self.v3_state.call_user()}') xuyên suốt phiên này, "
+                f"không tự đổi về xưng 'mình'/'bạn'."
+            )
+        elif user_name:
             role_note += f" Tên của khách là {user_name} (tên robot là R1, KHÔNG phải {user_name})."
         return [
-            {"role": "system", "content": "\n".join(filter(None, (v3.V3_SYSTEM, self.setting, role_note)))},
+            {"role": "system", "content": "\n".join(filter(None, (v3.V3_SYSTEM, self.setting, role_note, face_note)))},
             *self._chat_history(),
             {"role": "user", "content": question},
         ]
@@ -1998,9 +2062,18 @@ class Dispatcher:
     def _chat_history(self):
         return [m for where, turn in self._turns[-3:] if "local" in where for m in turn]
 
-    async def _answer_v3_chat(self, reply, question):
+    async def _answer_v3_chat(
+        self,
+        reply,
+        question,
+        *,
+        face_note: str | None = None,
+        fallback: str | None = None,
+        require_name: str | None = None,
+        why: str | None = None,
+    ):
         low_q = router.normal(question)
-        if re.search(
+        if not face_note and re.search(
             r"\b(?:đứng\s+chắn\s+(?:góc\s+nhìn|camera|tầm\s+nhìn)|tính\s+luôn\s+sau\s+rèm|đếm\s+lại\s+(?:toàn\s+kệ|hết|lại)|kéo\s+rèm\s+rồi.*đếm)\b",
             low_q,
         ):
@@ -2011,17 +2084,26 @@ class Dispatcher:
                 reply,
                 f"{self_w.capitalize()} chưa nhìn qua camera trong lượt này nên chưa xác nhận hay đếm được đâu. {call.capitalize()} cho phép {self_w} nhìn lại để đếm chính xác nhé!",
             )
-        user_name = self.memory.facts().get("name")
+        link = self.v3_state.person_link
+        user_name = self.memory.facts().get("name") or (link["call_name"] if link else None)
         history = self._chat_history()
         try:
-            raw = await self._call_llm(reply, self.v3_llm, self._chat_messages(question), step="v3_chat", max_tokens=CHAT_TOKENS)
+            raw = await self._call_llm(
+                reply, self.v3_llm, self._chat_messages(question, face_note=face_note), step="v3_chat", max_tokens=CHAT_TOKENS
+            )
         except Exception as error:
             reply.problems.append(("v3_chat", type(error).__name__))
             raw = ""
         text = _speakable(raw or "")
         usable = self.ledger.usable()
-        if not text:
+        _enum_stub = text.strip().lower() in ("social", "vision", "event", "math", "gesture", "memory", "safety", "chat", "greet")
+        if not text or _enum_stub:
             ok, reason = False, "empty"
+        elif require_name and require_name.lower() not in text.lower():
+            ok, reason = False, "missing_recognized_name"
+        elif face_note:
+            # Grounded face lookup reply: run deterministic safety/persona checks (no slow LLM judge needed).
+            ok, reason = v3.check_v3_reply(question, text, usable, self.v3_state, user_name, None)
         elif not v3.needs_judge(question, text, user_name):
             ok, reason = v3.check_v3_reply(question, text, usable, self.v3_state, user_name, None)
         else:
@@ -2036,7 +2118,9 @@ class Dispatcher:
         if not ok:
             reply.problems.append((text, [reason]))
             self._unsure(reply, reason)
-            text = v3.safe_chat_fallback("chat", self.v3_state, user_name, reason=reason, turn=self.ledger.turn)
+            text = fallback or v3.safe_chat_fallback("chat", self.v3_state, user_name, reason=reason, turn=self.ledger.turn)
+        if why is not None:
+            reply.why = why
         reply.owner, reply.end = "local", "answered"
         await self._say(reply, text)
         return []

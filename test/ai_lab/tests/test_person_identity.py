@@ -372,7 +372,12 @@ def test_repeat_check_recognition_and_negative_question_and_memory_link(tmp_path
         samples=[FaceSample(faces=1, quality=0.9, vector=VEC_MINH)],
     )
 
-    # First check fails (timeout) -> asks who (await_name); repeating "Bạn biết mình là ai không?" must retry lookup, NOT decline!
+    # Status/recognition questions must NOT be treated as confirmation refusal!
+    assert person_identity.is_confirm_no("Đây, thấy mình live chưa?") is False
+    assert person_identity.is_confirm_no("Thấy mình chưa") is False
+    assert person_identity.is_confirm_no("Không, thôi đi") is True
+
+    # First check fails (timeout) -> must NOT arm await_name; repeating lookup succeeds & syncs honorific!
     attempt = {"n": 0}
     async def cap(purpose):
         attempt["n"] += 1
@@ -383,10 +388,11 @@ def test_repeat_check_recognition_and_negative_question_and_memory_link(tmp_path
     w = _world(store, cap)
     r1 = w.ask("Bạn biết mình là ai không?")
     assert r1.why == "identity_check"
-    assert w.d.v3_state.pending_enrollment is not None
+    assert w.d.v3_state.pending_enrollment is None
     r2 = w.ask("Bạn biết mình là ai không?")
     assert r2.why == "identity_check"
     assert "anh Khánh" in r2.said[0]
+    assert w.d.v3_state.user_honorific == "anh"
 
     # After face recognition sets person_link, memory_get ("tên mình là gì?") knows "anh Khánh"
     r3 = w.ask("Bạn không biết mình là ai à?")
@@ -394,3 +400,65 @@ def test_repeat_check_recognition_and_negative_question_and_memory_link(tmp_path
     assert "anh Khánh" in r3.said[0]
     r4 = w.ask("Mình tên là gì nhỉ?")
     assert "Khánh" in r4.said[0]
+
+
+def test_recognition_llm_context_honorific_persistence_and_cleanup(tmp_path):
+    from hb_voice.kb002 import v3
+
+    store = PersonStore(tmp_path / "people.json", match_threshold=0.65, margin_threshold=0.10)
+    store.import_admin(
+        admin_id="k1",
+        display_name="Khánh",
+        call_name="anh Khánh",
+        samples=[FaceSample(faces=1, quality=0.9, vector=VEC_MINH)],
+    )
+    prompts_seen = []
+
+    def natural_llm(messages, **kwargs):
+        sys_txt = messages[0]["content"]
+        prompts_seen.append(sys_txt)
+        if "phân loại" in sys_txt.lower() or "domain" in sys_txt.lower():
+            return "social"
+        if "ĐÃ NHẬN RA" in sys_txt:
+            return "Em nhận ra ngay mà, anh Khánh chứ ai nữa!"
+        if "CHƯA THẤY RÕ" in sys_txt:
+            return "Em chưa thấy rõ mặt anh trong camera, anh đứng vào giữa chút rồi hỏi lại em nhé."
+        return "Dạ em nhớ rồi, anh Khánh cần em giúp gì nữa ạ?"
+
+    samples = [
+        FaceSample(faces=0, quality=0.0, vector=None),
+        FaceSample(faces=1, quality=0.92, vector=VEC_MINH_SESSION2),
+    ]
+    w = _world(store, lambda p: samples.pop(0), llm=natural_llm)
+
+    # 1) Nobody in frame -> LLM answers naturally without arming await_name or leaking vectors
+    r0 = w.ask("Biết mình là ai không?")
+    assert r0.why == "identity_check"
+    assert w.d.v3_state.pending_enrollment is None
+    assert any("giữa" in s for s in r0.said)
+
+    # 2) Recognized -> LLM gets safe call_name note (never raw vector), syncs user_honorific='anh'
+    r1 = w.ask("Biết mình là ai không?")
+    assert r1.why == "identity_check"
+    assert any("anh Khánh" in s and "Em" in s for s in r1.said)
+    assert w.d.v3_state.user_honorific == "anh"
+    assert all("0.88" not in p and "0.9" not in p for p in prompts_seen)
+
+    # 3) Casual "mình ..." follow-up does NOT wipe elder honorific while person_link is active
+    v3.update_honorific(w.d.v3_state, "Mình muốn hỏi một chút")
+    assert w.d.v3_state.user_honorific == "anh"
+
+    # 4) Self-intro while linked to anh Khánh addresses him as 'anh' and robot as 'em'
+    r_intro = w.ask("Robot giới thiệu bản thân đi")
+    assert r_intro.why == "identity"
+    assert any("em" in s.lower() and "bạn" not in s.lower() for s in r_intro.said), r_intro.said
+
+    # 5) Subsequent chat turn receives 'anh Khánh' + 'em' addressing in system prompt
+    prompts_seen.clear()
+    w.ask("Đúng rồi đó")
+    assert any("anh Khánh" in p and "robot xưng 'em'" in p for p in prompts_seen)
+
+    # 6) Denying identity clears BOTH person_link and user_honorific
+    w.ask("Mình không phải Khánh")
+    assert w.d.v3_state.person_link is None
+    assert w.d.v3_state.user_honorific is None

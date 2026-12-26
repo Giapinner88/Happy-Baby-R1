@@ -707,8 +707,12 @@ async def run_bot(
             turns.wire.local = local_talk_from_env()
         if turns.wire.local is not None and (counter := service_worker()) is not None:
             turns.wire.local.look = LocalLook(vision_controller, consent, counter)
-        if turns.wire.local is not None and (known := service_memory()) is not None:
-            turns.wire.local.faces = Faces(vision_controller, known)
+        if (known := service_memory()) is not None:
+            vision_controller.face_memory = known
+            if turns.wire.local is not None:
+                turns.wire.local.faces = Faces(vision_controller, known)
+                vision_controller.on_person_seen = turns.wire.local.note_person
+                vision_controller.current_person = turns.wire.local.current_person
         logger.info("Hands-free turns are decided on the robot: {} model={}", turn_rules, turn_model or "bundled")
     connect_transcripts(llm, user_aggregator, consent, latency_tracker, local_turns=turns is not None)
 

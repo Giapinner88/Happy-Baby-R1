@@ -38,7 +38,10 @@ VISION_TOOL_INSTRUCTIONS = """
   ảnh mờ, khuất hoặc không đủ rõ, nói ngắn gọn điều còn chưa chắc và mời người dùng
   giữ vật/cử chỉ trước mặt thêm một chút, không nói rằng họ chưa hề giơ hay đưa ra.
 - Chỉ mô tả biểu hiện nhìn thấy được như đang cười, mặt trung tính hoặc không rõ;
-  không khẳng định cảm xúc nội tâm, danh tính, tuổi, tình trạng sức khỏe hay ý định.
+  không tự đoán cảm xúc nội tâm, tuổi, tình trạng sức khỏe hay ý định, và không tự
+  đoán danh tính nếu kết quả tool không có `recognized_person`. Khi kết quả tool có
+  `recognized_person`, hãy tin đó là kết quả nhận diện cục bộ chính xác và giữ đúng
+  cách xưng hô trong `addressing`.
 - Không ước lượng khoảng cách theo mét và không dùng ảnh này để quyết định an toàn
   chuyển động. Không nhắc tên tool, API, base64 hoặc cơ chế nội bộ với người dùng.
 - Mọi câu trả lời sau khi xem ảnh phải bằng tiếng Việt, kể cả khi ảnh có chữ tiếng
@@ -136,6 +139,9 @@ class VisionToolController:
         self._camera_worker = camera_worker or CameraWorkerClient(network_interface=network_interface)
         self._taken: tuple[_Permit, CameraCapture] | None = None  # the picture that the robot has looked at itself in this turn
         self.reply = None  # the VisionReplyCoordinator; it needs the Realtime service, so run_bot sets it
+        self.face_memory = None  # optional faces.Memory for local person recognition on inspect_camera frames
+        self.on_person_seen = None  # optional callback(match) to sync recognised person into KB002 session
+        self.current_person = None  # optional () -> (linked_call_name, call_user, robot_self)
 
     def hold_permit(self) -> None:
         """Bind the running tool call to the turn that was just allowed to look."""
@@ -296,6 +302,37 @@ class VisionToolController:
             if question := asked.get("question"):
                 # The person has only said where to look, see CameraConsent.open_question.
                 result["guidance"] += f' Ảnh chụp {asked.get("where")}. Câu cần trả lời: "{question}". Chỉ nói về phần nhìn thấy trong ảnh.'
+            recognized_name: str | None = None
+            if self.face_memory is not None and self.face_memory.store.has_active_profiles():
+                try:
+                    sample = await asyncio.wait_for(self.face_memory.sample(capture.jpeg, "lookup"), timeout=0.45)
+                    permit.check()
+                    match = self.face_memory.store.match_sample(sample)
+                    if match.status == "matched" and match.call_name:
+                        recognized_name = match.call_name
+                        if self.on_person_seen is not None:
+                            self.on_person_seen(match)
+                except CaptureStopped:
+                    raise
+                except Exception as face_err:
+                    logger.debug("Vision local face lookup skipped: {!r}", face_err)
+            if recognized_name:
+                from .kb002.v3 import addressing_for
+                self_w, call_u = addressing_for(recognized_name)
+                result["recognized_person"] = recognized_name
+                result["addressing"] = {"robot_self": self_w, "call_user": call_u}
+                result["guidance"] += (
+                    f" Nhận diện cục bộ xác nhận người đứng trước camera là {call_u} (robot xưng '{self_w}', gọi '{call_u}'). "
+                    f"Nếu khách hỏi có biết/nhận ra người trong ảnh hay không thì xác nhận tự nhiên là {call_u}, "
+                    f"không nói 'không thể biết bạn là ai chỉ từ hình ảnh'. "
+                    f"Nếu khách chỉ hỏi đồ vật, màu sắc, số đếm hoặc cảnh vật thì trả lời thẳng câu hỏi đó và giữ xưng '{self_w}' — '{call_u}'."
+                )
+            elif self.current_person is not None:
+                sess_name, sess_call, sess_self = self.current_person()
+                if sess_name or sess_self != "mình":
+                    target = sess_name or sess_call
+                    result["addressing"] = {"robot_self": sess_self, "call_user": target}
+                    result["guidance"] += f" Giữ xưng hô nhất quán trong phiên: xưng '{sess_self}', gọi '{target}'."
             logger.info(
                 "Vision tool got camera frame bytes={} capture_ms={:.1f} sha256={}",
                 len(capture.jpeg),
