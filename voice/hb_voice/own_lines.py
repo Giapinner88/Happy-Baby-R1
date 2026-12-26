@@ -43,7 +43,8 @@ def register(confirm_order=None, begin_now=None, task_runs=None) -> None:
 def begins(clause: str) -> bool:
     """Whether one of the robot's own sentences begins like this, in the standard set or in the one that is spoken."""
     found = line_sets.current()
-    return any(line.startswith(clause) for line in (*LINES, *(found.lines(LINES) if found else ())))
+    pool = sayings.addressed_variants((*LINES, *(found.lines(LINES) if found else ())))
+    return any(line.startswith(clause) for line in pool)
 
 
 def _state() -> str:
@@ -85,6 +86,11 @@ class OwnLines:
     def _lines(self) -> tuple[str, ...]:
         return LINES if self._set is None else self._set.lines(LINES)
 
+    def _cacheable(self) -> frozenset[str]:
+        if not hasattr(self, "_cacheable_set"):
+            self._cacheable_set = frozenset(sayings.addressed_variants(self._lines()))
+        return self._cacheable_set
+
     def sound_missing(self) -> int:
         """How many sentences lack the sound that has to be there before this set is spoken. Without a place to keep it there is none to miss."""
         needed = self._set.sound_needed(LINES) if self._set is not None and _state() else ()
@@ -98,7 +104,7 @@ class OwnLines:
 
     def get(self, text: str) -> bytes | None:
         text = text.strip()
-        if text not in self._lines():
+        if text not in self._cacheable():
             return None
         if text not in self._sounds:
             try:
@@ -111,7 +117,7 @@ class OwnLines:
         return self._sounds[text]
 
     def wants(self, text: str) -> bool:
-        return text.strip() in self._lines() and self.get(text) is None
+        return text.strip() in self._cacheable() and self.get(text) is None
 
     def missing(self) -> list[str]:
         """What is to be made in advance: everything that is not there, as long as it can be kept, because each one is a paid call.
@@ -153,7 +159,7 @@ class OwnLines:
 
     def put(self, text: str, pcm: bytes) -> bool:
         text, pcm = text.strip(), trimmed(pcm, self._rate)
-        if text not in self._lines() or not self._fits(pcm) or len(pcm) < WORD_S * len(text.split()) * self._rate * 2:
+        if text not in self._cacheable() or not self._fits(pcm) or len(pcm) < WORD_S * len(text.split()) * self._rate * 2:
             return False
         self._sounds[text] = pcm
         if self._write(self._path(text), pcm):

@@ -462,3 +462,27 @@ def test_recognition_llm_context_honorific_persistence_and_cleanup(tmp_path):
     w.ask("Mình không phải Khánh")
     assert w.d.v3_state.person_link is None
     assert w.d.v3_state.user_honorific is None
+
+
+def test_expanded_elder_self_honorific_detection():
+    from hb_voice.kb002 import v3
+
+    positives = [
+        ("Em tìm giúp anh cái ghế", "anh"),
+        ("Chị cần tìm cái cặp", "chị"),
+        ("Em ơi đi tới bình cứu hỏa giúp anh", "anh"),
+        ("Anh bảo tìm cái bàn", "anh"),
+    ]
+    for text, expected in positives:
+        assert v3.detect_honorific(text) == expected, f"{text!r} -> {v3.detect_honorific(text)!r}"
+        st = v3.DialogueState()
+        v3.update_honorific(st, text)
+        assert st.user_honorific == expected, f"{text!r} -> {st.user_honorific!r}"
+
+    negatives = [
+        "Tìm giúp anh ấy cái ghế",
+        "Chị gái tôi ở đây",
+        "Hỏi anh trai kia đi",
+    ]
+    for text in negatives:
+        assert v3.detect_honorific(text) is None, f"false positive for {text!r}: {v3.detect_honorific(text)!r}"

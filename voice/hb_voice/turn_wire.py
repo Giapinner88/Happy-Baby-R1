@@ -366,6 +366,8 @@ class TurnWire:
         def done(text: str, ms: float) -> None:
             if turn.reading is reading:
                 turn.local_text = text
+                if text and not turn.listen_in and hasattr(self.local, "note_utterance"):
+                    self.local.note_utterance(text)
                 turn.note("local", f"{ms:.0f} ms" + (f", {self.ears.compare(turn.text, text)}" if turn.text is not None else ""))
                 if self.acting or turn.listen_in:
                     self._stop_from_here(turn)
@@ -1050,9 +1052,41 @@ class TurnWire:
         except (ValueError, TypeError, KeyError, AttributeError):
             return False
 
+    def _address(self, text: str) -> str:
+        """Apply the active speaker honorific (e.g. em/anh, em/chị, con/chú) to a fixed 'mình / bạn' line."""
+        current = getattr(self.local, "current_person", None)
+        if current is None or not text:
+            return text
+        _, call_u, self_w = current()
+        return sayings.address(text, self_w, call_u)
+
+    def _address_result(self, output):
+        """Apply active honorific to fixed `answer`/`correction` strings returned by assistant tools."""
+        current = getattr(self.local, "current_person", None)
+        if current is None or not output:
+            return output
+        _, call_u, self_w = current()
+        if (self_w, call_u) == ("mình", "bạn"):
+            return output
+        if isinstance(output, str):
+            try:
+                inner = json.loads(output)
+            except ValueError:
+                return output
+            changed = self._address_result(inner)
+            return output if changed == inner else json.dumps(changed, ensure_ascii=False)
+        if isinstance(output, dict):
+            return {
+                key: sayings.address(value, self_w, call_u) if key in ("answer", "correction") and isinstance(value, str) else value
+                for key, value in output.items()
+            }
+        return output
+
     async def _local_say(self, turn: Turn, text: str, *, own: bool = False, why: str = "") -> None:
         """An answer of KB002, or with `own` a sentence that belongs behind everything said and done so far."""
         text = lines.out(text)
+        if own:
+            text = self._address(text)
         turn.answer_text = text
         if why:
             turn.answer_why = why
@@ -1087,7 +1121,7 @@ class TurnWire:
 
         The server is not told, but a person who speaks over it must cut this sentence and not the answer before it.
         """
-        text = lines.out(text)
+        text = self._address(lines.out(text))
         button = not self.on and (self._pressed is not None or self.current is None)
         turn = self._pressed or Turn(confirmed=True, final=True) if button else self.current
         if self.hearing or self.checking is not None or self._waiting is not None or turn is None or not turn.confirmed:
@@ -1229,7 +1263,7 @@ class TurnWire:
         """Every event passes here, also the response.create that Pipecat sends after a tool result."""
         if isinstance(event, ConversationItemCreateEvent) and event.item.type == "function_call_output":
             self._running.pop(event.item.call_id, None)
-            event.item.output = lines.in_result(event.item.output)
+            event.item.output = self._address_result(lines.in_result(event.item.output))
             told = _told(event.item.output)
             self.deeds.ended(event.item.call_id, told.get("status"))
             self._nothing_done = str(told.get("answer") or "") if told.get("status") in deeds.NOT_RUN else None
@@ -1873,6 +1907,8 @@ class TurnWire:
         elif kind == "conversation.item.input_audio_transcription.completed" and owner is not None and not owner.dead:
             turn = owner.turn
             turn.text = event.get("transcript") or ""
+            if turn.text and hasattr(self.local, "note_utterance"):
+                self.local.note_utterance(turn.text)
             if turn.faint:
                 await self._overheard(turn, turn.text)
                 return

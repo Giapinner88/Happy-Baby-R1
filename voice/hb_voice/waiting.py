@@ -153,4 +153,5 @@ def is_thought(text: str) -> bool:
     """Whether this is a sentence about thinking, or the part of one that was heard: no answer to anything."""
     text, found = " ".join(text.split()), lines.current()
     ours = [line for kind in sayings.THINKING.values() for line in kind]
-    return bool(text) and any(line.startswith(text) for line in (*ours, *(found.lines(ours) if found else ())))
+    pool = sayings.addressed_variants((*ours, *(found.lines(ours) if found else ())))
+    return bool(text) and any(line.startswith(text) for line in pool)

@@ -427,6 +427,11 @@ class LocalTalk:
         """Notify KB002 when inspect_camera saw nobody or a different stranger."""
         self._core.note_person_not_seen(sample, match)
 
+    def note_utterance(self, text: str) -> None:
+        """Update session honorific as soon as the user's words are known, even for tool orders."""
+        if text:
+            v3.update_honorific(self._core.v3_state, text)
+
     def current_person(self) -> tuple[str | None, str, str]:
         """Return (linked_call_name, call_user, robot_self) for Realtime vision addressing."""
         self._core._expire_stale_person(touch=False)

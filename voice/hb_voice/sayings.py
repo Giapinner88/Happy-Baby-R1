@@ -12,6 +12,7 @@ The robot sounds like a person. No sentence mentions a model, a system, data, a 
 from __future__ import annotations
 
 import random
+import re
 import threading
 from collections import OrderedDict
 from typing import NamedTuple
@@ -508,3 +509,50 @@ def again(line: str) -> str:
             return pick(TROUBLE)
         note(line)
         return line
+
+
+# ---------------------------------------------------------------- honorific addressing for fixed lines
+_ADDRESS_PAIRS: tuple[tuple[str, str], ...] = (
+    ("em", "anh"),
+    ("em", "chị"),
+    ("con", "ông"),
+    ("con", "bà"),
+    ("con", "bác"),
+    ("con", "chú"),
+    ("con", "cô"),
+    ("con", "dì"),
+)
+
+_RE_U_PREFIX = re.compile(r"^Ừ,\s*")
+_RE_BAN_LO = re.compile(r"\bbạn\b(?!\s+(?:bè|học|thân|gái|trai|đồng nghiệp|cùng|nhỏ|mới)\b)")
+_RE_BAN_HI = re.compile(r"\bBạn\b(?!\s+(?:bè|học|thân|gái|trai|đồng nghiệp|cùng|nhỏ|mới)\b)")
+_RE_MINH_LO = re.compile(r"(?<!tự )(?<!một )(?<!chúng )\bmình\b")
+_RE_MINH_HI = re.compile(r"\bMình\b")
+
+
+def address(text: str, self_w: str = "mình", call_u: str = "bạn") -> str:
+    """Adapt a fixed 'mình / bạn' sentence to the active honorific pair (e.g. 'em' / 'anh' or 'em' / 'chị')."""
+    if not text or (self_w == "mình" and call_u == "bạn"):
+        return text
+    out = text
+    if self_w in ("em", "con"):
+        out = _RE_U_PREFIX.sub("Dạ, ", out)
+    if call_u != "bạn":
+        out = _RE_BAN_LO.sub(call_u, out)
+        out = _RE_BAN_HI.sub(call_u.capitalize(), out)
+    if self_w != "mình":
+        out = _RE_MINH_LO.sub(self_w, out)
+        out = _RE_MINH_HI.sub(self_w.capitalize(), out)
+    return out
+
+
+def addressed_variants(pool) -> tuple[str, ...]:
+    """Every sentence in `pool` plus its honorific-addressed variants (deduplicated, order preserved)."""
+    base = tuple(pool)
+    out = list(base)
+    for self_w, call_u in _ADDRESS_PAIRS:
+        for line in base:
+            variant = address(line, self_w, call_u)
+            if variant != line:
+                out.append(variant)
+    return tuple(dict.fromkeys(out))

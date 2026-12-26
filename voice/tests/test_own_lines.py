@@ -22,7 +22,7 @@ from pipecat.frames.frames import (  # noqa: E402
     TTSStartedFrame, TTSStoppedFrame,
 )
 
-from hb_voice import own_lines, sayings  # noqa: E402
+from hb_voice import own_lines, sayings, waiting  # noqa: E402
 from hb_voice.app import ServerTurnRealtimeLLMService, say_deaf  # noqa: E402
 from hb_voice.camera_consent import clear_order  # noqa: E402
 from hb_voice.local_talk import LocalTalk  # noqa: E402
@@ -534,6 +534,110 @@ class WakeUpTest(unittest.IsolatedAsyncioTestCase):
             wake()
         self.assertEqual(sorted(done), ["kb002", "reader", "server"])
 
+
+
+class HonorificAddressTest(StoreCase, unittest.TestCase):
+    def test_sayings_address_pairs_and_compound_guards(self):
+        self.assertEqual(
+            sayings.address("Để mình coi đường trước nha!", "mình", "bạn"),
+            "Để mình coi đường trước nha!",
+        )
+        self.assertEqual(
+            sayings.address("Để mình coi đường trước nha!", "em", "anh"),
+            "Để em coi đường trước nha!",
+        )
+        self.assertEqual(
+            sayings.address("Rõ rồi bạn ơi! Mình đi liền nha.", "em", "chị"),
+            "Rõ rồi chị ơi! Em đi liền nha.",
+        )
+        self.assertEqual(
+            sayings.address("Bạn đợi mình một chút nhé.", "con", "chú"),
+            "Chú đợi con một chút nhé.",
+        )
+        self.assertEqual(
+            sayings.address("Ừ, để mình xem!", "em", "anh"),
+            "Dạ, để em xem!",
+        )
+        self.assertEqual(
+            sayings.address("Ừ, chờ mình chút nha!", "con", "chú"),
+            "Dạ, chờ con chút nha!",
+        )
+        # Protected compound words must not be rewritten
+        self.assertEqual(
+            sayings.address("bạn bè và bạn thân, bạn nhỏ", "em", "anh"),
+            "bạn bè và bạn thân, bạn nhỏ",
+        )
+        self.assertEqual(
+            sayings.address("Mình tự mình làm một mình cùng chúng mình, còn mình đi trước.", "em", "anh"),
+            "Em tự mình làm một mình cùng chúng mình, còn em đi trước.",
+        )
+
+    def test_waiting_and_own_lines_recognize_addressed_variants(self):
+        thought = next(line for group in sayings.THINKING.values() for line in group if "mình" in line or "bạn" in line)
+        addressed = sayings.address(thought, "em", "anh")
+        self.assertNotEqual(addressed, thought)
+        self.assertTrue(waiting.is_thought(addressed))
+        self.assertTrue(waiting.is_thought(" ".join(addressed.split()[:2])))
+        self.assertTrue(own_lines.begins("Để em"))
+
+    def test_own_lines_lazily_caches_addressed_variants_without_inflating_missing(self):
+        self.store()
+        base = ("Để mình coi đường trước nha!", "Ok, có liền nha!")
+        with patch.object(own_lines, "LINES", base):
+            store = own_lines.OwnLines("marin", 24000)
+            self.assertEqual(store.missing(), list(base))
+            variant = "Để em coi đường trước nha!"
+            self.assertTrue(store.wants(variant))
+            self.assertTrue(store.put(variant, SOUND))
+            self.assertIsNotNone(store.get(variant))
+            self.assertIsNotNone(own_lines.OwnLines("marin", 24000).get(variant))
+            self.assertFalse(store.put("Mẹ em tên là Hoa.", SOUND))
+
+    def test_turn_wire_address_and_address_result(self):
+        wire = TurnWire(types.SimpleNamespace(can_stop=lambda: False))
+        wire.local = types.SimpleNamespace(current_person=lambda: ("anh Khánh", "anh", "em"))
+        self.assertEqual(wire._address("Rõ rồi bạn ơi, để mình coi!"), "Rõ rồi anh ơi, để em coi!")
+        raw = json.dumps({"status": "ok", "answer": "Bạn đợi mình chút nhé.", "correction": "Ừ, để mình xem!"}, ensure_ascii=False)
+        out = json.loads(wire._address_result(raw))
+        self.assertEqual(out["answer"], "Anh đợi em chút nhé.")
+        self.assertEqual(out["correction"], "Dạ, để em xem!")
+        wire.local = types.SimpleNamespace(current_person=lambda: (None, "chị", "em"))
+        out_chi = wire._address_result({"status": "ok", "answer": "Mình thấy rồi bạn ơi.", "note": "mình"})
+        self.assertEqual(out_chi["answer"], "Em thấy rồi chị ơi.")
+        self.assertEqual(out_chi["note"], "mình")
+
+    def test_aside_applies_dialect_before_honorific(self):
+        spoken = []
+        service = types.SimpleNamespace(
+            can_stop=lambda: False,
+            say=lambda text, **kw: asyncio.sleep(0, spoken.append(text)),
+        )
+        wire = TurnWire(service)
+        wire.on = True
+        wire.current = Turn(confirmed=True, final=True)
+        wire.local = types.SimpleNamespace(current_person=lambda: ("anh Khánh", "anh", "em"))
+        with patch("hb_voice.turn_wire.lines.out", return_value="Cho mình nhẩm tí nghe bạn.") as mock_out:
+            ok = asyncio.run(wire.aside("Để mình tính cẩn thận nhé.", order=wire.current))
+        self.assertTrue(ok)
+        mock_out.assert_called_once_with("Để mình tính cẩn thận nhé.")
+        self.assertEqual(spoken, ["Cho em nhẩm tí nghe anh."])
+
+    def test_read_here_notes_utterance_only_for_real_turn(self):
+        noted = []
+        wire = TurnWire(types.SimpleNamespace(can_stop=lambda: False))
+        wire.local = types.SimpleNamespace(note_utterance=noted.append)
+        wire.ears = types.SimpleNamespace(
+            read=lambda audio, active, done: done("Em tìm giúp anh cái ghế", 12.0),
+            compare=lambda a, b: "same",
+        )
+        wire._begin_ahead = lambda turn: None
+        wire._stop_from_here = lambda turn: False
+        wire._later = lambda delay, fn: None
+
+        wire._read_here(Turn(listen_in=False))
+        self.assertEqual(noted, ["Em tìm giúp anh cái ghế"])
+        wire._read_here(Turn(listen_in=True))
+        self.assertEqual(noted, ["Em tìm giúp anh cái ghế"])
 
 del _ReaderCase
 if __name__ == "__main__":

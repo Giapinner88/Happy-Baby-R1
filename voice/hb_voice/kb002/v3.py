@@ -126,11 +126,11 @@ def _enum_grammar(values: Iterable[str]) -> str:
 # ---- Tier 1: Deterministic Grammar Contracts (no prompt drift!) ----
 
 _ELDER_SELF = re.compile(
-    r"(?:^|[,;.!?]\s*)(?:(?:à|ủa|dạ|chào cháu|chào con|chào em|chào bạn|quên|nhớ|xóa|xoá)\s+[, ]*)?"
-    r"(?:(ông|bà|bác|chú|cô|dì|anh|chị)\s+(?:tên|là|cảm ơn|nhờ|hỏi|muốn|thích|không|chào|quên|xóa|xoá|đố)|"
-    r"tên\s+(?:của\s+)?(ông|bà|bác|chú|cô|dì|anh|chị)\b|"
-    r"nhớ giùm (ông|bà|bác|chú|cô|dì|anh|chị)|"
-    r"cho (ông|bà|bác|chú|cô|dì|anh|chị)\b)",
+    r"(?:^|[,;.!?]\s*)(?:(?:à|ủa|dạ|ờ|ồ|ừm|này|ơi|chào cháu|chào con|chào em|chào bạn|em ơi|robot ơi|quên|nhớ|xóa|xoá)\s*[, ]*)?"
+    r"(?:(ông|bà|bác|chú|cô|dì|anh|chị)\s+(?:tên|là|cảm ơn|nhờ|hỏi|muốn|cần|thích|bảo|đang|vừa|đã|sẽ|đi|xem|tìm|không|chào|quên|xóa|xoá|đố)\b|"
+    r"tên\s+(?:của\s+)?(ông|bà|bác|chú|cô|dì|anh|chị)\b)|"
+    r"\b(?:nhớ|tìm|chỉ|lấy|xem|giúp|gửi|đưa|kể|nói|đọc|đếm)\s+(?:giùm|giúp|hộ|cho)\s+(ông|bà|bác|chú|cô|dì|anh|chị)\b(?!\s+(?:ấy|kia|đó|này|trai|gái|em|họ)\b)|"
+    r"\b(?:giùm|giúp|hộ|cho|với)\s+(ông|bà|bác|chú|cô|dì|anh|chị)\b(?!\s+(?:ấy|kia|đó|này|trai|gái|em|họ)\b)",
     re.I,
 )
 _EXPLICIT_HONORIFIC_SWITCH = re.compile(
@@ -1209,10 +1209,7 @@ THANK_SAY = (
 
 def _addressed(text: str, state: DialogueState) -> str:
     """A sentence of sayings.py for somebody who is called "bác" or "anh"."""
-    for word, other in (("bạn", state.call_user()), ("mình", state.robot_self())):
-        text = re.sub(rf"\b{word}\b", other, text)
-        text = re.sub(rf"\b{word.capitalize()}\b", other.capitalize(), text)
-    return text
+    return sayings.address(text, state.robot_self(), state.call_user())
 
 
 def _pick_fresh_fallback(pool: tuple[str, ...], state: DialogueState, fmt: dict[str, str], turn: int) -> str:
