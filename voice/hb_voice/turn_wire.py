@@ -342,7 +342,7 @@ class TurnWire:
         if commit:
             record = _Commit(turn, self._id("commit"))
             self._commits.append(record)
-            if paused and self.ears is not None and not turn.listen_in:
+            if paused and self.ears is not None:
                 self._read_here(turn)
             await self._send(InputAudioBufferCommitEvent(event_id=record.event_id))
             if self.local is not None and not turn.listen_in and (not self.acting or self.words_first()):
@@ -367,9 +367,10 @@ class TurnWire:
             if turn.reading is reading:
                 turn.local_text = text
                 turn.note("local", f"{ms:.0f} ms" + (f", {self.ears.compare(turn.text, text)}" if turn.text is not None else ""))
-                if self.acting:
+                if self.acting or turn.listen_in:
                     self._stop_from_here(turn)
-                self._begin_ahead(turn)
+                if not turn.listen_in:
+                    self._begin_ahead(turn)
         self.ears.read(bytes(turn.audio), lambda: turn.reading is reading, done)
 
         async def late() -> None:
@@ -392,7 +393,8 @@ class TurnWire:
     def _stop_from_here(self, turn: Turn) -> bool:
         """No words from the server yet: a stop that was read here is enough to stop or to lower the arm. True: there is nothing else in it."""
         said = turn.local_text
-        if turn.text is not None or not said or turn.stopped_here or not self.on or turn is not self.current or (how := self._stops_what(said)) is None:
+        active_turn = turn is self.current or (turn.listen_in and turn is self.checking)
+        if turn.text is not None or not said or turn.stopped_here or not self.on or not active_turn or (how := self._stops_what(said)) is None:
             return False
         turn.stopped_here = True
         task = asyncio.create_task(self._lower(turn, *how), name="hb-stop-from-here")

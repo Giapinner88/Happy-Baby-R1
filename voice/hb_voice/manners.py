@@ -23,8 +23,8 @@ from . import settings
 MARKER = Path("/run/hb/voice_manner")
 SEEN = "/run/hb-approach/seen.sock"   # the watcher of the YOLO process, see arm_room.py
 AGENT_PORT = 5572
-ARMS_M = .50     # the arms of these motions reach 0.40 m to the front of the pelvis, and arm_room keeps 0.10 m
-LOOK_S = 1.      # how often it asks what stands in front
+ARMS_M = .40     # max URDF hand reach across tro_chuyen is 0.374 m (0.24-0.27 m for low agree/decline); matches normal chat distance
+LOOK_S = .5      # how often it asks what stands in front (matches 2 Hz watcher)
 BUSY_S = .25     # how often it checks whether r1_assistant still runs a task
 STEP_S = .1
 FRESH_S = .4     # run_r1 forgets after 1 s

@@ -221,9 +221,13 @@ void TestMidClipInterruptions() {
         CHECK(!arm_clip.empty());
         for (int t = 0; t < 20; ++t) Tick(player, sched, "story", true, false);
 
-        int retract_ticks = 0;
+        // Lệnh dừng (blocked=true): ngừng chạy tiếp ngay tick đầu, thu êm từ từ (~1.2-2.5s) rồi đứng yên.
+        const std::string first_c = Tick(player, sched, "story", true, true);
+        CHECK(first_c.empty());
+        CHECK(!player.Idle());  // không cắt bụp; đang thu tay êm
+        int retract_ticks = 1;
         bool returned_idle = false;
-        for (int t = 0; t < 60; ++t) {
+        for (int t = 0; t < 160; ++t) {
             const std::string c = Tick(player, sched, "story", true, true);
             CHECK(c.empty());
             ++retract_ticks;
@@ -233,6 +237,7 @@ void TestMidClipInterruptions() {
             }
         }
         CHECK(returned_idle);
+        CHECK(retract_ticks >= 50);  // thu êm từ từ (>= 1.0s), không giật thu nhanh
         // Tiếp tục giữ blocked: không được kích hoạt thêm clip nào
         for (int t = 0; t < 100; ++t) {
             CHECK(Tick(player, sched, "story", true, true).empty());

@@ -128,7 +128,7 @@ class WordsTest(unittest.TestCase):
       "khoan vẫy tay đã em ơi", "cứ đứng yên đó", "dừng lại một chút rồi mình kể cho nghe", "gần tới cái bàn rồi dừng lại", "có người rồi dừng lại",
       "vướng cái ghế rồi dừng lại", "sắp ngã rồi dừng lại", "dừng hè", "thôi hè", "dừng nhiệm vụ đi", "khoan chỉ đã",
       "đừng đi tiếp nữa", "khoan, đừng đi vội", "đợi đã", "chờ đã", "từ từ đã", "đừng đi, nguy hiểm lắm",
-      "đừng đi tới đó, thôi", "dừng lại, vẫy tay thôi")
+      "đừng đi tới đó, thôi", "dừng lại, vẫy tay thôi", "hủy tác vụ đi", "hủy việc này đi", "hủy cái này đi")
     GOES_ON = ("đừng dừng", "đừng dừng lại", "đừng dừng lại, cứ đi tiếp đi", "không cần dừng", "không cần phải dừng lại", "chưa dừng lại đâu",
       "khoan hãy dừng", "mình không bảo dừng", "đi tiếp đi", "cứ đi đi", "đi thôi", "thôi đi đi", "thôi đi tiếp đi", "chậm thôi", "đi chậm thôi",
       "nhẹ thôi", "một chút thôi", "vậy thôi", "đi từ từ thôi", "dừng lại chưa", "bạn dừng lại chưa", "bạn đã dừng lại chưa?", "dừng lại xong chưa",
@@ -149,7 +149,8 @@ class WordsTest(unittest.TestCase):
       "lùi lại", "tìm cái ghế", "chào bạn", "máy khoan tường", "khoan tường", "hạ tay xuống", "thu tay lại", "kể chuyện đi", "ừ", "không",
       "được rồi", "đi tới cái ghế", "bạn thích đứng hay ngồi", "bạn hay dừng lại quá",
       "bạn đứng yên được bao lâu", "ai bảo bạn dừng lại", "bài hát dừng lại giữa chừng", "không thôi mình đi", "Đừng vẫy, chào bằng lời thôi",
-      "đừng đi tới cái bàn, tới cái ghế thôi", "bạn dừng lại hay đi tiếp")
+      "đừng đi tới cái bàn, tới cái ghế thôi", "bạn dừng lại hay đi tiếp",
+      "bạn có dừng được không", "dừng chân ở đâu", "bỏ đi đâu rồi", "khoan có chuyện này muốn hỏi", "khoan để mình hỏi cái này")
 
     def test_words_that_end_what_the_body_does(self):
         for text in self.STOPS:

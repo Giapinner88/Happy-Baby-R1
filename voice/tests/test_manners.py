@@ -26,8 +26,9 @@ def watcher(tmp_path, answer):
 
 
 @pytest.mark.parametrize("answer, free", [
-    ({"things": []}, True), ({"things": [{"distance_m": .9}]}, True), ({"things": [{"distance_m": .3, "low": True}]}, True),
-    ({"things": [{"distance_m": .3}]}, False), ({}, False)])
+    ({"things": []}, True), ({"things": [{"distance_m": .9}]}, True), ({"things": [{"distance_m": .45}]}, True),
+    ({"things": [{"distance_m": .3, "low": True}]}, True),
+    ({"things": [{"distance_m": .35}]}, False), ({"things": [{"distance_m": .3}]}, False), ({}, False)])
 def test_room_for_the_arms(tmp_path, answer, free):
     assert manners.room_for_arms(watcher(tmp_path, answer)) is free
 

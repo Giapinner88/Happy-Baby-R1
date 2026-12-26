@@ -117,8 +117,8 @@ public:
             if (player.PendingName().empty() &&
                 (!keep_active || player.ActiveClipFinished())) {
                 if (keep_active) pause_s_ = pause(false);
-                // Chuyển trạng thái hội thoại: thu êm; hết trạng thái hoặc bị chặn: thu nhanh.
-                player.Retract(!state.empty() && !blocked);
+                // Ngừng phát tiếp ngay lập tức, nhưng luôn thu tay từ từ (calm) giống lúc nói xong.
+                player.Retract(true);
             }
             return {};
         }
