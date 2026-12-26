@@ -250,6 +250,9 @@ if(BUILD_TESTING)
     add_executable(arm_gesture_player_test tests/arm_gesture_player_test.cpp)
     add_test(NAME arm_gesture_player_test COMMAND arm_gesture_player_test)
 
+    add_executable(voice_manner_scheduler_test tests/voice_manner_scheduler_test.cpp)
+    add_test(NAME voice_manner_scheduler_test COMMAND voice_manner_scheduler_test)
+
     add_executable(voice_gesture_owner_test tests/voice_gesture_owner_test.cpp)
     add_test(NAME voice_gesture_owner_test COMMAND voice_gesture_owner_test)
 

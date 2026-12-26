@@ -150,7 +150,7 @@ void Application::InitManners() {
     std::sort(files.begin(), files.end());
     for (const auto& path : files) {
         const std::string name = path.stem().string();
-        const std::string state = name.substr(0, name.find('_'));
+        const std::string state = VoiceMannerScheduler::GroupOf(name);
         if (state != "listen" && state != "think" && state != "agree" &&
             state != "decline" && state != "talk")
             continue;
@@ -166,26 +166,17 @@ void Application::InitManners() {
                 if (traj.has_head()) head_frames.push_back(traj.head_frame(f));
             }
             arm_gesture_.AddManner(name, std::move(frames), traj.fps(), std::move(head_frames));
-            manner_clips_[state].push_back(name);
-            if (state == "talk") {
-                manner_clips_["story"].push_back(name);
-                // Câu trả lời ngắn: chỉ dùng đầu hoặc nhấn nhẹ 1 tay, không vung 2 tay.
-                if (name.rfind("talk_chu_y_", 0) == 0 ||
-                    name.rfind("talk_gat_nhe_", 0) == 0 ||
-                    name.rfind("talk_nhan_mot_tay_", 0) == 0) {
-                    manner_clips_["short"].push_back(name);
-                }
-            }
+            voice_manner_scheduler_.RegisterClip(name);
         } catch (const std::exception& e) {
             std::cerr << "[Gesture] loi nap " << path << ": " << e.what() << "\n";
         }
     }
-    std::cout << "[Gesture] cu chi khi tro chuyen: nghe=" << manner_clips_["listen"].size()
-              << " nghi=" << manner_clips_["think"].size()
-              << " dong_y=" << manner_clips_["agree"].size()
-              << " tu_choi=" << manner_clips_["decline"].size()
-              << " ngan=" << manner_clips_["short"].size()
-              << " ke_chuyen=" << manner_clips_["story"].size()
+    std::cout << "[Gesture] cu chi khi tro chuyen: nghe=" << voice_manner_scheduler_.Count("listen")
+              << " nghi=" << voice_manner_scheduler_.Count("think")
+              << " dong_y=" << voice_manner_scheduler_.Count("agree")
+              << " tu_choi=" << voice_manner_scheduler_.Count("decline")
+              << " ngan=" << voice_manner_scheduler_.Count("short")
+              << " ke_chuyen=" << voice_manner_scheduler_.Count("story")
               << " <- " << folder << " (startup=" << (voice_gesture_auto_enabled_ ? "ON" : "OFF")
               << ", double-click A de bat/tat)\n";
 }
@@ -289,73 +280,11 @@ void Application::PollVoiceManner() {
 // Chọn cử chỉ nhỏ theo trạng thái trò chuyện. Chỉ bắt đầu khi player rảnh; mỗi lần một clip,
 // không lặp liền nhau, nghỉ một chút giữa hai clip. Trạng thái đổi thì thu về ngay.
 void Application::HandleVoiceGesture(bool blocked) {
-    std::string state;
-    if (voice_gesture_auto_enabled_ && !blocked) state = voice_manner_;
-    const bool marked_head = state.size() > 5 && state.compare(state.size() - 5, 5, " head") == 0;
-    if (marked_head) state.resize(state.size() - 5);
-    const auto is_talk_group = [](const std::string& s) {
-        return s == "talk" || s == "agree" || s == "decline" || s == "short" || s == "story";
-    };
-    // Khi đang nghe hoặc suy nghĩ chỉ cử động đầu; các nhóm nói mới kết hợp đầu và tay khi phía trước trống.
-    const bool head_only = marked_head || !is_talk_group(state);
-    const auto fits = [&](const std::string& clip) {
-        const auto it = manner_clips_.find(state);
-        if (it == manner_clips_.end()) return false;
-        if (std::find(it->second.begin(), it->second.end(), clip) == it->second.end()) return false;
-        return !(head_only && arm_gesture_.MovesArms(clip));
-    };
-    // Nghỉ trước cử chỉ: {khi trạng thái vừa bắt đầu}, {giữa hai cử chỉ}, giây.
-    const auto pause = [&](bool first) {
-        const auto between = [&](float low, float high) {
-            return std::uniform_real_distribution<float>(low, high)(manner_random_);
-        };
-        if (state == "listen") return first ? between(0.8f, 2.0f) : between(2.0f, 5.0f);
-        if (state == "think") return first ? between(0.1f, 0.4f) : between(0.3f, 1.2f);
-        if (state == "agree" || state == "decline")
-            return first ? between(0.05f, 0.15f) : between(0.25f, 0.8f);
-        return first ? between(0.1f, 0.4f) : between(0.1f, 1.0f);
-    };
-    if (state != manner_state_) {
-        manner_state_ = state;
-        manner_pause_s_ = pause(true);
+    const std::string triggered = voice_manner_scheduler_.Step(
+        arm_gesture_, voice_manner_, voice_gesture_auto_enabled_, blocked, spec::kLoopDt);
+    if (!triggered.empty()) {
+        std::cout << "[Gesture] " << voice_manner_ << " -> '" << triggered << "'.\n";
     }
-    if (arm_gesture_.MannerActive()) {
-        const std::string& active = arm_gesture_.ActiveName();
-        const std::string active_group = active.substr(0, active.find('_'));
-        // Khi nhịp mở đầu đồng ý/phủ nhận nối sang vế nói tiếp phía sau, cho chạy hết clip mở đầu
-        // trừ khi người đứng gần (head_only) hoặc bị chặn/đổi sang nghe/nghĩ.
-        const bool smooth_chain = !head_only && is_talk_group(state) &&
-            (active_group == "agree" || active_group == "decline") &&
-            (state == "short" || state == "story" || state == "talk");
-        const bool keep_active = fits(active) || smooth_chain;
-        if (arm_gesture_.PendingName().empty() &&
-            (!keep_active || arm_gesture_.ActiveClipFinished())) {
-            if (keep_active) manner_pause_s_ = pause(false);
-            arm_gesture_.Retract(!state.empty() && !blocked);   // chuyển trạng thái hội thoại: thu êm; hết trạng thái/bị chặn mới thu nhanh
-        }
-        return;
-    }
-    if (state.empty() || !arm_gesture_.Idle()) return;
-    if ((manner_pause_s_ -= spec::kLoopDt) > 0.0f) return;
-    const auto it = manner_clips_.find(state);
-    if (it == manner_clips_.end()) return;
-    std::vector<std::string> choices;
-    for (const std::string& clip : it->second)
-        if (fits(clip) && clip != manner_last_) choices.push_back(clip);
-    if (choices.empty()) return;
-    // Ưu tiên đổi kiểu động tác (tránh hai biến thể cùng một kiểu nối liền nhau trong chuỗi nói).
-    const auto base_of = [](const std::string& s) {
-        const size_t pos = s.rfind('_');
-        return pos == std::string::npos ? s : s.substr(0, pos);
-    };
-    std::vector<std::string> varied;
-    const std::string last_base = base_of(manner_last_);
-    for (const std::string& clip : choices)
-        if (base_of(clip) != last_base) varied.push_back(clip);
-    const auto& pool = varied.empty() ? choices : varied;
-    manner_last_ = pool[std::uniform_int_distribution<size_t>(0, pool.size() - 1)(manner_random_)];
-    arm_gesture_.Trigger(manner_last_);
-    std::cout << "[Gesture] " << voice_manner_ << " -> '" << manner_last_ << "'.\n";
 }
 
 void Application::ProcessVoiceGestureOwnerRequest(
