@@ -295,3 +295,12 @@ def test_id16_explicit_recognition_check_no_extra_greeting_no_save(tmp_path):
     assert "anh Minh" in r.said[0] and "chào" not in r.said[0].lower()
     assert calls == ["lookup"]
     assert len(store.active_profiles()[0].templates) == 1  # No extra sample saved!
+
+
+def test_greeting_with_interjection_and_short_check_rec():
+    from hb_voice.kb002 import person_identity, v3
+    for text in ("Ồ, xin chào robot.", "Ồ, chào robot nhé.", "Ờ, xin chào bạn.", "Ừm, chào robot nha"):
+        assert v3.fast_social_act(text) == "greet", text
+    for text in ("Bạn biết mình không?", "À, xin chào robot, bạn biết mình không?", "Bạn biết anh không?"):
+        intent, _ = person_identity.classify_identity_intent(text)
+        assert intent == "check_recognition", text

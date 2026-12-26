@@ -38,7 +38,7 @@ _YES = re.compile(r"(?:(?:dạ|vâng|à) )*(?:có|ừ|ừm|ừa|ờ|ok|okay|vân
                   r"(?: (?:có|ừ|được|đồng ý|bạn|cứ|mình|nhìn|đếm|xem|thử|lại|đi|nhé|nha|ạ|nào|chứ|luôn|giúp|hộ))*")
 _PARTS = re.compile(r"(?<=[?.!;…])\s+|,\s+")
 _CONTINUES = re.compile(r"^(?:nếu|giả sử|thì|rồi|mà|cộng|trừ|thêm|bớt|gấp|nhân|chia|nhưng|với)\b")
-_HELLO = re.compile(r"(?:(?:dạ|ừ|à|ê|này) )*(?:(?:xin )?(?:chào|hello|hi|alo)(?: \w+){0,3}|(?:bạn|robot|r1) ơi|à|ừ|ờ|ê|dạ|vâng|này|không|à không)")
+_HELLO = re.compile(r"(?:(?:dạ|ừ|ừm|ừa|à|ồ|ờ|ơ|ô|ê|này) )*(?:(?:xin )?(?:chào|hello|hi|alo)(?: \w+){0,3}|(?:bạn|robot|r1) ơi|à|ừ|ừm|ừa|ồ|ờ|ơ|ô|ê|dạ|vâng|này|không|à không)")
 _FAR = re.compile(r"\b(?:km|ki lô mét|kilomet|cây số|từ đây (?:ra|đến|tới|về|lên)|thành phố|tỉnh)\b")  # a map, not the camera
 _UNSAFE_RUN = re.compile(r"\b(?:chạy(?!\s+bộ)(?: nhanh| ra| đi)?|ra ngoài|ra cổng|lên cầu thang|qua đường|trèo lên|leo lên|nhảy xuống)\b")
 _NOT_COMMAND = re.compile(r"\b(?:kể chuyện|câu chuyện|ví dụ|đừng|thôi khỏi|khỏi|không được|không cần|(?:cô giáo|thầy giáo|bác sĩ) bảo|tốt cho sức khỏe)\b")

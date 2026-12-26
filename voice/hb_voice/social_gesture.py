@@ -27,8 +27,8 @@ _OTHER_BEHIND = frozenset("gái trai bè bé học thân nhỏ họ của mình 
 _PERSON = frozenset("con cháu cô chú anh chị ông bà bác bé cậu dì mẹ ba bố các mấy mọi người nhà của tôi mình tớ tui".split())
 # What may stand around the cue. Any other word means that the sentence says more.
 _HARMLESS = frozenset(
-    "bạn robot rô bốt r1 em cậu mình tôi tớ tui con cháu chúng ta bọn anh chị cô chú bác ông bà bé các mọi người cả nhà ơi ạ à ừ dạ alo a lô "
-    "nha nhé nhe nè này đi với luôn thật thiệt rất quá lắm ghê nhiều cực kỳ siêu vô cùng là được dc hôm nay buổi sáng trưa chiều tối "
+    "bạn robot rô bốt r1 em cậu mình tôi tớ tui con cháu chúng ta bọn anh chị cô chú bác ông bà bé các mọi người cả nhà ơi ạ à ừ ừm ừa ồ ờ ơ ô ê dạ alo a lô "
+    "nha nhé nhe nè này nghe nhỉ hề hè đi với luôn thật thiệt rất quá lắm ghê nhiều cực kỳ siêu vô cùng là được dc hôm nay buổi sáng trưa chiều tối "
     "cảm ơn cám và cũng thì mà lại thấy xin chào hello hi gặp làm quen vui mừng nhất trên đời thế trông đấy đó".split())
 _ABOUT_WORDS = re.compile(r"\b(?:tiếng|nghĩa|dịch|từ|câu|lời|bài|viết|đọc|dạy|bảo|dặn|kể|nói|hỏi|đừng|ví dụ|nếu)\b")  # the greeting is only quoted
 

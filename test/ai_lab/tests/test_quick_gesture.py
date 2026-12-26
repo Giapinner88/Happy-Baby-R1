@@ -13,7 +13,8 @@ STARTED = {"perform_gesture": {"ok": True, "status": "accepted"}}
 
 
 @pytest.mark.parametrize("text, gesture, alone", [
-    ("Xin chào robot.", "wave", True), ("rất vui dc gặp bạn", "wave", True), ("Hân hạnh được làm quen với bạn", "wave", True),
+    ("Xin chào robot.", "wave", True), ("Ồ, xin chào robot.", "wave", True), ("Ồ, chào robot nhé.", "wave", True),
+    ("Ờ, chào robot nha", "wave", True), ("Ừm, xin chào bạn", "wave", True), ("rất vui dc gặp bạn", "wave", True), ("Hân hạnh được làm quen với bạn", "wave", True),
     ("gặp bạn mình vui quá", "wave", True), ("lâu rồi không gặp bạn", "wave", True), ("Chào bạn, hôm nay bạn khỏe không?", "wave", False),
     ("Tôi rất quý bạn.", "heart", True), ("con thương robot nhất trên đời", "heart", True), ("robot dễ thương quá", "heart", True),
     ("Cảm ơn bạn, yêu bạn nhiều", "heart", True), ("Bắt tay với tôi.", "handshake", True), ("vẫy tay đi", "wave", True)])
