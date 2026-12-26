@@ -203,8 +203,8 @@ Các lượt dùng chung một ngân sách quãng (`max_total_commanded_m`) và 
 `camera_confirmed`, `object_moved`. Chưa chạy trên robot.
 Tracker (v15): `template_refresh_score` 0.9 làm mới mẫu khi khớp mẫu hiện tại ≥ 0.9 (ít nhất mỗi 3
 khung), còn danh tính bị neo bởi `seed_floor_score` 0.3 so với mẫu gốc; `recover_geometry` cho phép
-bỏ qua một khung `geometry_gate` hỏng (giới hạn `recovery_max_frames`/`recovery_max_s`). Khi tracker
-mất, 8 khung JPEG gần nhất và chẩn đoán của khung hỏng được lưu ở `<run>/tracker_lost/`. Mô phỏng:
+bỏ qua một khung `geometry_gate` hỏng (giới hạn `recovery_max_frames`/`recovery_max_s`). Mọi
+khung JPEG của lượt đi được lưu ở `<run>/pictures/`. Mô phỏng:
 mẫu cố định mất sau 19 khung, mẫu làm mới giữ 26 khung và dừng đúng khi nội dung biến thành vật khác.
 Chưa chạy trên robot; làm mới mẫu không phải nhận diện lại theo ngữ nghĩa.
 Cổng đồng ý camera (v14): `inspect_camera`, `find_and_point` và `approach_object` chỉ chạy

@@ -185,7 +185,7 @@ Dữ liệu mỗi lượt ở `~/hb_assistant/runs/`:
 | `<task-id>/task.json`                                                  | Kết quả cả tác vụ: `status`, `approach_rounds`, `camera_confirmed`, `object_moved` |
 | `search/<lượt>/events.jsonl`, `result.json`                        | Bước tìm: góc quét, quay thân, nhận diện                                                |
 | `approach/<id>/control.jsonl`, `observations.jsonl`, `result.json` | Bước đi: pha, khoảng cách đo, lệnh, tracker                                              |
-| `approach/<id>/tracker_lost/`                                          | 8 ảnh và số liệu khi mất tracker                                                           |
+| `approach/<id>/pictures/`                                              | Mọi ảnh của lượt đi (dừng lưu khi đĩa còn dưới 10 GB)                                     |
 | `approach/<id>/owner_status_trace.json`                                | Trạng thái owner khi lệnh bị từ chối                                                      |
 
 | Thông báo / hiện tượng                 | Xử lý                                                                                         |

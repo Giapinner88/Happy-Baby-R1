@@ -111,6 +111,13 @@ class RollingTracker:
         x0, y0, x1, y1 = track['bbox_xyxy_pixels']
         self.verified = (self.gray(image)[y0:y1, x0:x1].copy(), (x0, y0, x1, y1))
 
+    def adopt(self, tracker, image, box):
+        """A tracker that somebody else started on the object, YOLO for example, replaces the one here."""
+        x0, y0, x1, y1 = (max(0, round(v)) for v in box)
+        self.tracker, self.candidate, self.confirmed, self.first_loss = tracker, None, 0, None
+        crop = self.gray(image)[y0:y1, x0:x1].copy()
+        self.verified, self.seed = (crop, (x0, y0, x0 + crop.shape[1], y0 + crop.shape[0])), crop
+
     def _reseed(self, track, image, stamp, now, quality_ok):
         """Latched: while the robot stands still, a match of at least 0.75 starts a new tracker, which must track two
         more frames before it replaces the latched one. The match itself never renews tracking."""

@@ -116,7 +116,7 @@ def install(world, scene):
                 self.stop.wait(.01)
 
     def perception(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None,
-                   heartbeat=None, reseed=None, capture_now=None):
+                   heartbeat=None, reseed=None, capture_now=None, boxes=None):
         scene.passed = (heartbeat is not None, reseed is not None)
         ready.set()
         while not cancel.is_set() and seed_box.read(timeout=.02) is None:
@@ -242,12 +242,12 @@ def test_the_rolling_planner_requires_what_it_stands_on(world, change, message):
 def test_the_manager_and_the_worker_agree_on_the_rolling_arguments(world):
     import inspect
     signature = inspect.signature(world.runtime.perception)
-    assert list(signature.parameters)[-4:] == ["target_ready", "heartbeat", "reseed", "capture_now"]
+    assert list(signature.parameters)[-5:] == ["target_ready", "heartbeat", "reseed", "capture_now", "boxes"]
     assert signature.parameters["heartbeat"].default is None and signature.parameters["reseed"].default is None
     source = inspect.getsource(world.runtime.perception)
-    assert "RollingTracker(config['tracker'],seed_image,box,reseed.is_set" in source and "heartbeat is None" in source
+    assert "TargetTracker(config['tracker'],seed_image,box,reseed.is_set" in source and "heartbeat is None" in source
     start = inspect.getsource(world.runtime.Perception.__init__)
-    assert "Process(target=perception" in start and "(self.heartbeat,self.reseed,self.capture_now) if rolling else ()" in start
+    assert "Process(target=perception" in start and "(self.heartbeat,self.reseed,self.capture_now,self.boxes) if rolling else ()" in start
 
 
 # ---------------------------------------------------------------- 2. admission

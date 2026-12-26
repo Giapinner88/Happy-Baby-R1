@@ -252,7 +252,7 @@ class NothingSeen:
         return [], (W, H), None
 
 
-def watch(config, frames, poses, seen, cancel):
+def watch(config, frames, poses, seen, cancel, boxes=None):
     """--watch-fault: the process ends, hangs, or has an error that goes away, once the robot has made --watch-fault-after-m."""
     import time
     from ai_modules.navigation import obstacle_stop
@@ -275,7 +275,7 @@ def watch(config, frames, poses, seen, cancel):
     def camera(config):
         eyes[:] = eyes or [Camera(config)]
         return eyes[0]
-    obstacle_stop.watch(config, frames, poses, seen, cancel, camera=camera)
+    obstacle_stop.watch(config, frames, poses, seen, cancel, boxes, camera=camera)
 
 
 def clearance(scene, trace, count, walked_s=math.inf):

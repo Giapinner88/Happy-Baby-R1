@@ -120,7 +120,7 @@ MOTION = ('ADVANCE', 'ALIGN')
 LIMITS = {'max_v_mps': (.15, V_CAP), 'max_accel_mps2': (0., A_CAP),   # config key: (exclusive low, high)
           'max_total_commanded_m': (0., MAX_TOTAL_M), 'max_duration_s': (0., MAX_DURATION_S)}
 WEAK_REASONS = {'forward_flow_failed', 'backward_flow_failed', 'insufficient_consistent_features',
-                'insufficient_features_after_update', 'affine_estimation_failed', 'geometry_gate'}
+                'insufficient_features_after_update', 'affine_estimation_failed', 'geometry_gate', 'not_seen'}
 GONE_REASONS = {'object_outside_image', 'appearance_mismatch'}
 LOOK_ONCE_STOPS = ('bearing_exceeded', 'look_closer')   # look again once a round, then they end it. Every rolling_fault ends it, the other stops look again ('too_close' in a turn: the look allows no motion there)
 STATE = {'LOOK': 'WAITING', 'SETTLE': 'WAITING', 'ADVANCE': 'APPROACH', 'ALIGN': 'ALIGN', 'DONE': 'DONE', 'ABORTED': 'ABORTED'}

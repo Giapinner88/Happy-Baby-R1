@@ -475,8 +475,8 @@ def strip_of(detector, image):
     return again
 
 
-def watch(config, frames, poses, seen, cancel, camera=Camera):
-    """The process. One picture at a time, always the newest one. Nothing waits for it."""
+def watch(config, frames, poses, seen, cancel, boxes=None, camera=Camera):
+    """The process. One picture at a time, always the newest one. `boxes`: the slot in which the tracker of the target gets everything YOLO saw."""
     import os
     os.environ['OPENBLAS_NUM_THREADS'] = os.environ['OMP_NUM_THREADS'] = '1'
     try:
@@ -488,7 +488,7 @@ def watch(config, frames, poses, seen, cancel, camera=Camera):
     told = None
     while not cancel.is_set():
         try:
-            _watch(camera(config), frames, poses, seen, cancel, MIDDLE_LOOKS if config.get('look_at_the_feet') else 0)
+            _watch(camera(config), frames, poses, seen, cancel, MIDDLE_LOOKS if config.get('look_at_the_feet') else 0, boxes)
         except Exception as error:   # the YOLO process restarts, for example; until a picture comes the planner stands still
             if repr(error) != told:
                 told = repr(error)
@@ -496,9 +496,10 @@ def watch(config, frames, poses, seen, cancel, camera=Camera):
             cancel.wait(RETRY_S)
 
 
-def _watch(eyes, frames, poses, seen, cancel, middle=0):
+def _watch(eyes, frames, poses, seen, cancel, middle=0, boxes=None):
     """`middle`: so many pictures get the look at MIDDLE. Only the first ones: later the foot of a thing was seen before it came near."""
     import struct
+    from ai_modules.vision.target_tracker import report
     last = 0
     while not cancel.is_set():
         value = peek(frames, last)
@@ -513,6 +514,8 @@ def _watch(eyes, frames, poses, seen, cancel, middle=0):
             continue
         found = eyes.look(header, payload[4 + size:], poses)
         if found is not None:
+            if boxes is not None:   # first: the tracker may be waiting for this very picture
+                boxes.publish(report(stamp, found[0]))
             left_edge = found[4] if len(found) > 4 else 0
             things = things_on_floor(*found[:4], middle=middle > 0, left_edge=left_edge)
             middle -= 1
@@ -522,10 +525,10 @@ def _watch(eyes, frames, poses, seen, cancel, middle=0):
 class Guard:
     """The watch of one round, for the control loop. No call waits, and none may end a walk with an error."""
 
-    def __init__(self, context, config, frames, poses, cancel):
+    def __init__(self, context, config, frames, poses, cancel, boxes=None):
         from ai_modules.navigation.latest_slot import LatestSlot
         self.seen, self.last, self.corridor, self.report, self.failed = LatestSlot(65536, context), 0, Corridor(), None, False
-        self.process = context.Process(target=watch, args=(config, frames, poses, self.seen, cancel), daemon=True)
+        self.process = context.Process(target=watch, args=(config, frames, poses, self.seen, cancel, boxes), daemon=True)
         self.process.start()
 
     def check(self, planner, now):

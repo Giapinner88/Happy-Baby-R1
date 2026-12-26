@@ -984,7 +984,7 @@ def test_pulled_worker_rejects_in_flight_capture_and_keeps_fresh_snapshot(w2, mo
         cancel.set()
 
     sim.perception_stamped({"max_input_age_s": .20}, types.SimpleNamespace(read=read), None,
-                           types.SimpleNamespace(publish=publish), cancel, "seed.jpg", seeds, ready, "task",
+                           types.SimpleNamespace(publish=publish), cancel, tmp_path / "seed.jpg", seeds, ready, "task",
                            capture_now=wake)
     event, = recorded
     assert event["sequence"] == event["capture"]["sequence"] == 2
@@ -1063,7 +1063,7 @@ def test_sensor_rolling_priority_and_background(real_runtime, monkeypatch, stand
 @pytest.mark.parametrize("same", [False, True])
 def test_perception_skips_pre_fence_rpc_and_admits_next(real_runtime, monkeypatch, tmp_path, same):
     """same: the camera hands out one picture twice; the second one is no measurement."""
-    from ai_modules.vision import rolling_tracker
+    from ai_modules.vision import target_tracker
 
     runtime = real_runtime
     config = json.loads((ROOT / "assistant/config/approach.json").read_text())
@@ -1086,7 +1086,7 @@ def test_perception_skips_pre_fence_rpc_and_admits_next(real_runtime, monkeypatc
         tracked.append(stamp)
         return {"status": "tracked", "target_id": "target"}, mask
 
-    monkeypatch.setattr(rolling_tracker, "RollingTracker", lambda *_: types.SimpleNamespace(observe=observe))
+    monkeypatch.setattr(target_tracker, "TargetTracker", lambda *_: types.SimpleNamespace(observe=observe))
     wake, cancel, ready = threading.Event(), threading.Event(), threading.Event()
     seeds = types.SimpleNamespace(read=lambda timeout: (1, b"[1,1,5,5]"))
     monkeypatch.setattr(cancel, "wait", lambda delay: setattr(clock, "now", clock.now + delay))
@@ -1105,7 +1105,7 @@ def test_perception_skips_pre_fence_rpc_and_admits_next(real_runtime, monkeypatc
             cancel.set()
 
     runtime.perception(config, types.SimpleNamespace(read=read), types.SimpleNamespace(read=lambda: None),
-                       types.SimpleNamespace(publish=publish), cancel, "seed.jpg", seeds, ready, "task",
+                       types.SimpleNamespace(publish=publish), cancel, tmp_path / "seed.jpg", seeds, ready, "task",
                        heartbeat=types.SimpleNamespace(value=0.), capture_now=wake)
     event = recorded.items[0]
     assert "error" not in event, event

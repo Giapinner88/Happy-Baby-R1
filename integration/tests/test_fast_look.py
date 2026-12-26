@@ -70,7 +70,7 @@ def look(monkeypatch, tmp_path):
     cv2 = pytest.importorskip("cv2")
     from ai_modules.navigation import target_odom
     from ai_modules.navigation.rolling_approach import RollingApproach
-    from ai_modules.vision import camera_frames, rolling_tracker
+    from ai_modules.vision import camera_frames, target_tracker
 
     def run(picture, limit_s=6.):
         config = json.loads((BASE / "config/approach.json").read_text())
@@ -88,7 +88,7 @@ def look(monkeypatch, tmp_path):
         pose = {"status": "diagnostic_pose", "T_body_camera": MOUNT, "imu_quaternion_wxyz": [1., 0., 0., 0.]}
         body = types.SimpleNamespace(pose_only=lambda sync: pose if sync else {"status": "unavailable"}, project=lambda point, sync: dict(
             pose, status="diagnostic_proposal", frame="pelvis_link", estimated_point_body_m=(np.array(MOUNT) @ [*point, 1.])[:3].tolist()))
-        monkeypatch.setattr(rolling_tracker, "RollingTracker", lambda *_: types.SimpleNamespace(observe=observe))
+        monkeypatch.setattr(target_tracker, "TargetTracker", lambda *_: types.SimpleNamespace(observe=observe))
         monkeypatch.setattr(camera_frames, "CameraFrames", lambda *_: body)
         monkeypatch.setattr(target_odom, "TargetOdom", lambda *_: types.SimpleNamespace(pinned=None, register=lambda *_: None))
         camera = Camera(picture)

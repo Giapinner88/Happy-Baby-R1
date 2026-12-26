@@ -307,7 +307,7 @@ class StampedSensor:
         self.thread.join(1)
 
 
-def perception_stamped(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None, heartbeat=None, reseed=None, capture_now=None):
+def perception_stamped(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None, heartbeat=None, reseed=None, capture_now=None, boxes=None):
     """Worker stand-in. It consumes the frames `StampedSensor` published, so every verdict carries its frame's capture time and pose;
     the processing delay is added afterwards. Loss, verdict gap and worker death or hang start at true forward progress.
     `heartbeat` (shared double) is the time of the last pass of the loop, which a hang stops; `reseed` is set while a latched tracker may reseed."""

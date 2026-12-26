@@ -101,7 +101,7 @@ def install(world, pelvis, depth=True):
     world.patch.setattr(world.runtime, "APV", APV)
 
     def perception(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None,
-                   heartbeat=None, reseed=None, capture_now=None):
+                   heartbeat=None, reseed=None, capture_now=None, boxes=None):
         ready.set()
         while not cancel.is_set() and seed_box.read(timeout=.02) is None:
             pass

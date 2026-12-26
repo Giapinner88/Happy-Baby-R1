@@ -420,7 +420,31 @@ def check_inputs(config,cancel):
     if cancel.is_set():raise ValueError('cancelled during input check')
 
 
-def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,task_id,target_ready=None,heartbeat=None,reseed=None,capture_now=None):
+class Album:
+    """Every picture of one walk on the disk, written by a thread of its own: nothing in the walk waits for the disk, and no error of it ends a walk."""
+    FREE_GB=10.   # with less room than this no picture is kept
+
+    def __init__(self,folder):
+        import queue
+        self.folder=folder;self.waiting=queue.Queue(maxsize=16)
+        threading.Thread(target=self._write,daemon=True).start()
+
+    def add(self,sequence,stamp,jpeg):
+        import queue
+        try:self.waiting.put_nowait((sequence,stamp,jpeg))
+        except queue.Full:pass   # a slow disk costs pictures, never time
+
+    def _write(self):
+        import shutil
+        try:
+            self.folder.mkdir(exist_ok=True)
+            while True:
+                sequence,stamp,jpeg=self.waiting.get()
+                if shutil.disk_usage(str(self.folder)).free>self.FREE_GB*1e9:(self.folder/('seq%05d_%.3f.jpg'%(sequence,stamp))).write_bytes(jpeg)
+        except Exception as exc:print('pictures of the walk not kept: %r'%exc,file=sys.stderr,flush=True)
+
+
+def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,task_id,target_ready=None,heartbeat=None,reseed=None,capture_now=None,boxes=None):
     # Dedicated process: Python image processing cannot block control.
     os.environ['OPENBLAS_NUM_THREADS']='1';os.environ['OMP_NUM_THREADS']='1'
     import cv2
@@ -451,11 +475,11 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
         seed_image=cv2.imread(str(seed_path));check_calibration(config,(seed_image.shape[1],seed_image.shape[0]))
         if heartbeat is None:tracker=FeatureTarget(config['tracker'],seed_image,box)
         else:
-            from ai_modules.vision.rolling_tracker import RollingTracker
-            tracker=RollingTracker(config['tracker'],seed_image,box,reseed.is_set if reseed is not None else None)
+            from ai_modules.vision.target_tracker import Answers,TargetTracker
+            tracker=TargetTracker(config['tracker'],seed_image,box,reseed.is_set if reseed is not None else None,Answers(boxes) if boxes is not None else None)
         window=RangeWindow(config['temporal']);body=CameraFrames(config['body'],ROOT);odom=TargetOdom(config['odom'])
         previous=last_reported=0;next_request_at=0.;fence=shown=slow=None   # slow: why the pictures of this round come at the old rate again
-        recent=collections.deque(maxlen=8);lost_dumped=False   # last JPEGs, saved once if the tracker is lost (diagnosis)
+        album=Album(Path(seed_path).parent/'pictures')   # every picture of the walk, to replay a tracker on it later
         while not cancel.is_set():
             if heartbeat is not None:heartbeat.value=time.monotonic()   # progress of this loop, not of the verdicts
             if capture_now is not None and fence is None:
@@ -504,14 +528,7 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                 tracking_only=bool(config.get('tracking_only_after_pin',False) and odom.pinned is not None)
                 track,mask=tracker.observe(image,stamp,time.monotonic())
                 event.update(tracker=track,tracking_s=time.perf_counter()-stage)
-                recent.append((sequence,stamp,jpeg))
-                if track.get('status')=='lost' and not lost_dumped:
-                    lost_dumped=True
-                    try:
-                        folder=Path(seed_path).parent/'tracker_lost';folder.mkdir(exist_ok=True)
-                        for number,time_s,data in recent:(folder/('seq%05d_%.3f.jpg'%(number,time_s))).write_bytes(data)
-                        (folder/'tracker.json').write_text(json.dumps({'sequence':sequence,'tracker':track,'frames':[n for n,_,_ in recent]},default=str))
-                    except Exception:pass   # diagnostics must never affect control
+                album.add(sequence,stamp,jpeg)
                 if mask is None:temporal=window.clear(track.get('reason',track['status']))
                 elif tracking_only:
                     header=matched_pose(header,poses,cancel);event['capture']=header
@@ -638,13 +655,13 @@ class Perception:
     def __init__(self,config,root,task_id=None,cancel=None):
         ctx=mp.get_context('spawn');self.config=config;self.task_id=task_id or uuid.uuid4().hex;self.root=Path(root)
         self.cancel=cancel or ctx.Event();self.frames=LatestSlot(5*1024*1024,ctx);self.poses=LatestSlot(65536,ctx);self.observations=LatestSlot(65536,ctx)
-        self.seed_box=LatestSlot(4096,ctx);self.ready=ctx.Event();self.target_ready=ctx.Event();self.heartbeat=self.reseed=self.capture_now=None
+        self.seed_box=LatestSlot(4096,ctx);self.ready=ctx.Event();self.target_ready=ctx.Event();self.heartbeat=self.reseed=self.capture_now=self.boxes=None
         rolling='rolling' in config
-        if rolling:self.heartbeat=ctx.Value('d',0.,lock=False);self.reseed=ctx.Event();self.capture_now=ctx.Event()
+        if rolling:self.heartbeat=ctx.Value('d',0.,lock=False);self.reseed=ctx.Event();self.capture_now=ctx.Event();self.boxes=LatestSlot(65536,ctx)
         self.worker=ctx.Process(target=perception,args=(config,self.frames,self.poses,self.observations,self.cancel,str(self.root/self.task_id/'seed.jpg'),self.seed_box,self.ready,self.task_id,self.target_ready)
-                                +((self.heartbeat,self.reseed,self.capture_now) if rolling else ()),daemon=True)
+                                +((self.heartbeat,self.reseed,self.capture_now,self.boxes) if rolling else ()),daemon=True)
         self.worker.start()
-        self.guard=obstacle_stop.Guard(ctx,config,self.frames,self.poses,self.cancel) if rolling else None   # something in the way
+        self.guard=obstacle_stop.Guard(ctx,config,self.frames,self.poses,self.cancel,self.boxes) if rolling else None   # something in the way
 
     def fits(self,config):
         """Alive, unused, and loaded for the same settings; the budgets that differ from round to round are the planner's alone."""

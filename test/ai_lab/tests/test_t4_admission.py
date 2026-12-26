@@ -260,7 +260,7 @@ class World(SimpleNamespace):
         events, runtime = self.events, self.runtime
 
         def perception(config, frames, poses, observations, cancel, seed_path, seed_box, ready, task_id, target_ready=None,
-                       heartbeat=None, reseed=None, capture_now=None):
+                       heartbeat=None, reseed=None, capture_now=None, boxes=None):
             ready.set()
             while not cancel.is_set() and seed_box.read(timeout=.02) is None:
                 pass
@@ -334,7 +334,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "owner_permits", lambda: events.append("owner"))
     monkeypatch.setattr(FakeSensor, "stuck", False)
 
-    def free_way(config, frames, poses, seen, cancel):   # the obstacle watch works and sees nothing: without it no leg begins
+    def free_way(config, frames, poses, seen, cancel, boxes=None):   # the obstacle watch works and sees nothing: without it no leg begins
         while not cancel.is_set():
             seen.publish(json.dumps({"stamp": time.monotonic(), "things": []}).encode())
             cancel.wait(.05)

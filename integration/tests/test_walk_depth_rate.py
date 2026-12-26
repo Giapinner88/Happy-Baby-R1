@@ -26,7 +26,7 @@ def walk(monkeypatch, tmp_path):
     """walk(frames, floor) -> the published events; a frame is dict(standing, clipped, pose, lost)."""
     cv2 = pytest.importorskip("cv2")
     from ai_modules.navigation import target_odom
-    from ai_modules.vision import camera_frames, rolling_tracker
+    from ai_modules.vision import camera_frames, target_tracker
 
     def run(frames, floor=True, reseed=True, frozen_from=None, error=False):
         config = json.loads((BASE / "config/approach.json").read_text())
@@ -61,7 +61,7 @@ def walk(monkeypatch, tmp_path):
             def project(self, point, sync):
                 return dict(self.pose_only(sync), estimated_point_body_m=point)
 
-        monkeypatch.setattr(rolling_tracker, "RollingTracker", lambda *_: types.SimpleNamespace(observe=observe))
+        monkeypatch.setattr(target_tracker, "TargetTracker", lambda *_: types.SimpleNamespace(observe=observe))
         monkeypatch.setattr(camera_frames, "CameraFrames", Body)
         monkeypatch.setattr(target_odom, "TargetOdom", lambda *_: types.SimpleNamespace(pinned=None, register=lambda *_: None))
         cancel, events = threading.Event(), []
