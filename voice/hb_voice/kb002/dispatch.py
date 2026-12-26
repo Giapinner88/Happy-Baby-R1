@@ -892,6 +892,16 @@ class Dispatcher:
         """The look did not say for certain who it is."""
         return "Chào bạn!"
 
+    async def _greet_by_face(self, reply, question):
+        """Greet using local face recognition whenever known profiles exist (both 0ms and LLM-classified greetings)."""
+        if self.person_store is not None and self.face_capture is not None and self.person_store.has_active_profiles():
+            sample = await self._capture_face(reply, "lookup")
+            m = self.person_store.match_sample(sample)
+            if m.status == "matched":
+                return await self._rule(reply, sayings.known(m.call_name, self._meet(m)))
+            return await self._rule(reply, self._greet_unknown(question))
+        return await self._rule(reply, v3.safe_chat_fallback("greet", self.v3_state, self.memory.facts().get("name"), turn=self.ledger.turn, question=question))
+
     def _meet(self, m) -> float | None:
         """Somebody was recognised or has just been added: the name is used from now on. Seconds since they were here before, None: not known."""
         self.v3_state.person_link = {"person_id": m.person_id, "call_name": m.call_name, "version": m.version}
@@ -1500,12 +1510,8 @@ class Dispatcher:
             reply.why = "chat"
             if fast_soc == "shop_roleplay" and (spoken_role := v3.shop_roleplay_reply(question, self.v3_state)):
                 return await self._rule(reply, spoken_role)
-            if fast_soc == "greet" and self.person_store is not None and self.face_capture is not None and self.person_store.has_active_profiles():
-                sample = await self._capture_face(reply, "lookup")
-                m = self.person_store.match_sample(sample)
-                if m.status == "matched":
-                    return await self._rule(reply, sayings.known(m.call_name, self._meet(m)))
-                return await self._rule(reply, self._greet_unknown(question))
+            if fast_soc == "greet":
+                return await self._greet_by_face(reply, question)
             return await self._rule(reply, v3.safe_chat_fallback(fast_soc, self.v3_state, self.memory.facts().get("name"), turn=self.ledger.turn, question=question))
 
         # Photo stop/cancel/prohibition & capture request guards (never fake "đã chụp rồi" without a capture tool!)
@@ -1805,7 +1811,10 @@ class Dispatcher:
         if sub == "clarify_needed" and v3.history_has_options(self._chat_history()):
             sub = "chat"  # Recent turn already named options or concrete context to choose from.
         self.v3_state.last_speech_act = sub
-        if sub in ("greet", "thank", "farewell", "clarify_needed"):
+        if sub == "greet":
+            reply.why = "chat"
+            return await self._greet_by_face(reply, question)
+        if sub in ("thank", "farewell", "clarify_needed"):
             reply.why = "chat" if sub != "clarify_needed" else "clarify_needed"
             return await self._rule(reply, v3.safe_chat_fallback(sub, self.v3_state, self.memory.facts().get("name"), turn=self.ledger.turn, question=question))
         if sub == "riddle":
@@ -1818,6 +1827,11 @@ class Dispatcher:
             reply.owner, reply.end = "local", "answered"
             await self._say(reply, text)
             return []
+        if greet_pfx and self.v3_state.person_link is None and self.person_store is not None and self.face_capture is not None and self.person_store.has_active_profiles():
+            s_gc = await self._capture_face(reply, "lookup")
+            m_gc = self.person_store.match_sample(s_gc)
+            if m_gc.status == "matched":
+                self._meet(m_gc)
         reply.why = sub
         return await self._answer_v3_chat(reply, question)
 

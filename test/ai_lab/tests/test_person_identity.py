@@ -304,3 +304,53 @@ def test_greeting_with_interjection_and_short_check_rec():
     for text in ("Bạn biết mình không?", "À, xin chào robot, bạn biết mình không?", "Bạn biết anh không?"):
         intent, _ = person_identity.classify_identity_intent(text)
         assert intent == "check_recognition", text
+
+
+def test_llm_classified_greeting_and_compound_greet_call_face_lookup(tmp_path):
+    from hb_voice import local_talk
+    from hb_voice.kb002 import v3
+
+    store = PersonStore(tmp_path / "people.json", match_threshold=0.65, margin_threshold=0.10)
+    store.import_admin(
+        admin_id="k1",
+        display_name="Khánh",
+        call_name="anh Khánh",
+        samples=[FaceSample(faces=1, quality=0.9, vector=VEC_MINH)],
+    )
+
+    calls = []
+    async def cap(purpose):
+        calls.append(purpose)
+        return FaceSample(faces=1, quality=0.92, vector=VEC_MINH_SESSION2)
+
+    w = _world(store, cap)
+    orig_dom, orig_soc = v3.classify_domain, v3.classify_social
+    try:
+        v3.classify_domain = lambda *a, **kw: "social"
+        v3.classify_social = lambda *a, **kw: "greet"
+        r = w.ask("Chúc ngày mới tốt lành nha người bạn sắt!")
+    finally:
+        v3.classify_domain, v3.classify_social = orig_dom, orig_soc
+    assert calls == ["lookup"]
+    assert "anh Khánh" in r.said[0]
+
+    # Compound greeting + chat falling through to LLM also populates person_link via lookup
+    calls.clear()
+    w2 = _world(store, cap, llm=lambda *a, **kw: "Chào anh Khánh, hôm nay mình rất vui!")
+    orig_dom, orig_soc = v3.classify_domain, v3.classify_social
+    try:
+        v3.classify_domain = lambda *a, **kw: "social"
+        v3.classify_social = lambda *a, **kw: "chat"
+        w2.ask("Xin chào robot, hôm nay thời tiết tuyệt quá!")
+    finally:
+        v3.classify_domain, v3.classify_social = orig_dom, orig_soc
+    assert calls == ["lookup"]
+    assert w2.d.v3_state.person_link is not None
+    assert w2.d.v3_state.person_link["call_name"] == "anh Khánh"
+
+    # LocalTalk.only_talk keeps face checks/greetings in KB002 even during post-gesture acting window
+    lt = local_talk.LocalTalk()
+    lt._core = w.d
+    assert lt.only_talk("Bạn biết mình là ai không?") is True
+    assert lt.only_talk("Bạn biết mình không?") is True
+    assert lt.only_talk("Xin chào robot.") is True

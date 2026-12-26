@@ -398,8 +398,14 @@ class LocalTalk:
 
     def only_talk(self, text: str) -> bool:
         """"Alo, nghe rõ không?" wants an answer. The Realtime model has waved a second time to it (2026-12-24). So do
-        "bạn tên gì?" and "bạn làm được gì?". A look of the robot itself needs no model either."""
-        return v3.fast_social_act(text) == "check_in" or v3.asks_about_robot(text) is not None or self._core.shown(text) is not None and self._at_once(text) in COUNTABLE
+        "bạn tên gì?", "bạn làm được gì?", and face recognition questions/greetings (only KB002 reads people.json)."""
+        return (
+            v3.fast_social_act(text) == "check_in"
+            or v3.asks_about_robot(text) is not None
+            or self._about_face(text)
+            or self._may_know(text)
+            or self._core.shown(text) is not None and self._at_once(text) in COUNTABLE
+        )
 
     def needs_look(self, text: str) -> bool:
         """Only a picture answers it."""
