@@ -20,7 +20,7 @@ FIXED = {"cảm ơn": "Không có gì đâu nha!", "cảm ơn bạn": "Không c�
          "cảm ơn nhé": "Không có gì đâu nha!"}  # greetings are missing on purpose: the product may wave at them
 SAY = {"ask_repeat": "Mình chưa nghe rõ, bạn nói lại giúp mình nhé.",
        "ask_look": "Bạn muốn mình nhìn thử không?",
-       "no_action": "Mình đang mất mạng nên chưa làm việc đó được, nhưng vẫn trò chuyện với bạn được nè.",
+       "no_action": "Mình chưa thực hiện ngay việc đó được, nhưng vẫn trò chuyện cùng bạn được nha!",
        "no_distance": "Mình chưa đo được khoảng cách nên không nói chính xác được.",
        "no_answer": "Mình đang gặp trục trặc, bạn đợi chút rồi nói lại giúp mình nhé."}
 

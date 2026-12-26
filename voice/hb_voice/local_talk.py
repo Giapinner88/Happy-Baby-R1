@@ -193,9 +193,12 @@ class _Core(Dispatcher):
             words = router.normal(text)
             if _BLIND.search(words) or _CLAIMS.search(words) or deeds.denies(text):
                 logger.info("KB002 drops an answer that claims an act")
-                if deeds.denies(text):
+                if _BLIND.search(words):
+                    text = v3.safe_chat_fallback("chat", self.v3_state, reason="vision_blind_claim", turn=self.ledger.turn)
+                elif deeds.denies(text):
                     return await self._tell(reply, sayings.pick(sayings.CAN), told)
-                text = v3.safe_chat_fallback("chat", self.v3_state, turn=self.ledger.turn)
+                else:
+                    text = v3.safe_chat_fallback("chat", self.v3_state, reason="unexecuted_action_promise", turn=self.ledger.turn)
         return await self._tell(reply, text, told)
 
     async def _tell(self, reply, text, told):

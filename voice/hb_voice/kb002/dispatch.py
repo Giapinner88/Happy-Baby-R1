@@ -1802,6 +1802,8 @@ class Dispatcher:
             except Exception as error:
                 reply.problems.append(("v3_social", type(error).__name__))
                 sub = "chat"
+        if sub == "clarify_needed" and v3.history_has_options(self._chat_history()):
+            sub = "chat"  # Recent turn already named options or concrete context to choose from.
         self.v3_state.last_speech_act = sub
         if sub in ("greet", "thank", "farewell", "clarify_needed"):
             reply.why = "chat" if sub != "clarify_needed" else "clarify_needed"

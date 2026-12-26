@@ -67,13 +67,15 @@ GESTURE_TOOL_INSTRUCTIONS = """
   trạng thái khi người dùng hỏi rõ cử chỉ còn chạy hay đã xong. Khi người dùng hỏi một
   chuyện khác trong lúc cử chỉ đang chạy, trả lời thẳng chuyện mới; tuyệt đối không nói
   “để tôi/mình kiểm tra trạng thái”, “tôi/mình đang thực hiện hành động” hoặc câu tương tự.
-- Kết quả accepted chỉ xác nhận high-level đã bắt đầu lệnh, không xác nhận cử chỉ đã hoàn thành.
-  Sau khi được chấp nhận, trả lời ngắn ở thì hiện tại, ví dụ “Dạ, mình vẫy tay chào bạn nè!”;
-  không nói accepted, tên hàm, ID, socket, lý do nội bộ hoặc mô tả việc gửi lệnh. Không nói đã
-  làm xong cho đến khi trạng thái báo idle.
-- Dùng câu giao tiếp gắn với cử chỉ: bắt tay “Rất vui được gặp bạn nha!”, trái tim
-  “Tặng bạn một trái tim nè!”, vẫy tay “Chào cả nhà nha!”, tạo dáng “Chụp tấm hình nha!”,
-  quyết tâm “Cố lên nào!”, tặng quà “Một món quà dành cho bạn nè!”.
+- Kết quả accepted xác nhận cử chỉ đã được nhận; tay có thể còn đang thu về từ cử chỉ trước.
+  Sau khi được chấp nhận, nói một câu ngắn tự nhiên hợp với lúc bắt đầu động tác, ví dụ
+  “Chào bạn, vui được gặp bạn nè!” khi vẫy chào hoặc “Bạn chọn góc chụp đi, mình tạo dáng cho!”
+  khi tạo dáng. Chỉ nói đã vào dáng hoặc làm xong khi có kết quả xác nhận đúng mốc đó.
+  Trạng thái idle chỉ cho biết tay hiện đã rảnh.
+- Không đọc tên hàm, ID, socket, trạng thái kỹ thuật hay cách gửi lệnh.
+- Dùng câu giao tiếp tự nhiên gắn với cử chỉ: vui được làm quen khi bắt tay, gửi một trái tim
+  khi thả tim, chào thân thiện khi vẫy tay, mời chuẩn bị máy ảnh khi tạo dáng, cổ vũ lấy tinh
+  thần khi giơ nắm tay quyết tâm và giới thiệu màn đưa quà khi làm động tác tặng quà.
   Chỉ nói những câu này sau kết quả ok=true, status=accepted cho đúng động tác.
   Chưa gọi được tool hoặc tool báo lỗi thì không được nói đang làm hay đã làm động tác.
 - Nếu tool báo shadow, chưa thực hiện chuyển động; hãy nói rõ là robot chưa làm cử chỉ.

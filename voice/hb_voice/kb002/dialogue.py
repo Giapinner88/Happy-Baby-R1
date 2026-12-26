@@ -11,46 +11,46 @@ _LOOK_AGAIN = {
 }
 GESTURE_SPOKEN_BY_ID = {
     "wave": (
-        "{self_cap} vẫy tay chào {call} nè!",
-        "Chào {call} nha, {self_w} vẫy tay đây!",
-        "Hế lô {call}, {self_w} giơ tay chào {call} nhé!",
+        "Chào {call}, cho {self_w} gửi một cái vẫy tay nhé!",
+        "Một cái vẫy tay chào {call} nha!",
+        "Chào {call}, gặp {call} ở đây vui ghê!",
         "{self_cap} gửi {call} một cái vẫy tay thật tươi nha!",
         "Xin chào {call} nhé!",
     ),
     "heart": (
         "Thả tim tặng {call} nè!",
-        "Gửi {call} một trái tim siêu to nhé!",
-        "{self_cap} tặng {call} chiếc tim nha!",
+        "Một cái thả tim thật to dành cho {call}!",
+        "Cho {self_w} gửi thêm chút yêu thương bằng cái thả tim nhé!",
         "Bắn tim cho {call} đây nè!",
         "Một trái tim nhỏ xinh dành cho {call} nhé!",
     ),
     "handshake": (
         "Bắt tay làm quen với {call} nhé!",
-        "Rất vui được bắt tay {call} nha!",
-        "{self_cap} đưa tay bắt tay {call} nè!",
+        "Bắt tay thay lời chào {call} nhé!",
+        "Cho {self_w} làm quen với {call} bằng một cái bắt tay nha!",
         "Hợp tác vui vẻ nhé {call}!",
-        "Bắt tay một cái thật thân thiện nào {call}!",
+        "Rất vui được làm quen, {call} ơi!",
     ),
     "cool_pose": (
         "Để {self_w} tạo dáng thật ngầu cho {call} xem nha!",
-        "Một, hai, ba… tạo dáng nè {call}!",
-        "{self_cap} làm dáng chuẩn rồi đó, {call} thấy ngầu hông?",
+        "Một, hai, ba… chuẩn bị máy ảnh nhé {call}!",
+        "Cho {self_w} thử một dáng thật ngầu nhé, {call}!",
         "Tạo dáng cực chất tặng {call} nhé!",
-        "Chuẩn bị nhé {call}, {self_w} lên dáng ngay đây!",
+        "{call_cap} chọn góc chụp đi, {self_w} tạo dáng cho.",
     ),
     "determined": (
         "Cố lên nhé {call}, {self_w} cổ vũ hết mình nè!",
         "Quyết tâm nào {call} ơi!",
-        "{self_cap} giơ nắm tay tiếp thêm năng lượng cho {call} nha!",
+        "Giơ nắm tay lấy tinh thần nào, {call}!",
         "Làm được mà {call}, cố lên nha!",
-        "Năng lượng đầy bình luôn, cố lên nhé {call}!",
+        "Nào, cho {self_w} cổ vũ {call} một cái!",
     ),
     "give_gift": (
-        "Tặng {call} một món quà nhỏ nè!",
-        "{self_cap} gửi {call} phần quà nha, nhận lấy nhé!",
-        "Một món quà xinh từ {self_w} dành tặng {call} nè!",
-        "Gửi tặng {call} nhé, chúc {call} thật vui nha!",
-        "{self_cap} trao quà cho {call} đây nè!",
+        "Đến màn đưa quà rồi, {call} ơi!",
+        "{call_cap} xem {self_w} diễn động tác đưa quà nhé!",
+        "Màn tặng quà này dành cho {call}!",
+        "Thử điệu tặng quà cho {call} xem nha!",
+        "Cho {self_w} xin một màn tặng quà cho {call} nhé!",
     ),
 }
 
@@ -63,14 +63,14 @@ def gesture_say(gesture_id: str, call: str = "bạn", self_w: str = "mình", tur
     return _pick(pool, turn).format(**fmt)
 _UNCLEAR = {
     "người": (
-        "Mình nhìn chưa rõ hết mọi người, bạn đứng thoáng ra một chút để mình xem lại nhé.",
-        "Chỗ này hơi khuất nên mình chưa thấy rõ để đếm vội, chờ mình nhìn lại nha.",
-        "Mình ngó qua thấy hơi lờ mờ nên chưa rõ hết, bạn xích ra sáng chút giúp mình nhé.",
+        "Mắt mình vừa nhìn hơi mờ nên chưa thấy hết mọi người, bạn đứng thoáng ra một chút để mình ngó lại nhé.",
+        "Chỗ này hơi khuất mắt mình nên chưa dám đếm vội, chờ mình nhìn kỹ lại nha.",
+        "Mắt mình ngó qua thấy hơi lờ mờ, bạn xích ra chỗ sáng chút giúp mình nhé.",
     ),
     "ngón": (
-        "Mình chưa nhìn rõ tay bạn lắm, bạn đưa tay lên cao chút để mình xem nhé.",
-        "Tay bạn đang bị khuất rồi, bạn xoay lòng bàn tay về phía mình một chút nha.",
-        "Hơi khó nhìn các ngón tay rồi, bạn xòe tay thẳng hơn chút để mình đếm chuẩn nhé.",
+        "Mắt mình chưa nhìn rõ tay bạn lắm, bạn đưa tay lên cao chút để mình xem nhé.",
+        "Tay bạn đang bị khuất góc nhìn của mắt mình rồi, bạn xoay lòng bàn tay về phía mình một chút nha.",
+        "Mắt mình hơi khó nhìn các ngón tay rồi, bạn xòe tay thẳng hơn chút để mình đếm chuẩn nhé.",
     ),
 }
 NUMBER = ("Đây là số %d nha.", "Mình đọc được số %d đó.", "Số %d nè bạn.")  # written on what somebody shows
@@ -95,9 +95,9 @@ GESTURE_READY_SAY = (
 )
 GESTURE_READY = GESTURE_READY_SAY[0]
 NO_GESTURE_SAY = (
-    "Mình biết làm động tác đó, mà lúc này chưa làm được thôi. Lát nữa bạn rủ mình lại nhé.",
-    "Động tác đó mình làm được, nhưng giờ đang tạm nghỉ tay chút rồi. Chút nữa mình làm cho bạn xem nha.",
-    "Mình rành động tác đó lắm, tiếc là bây giờ chưa thực hiện được. Hẹn bạn lát nữa nhé.",
+    "Tay mình đang hơi vướng chút nên chưa làm động tác đó ngay được, bạn đợi mình xíu rồi rủ lại nha!",
+    "Nhịp này tay mình chưa kịp giơ lên làm động tác đó rồi, chút nữa bạn rủ mình thử lại nhé!",
+    "Ơ, tay mình đang tạm nghỉ một chút nên chưa làm động tác đó được, lát nữa bạn gọi mình làm cho xem nha!",
 )
 NO_GESTURE = NO_GESTURE_SAY[0]
 NO_RUN_SAY = (
@@ -107,9 +107,9 @@ NO_RUN_SAY = (
 )
 NO_RUN = NO_RUN_SAY[0]
 NO_SCENE_VISION_SAY = (
-    "Lúc này mình chưa nhìn rõ vật hay màu sắc đó qua camera được, bạn kể cho mình nghe hoặc lát nữa có mạng mình xem giúp bạn nhé.",
-    "Giờ mình chưa xem kỹ được món đó đang trông thế nào đâu, bạn mô tả sơ cho mình đoán thử đi.",
-    "Mình chưa nhìn rõ được chi tiết đó lúc này rồi, bạn kể cho mình nghe xem nó giống cái gì nha.",
+    "Mắt mình vừa nhìn hơi mờ một chút nên chưa thấy rõ món đó, bạn mô tả thêm giúp mình với nhé!",
+    "Chỗ này mắt mình chưa soi kỹ được trông nó thế nào, bạn kể sơ cho mình đoán thử đi!",
+    "Lượt này mắt mình nhìn chưa rõ lắm, bạn đưa lại gần hơn hoặc kể cho mình nghe xem nó giống cái gì nha?",
 )
 NO_SCENE_VISION = NO_SCENE_VISION_SAY[0]
 RIDDLE_LAUGH = (

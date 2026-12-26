@@ -135,8 +135,9 @@ def test_what_is_not_done_later_is_not_promised(arms):
 
 
 @pytest.mark.parametrize("states,said", [
-    (["waiting", "waiting", "running"], sayings.PROMISED_GESTURE["heart"]), (["waiting", "completed"], sayings.PROMISED_GESTURE["heart"]),
-    (["waiting", "not_started"], "Chưa được."), (["waiting", "cancelled"], None)])
+    (["waiting", "waiting", "running"], sayings.WITH_GESTURE["heart"]),
+    (["waiting", "completed"], sayings.WITH_GESTURE["heart"]),
+    (["waiting", "not_started"], ("Chưa được.",)), (["waiting", "cancelled"], ())])
 def test_its_own_sentence(monkeypatch, states, said):
     monkeypatch.setattr(voice, "AFTER_POLL_S", .01)
     states = list(states)
@@ -149,7 +150,10 @@ def test_its_own_sentence(monkeypatch, states, said):
         return busy.pop(0)  # somebody still speaks, then it is said
     params = types.SimpleNamespace(tool_call_id="c", llm=types.SimpleNamespace(remark=remark))
     asyncio.run(voice.follow_promise(types.SimpleNamespace(), params, "p", "heart"))
-    assert heard == ([said] * 2 if said else [])
+    if said:
+        assert len(heard) == 2 and heard[0] in said and heard[1] == heard[0]
+    else:
+        assert heard == []
 
 
 def test_the_chain_from_the_tool_to_the_sentence(monkeypatch, arms):
@@ -186,4 +190,5 @@ def test_the_chain_from_the_tool_to_the_sentence(monkeypatch, arms):
                 break
             await asyncio.sleep(.02)
     asyncio.run(talk())
-    assert heard == [(sayings.PROMISED_GESTURE["cool_pose"], "g2")] and arms.backends.played() == ["determined", "cool_pose"]
+    assert len(heard) == 1 and heard[0][0] in sayings.WITH_GESTURE["cool_pose"] and heard[0][1] == "g2"
+    assert arms.backends.played() == ["determined", "cool_pose"]

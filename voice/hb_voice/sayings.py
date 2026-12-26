@@ -49,30 +49,30 @@ class Search(NamedTuple):
 # Said while it has to search on, in this order: the first one fits what the robot does just then, the second says that nothing was found
 # yet, the later ones that it takes long. None of them may claim that something was seen or done, or that it is nearly over.
 SEARCHING = Search(
-    front=("Để mình nhìn kỹ hơn một chút nha.", "Chỗ này mình coi kỹ chút nha.", "Khoan nha, mình nhìn thêm cho chắc.", "Đợi mình xíu, mình đang ngó kỹ nè.",
+    front=("Để mình nhìn kỹ hơn một chút nha.", "Mắt mình đang nhìn kỹ phía trước thêm một chút.", "Khoan nha, mình nhìn thêm cho chắc.", "Đợi mình xíu, mình đang ngó kỹ nè.",
         "Cho mình thêm chút xíu để coi kỹ nha."),
     around=("Để mình quay qua mấy phía coi thử nha.", "Mình ngó sang hướng khác thử nha.", "Chờ mình nhìn qua mấy phía nha.",
-        "Đổi góc nhìn chút, mình coi tiếp nha.", "Để mình nhìn quanh một chút nha.", "Đợi xíu, mình tìm quanh đây nha.",
+        "Đổi hướng xem mắt mình có dễ thấy hơn không.", "Để mình nhìn quanh một chút nha.", "Đợi xíu, mình tìm quanh đây nha.",
         "Mình xoay qua chỗ khác tìm thử nha."),
-    more=("Chưa thấy, mình tìm tiếp nha.", "Mình coi một lúc rồi mà chưa thấy.", "Chưa ra nữa, để mình ngó thêm nha.", "Hơi khó tìm à nha, mình coi tiếp nè.",
+    more=("Chưa thấy, mình tìm tiếp nha.", "Mình coi một lúc rồi mà chưa thấy.", "Chưa ra nữa, để mình ngó thêm nha.", "Vẫn chưa thấy đâu, để mình xem tiếp.",
         "Đợi mình tí nha, mình chưa tìm xong.", "Mình vẫn đang tìm, bạn chờ mình chút nha.", "Ủa, chưa thấy ta, để mình ngó tiếp nha.",
         "Từ từ nha, mình còn đang kiếm nè."),
     long=("Lâu hơn mình tưởng, bạn thông cảm nha.", "Cảm ơn bạn đã chờ, mình còn đang tìm nha.", "Kiếm nãy giờ chưa ra, mà mình chưa chịu thua đâu.",
-        "Ca này khó à nha, để mình tìm thêm.", "Nãy giờ mình vẫn chưa thấy, để tìm thêm nha.", "Để bạn đợi lâu quá, mình vẫn đang tìm nè.",
+        "Lượt này hơi lâu, mắt mình vẫn đang ráng tìm tiếp.", "Nãy giờ mình vẫn chưa thấy, để tìm thêm nha.", "Để bạn đợi lâu quá, mình vẫn đang tìm nè.",
         "Tìm hơi lâu rồi, bạn kiên nhẫn với mình nha.", "Khó thiệt chứ, mình vẫn đang ráng tìm nè."))
 
 # ---------------------------------------------------------------- it thinks about an answer
 # Said while a model works on the answer. True whatever comes then: no question, no claim to know it. "talk" also follows a sad question,
 # so nothing there is merry or praises it.
 THINKING = {
-    "maths": ("Ừm, để mình nghĩ xíu nha.", "Bài này hay đó, chờ mình nhẩm chút.", "À, câu này thú vị à nha.", "Để mình tính cẩn thận nha.",
-        "Khoan nha, mình đang nhẩm nè.", "Cho mình nhẩm xíu nha bạn.", "Ừm, mình tính từ từ nha.", "Bài này phải nghĩ kỹ à nha.",
-        "Ồ, toán nè, để mình tính.", "Đợi mình tính cho chắc nha.", "Hừm, mình tính từng bước nha.", "Rồi, mình bắt đầu nhẩm nè."),
-    "talk": ("Ừm, để mình nghĩ chút nha.", "À, chờ mình xíu nha.", "Ừm, mình nghĩ một chút nè.", "Để mình ngẫm chút nha.",
-        "Khoan, cho mình nghĩ đã nha.", "Ừ, bạn đợi mình xíu nha.", "Ừm, đợi mình một chút thôi nha.", "À, cho mình suy nghĩ chút nha.",
-        "Mình nghe rồi, chờ mình xíu nha.", "Ừ, mình nghe nè, đợi chút nha.", "Để mình nghĩ cho kỹ nha.", "Dạ, để mình nghĩ xíu ha."),
-    "long": ("Mình vẫn đang nghĩ, đợi xíu nha.", "Cho mình thêm chút xíu nữa nha.", "Mình nghĩ thêm chút nữa nha.", "Bạn đợi mình thêm xíu nha.",
-        "Ừm, mình còn đang nghĩ nè.", "Mình chưa nghĩ xong, chờ mình nha.")}
+    "maths": ("Ừm, để mình nghĩ xíu nha.", "Để mình nhẩm phép này.", "Mình tính từng phần một.", "Để mình tính cẩn thận nha.",
+        "Chờ mình nhẩm một chút.", "Mình xem kỹ phép tính này chút.", "Ừm, mình tính từ từ nha.", "Phép này mình tính kỹ một chút.",
+        "Ồ, toán nè, để mình tính.", "Đợi mình tính cho chắc nha.", "Hừm, mình tính từng bước nha.", "Để mình nhẩm lại cho chắc."),
+    "talk": ("Ừm, để mình nghĩ một chút.", "À, chờ mình xíu nha.", "Mình đang nghĩ cách trả lời.", "Để mình ngẫm chút nha.",
+        "Cho mình một chút để suy nghĩ.", "Mình nghĩ kỹ một chút đã.", "Bạn đợi mình một chút nhé.", "À, cho mình suy nghĩ chút nha.",
+        "Mình đang suy nghĩ về câu vừa rồi.", "Chờ mình nghĩ thêm một chút.", "Để mình nghĩ cho kỹ nha.", "Dạ, để mình nghĩ xíu ha."),
+    "long": ("Mình vẫn đang suy nghĩ.", "Cho mình thêm chút xíu nữa nha.", "Mình nghĩ thêm chút nữa nha.", "Cảm ơn bạn đã đợi.",
+        "Ừm, mình còn đang nghĩ nè.", "Mình cần thêm chút thời gian để nghĩ.")}
 
 # ---------------------------------------------------------------- the end of a search
 FOUND = {
@@ -193,7 +193,8 @@ WITH_GESTURE = {
     "cool_pose": (
         "Chụp tấm hình nha!",
         "Một hai ba, cười tươi nào!",
-        "Tạo dáng xong rồi, chụp nhanh kẻo hết ngầu nha!",
+        "Bạn chọn góc chụp đi, mình tạo dáng cho.",
+        "Nào, chuẩn bị máy ảnh nhé!",
     ),
     "determined": (
         "Cố lên nào!",
@@ -206,9 +207,6 @@ WITH_GESTURE = {
         "Mình gửi quà cho bạn nè, vui nhé!",
     ),
 }
-PROMISED_GESTURE = {  # a gesture that was promised begins
-    "wave": "Chào cả nhà nha!", "heart": "Tặng bạn một trái tim nè!", "handshake": "Rất vui được gặp bạn nha!",
-    "cool_pose": "Tới lượt tạo dáng ngầu nè!", "determined": "Cố lên nào!", "give_gift": "Một món quà dành cho bạn nè!"}
 INSTEAD = {"heart": ("Mình cũng quý bạn lắm nha!",)}  # when the arm cannot move now; a greeting is the same without it
 NO_GESTURE = "Mình chưa làm động tác đó được, bạn đợi mình xíu rồi thử lại nha."
 
@@ -257,12 +255,12 @@ WAY_PERSON = (
     "Mình dừng lại chờ bạn nè, bạn qua một bên giúp mình nhé.",
     "Phiền bạn né qua một chút cho mình đi nha.",
     "Cho mình qua chút nha bạn.",
-    "Ơ, bạn đứng ngay lối mình đi rồi, né giúp mình xíu nha.",
+    "Mình đang chờ phía sau, bạn cho mình qua với.",
     "Xin lỗi bạn, mình cần đi qua chỗ này một chút.",
     "Mình chưa qua được, bạn xích qua giúp mình xíu nha.",
     "Dạ, bạn cho mình xin lối đi nha.")
 WAY_PERSON_AGAIN = (
-    "Lại có người phía trước rồi, nhường mình chút nha.",
+    "Lối phía trước vẫn chưa trống, bạn nhường mình chút nhé.",
     "Vẫn chưa qua được nè, bạn nhích qua chút cho mình với nha.",
     "Bạn né chút cho mình qua với nha.")
 WAY_THING = (
@@ -273,25 +271,25 @@ WAY_THING = (
     "Mình dừng lại vì phía trước có đồ, bạn giúp mình nha.",
     "Đường bị chắn rồi, bạn dọn lối giúp mình với.",
     "Khoan, có vật gì ngay lối đi, bạn dời giúp mình nhé.",
-    "Kẹt đường rồi bạn ơi, dẹp giúp mình chút nha.",
+    "Mình cần thêm chút khoảng trống để bước qua.",
     "Mình chưa qua được, bạn mở lối giúp mình nha.",
     "Nhờ bạn dẹp đồ phía trước giúp mình xíu nha.")
 WAY_THING_AGAIN = (
-    "Lại vướng đồ rồi, bạn dời giùm cho mình đi qua nha.",
+    "Lối vẫn còn vướng nên mình đứng chờ ở đây nhé.",
     "Có đồ chắn nữa rồi, bạn coi giúp mình nha.",
     "Vẫn còn đồ chắn trước mặt nè, bạn dẹp giúp mình nha.")
 WAY_NAMED = (
     "Có {it} chắn đường rồi, bạn dời ra giúp mình nhé.",
-    "Ơ, {it} ở ngay lối mình đi, bạn lấy ra giúp mình nha.",
-    "Mình bị vướng {it} rồi, bạn dẹp qua một bên giúp mình với.",
+    "{it} ở ngay lối đi, bạn giúp mình chừa thêm chỗ nhé.",
+    "Mình dừng trước {it}, nếu tiện bạn dời sang một bên giúp mình nha.",
     "Phía trước có {it}, bạn dịch ra một chút cho mình qua nhé.")
 WAY_FIXED = (   # nobody carries a cabinet away for a robot
-    "Phía trước vướng {it} nên mình dừng ở đây nha, mình chưa biết đi vòng.",
-    "Mình tới trước {it} rồi, không đi thẳng tới được nữa bạn ơi.")
+    "Mình dừng trước {it} vì lối này chưa đủ rộng cho chân mình đi qua.",
+    "Mình tới sát {it} rồi, không bước thẳng tới được nữa bạn ơi.")
 # "podium" and "bench" were a desk, but also a black mat: no name, and nobody is asked to carry it away.
 WAY_UNSURE = (
-    "Phía trước vướng đồ nên mình dừng ở đây nha, mình chưa biết đi vòng.",
-    "Lối trước mặt bị chắn rồi, mình chưa đi vòng được bạn ơi.")
+    "Phía trước bị chắn nên mình dừng ở đây chờ lối trống nhé.",
+    "Chỗ này chưa bước qua được, mình đứng đây chờ chút nha.")
 # Arrived in front of the desk that carries the object. The rest of the sentence shows it: "nó đây nè."
 AT_FURNITURE = (
     "Tới nơi rồi nè, vướng {it} nên mình đứng đây thôi nha, ",
@@ -456,7 +454,7 @@ def _flat(*groups) -> tuple[str, ...]:
 # Their sound is made in advance, in this order. The others hold a name or a number, or are rare.
 PREPARED = _flat(
     *TAKEN.values(), *INTRO.values(), *GREETING.values(), CHECK_IN, GOODBYE, *SEARCHING, STOPPED, *(FOUND[status] for status in ("found", "found_near", "found_far", "arrived", "arrived_again")), TURNING,
-    WAY_PERSON, WAY_PERSON_AGAIN, WAY_THING, WAY_THING_AGAIN, ROOM_PERSON, ROOM_THING, PROMISED_GESTURE.values(), TROUBLE, NOT_POINTED,
+    WAY_PERSON, WAY_PERSON_AGAIN, WAY_THING, WAY_THING_AGAIN, ROOM_PERSON, ROOM_THING, TROUBLE, NOT_POINTED,
     DEAF.values(), STOPPING, LOWERING, IDLE, ARM_DOWN, LAP, NOT_DONE, STILL, REPEATED, CAN, HURRY, WHICH_SIDE, NO_GESTURE, *INSTEAD.values(),
     *WITH_GESTURE.values(), *THINKING.values())
 

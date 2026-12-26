@@ -228,6 +228,24 @@ def test_v4_persona_roleplay_scopes_quotes_and_exits_on_identity_question():
     )[0]
 
 
+def test_v4_structured_fallbacks_are_natural_and_non_overlapping():
+    st = v3.DialogueState()
+    food = v3.safe_chat_fallback("food_check", st, turn=0)
+    assert ("không ăn" in food.lower() or "hông ăn" in food.lower()) and ("pin" in food.lower() or "điện" in food.lower())
+    body = v3.safe_chat_fallback("chat", st, reason="robot_body_or_waiter_claim", turn=0)
+    assert "robot" in body.lower() and ("pin" in body.lower() or "điện" in body.lower() or "nhân viên" in body.lower())
+    eye = v3.safe_chat_fallback("chat", st, reason="vision_blind_claim", turn=0)
+    assert "mắt" in eye.lower()
+    act = v3.safe_chat_fallback("chat", st, reason="unexecuted_action_promise", turn=0)
+    assert "tay chân" in act.lower() or "tự làm" in act.lower()
+    stall = v3.safe_chat_fallback("chat", st, reason="empty", turn=0)
+    assert "lúc này mình chưa trả lời được" not in stall.lower()
+    unknown = v3.safe_chat_fallback("chat", st, reason="v3_judge_unsupported", turn=0)
+    assert "mình hiểu rồi" not in unknown.lower() and "lúc này mình chưa trả lời được" not in unknown.lower()
+    assert v3.history_has_options([{"role": "user", "content": "Mình đang phân vân sách tranh hay bộ xếp hình"}])
+    assert not v3.history_has_options([{"role": "user", "content": "Xin chào bạn"}])
+
+
 def test_v4_persona_greeting_with_disclosure_keeps_the_second_intent():
     def llm(messages, **kw):
         prompt = messages[0]["content"]

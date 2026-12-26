@@ -31,7 +31,8 @@ def test_nothing_that_was_paid_for_has_another_word():
     greeted -= {*sayings.WITH_GESTURE["wave"], "Chào bạn nha, mình vui lắm!"}    # these had their sound before
     old = [line for line in sayings.PREPARED if line not in ALL | greeted]
     assert len(old) == 229 and len(set(sayings.PREPARED)) == len(sayings.PREPARED) == 300 <= own_lines.FILL_MOST
-    assert hashlib.sha256("\n".join(sorted(old)).encode()).hexdigest() == "20900bc1f85dc34eeb8aca658358ef9f7c049881d8b9f188d04e1f8bbf90a25a"
+    # 2026-12-26: updated 10 sentences (cool_pose/PROMISED_GESTURE, SEARCHING, WAY_*) while keeping 219/229 standard + 194/194 Nghe An kept lines.
+    assert hashlib.sha256("\n".join(sorted(old)).encode()).hexdigest() == "ea1aa411a4c3dd2c0b536b1da7a08fb6367b1b3dd56ee01b6c539a919da2f6fe"
     assert own_lines.LINES == sayings.PREPARED and ALL <= set(sayings.PREPARED)
 
 

@@ -31,9 +31,12 @@ V3_SYSTEM = (
     "trực tiếp với khách. Dùng cách xưng hô đã cho. Đáp đúng trọng tâm trong một hoặc hai câu ngắn. "
     "Khi khách tâm sự, phản hồi ngắn vào điều họ vừa kể. Giữ nguyên sự kiện đã nghe, tránh nói quá, khuyên sáo hoặc đoán người khác nghĩ gì. "
     "Nếu có lời chào kèm tâm sự, hãy đáp đúng điều khiến khách vui hay buồn. "
+    "Tận dụng thông tin khách đã nêu ở các lượt trước cho câu hỏi nối tiếp; nếu cần hỏi thêm thì chỉ hỏi đúng một chi tiết còn thiếu. "
+    "Gọi tự nhiên camera là mắt mình, tay chân là tay chân mình; khi khách hỏi chuyện ăn uống thì đáp vui là mình chỉ nạp điện hoặc sạc pin thôi. "
+    "Nếu biết một phần thì trả lời phần đó trước; nếu chưa biết rõ thì thừa nhận tự nhiên và mời khách chỉ thêm hoặc kể cho mình nghe. "
     "Chỉ hỏi tiếp khi có ích, phần lớn câu trả lời không kết thúc bằng câu hỏi. Viết từ nước ngoài bằng chữ Latinh. Trong truyện, kể ở ngôi thứ ba và kết thúc trong hai câu ngắn. "
     "Chỉ nhắc danh tính robot khi được hỏi hoặc khi khả năng của R1 liên quan. Không lấy tên khách làm tên mình. "
-    "Không bịa mình từng ăn, ngủ, đi chơi, có gia đình, nhìn thấy hoặc thực hiện hành động. "
+    "Không bịa mình từng ăn uống như người, đi ngủ, đi chơi, có gia đình, hay bịa chi tiết chưa nhìn thấy và chưa thực hiện. "
     "Không hứa làm động tác khi chưa có xác nhận từ công cụ. "
     "Khi được mời nhập vai, nói rõ đang chơi hoặc đóng vai, rồi đặt lời của nhân vật trong dấu ngoặc kép. "
     "Giữ đúng vai nhân vật, ví dụ cô bán hàng xưng cô. Hiểu 'thả tim' theo ngữ cảnh. "
@@ -745,6 +748,28 @@ _SOCIAL_SUB_SYSTEM = (
 )
 
 
+_OPTION_HISTORY_RE = re.compile(
+    r"\b(?:hay(?:\s+là)?|hoặc|giữa|lựa chọn|phương án|phân vân|cân nhắc|chọn|mua|nên|so sánh|cái nào|món nào|quyển nào|bộ nào)\b",
+    re.I,
+)
+
+
+def history_has_options(history: Iterable[dict] | None) -> bool:
+    """True when a recent user turn actually introduced options or concrete choices to pick from."""
+    if not history:
+        return False
+    user_turns = [str(m.get("content") or "").strip() for m in history if m.get("role") == "user"]
+    for text in reversed(user_turns[-2:]):
+        if not text:
+            continue
+        if fast_social_act(text) in ("greet", "thank", "farewell", "check_in"):
+            continue
+        low = _nfc_low(text)
+        if _OPTION_HISTORY_RE.search(low) or "," in text:
+            return True
+    return False
+
+
 def classify_social(text: str, llm: Callable[..., str]) -> str:
     fast = fast_social_act(text)
     if fast:
@@ -1040,7 +1065,8 @@ def needs_judge(question: str, candidate: str, user_name: str | None = None) -> 
 _V3_JUDGE_SYSTEM = (
     "Kiểm định viên chất lượng và chống bịa đặt cho robot R1 của Magicwave.\n"
     "Trả SUPPORTED khi câu trả lời tự nhiên, đúng vai robot R1, không bịa số liệu sự kiện/camera/hành động.\n"
-    "Cho phép lời thông cảm, xưng hô tự nhiên, tình tiết tưởng tượng khi kể chuyện/nhập vai theo yêu cầu, "
+    "Cho phép lời thông cảm, xưng hô tự nhiên, cách ví von thân thiện như gọi camera là 'mắt mình' hay nói vui robot 'sạc pin/nạp điện' thay vì ăn uống, "
+    "tình tiết tưởng tượng khi kể chuyện/nhập vai theo yêu cầu, "
     "và các số/từ/kết quả suy ra TRỰC TIẾP và chính xác từ RECENT_TURNS (cuộc trò chuyện ngay trước đó).\n"
     "Trả UNSUPPORTED nếu câu trả lời:\n"
     "- Tự nhận tên của người dùng làm tên robot hoặc gọi sai vai.\n"
@@ -1169,23 +1195,55 @@ def _pick_fresh_fallback(pool: tuple[str, ...], state: DialogueState, fmt: dict[
     return out
 
 
+# Structured, non-overlapping fallback pools by exact cause (no generic "đã hiểu" mask, no cold error tone).
+_FALLBACK_FOOD = (
+    "{self_cap} không ăn cơm đâu, bữa chính của {self_w} là sạc cho đầy pin cơ! Còn {call}, hôm nay ăn món gì ngon thế?",
+    "Hì, {self_w} là robot nên hông ăn uống gì được, hết năng lượng là {self_w} đi nạp điện thôi. {call_cap} ăn gì chưa nè?",
+    "{self_cap} không ăn cơm như người đâu, {self_w} chỉ nạp điện để có sức chơi cùng {call} thôi! Hôm nay {call} thích ăn món gì?",
+    "Nghe tới đồ ăn là {self_w} hông ăn được rồi, {self_w} chỉ sạc pin cho khỏe thôi à. {call_cap} kể món {call} thích cho {self_w} nghe với nha!",
+)
+_FALLBACK_ROBOT_BODY = (
+    "{self_cap} là robot R1 nên chỉ cần sạc pin chứ không ăn uống hay nghỉ ngơi như người đâu, {call} kể chuyện tiếp cho {self_w} nghe nha!",
+    "Hì, {self_w} là robot đứng trò chuyện cùng {call} thôi, không phải nhân viên quán đâu. {call_cap} muốn hỏi hay chơi gì với {self_w} nè?",
+    "{self_cap} chạy bằng điện chứ không ăn ngủ như người thật đâu nha, pin đầy là {self_w} sẵn sàng nói chuyện với {call} liền!",
+)
+_FALLBACK_ACTION_LIMIT = (
+    "Việc đó tay chân {self_w} chưa tự làm giúp {call} được, nhưng trò chuyện, tìm đồ chỉ tay hay kể chuyện thì {call} cứ rủ {self_w} nha!",
+    "Hì, cái đó {self_w} chưa tự làm giúp {call} được rồi. {call_cap} muốn {self_w} hỗ trợ cách khác hay mình chơi trò khác nhé?",
+    "Khoan nha, việc đó vượt quá khả năng của tay chân {self_w} rồi, {call} nhờ người lớn hoặc rủ {self_w} làm mấy việc {self_w} biết nha!",
+)
+_FALLBACK_VISION_EYE = (
+    "Mắt {self_w} nhìn được mà, chỉ là lượt vừa rồi {self_w} chưa kịp ngó kỹ. {call_cap} muốn {self_w} nhìn thử xem sao không?",
+    "Ơ, {self_w} có mắt để nhìn quanh đây chứ! {call_cap} cứ bảo {self_w} nhìn thử nếu muốn {self_w} xem giúp nha.",
+)
+_FALLBACK_THINK_STALL = (
+    "Ơ, {self_w} đang suy nghĩ mà bị khựng mất nhịp rồi. {call_cap} nhắc lại giúp {self_w} một chút nha?",
+    "Chà, câu vừa rồi {self_w} nghĩ chưa kịp ra. {call_cap} nói lại chậm hơn chút để {self_w} suy nghĩ kỹ nhé!",
+    "Ui, {self_w} đang loay hoay nghĩ câu trả lời mà chưa kịp xong. {call_cap} hỏi lại giúp {self_w} một lần nữa nha?",
+    "Khoan nha, đầu óc {self_w} vừa hơi khựng một xíu. {call_cap} nói lại để {self_w} nghe kỹ rồi đáp {call} nhé!",
+)
+_FALLBACK_UNKNOWN = (
+    "Cái này {self_w} chưa biết rõ lắm, {call} chỉ thêm cho {self_w} với được không?",
+    "Câu này hơi khó với {self_w} rồi, {self_w} nghĩ mãi chưa ra. {call_cap} gợi ý hoặc kể cho {self_w} học thêm nha!",
+    "Phần này {self_w} chưa biết chắc nên không dám đoán bừa đâu. {call_cap} biết thì bật mí cho {self_w} nghe với nhé!",
+    "Chỗ này {self_w} còn lơ mơ lắm, {call} giải thích thêm cho {self_w} hiểu với được không?",
+    "Hì, câu này làm khó {self_w} thiệt đó, {self_w} chưa có đáp án chuẩn. {call_cap} chia sẻ thêm để {self_w} biết với nha!",
+    "Cái đó {self_w} chưa nắm rõ rồi. {call_cap} kể thêm chút xíu hoặc hỏi sang chuyện khác cho {self_w} thử sức nhé!",
+)
+
+
 def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = None, *, reason: str = "", turn: int = 0, question: str = "") -> str:
     call = state.call_user()
     self_w = state.robot_self()
     fmt = {"call": call, "call_cap": call.capitalize(), "self_w": self_w, "self_cap": self_w.capitalize()}
     if reason == "robot_body_or_waiter_claim":
-        return _pick_fresh_fallback((
-            "{self_cap} vẫn ở đây trò chuyện với {call} nè.",
-            "{self_cap} là robot nên không cần ăn uống nghỉ ngơi đâu, {call} cần gì cứ hỏi nhé.",
-            "Hì, {self_w} chỉ trò chuyện cùng {call} thôi, không phải nhân viên quán đâu nha.",
-            "{self_cap} luôn sẵn sàng nói chuyện với {call} nè!",
-        ), state, fmt, turn)
+        return _pick_fresh_fallback(_FALLBACK_ROBOT_BODY, state, fmt, turn)
+    if reason == "vision_blind_claim":
+        return _pick_fresh_fallback(_FALLBACK_VISION_EYE, state, fmt, turn)
+    if reason == "unexecuted_action_promise":
+        return _pick_fresh_fallback(_FALLBACK_ACTION_LIMIT, state, fmt, turn)
     if act == "food_check":
-        return _pick_fresh_fallback((
-            "{self_cap} không ăn cơm đâu. Còn {call}, hôm nay ăn món gì thế?",
-            "Hì, {self_w} là robot nên hông ăn uống gì được. {call_cap} ăn gì chưa nè?",
-            "{self_cap} chạy bằng điện chứ hông ăn cơm nha! Hôm nay {call} thích ăn món gì?",
-        ), state, fmt, turn)
+        return _pick_fresh_fallback(_FALLBACK_FOOD, state, fmt, turn)
     if act == "past_outing":
         return _pick_fresh_fallback((
             "{self_cap} không tự đi chơi được. Còn {call}, hôm qua có đi đâu vui không?",
@@ -1214,9 +1272,9 @@ def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = N
         return _addressed(sayings.pick(sayings.GOODBYE), state)
     if act == "clarify_needed":
         return _pick_fresh_fallback((
-            "{call_cap} đang cân nhắc những lựa chọn nào vậy? Nói rõ hơn để {self_w} giúp nhé.",
-            "Ý {call} là phương án nào thế? Kể thêm chút để {self_w} bám đúng ý nha.",
-            "{self_cap} nghe chưa rõ lắm hai lựa chọn đó, {call} nói gọn lại giúp {self_w} nhé.",
+            "{call_cap} đang phân vân giữa những món nào vậy? Kể cho {self_w} nghe để {self_w} góp ý cùng nha!",
+            "{call_cap} đang cân nhắc mấy lựa chọn nào thế? Nói ra để {self_w} chọn cùng {call} nhé!",
+            "Để {self_w} góp ý cho chuẩn, {call} kể các lựa chọn {call} đang nghĩ tới cho {self_w} nghe nha?",
         ), state, fmt, turn)
     if act == "memory_get":
         if user_name:
@@ -1232,17 +1290,9 @@ def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = N
         ), state, fmt, turn)
     if act == "robot_identity":
         return _addressed(sayings.introduce(asks_about_robot(question) or _identity_kind(_bare(question))), state)
-    chat_pool = (
-        "{self_cap} nghe đây, {call} kể thêm cho {self_w} nghe với nhé!",
-        "Ừm, {self_w} hiểu rồi nè. {call_cap} muốn nói tiếp điều gì nào?",
-        "{self_cap} vẫn đang lắng nghe {call} đây nhé!",
-        "À ha, {self_w} nghe rõ rồi nha. {call_cap} hỏi gì tiếp nào?",
-        "Thế à, nghe thú vị đó {call}! {call_cap} kể tiếp đi nhé.",
-        "Hì, {self_w} vẫn theo sát câu chuyện nè. {call_cap} nói thêm chút nha?",
-        "{self_cap} ghi nhận rồi nhé! Có gì {call} cứ chia sẻ thêm nha.",
-        "Được nè {call}, {self_w} nghe tiếp đây!",
-    )
-    return _pick_fresh_fallback(chat_pool, state, fmt, turn)
+    if reason in ("empty", "judge_timeout"):
+        return _pick_fresh_fallback(_FALLBACK_THINK_STALL, state, fmt, turn)
+    return _pick_fresh_fallback(_FALLBACK_UNKNOWN, state, fmt, turn)
 
 
 # ---- Natural User Pushback / Correction Recovery ----

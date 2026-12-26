@@ -284,7 +284,7 @@ async def follow_promise(controller, params, task_id, gesture_id):
         began = state.get("status") in ("running", "completed")
         if began:
             controller._voice_owned_active = True
-        text = sayings.PROMISED_GESTURE[gesture_id] if began else (state.get("result") or {}).get("answer") or sayings.pick(sayings.TROUBLE)
+        text = sayings.pick(sayings.WITH_GESTURE[gesture_id]) if began else (state.get("result") or {}).get("answer") or sayings.pick(sayings.TROUBLE)
         end = time.monotonic() + (3. if began else REMARK_S)  # the gesture is short
         while remark is not None and time.monotonic() < end:
             if await remark(text, params.tool_call_id) is not False:

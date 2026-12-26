@@ -80,10 +80,39 @@ class TalkTest(unittest.TestCase):
         self.assertIsNotNone(ask(local_talk.LocalTalk(Model(domain="math")), "Mình có 12 cái kẹo cho bạn 5 cái còn mấy cái?")[0])
 
     def test_a_rejected_or_missing_answer_becomes_a_stock_sentence(self):
-        for model in (Model(judge="UNSUPPORTED"), Model("Mình vừa lấy cái cốc cho bạn rồi."), local_talk.no_model):
-            said, _ = ask(local_talk.LocalTalk(model), "Hôm nay bạn có vui không?")
-            self.assertTrue(said)
-            self.assertNotEqual(said, getattr(model, "text", None))
+        unsupported, _ = ask(local_talk.LocalTalk(Model(judge="UNSUPPORTED")), "Vì sao trời có cầu vồng?")
+        self.assertTrue(unsupported)
+        self.assertNotIn("mình hiểu rồi", unsupported.lower())
+        self.assertNotIn("lúc này mình chưa trả lời được", unsupported.lower())
+
+        action_claim, _ = ask(local_talk.LocalTalk(Model("Mình vừa lấy cái cốc cho bạn rồi.")), "Hôm nay bạn có vui không?")
+        self.assertNotEqual(action_claim, "Mình vừa lấy cái cốc cho bạn rồi.")
+        self.assertIn("chưa", action_claim.lower())
+
+        blind_claim, _ = ask(local_talk.LocalTalk(Model("Mình không có camera nên không nhìn được.")), "Hôm nay bạn có vui không?")
+        self.assertIn("mắt", blind_claim.lower())
+
+        stalled, _ = ask(local_talk.LocalTalk(local_talk.no_model), "Hôm nay bạn có vui không?")
+        self.assertTrue(stalled)
+        self.assertNotIn("lúc này mình chưa trả lời được", stalled.lower())
+
+    def test_a_followup_choice_uses_options_from_the_previous_turn_only_when_present(self):
+        model = Model("Nếu bé thích ôm ngủ thì mình chọn mèo bông nha!")
+        talk = local_talk.LocalTalk(model)
+        first = "Mình định mua mèo bông hay cún bông cho bé."
+        ask(talk, first)
+        model.picks["chat"] = "clarify_needed"
+
+        self.assertEqual(ask(talk, "Theo bạn nên chọn cái nào?"), (model.text, "chat"))
+        self.assertTrue(any(any(m["content"] == first for m in messages[1:-1]) for messages in model.asked))
+
+        # After only a greeting (no options named), clarify_needed must still ask for the choices.
+        greet_talk = local_talk.LocalTalk(Model(text="ignored"))
+        ask(greet_talk, "Xin chào bạn")
+        greet_talk._core.v3_llm.picks["chat"] = "clarify_needed"
+        said, why = ask(greet_talk, "Theo bạn nên chọn cái nào?")
+        self.assertEqual(why, "clarify_needed")
+        self.assertTrue(said.endswith(("?", "!")))
 
     def test_tools_stay_with_the_realtime_model(self):
         for text in ("Tìm giúp mình cái cốc", "Dừng lại", "Vẫy tay chào đi", "Bạn nhìn thấy gì trước mặt?", "Mình bị ngã đau quá"):
