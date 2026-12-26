@@ -24,10 +24,11 @@ public:
         clips_[state].push_back(name);
         if (state == "talk") {
             clips_["story"].push_back(name);
-            // Câu trả lời ngắn: chỉ dùng đầu hoặc nhấn nhẹ 1 tay, không vung 2 tay.
+            // Câu trả lời ngắn: chỉ dùng đầu hoặc 1 tay nhẹ nhàng (6 đầu / 6 một tay), không vung 2 tay.
             if (name.rfind("talk_chu_y_", 0) == 0 ||
                 name.rfind("talk_gat_nhe_", 0) == 0 ||
-                name.rfind("talk_nhan_mot_tay_", 0) == 0) {
+                name.rfind("talk_nhan_mot_tay_", 0) == 0 ||
+                name.rfind("talk_mot_tay_chuyen_ben_", 0) == 0) {
                 clips_["short"].push_back(name);
             }
         }
@@ -101,7 +102,9 @@ public:
             pause_s_ = pause(true);
             if (state != "story") {
                 story_two_arm_streak_ = 0;
-                story_head_streak_ = 0;
+            }
+            if (!IsTalkGroup(state)) {
+                talk_head_streak_ = 0;
             }
         }
 
@@ -141,19 +144,20 @@ public:
             if (BaseOf(clip) != last_base) varied.push_back(clip);
         std::vector<std::string> pool = varied.empty() ? choices : varied;
 
-        // Luật nhịp cho chuỗi kể chuyện dài khi đủ khoảng trống phía trước:
-        // - Sau 2 nhịp 2 tay liên tiếp: ép sang 1 tay hoặc chỉ đầu (nghỉ tay).
-        // - Sau 1 nhịp chỉ đầu: ưu tiên quay lại 1 tay hoặc 2 tay để tránh đứng yên quá lâu.
-        if (state == "story" && !head_only) {
+        // Luật nhịp cho các nhóm nói chuyện khi đủ khoảng trống phía trước:
+        // - Kể chuyện: sau 2 nhịp 2 tay liên tiếp thì ép sang 1 tay hoặc chỉ đầu (nghỉ tay).
+        // - Mọi nhóm nói (short, story, agree, decline, talk): sau 1 nhịp chỉ đầu thì ưu tiên
+        //   quay lại clip có tay để tránh chỉ gật/nghiêng đầu nhiều lượt liên tiếp.
+        if (IsTalkGroup(state) && !head_only) {
             std::vector<std::string> rhythmic;
-            if (story_two_arm_streak_ >= 2) {
+            if (state == "story" && story_two_arm_streak_ >= 2) {
                 for (const std::string& clip : pool) {
                     if (StyleOf(clip, player.MovesArms(clip)) != StoryStyle::kTwoArm)
                         rhythmic.push_back(clip);
                 }
-            } else if (story_head_streak_ >= 1) {
+            } else if (talk_head_streak_ >= 1) {
                 for (const std::string& clip : pool) {
-                    if (StyleOf(clip, player.MovesArms(clip)) != StoryStyle::kHeadOnly)
+                    if (player.MovesArms(clip))
                         rhythmic.push_back(clip);
                 }
             }
@@ -161,17 +165,18 @@ public:
         }
 
         last_ = pool[std::uniform_int_distribution<size_t>(0, pool.size() - 1)(rng_)];
-        if (state == "story" && !head_only) {
-            const StoryStyle style = StyleOf(last_, player.MovesArms(last_));
-            if (style == StoryStyle::kTwoArm) {
-                ++story_two_arm_streak_;
-                story_head_streak_ = 0;
-            } else if (style == StoryStyle::kHeadOnly) {
-                ++story_head_streak_;
+        if (IsTalkGroup(state) && !head_only) {
+            const bool moves_arms = player.MovesArms(last_);
+            const StoryStyle style = StyleOf(last_, moves_arms);
+            if (!moves_arms) {
+                ++talk_head_streak_;
                 story_two_arm_streak_ = 0;
+            } else if (state == "story" && style == StoryStyle::kTwoArm) {
+                ++story_two_arm_streak_;
+                talk_head_streak_ = 0;
             } else {
                 story_two_arm_streak_ = 0;
-                story_head_streak_ = 0;
+                talk_head_streak_ = 0;
             }
         }
         player.Trigger(last_);
@@ -186,6 +191,6 @@ private:
     std::string last_;
     float pause_s_ = 0.0f;
     int story_two_arm_streak_ = 0;
-    int story_head_streak_ = 0;
+    int talk_head_streak_ = 0;
     std::minstd_rand rng_{std::random_device{}()};
 };

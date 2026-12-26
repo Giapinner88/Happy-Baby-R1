@@ -325,8 +325,42 @@ void TestNaturalTransitionGap() {
               << " -> " << second_clip << " in " << gap_ticks * kDt << "s)\n";
 }
 
+void TestShortDialogueBalance() {
+    ArmGesturePlayer player;
+    VoiceMannerScheduler sched;
+    SetupLibrary(player, sched);
+    sched.Seed(101);
+    CHECK(sched.Count("short") == 12);
+
+    int head_streak = 0;
+    int arm_count = 0;
+    int head_count = 0;
+    std::vector<std::string> seq;
+    for (int tick = 0; tick < 8000 && seq.size() < 20; ++tick) {
+        const std::string c = Tick(player, sched, "short", true, false);
+        if (!c.empty()) seq.push_back(c);
+    }
+    CHECK(seq.size() == 20);
+    for (const std::string& c : seq) {
+        const auto style = VoiceMannerScheduler::StyleOf(c, player.MovesArms(c));
+        CHECK(style != VoiceMannerScheduler::StoryStyle::kTwoArm);
+        if (style == VoiceMannerScheduler::StoryStyle::kHeadOnly) {
+            ++head_streak;
+            ++head_count;
+            CHECK(head_streak <= 1);
+        } else {
+            head_streak = 0;
+            ++arm_count;
+        }
+    }
+    CHECK(arm_count >= 10 && head_count > 0);
+    std::cout << "[PASS] Short dialogue balance (20 clips: 1-arm=" << arm_count
+              << ", head=" << head_count << ", max_head_streak<=1)\n";
+}
+
 int main() {
     TestStoryRhythmCadence();
+    TestShortDialogueBalance();
     TestMidClipInterruptions();
     TestNaturalTransitionGap();
     std::cout << "voice_manner_scheduler_test OK\n";

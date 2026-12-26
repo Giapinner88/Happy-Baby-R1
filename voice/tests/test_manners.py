@@ -249,6 +249,27 @@ def test_turn_wire_manner_uses_groups_and_keeps_tool_guard():
     turn.taken = True
     assert TurnWire.manner(wire) == ""
 
+    # After inspect_camera finishes capturing, speaking the visual answer may use conversational gestures
+    look_turn = Some(
+        thinking=None, stopped=False, lowered=False, called_off=False, taken=True, acted=True,
+        answer_why="", answer_text="Trước mặt mình là một chiếc ghế gấp và một cái bàn gỗ rất gọn gàng.",
+        text="Trước mặt bạn có gì?", local_text=None, talk_started=None,
+    )
+    look_wire = Some(_running={}, hearing=False, on=True, current=look_turn, _pressed=None,
+                     _last_tool="inspect_camera", _asks=[], _still_thinks=lambda _: False, speaking=lambda: True)
+    assert TurnWire.manner(look_wire) in ("short", "story")
+    # While inspect_camera is still running (or before acted), stay still so photo is sharp
+    look_wire._running = {"look1": time.monotonic()}
+    assert TurnWire.manner(look_wire) == ""
+    look_wire._running = {}
+    look_turn.acted = False
+    assert TurnWire.manner(look_wire) == ""
+    # Body tasks (find_and_point / approach_object) still keep conversational gestures off
+    look_turn.acted = True
+    for body_tool in ("find_and_point", "approach_object", "perform_gesture"):
+        look_wire._last_tool = body_tool
+        assert TurnWire.manner(look_wire) == ""
+
 
 def test_tro_chuyen_assets_have_no_chin_think_and_have_head_fallbacks():
     import numpy as np

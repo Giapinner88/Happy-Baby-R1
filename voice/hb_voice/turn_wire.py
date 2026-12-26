@@ -964,8 +964,11 @@ class TurnWire:
         if self.hearing:
             return "listen"
         turn = self.current if self.on else self._pressed
-        if turn is not None and (turn.stopped or turn.lowered or turn.called_off or getattr(turn, "taken", False)):
-            return ""  # it stands still, lowers its arm, or just confirmed an order whose tool is about to start
+        if turn is not None and (
+            turn.stopped or turn.lowered or turn.called_off
+            or (getattr(turn, "taken", False) and not (getattr(turn, "acted", False) and getattr(self, "_last_tool", None) in LOOK_TOOLS))
+        ):
+            return ""  # it stands still, lowers its arm, or confirmed a body/pending tool (after inspect_camera finishes, gestures may play while answering)
         thinking = turn.thinking if turn is not None else None
         if thinking is not None and thinking.began is not None and not thinking.answered and self._still_thinks(turn):
             return "think"  # also while it says that it thinks

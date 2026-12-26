@@ -72,7 +72,7 @@ gesture_guard_gyro: 3.0
 # Producer magnitude limits; final sender also applies asymmetric RobotSpec limits.
 gesture_head_yaw_max: 0.65
 gesture_head_pitch_max: 0.64
-gesture_head_rate_limit_rad_s: 1.5
+gesture_head_rate_limit_rad_s: 1.9
 # Chỉ áp dụng cho legacy_83; FlatPlus tắt overlay tay.
 gesture_balance_kg: 0.0
 gesture_balance_kv: 0.0
