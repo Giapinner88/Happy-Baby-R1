@@ -107,8 +107,19 @@ public:
     // Không ai chờ cánh tay thì thu êm hơn nữa: xem Retract(calm).
     void SetMannerReturnLimits(const ReturnLimits& limits) {
         manner_limits_ = limits;
-        calm_limits_ = {limits.min_duration_s, 0.4f * limits.max_velocity_rad_s,
-                        0.5f * limits.max_acceleration_rad_s2};
+        if (!calm_custom_) {
+            calm_limits_ = {limits.min_duration_s, 0.4f * limits.max_velocity_rad_s,
+                            0.5f * limits.max_acceleration_rad_s2};
+        }
+    }
+
+    // Thu êm tự nhiên cho cử chỉ hội thoại (khớp tốc độ hạ tay cuối clip ~1.1-1.5s),
+    // có độ trễ tự nhiên vai -> khuỷu -> cổ tay để tránh cảm giác thu cứng hoặc lê thê.
+    void SetMannerCalmLimits(const ReturnLimits& limits) {
+        calm_limits_ = {std::max(1e-3f, limits.min_duration_s),
+                        std::max(1e-3f, limits.max_velocity_rad_s),
+                        std::max(1e-3f, limits.max_acceleration_rad_s2)};
+        calm_custom_ = true;
     }
 
     // Clip nhỏ, chạy một lần, bắt đầu và kết thúc ở default_arm và đầu nhìn thẳng.
@@ -290,83 +301,92 @@ private:
         return out;
     }
 
-    static std::array<float, kNumArm> QuinticBoundary(
-            const std::array<float, kNumArm>& q0,
-            const std::array<float, kNumArm>& dq0,
-            const std::array<float, kNumArm>& q1, float duration_s, float elapsed_s) {
-        const float t = std::clamp(elapsed_s, 0.0f, duration_s);
+    static constexpr std::array<float, kNumArm> kCalmDurScale = {
+        0.86f, 0.86f, 0.94f, 0.94f, 1.00f,
+        0.86f, 0.86f, 0.94f, 0.94f, 1.00f,
+    };
+    static constexpr std::array<float, kNumArm> kCalmVelScale = {
+        1.00f, 1.00f, 1.25f, 1.00f, 1.45f,
+        1.00f, 1.00f, 1.25f, 1.00f, 1.45f,
+    };
+
+    float JointReturnDuration(int j, float duration_s) const {
+        if (!return_stagger_) return duration_s;
+        return std::max(0.35f, duration_s * kCalmDurScale[j]);
+    }
+
+    float JointVelScale(int j) const {
+        return return_stagger_ ? kCalmVelScale[j] : 1.0f;
+    }
+
+    std::array<float, kNumArm> EvalReturn(float elapsed_s) const {
         std::array<float, kNumArm> out{};
         for (int j = 0; j < kNumArm; ++j) {
-            const float delta = q1[j] - q0[j];
-            const float a3 = (10.0f * delta - 6.0f * dq0[j] * duration_s)
-                / (duration_s * duration_s * duration_s);
-            const float a4 = (-15.0f * delta + 8.0f * dq0[j] * duration_s)
-                / (duration_s * duration_s * duration_s * duration_s);
-            const float a5 = (6.0f * delta - 3.0f * dq0[j] * duration_s)
-                / (duration_s * duration_s * duration_s * duration_s * duration_s);
-            out[j] = q0[j] + dq0[j] * t + a3 * t * t * t + a4 * t * t * t * t
+            const float dj = JointReturnDuration(j, return_duration_s_);
+            const float t = std::clamp(elapsed_s, 0.0f, dj);
+            const float delta = return_goal_arm_[j] - return_start_arm_[j];
+            const float v0 = return_start_velocity_[j];
+            const float a3 = (10.0f * delta - 6.0f * v0 * dj) / (dj * dj * dj);
+            const float a4 = (-15.0f * delta + 8.0f * v0 * dj) / (dj * dj * dj * dj);
+            const float a5 = (6.0f * delta - 3.0f * v0 * dj) / (dj * dj * dj * dj * dj);
+            out[j] = return_start_arm_[j] + v0 * t + a3 * t * t * t + a4 * t * t * t * t
                 + a5 * t * t * t * t * t;
         }
         return out;
     }
 
-    float ReturnPeakVelocity(float duration_s) const {
-        float peak = 0.0f;
-        for (int sample = 0; sample <= 100; ++sample) {
-            const float t = duration_s * static_cast<float>(sample) / 100.0f;
-            for (int j = 0; j < kNumArm; ++j) {
-                const float delta = return_goal_arm_[j] - return_start_arm_[j];
-                const float a3 = (10.0f * delta - 6.0f * return_start_velocity_[j] * duration_s)
-                    / (duration_s * duration_s * duration_s);
-                const float a4 = (-15.0f * delta + 8.0f * return_start_velocity_[j] * duration_s)
-                    / (duration_s * duration_s * duration_s * duration_s);
-                const float a5 = (6.0f * delta - 3.0f * return_start_velocity_[j] * duration_s)
-                    / (duration_s * duration_s * duration_s * duration_s * duration_s);
-                const float velocity = return_start_velocity_[j] + 3.0f * a3 * t * t
-                    + 4.0f * a4 * t * t * t + 5.0f * a5 * t * t * t * t;
-                peak = std::max(peak, std::fabs(velocity));
+    bool ReturnWithinLimits(float duration_s) const {
+        const float v_base = Limits().max_velocity_rad_s;
+        const float a_base = Limits().max_acceleration_rad_s2;
+        for (int j = 0; j < kNumArm; ++j) {
+            const float dj = JointReturnDuration(j, duration_s);
+            const float v_lim = v_base * JointVelScale(j);
+            const float a_lim = a_base * JointVelScale(j);
+            const float delta = return_goal_arm_[j] - return_start_arm_[j];
+            const float v0 = return_start_velocity_[j];
+            const float a3 = (10.0f * delta - 6.0f * v0 * dj) / (dj * dj * dj);
+            const float a4 = (-15.0f * delta + 8.0f * v0 * dj) / (dj * dj * dj * dj);
+            const float a5 = (6.0f * delta - 3.0f * v0 * dj) / (dj * dj * dj * dj * dj);
+            for (int sample = 0; sample <= 80; ++sample) {
+                const float t = dj * static_cast<float>(sample) / 80.0f;
+                const float vel = v0 + 3.0f * a3 * t * t + 4.0f * a4 * t * t * t
+                    + 5.0f * a5 * t * t * t * t;
+                const float acc = 6.0f * a3 * t + 12.0f * a4 * t * t + 20.0f * a5 * t * t * t;
+                if (std::fabs(vel) > v_lim || std::fabs(acc) > a_lim) return false;
             }
         }
-        return peak;
-    }
-
-    float ReturnPeakAcceleration(float duration_s) const {
-        float peak = 0.0f;
-        for (int sample = 0; sample <= 100; ++sample) {
-            const float t = duration_s * static_cast<float>(sample) / 100.0f;
-            for (int j = 0; j < kNumArm; ++j) {
-                const float delta = return_goal_arm_[j] - return_start_arm_[j];
-                const float a3 = (10.0f * delta - 6.0f * return_start_velocity_[j] * duration_s)
-                    / (duration_s * duration_s * duration_s);
-                const float a4 = (-15.0f * delta + 8.0f * return_start_velocity_[j] * duration_s)
-                    / (duration_s * duration_s * duration_s * duration_s);
-                const float a5 = (6.0f * delta - 3.0f * return_start_velocity_[j] * duration_s)
-                    / (duration_s * duration_s * duration_s * duration_s * duration_s);
-                const float acceleration = 6.0f * a3 * t + 12.0f * a4 * t * t
-                    + 20.0f * a5 * t * t * t;
-                peak = std::max(peak, std::fabs(acceleration));
-            }
-        }
-        return peak;
+        return true;
     }
 
     void BeginReturn(const std::array<float, kNumArm>& policy_arm) {
         return_start_arm_ = cur_arm_;
+        return_stagger_ = MannerActive() && calm_ && calm_custom_;
         // A sampled gesture can have a high instantaneous command velocity.
         // Carrying it into the return polynomial defeats the configured cap:
         // extending duration cannot lower the polynomial's initial velocity.
         for (int j = 0; j < kNumArm; ++j) {
-            return_start_velocity_[j] = std::clamp(
-                command_velocity_[j], -Limits().max_velocity_rad_s,
-                Limits().max_velocity_rad_s);
+            const float v_lim = Limits().max_velocity_rad_s * JointVelScale(j);
+            return_start_velocity_[j] = std::clamp(command_velocity_[j], -v_lim, v_lim);
         }
         return_goal_arm_ = policy_arm;
-        return_duration_s_ = Limits().min_duration_s;
-        for (int attempt = 0; attempt < 24; ++attempt) {
-            if (ReturnPeakVelocity(return_duration_s_) <= Limits().max_velocity_rad_s
-                && ReturnPeakAcceleration(return_duration_s_)
-                    <= Limits().max_acceleration_rad_s2) break;
-            return_duration_s_ *= 1.25f;
+        const float min_d = Limits().min_duration_s;
+        if (ReturnWithinLimits(min_d)) {
+            return_duration_s_ = min_d;
+        } else {
+            float lo = min_d;
+            float hi = min_d;
+            for (int attempt = 0; attempt < 24; ++attempt) {
+                hi *= 1.25f;
+                if (ReturnWithinLimits(hi)) break;
+                lo = hi;
+            }
+            // Tinh chỉnh nhị phân để không bị nhảy dư 25% thời gian thu tay.
+            for (int iter = 0; iter < 10; ++iter) {
+                const float mid = 0.5f * (lo + hi);
+                if (ReturnWithinLimits(mid)) hi = mid;
+                else lo = mid;
+            }
+            return_duration_s_ = hi;
         }
         return_elapsed_s_ = 0.0f;
         return_weight_ = weight_;
@@ -496,8 +516,7 @@ public:
             std::array<float, kNumArm> command{};
             if (state_ == State::kReturning) {
                 const float elapsed = std::min(return_elapsed_s_, return_duration_s_);
-                command = QuinticBoundary(return_start_arm_, return_start_velocity_,
-                                          return_goal_arm_, return_duration_s_, elapsed);
+                command = EvalReturn(elapsed);
                 if (return_elapsed_s_ >= return_duration_s_) {
                     command = return_goal_arm_;
                     state_ = State::kHandover;
@@ -699,6 +718,8 @@ private:
     ReturnLimits manner_limits_{0.35f, 2.2f, 12.0f};
     ReturnLimits calm_limits_;
     bool calm_ = false;
+    bool calm_custom_ = false;
+    bool return_stagger_ = false;
     float return_weight_ = 1.0f, return_arm_weight_ = 1.0f;   // của đầu và của tay, lúc bắt đầu thu
     State state_ = State::kIdle;
     bool return_limits_enabled_ = false;

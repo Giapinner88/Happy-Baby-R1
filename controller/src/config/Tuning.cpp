@@ -229,6 +229,9 @@ void Tuning::Apply(const std::string& key, const std::string& value, bool& known
     else if (key == "gesture_manner_return_min_duration_s") gesture_manner_return_min_duration_s = f();
     else if (key == "gesture_manner_return_max_velocity_rad_s") gesture_manner_return_max_velocity_rad_s = f();
     else if (key == "gesture_manner_return_max_acceleration_rad_s2") gesture_manner_return_max_acceleration_rad_s2 = f();
+    else if (key == "gesture_manner_calm_min_duration_s") gesture_manner_calm_min_duration_s = f();
+    else if (key == "gesture_manner_calm_max_velocity_rad_s") gesture_manner_calm_max_velocity_rad_s = f();
+    else if (key == "gesture_manner_calm_max_acceleration_rad_s2") gesture_manner_calm_max_acceleration_rad_s2 = f();
     else if (key == "gesture_manner_handover_dwell_s") gesture_manner_handover_dwell_s = f();
     else if (key == "gesture_voice_move_threshold") gesture_voice_move_threshold = f();
     else if (key == "gesture_voice_resume_threshold") gesture_voice_resume_threshold = f();
@@ -462,6 +465,9 @@ bool Tuning::Validate() const {
     require(finite_in(gesture_manner_return_min_duration_s, 0.2f, 5.0f) &&
                 finite_in(gesture_manner_return_max_velocity_rad_s, 0.1f, 4.0f) &&
                 finite_in(gesture_manner_return_max_acceleration_rad_s2, 1.0f, 14.0f) &&
+                finite_in(gesture_manner_calm_min_duration_s, 0.2f, 5.0f) &&
+                finite_in(gesture_manner_calm_max_velocity_rad_s, 0.1f, 4.0f) &&
+                finite_in(gesture_manner_calm_max_acceleration_rad_s2, 1.0f, 14.0f) &&
                 finite_in(gesture_manner_handover_dwell_s, 0.0f, 2.0f),
             "gesture_manner_*: min_duration [0.2, 5] s, velocity [0.1, 4] rad/s, "
             "acceleration [1, 14] rad/s2, dwell [0, 2] s");

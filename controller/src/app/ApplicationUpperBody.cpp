@@ -141,6 +141,9 @@ void Application::InitManners() {
     arm_gesture_.SetMannerReturnLimits({tuning_.gesture_manner_return_min_duration_s,
                                         tuning_.gesture_manner_return_max_velocity_rad_s,
                                         tuning_.gesture_manner_return_max_acceleration_rad_s2});
+    arm_gesture_.SetMannerCalmLimits({tuning_.gesture_manner_calm_min_duration_s,
+                                      tuning_.gesture_manner_calm_max_velocity_rad_s,
+                                      tuning_.gesture_manner_calm_max_acceleration_rad_s2});
     const std::string folder =
         proj_dir_ + "/" + tuning_.gesture_folder + "/" + tuning_.gesture_voice_folder;
     std::error_code error;

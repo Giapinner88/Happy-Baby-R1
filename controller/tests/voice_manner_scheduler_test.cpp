@@ -46,6 +46,7 @@ void SetupLibrary(ArmGesturePlayer& player, VoiceMannerScheduler& sched) {
                 /*safety_retract_s=*/0.4f, /*safety_max_vel=*/4.0f);
     player.SetReturnLimits({0.35f, 2.5f, 10.0f});
     player.SetMannerReturnLimits({0.55f, 1.8f, 7.0f});
+    player.SetMannerCalmLimits({1.05f, 1.15f, 5.0f});
 
     for (int i = 1; i <= 3; ++i) {
         const std::string s = std::to_string(i);
