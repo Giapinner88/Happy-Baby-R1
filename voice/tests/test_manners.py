@@ -56,7 +56,8 @@ def test_one_line_switches_them_off_while_it_runs(tmp_path, monkeypatch):
     asyncio.run(talk())
 
 
-def test_the_file_follows_the_conversation(tmp_path):
+def test_the_file_follows_the_conversation(tmp_path, monkeypatch):
+    monkeypatch.setattr(manners, "FRONT_ROOM_CHECK_ENABLED", True)
     path, word, room_calls = tmp_path / "voice_manner", ["listen"], []
 
     def room():
@@ -129,7 +130,26 @@ def test_a_picture_waits_until_the_head_is_home(tmp_path, monkeypatch):
     asyncio.run(talk())
 
 
+def test_front_room_check_is_off_by_default_so_talking_arms_always_run(tmp_path):
+    assert manners.FRONT_ROOM_CHECK_ENABLED is False
+    path, called = tmp_path / "voice_manner", []
+
+    def never_called():
+        called.append(True)
+        return False
+
+    async def talk():
+        task = asyncio.create_task(manners.follow(lambda: "short", path, never_called))
+        await asyncio.sleep(.15)
+        assert path.read_text() == "short\n"
+        assert called == []
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(talk())
+
+
 def test_stale_talk_is_not_written_after_room_check(tmp_path, monkeypatch):
+    monkeypatch.setattr(manners, "FRONT_ROOM_CHECK_ENABLED", True)
     path = tmp_path / "voice_manner"
     word = ["talk"]
     entered, release = threading.Event(), threading.Event()
@@ -220,7 +240,8 @@ def test_classify_talk_groups(why, text, question, elapsed_s, expected):
     ("story", True, "story\n"),
     ("story", False, "story head\n"),
 ])
-def test_grouped_talk_states_respect_room_for_arms(tmp_path, group, free, expected):
+def test_grouped_talk_states_respect_room_for_arms(tmp_path, monkeypatch, group, free, expected):
+    monkeypatch.setattr(manners, "FRONT_ROOM_CHECK_ENABLED", True)
     path = tmp_path / "voice_manner"
 
     async def run():

@@ -716,7 +716,7 @@ class Agent:
         return self.retract(goal,via)
     def retract(self,goal,via):
         goal=self.set_joints(dict(zip(ARM_JOINTS,self.cfg['default_arm_rad'])),follow=goal,via=via,back=True)
-        self.wait_motion_window(goal,goal[3]+.4)
+        self.wait_motion_window(goal,goal[3]+.55)   # .4s begin delay + .15s settle margin so final neutral packet lands before release
         return goal
     def point(self,t,since_s):
         """Ramp to the target, hold, aim again and correct the sag once from the measured pose, back to neutral. Every way out releases the arm.

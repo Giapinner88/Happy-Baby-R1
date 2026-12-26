@@ -134,7 +134,7 @@ def main():
             code, data = client.GetImageSample()
             payload = bytes(data) if data is not None else b''
             received = time.monotonic()
-            ok = code == 0 and payload.startswith(b'\xff\xd8') and len(payload) <= 4*1024*1024
+            ok = code == 0 and payload.startswith(b'\xff\xd8') and payload.rstrip(b'\0').endswith(b'\xff\xd9') and len(payload) <= 4*1024*1024
             if not ok:
                 payload = b''
             original_bytes=len(payload);original_sha=hashlib.sha256(payload).hexdigest()

@@ -21,6 +21,9 @@ class TtsFallbackTests(unittest.TestCase):
     def setUp(self):
         self.path = tuning_with("elevenlabs")
         self.addCleanup(os.unlink, self.path)
+        env_patch = patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-tts-fallback"})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
 
     def test_missing_keys_are_an_error_not_another_voice(self):
         with patch.dict(os.environ, {"ELEVENLABS_API_KEY": "", "ELEVENLABS_VOICE_ID": "", "HB_TTS_STRICT": ""}):

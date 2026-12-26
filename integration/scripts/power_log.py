@@ -112,21 +112,33 @@ def slow_values(heat):
     return [heat.read(), memory, armed, state]
 
 
-def battery(interface, latest):
-    """Asks at most ten times a second and decodes only the newest message. latest is empty when nothing arrives."""
+def battery(interface, latest, stop=None, retry_s=5.):
+    """Asks at most ten times a second and decodes only the newest message. Retries DDS init when boot network is not up yet."""
     try:
         from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
         from unitree_sdk2py.idl.unitree_hg.msg.dds_ import BmsState_
-        ChannelFactoryInitialize(0, interface)
-        subscriber = ChannelSubscriber("rt/lf/bmsstate", BmsState_)
-        subscriber.Init()
-        while True:
-            message = subscriber.Read(1.)
-            latest[:] = [message.bmsvoltage[0], message.current, message.soc] if message else [""] * 3
-            time.sleep(.1 if message else 5)
-    except Exception as error:      # the log of the computer goes on without the battery
+    except Exception as error:      # SDK absent: the log of the computer goes on without the battery
         latest[:] = [""] * 3
         print("no battery in the log: %r" % error, flush=True)
+        return
+    wait = stop.wait if stop is not None else time.sleep
+    stopped = stop.is_set if stop is not None else (lambda: False)
+    told = None
+    while not stopped():
+        try:
+            ChannelFactoryInitialize(0, interface)
+            subscriber = ChannelSubscriber("rt/lf/bmsstate", BmsState_)
+            subscriber.Init()
+            while not stopped():
+                message = subscriber.Read(1.)
+                latest[:] = [message.bmsvoltage[0], message.current, message.soc] if message else [""] * 3
+                wait(.1 if message else 5)
+        except Exception as error:      # e.g. CycloneDDS before eth10 is up at boot: keep logging computer and retry
+            latest[:] = [""] * 3
+            if repr(error) != told:
+                told = repr(error)
+                print("no battery in the log: %s" % told, flush=True)
+            wait(retry_s)
 
 
 def sync(log):
@@ -142,7 +154,7 @@ def record(folder, interface=None, stop=None):
     log = open_log(folder, boot)
     log.write("\n# start %s\n# %s\n" % (time.strftime("%F %T"), ",".join(COLUMNS)))
     if interface:
-        threading.Thread(target=battery, args=(interface, power), daemon=True).start()
+        threading.Thread(target=battery, args=(interface, power, stop), daemon=True).start()
     count, due = 0, time.monotonic()
     while not stop.is_set():
         if count % SYNC_EVERY == 0:

@@ -1780,8 +1780,8 @@
   "{self_cap} là robot đứng trò chuyện cùng {call} thôi, không phải nhân viên quán đâu. {call_cap} muốn hỏi hay chơi gì với {self_w} nè?": [
    "{self_cap} là robot đứng trò chuyện cùng {call} thôi, nỏ phải nhân viên quán mô. {call_cap} muốn hỏi hay chơi chi với {self_w} hè?"
   ],
-  "Cái đó {self_w} chưa tự làm giúp {call} được rồi. {call_cap} muốn {self_w} hỗ trợ cách khác hay mình chơi trò khác nhé?": [
-   "Cái nớ {self_w} chưa tự mần giúp {call} được rồi. {call_cap} muốn {self_w} hỗ trợ cách khác hay mình chơi trò khác nghe?"
+  "Cái đó {self_w} chưa tự làm giúp {call} được đâu. {call_cap} muốn {self_w} hỗ trợ cách khác hay mình chơi trò khác nhé?": [
+   "Cái nớ {self_w} chưa tự mần giúp {call} được mô. {call_cap} muốn {self_w} hỗ trợ cách khác hay mình chơi trò khác nghe?"
   ],
   "Câu này làm khó {self_w} thiệt đó, {self_w} chưa có đáp án chuẩn. {call_cap} chia sẻ thêm để {self_w} biết với nha!": [
    "Câu ni mần khó {self_w} thiệt đó, {self_w} chưa có đáp án chuẩn mô. {call_cap} chia sẻ thêm để {self_w} biết với nghe!"

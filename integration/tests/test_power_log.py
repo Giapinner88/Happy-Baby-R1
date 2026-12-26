@@ -158,6 +158,41 @@ class PowerLogTest(unittest.TestCase):
         self.assertIn("no battery", out.getvalue())
         self.assertEqual(self.rows(next(self.logs.iterdir()))[-1]["in_mv"], "5072")
 
+    def test_battery_retries_dds_init_after_boot_failure(self):
+        attempts = [0]
+
+        def init(*_):
+            attempts[0] += 1
+            if attempts[0] < 3:
+                raise Exception("channel factory init error.")
+
+        class Subscriber:
+            def __init__(self, topic, kind):
+                pass
+
+            def Init(self, *handler):
+                pass
+
+            def Read(self, timeout):
+                return types.SimpleNamespace(bmsvoltage=[34100, 0, 0], current=-1200, soc=61)
+
+        channel = types.SimpleNamespace(ChannelSubscriber=Subscriber, ChannelFactoryInitialize=init)
+        modules = {"unitree_sdk2py.idl.unitree_hg.msg.dds_": types.SimpleNamespace(BmsState_=object),
+                   "unitree_sdk2py.core.channel": channel}
+        for name in ("", ".core", ".idl", ".idl.unitree_hg", ".idl.unitree_hg.msg"):
+            modules["unitree_sdk2py" + name] = types.ModuleType("unitree_sdk2py" + name)
+        latest, stop = [""] * 3, threading.Event()
+        with mock.patch.dict(sys.modules, modules), contextlib.redirect_stdout(io.StringIO()):
+            t = threading.Thread(target=power_log.battery, args=("eth10", latest, stop, .02), daemon=True)
+            t.start()
+            deadline = time.monotonic() + 2.
+            while latest[0] == "" and time.monotonic() < deadline:
+                time.sleep(.02)
+            stop.set()
+            t.join(2)
+        self.assertGreaterEqual(attempts[0], 3)
+        self.assertEqual(latest, [34100, -1200, 61])
+
 
 if __name__ == "__main__":
     unittest.main()

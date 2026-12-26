@@ -80,6 +80,7 @@ ort_lib_path() {
 hb_test_python() {
     local candidate
     for candidate in "${HB_TEST_PYTHON:-}" "$HOME/miniconda3/envs/mjlab_cpu/bin/python" \
+                     "$HOME/miniconda3/envs/mujoco_mjlab/bin/python" "$HOME/miniconda3/envs/train_mujoco/bin/python" \
                      python3 python; do
         [[ -n "$candidate" ]] || continue
         command -v "$candidate" >/dev/null 2>&1 || [[ -x "$candidate" ]] || continue

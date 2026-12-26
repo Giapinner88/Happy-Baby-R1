@@ -477,6 +477,7 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
         else:
             from ai_modules.vision.target_tracker import Answers,TargetTracker
             tracker=TargetTracker(config['tracker'],seed_image,box,reseed.is_set if reseed is not None else None,Answers(boxes) if boxes is not None else None)
+            if hasattr(tracker,'touch'):tracker.touch=lambda:setattr(heartbeat,'value',time.monotonic())
         window=RangeWindow(config['temporal']);body=CameraFrames(config['body'],ROOT);odom=TargetOdom(config['odom'])
         previous=last_reported=0;next_request_at=0.;fence=shown=slow=None   # slow: why the pictures of this round come at the old rate again
         album=Album(Path(seed_path).parent/'pictures')   # every picture of the walk, to replay a tracker on it later
@@ -489,6 +490,7 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                 fence=now;standing=reseed is not None and reseed.is_set();next_request_at=now+capture_period(standing,slow);capture_now.set()
             value=frames.read(previous,.1)
             if value is None:continue
+            if heartbeat is not None:heartbeat.value=time.monotonic()
             sequence,payload=value;header,jpeg=unpack(payload);stamp=header['local_requested_monotonic_s']
             if capture_now is not None:
                 if cancel.is_set():break
@@ -523,40 +525,42 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
                 event['input_age_s']=time.monotonic()-stamp
                 image=cv2.imdecode(np.frombuffer(jpeg,dtype=np.uint8),cv2.IMREAD_COLOR)
                 event['decode_s']=time.perf_counter()-decode_started
-                if image is None:raise ValueError('invalid camera JPEG')
-                stage=time.perf_counter()
-                tracking_only=bool(config.get('tracking_only_after_pin',False) and odom.pinned is not None)
-                track,mask=tracker.observe(image,stamp,time.monotonic())
-                event.update(tracker=track,tracking_s=time.perf_counter()-stage)
-                album.add(sequence,stamp,jpeg)
-                if mask is None:temporal=window.clear(track.get('reason',track['status']))
-                elif tracking_only:
-                    header=matched_pose(header,poses,cancel);event['capture']=header
-                    event['body_frame_proposal']=body.pose_only(header.get('pose_sync'))
-                    temporal={'status':'tracked_pinned_target','measurement_mode':'tracking_only','has_pinned_target':True,
-                              'depth_measured':False,'navigation_ready':False}
-                    event.update(inference_total_s=time.perf_counter()-stage)
+                if image is None:
+                    temporal={'status':'corrupt_jpeg_skipped','navigation_ready':False}
                 else:
-                    t=time.monotonic()
-                    metadata=poses.read()
-                    header=attach_pose(header,json.loads(metadata[1]) if metadata else [])
-                    event['capture']=header
-                    pose=body.pose_only(header.get('pose_sync'))
-                    estimate,point,cal_meta=carried.measure(
-                        {'status':'unavailable','range_m':None},None,pose,track,
-                        object_on_floor=True,image_size_hw=image.shape[:2])
-                    if not cal_meta['applied']:cal_meta['selected_source']='none'
-                    event.update(range_calibration=cal_meta,depth=estimate)
-                    # walk to the floor contact, or to the lower edge at the height of what carries it; point at the middle
-                    body_proposal=pose if point is None else aim_at_object_center(
-                        body.project(point,header.get('pose_sync')),track.get('bbox_xyxy_pixels'),cal_matrix,cal_dist)
-                    if point is not None and carried.spread:body_proposal=dict(body_proposal,range_spread=carried.spread,floor_more_m=cal_meta.get('floor_more_m',0.))   # how wrong the height, and so every range, may be
-                    temporal=window.update(stamp,time.monotonic(),estimate['range_m'])
-                    if point is not None:
-                        event['point_camera_optical_m']=point
-                        event['body_frame_proposal']=body_proposal
-                    event['postprocess_s']=time.monotonic()-t
-                    event['inference_total_s']=time.perf_counter()-stage
+                    stage=time.perf_counter()
+                    tracking_only=bool(config.get('tracking_only_after_pin',False) and odom.pinned is not None)
+                    track,mask=tracker.observe(image,stamp,time.monotonic())
+                    event.update(tracker=track,tracking_s=time.perf_counter()-stage)
+                    album.add(sequence,stamp,jpeg)
+                    if mask is None:temporal=window.clear(track.get('reason',track['status']))
+                    elif tracking_only:
+                        header=matched_pose(header,poses,cancel);event['capture']=header
+                        event['body_frame_proposal']=body.pose_only(header.get('pose_sync'))
+                        temporal={'status':'tracked_pinned_target','measurement_mode':'tracking_only','has_pinned_target':True,
+                                  'depth_measured':False,'navigation_ready':False}
+                        event.update(inference_total_s=time.perf_counter()-stage)
+                    else:
+                        t=time.monotonic()
+                        metadata=poses.read()
+                        header=attach_pose(header,json.loads(metadata[1]) if metadata else [])
+                        event['capture']=header
+                        pose=body.pose_only(header.get('pose_sync'))
+                        estimate,point,cal_meta=carried.measure(
+                            {'status':'unavailable','range_m':None},None,pose,track,
+                            object_on_floor=True,image_size_hw=image.shape[:2])
+                        if not cal_meta['applied']:cal_meta['selected_source']='none'
+                        event.update(range_calibration=cal_meta,depth=estimate)
+                        # walk to the floor contact, or to the lower edge at the height of what carries it; point at the middle
+                        body_proposal=pose if point is None else aim_at_object_center(
+                            body.project(point,header.get('pose_sync')),track.get('bbox_xyxy_pixels'),cal_matrix,cal_dist)
+                        if point is not None and carried.spread:body_proposal=dict(body_proposal,range_spread=carried.spread,floor_more_m=cal_meta.get('floor_more_m',0.))   # how wrong the height, and so every range, may be
+                        temporal=window.update(stamp,time.monotonic(),estimate['range_m'])
+                        if point is not None:
+                            event['point_camera_optical_m']=point
+                            event['body_frame_proposal']=body_proposal
+                        event['postprocess_s']=time.monotonic()-t
+                        event['inference_total_s']=time.perf_counter()-stage
             finished=time.monotonic();event.update(temporal=temporal,request_to_publish_s=finished-stamp,local_finished_monotonic_s=finished)
             if finished-stamp>config['temporal']['max_age_s']:event['temporal']=window.clear('processing_deadline')
             if header.get('event')!='odom' and 'rolling' not in config:

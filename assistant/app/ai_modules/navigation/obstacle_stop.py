@@ -293,7 +293,8 @@ class Corridor:
                 self.things.append(dict(word=new['word'], score=new['score'], votes={}, wide=is_wide, low=is_low, cut=new['cut'], came=0, hits=1, misses=0,
                                         low_score=new['score'] if is_low else 0., tall_score=0. if is_low else new['score'],
                                         wide_score=new['score'] if is_wide else 0., narrow_score=0. if is_wide else new['score'],
-                                        footless=bool(new.get('table')), unsure=bool(new.get('unsure')), right=self._out(pose, new['near'], new['right']),
+                                        footless=bool(new.get('table')), unsure=bool(new.get('unsure')), seen_pose=None if new['cut'] else pose,
+                                        right=self._out(pose, new['near'], new['right']),
                                         left=self._out(pose, new['near'], new['left'])))
                 matched.add(len(self.things) - 1)
                 self._vote(self.things[-1], new)
@@ -321,6 +322,8 @@ class Corridor:
             old['came'] = old['came'] + 1 if new['cut'] and not old['cut'] and old['word'] == 'person' and place > new['near'] else 0
             if old['came'] >= CONFIRM:
                 old['cut'], old['right'], old['left'] = True, self._out(pose, new['near'], new['right']), self._out(pose, new['near'], new['left'])
+            if not new['cut']:
+                old['seen_pose'] = pose
             if not new['cut'] and not unsure:
                 old['footless'] = old['cut'] = False
                 for side in ('right', 'left'):
@@ -330,13 +333,19 @@ class Corridor:
         for i, old in enumerate(self.things):
             if i in matched:
                 continue
-            ahead, left = self._in(pose, tuple((a + b) / 2 for a, b in zip(old['right'], old['left'])))
+            mid = tuple((a + b) / 2 for a, b in zip(old['right'], old['left']))
+            ahead, left = self._in(pose, mid)
+            # A wide object whose foot was seen inside the picture (not cut) is still inside the camera view
+            # as long as the robot has not moved closer since then: disappearing for MISSES stationary frames
+            # means it was a transient false positive (e.g. floor/podium phantom during look_closer).
+            stayed_in_view = (old['wide'] and not old['cut'] and old.get('seen_pose') is not None
+                              and self._in(old['seen_pose'], mid)[0] - ahead < .10)
             # A low thing at the feet is out of the picture and still there. A person is tall enough to be seen, so nobody there is gone.
             if old['hits'] < CONFIRM:
                 old['misses'] = MISSES   # pictures in a row
             elif old['wide'] and any(n['cut'] and math.atan2(n['right'], n['near']) < math.atan2(left, ahead) < math.atan2(n['left'], n['near']) for n in things):
                 pass   # furniture whose foot has left the picture hides it, most often the other part of the same piece
-            elif ahead > (KEPT_M if old['wide'] else BLIND_M) or old['word'] == 'person' and ahead > .2:
+            elif ahead > (KEPT_M if old['wide'] else BLIND_M) or old['word'] == 'person' and ahead > .2 or stayed_in_view:
                 old['misses'] += 1
         self.things = [t for t in self.things if t['misses'] < MISSES and self._in(pose, t['right'])[0] > -.5]
 
@@ -457,15 +466,18 @@ class Camera:
         import cv2
         import numpy as np
         from ai_modules.vision.range_calibration import ground_plane_distance
-        pose = self.pose(header, poses)
-        image = None if pose is None else cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             return None
+        found = self.detector.everything(image, [MIN_SCORE] * len(self.detector.names))
+        pose = self.pose(header, poses)
+        if pose is None:
+            return found, None, None   # still hand pixel boxes to TargetTracker; skip floor projection without pose
 
         def floor(x, y):
             g = ground_plane_distance((x, y), *self.lens, pose['T_body_camera'], imu_quaternion_wxyz=pose.get('imu_quaternion_wxyz'))
             return tuple(g['point_body_m'][:2]) if g['status'] == 'estimated' else None
-        return self.detector.everything(image, [MIN_SCORE] * len(self.detector.names)), (image.shape[1], image.shape[0]), floor, strip_of(self.detector, image), left_bezel(image)
+        return found, (image.shape[1], image.shape[0]), floor, strip_of(self.detector, image), left_bezel(image)
 
 
 def strip_of(detector, image):
@@ -516,10 +528,11 @@ def _watch(eyes, frames, poses, seen, cancel, middle=0, boxes=None):
         if found is not None:
             if boxes is not None:   # first: the tracker may be waiting for this very picture
                 boxes.publish(report(stamp, found[0]))
-            left_edge = found[4] if len(found) > 4 else 0
-            things = things_on_floor(*found[:4], middle=middle > 0, left_edge=left_edge)
-            middle -= 1
-            seen.publish(json.dumps({'stamp': stamp, 'took_s': round(time.monotonic() - began, 3), 'things': things[:40]}).encode())
+            if found[1] is not None:   # floor projection available (pose was valid)
+                left_edge = found[4] if len(found) > 4 else 0
+                things = things_on_floor(*found[:4], middle=middle > 0, left_edge=left_edge)
+                middle -= 1
+                seen.publish(json.dumps({'stamp': stamp, 'took_s': round(time.monotonic() - began, 3), 'things': things[:40]}).encode())
 
 
 class Guard:

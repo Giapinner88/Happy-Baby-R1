@@ -607,9 +607,11 @@ def test_the_arm_extends_and_the_elbow_does_not_stay_behind(side):
     folder = ROOT / "assistant/app/experiments/r1_target_control"
     sys.path.insert(0, str(folder))
     from vision_geometry import plan_point
-    from control import point_fk
+    spec = importlib.util.spec_from_file_location("r1_target_control_control", folder / "control.py")
+    ctrl_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ctrl_mod)
+    point_fk, JOINTS = ctrl_mod.point_fk, ctrl_mod.JOINTS
     control, vision = (json.loads((folder / n).read_text()) for n in ("config.json", "vision_config.json"))
-    from control import JOINTS
     joints = dict(zip(JOINTS, control["default_arm_rad"] + [0., 0.]), waist_roll_joint=0., waist_yaw_joint=0.)
     urdf = ROOT / "assistant/app/assets/R1.urdf"
     for height in (.1, -.5):   # until 2026-12-26 a hanging arm got the pose nearest to it: the elbow behind the body
@@ -847,3 +849,43 @@ def test_bare_floor_accounts_for_jammed_left_camera_rim():
     assert len(way.things_on_floor([(0.771, (189.6, 392.4, 1249.4, 718.1), "desk")], SIZE, floor, left_edge=0)) == 1
     # A real desk in front (not spanning to the right edge) stays an obstacle even with the rim
     assert len(way.things_on_floor([(0.75, (220, 240, 920, 719), "desk")], SIZE, floor, left_edge=rim)) == 1
+
+
+def test_transient_near_wide_phantom_clears_when_stationary_without_moving_closer():
+    """Robot runs e896b170 & 43db8a70 (2026-12-26): a transient non-cut wide podium/chair at ~0.4 m
+    vanished for 6-8 consecutive stationary LOOK frames, yet stayed stuck forever because ahead < KEPT_M."""
+    c = way.Corridor()
+    c.move(0., 0., 0.)
+    c.aim(0., (2.5, 0., -.5))
+    # Seen on 3 frames with foot visible (cut=False) while stopping at x=0.14 m
+    for i, near in enumerate((.40, .38, .42), 1):
+        t = .2 * i
+        c.move(t, 0., 0.)
+        c.see(t, [dict(thing(near, .04, -.52, "podium", score=.48, cut=False), wide=True)], t)
+    assert c.near(0.)[0]["word"] == "podium"
+    # Robot stays stationary (look_closer); corridor is clear for MISSES frames -> phantom clears
+    for i in range(way.MISSES):
+        t = .8 + .2 * i
+        c.move(t, 0., 0.)
+        c.see(t, [dict(thing(1.98, 1.0, .35, "desk", score=.7, cut=False), wide=True)], t)
+    assert c.near(0.)[0] is None and c.ahead() is None
+
+
+def test_watch_still_publishes_yolo_boxes_when_pose_is_unavailable():
+    from ai_modules.navigation.latest_slot import LatestSlot
+    from ai_modules.vision import target_tracker as tt
+    frames, seen, boxes, cancel = LatestSlot(1000), LatestSlot(65536), LatestSlot(65536), threading.Event()
+    now = time.monotonic()
+    header = json.dumps({"ok": True, "local_requested_monotonic_s": now}).encode()
+    frames.publish(struct.pack("!I", len(header)) + header)
+
+    class EyesNoPose:
+        def look(self, *_):
+            return [(.8, (600, 300, 700, 500), "chair")], None, None
+    thread = threading.Thread(target=way._watch, args=(EyesNoPose(), frames, None, seen, cancel, 0, boxes))
+    thread.start()
+    got = tt.Answers(boxes).read(3.)
+    cancel.set()
+    thread.join(3)
+    assert got is not None and got["stamp"] == now and got["boxes"][0][2] == "chair"
+    assert way.peek(seen, 0) is None   # no floor projection published without pose

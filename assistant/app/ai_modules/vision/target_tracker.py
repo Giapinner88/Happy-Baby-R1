@@ -80,9 +80,9 @@ def distance(place, box):
 class TargetTracker:
     """observe() has the signature and the result of RollingTracker. `source`: points or yolo, where the box of this picture is from."""
 
-    def __init__(self, config, reference, box, allow_reseed=None, answers=None, make=None, clock=time.monotonic):
+    def __init__(self, config, reference, box, allow_reseed=None, answers=None, make=None, clock=time.monotonic, touch=None):
         self.points = RollingTracker(config, reference, box, allow_reseed, make)
-        self.config, self.answers, self.clock = dict(config), answers, clock
+        self.config, self.answers, self.clock, self.touch = dict(config), answers, clock, touch
         self.pictures = collections.deque(maxlen=HISTORY)   # [stamp, image, box or None]
         self.words, self.neighbours = {}, []   # neighbours: the last boxes of other things with a word of the object
         self.place, self.place_s = tuple(map(float, box)), None   # the last box, and when
@@ -104,20 +104,25 @@ class TargetTracker:
         near = []
         for thing in seen:
             away, ratio = distance(place, thing[0])
-            if words & set(thing[1]) and away <= reach and ratio <= SIZE_STEP and self.not_a_neighbour(thing[0], place, away, seen):
+            if words & set(thing[1]) and away <= reach and ratio <= SIZE_STEP and self.not_a_neighbour(thing[0], place, away, seen, words):
                 near.append((away, thing))
         near.sort(key=lambda item: item[0])
         if not near or len(near) > 1 and near[1][0] < max(CLEAR * near[0][0], near[0][0] + 20.):
             return None
         return near[0][1]
 
-    def not_a_neighbour(self, box, place, away, seen):
-        """`box` is clearly nearer to the object than to every thing beside it, or a thing beside it moved the same way."""
+    def not_a_neighbour(self, box, place, away, seen, words=None):
+        """`box` is clearly nearer to the object than to every thing beside it, or a same-kind thing beside it moved the same way."""
         if all(CLEAR * away <= distance(n, box)[0] for n in self.neighbours):
             return True
         dx, dy = (box[0] + box[2] - place[0] - place[2]) / 2, box[3] - place[3]
         moved = [(n[0] + dx, n[1] + dy, n[2] + dx, n[3] + dy) for n in self.neighbours]
-        return any(distance(m, t[0])[0] <= LAYOUT_PX for m in moved for t in seen if t[0] != box)
+        same = [t[0] for t in seen if t[0] != box and (not words or (words & set(t[1])))]
+        # A matched companion must sit at the shifted neighbour position AND not simply be another old neighbour sitting unmoved.
+        return any(
+            (d := distance(m, b)[0]) <= LAYOUT_PX and all(d + 10. < distance(old_n, b)[0] for old_n in self.neighbours)
+            for m in moved for b in same
+        )
 
     def look_around(self, answer, thing):
         """Where the things beside the object are now. `thing`: the object in this answer, or None."""
@@ -152,10 +157,13 @@ class TargetTracker:
         if at is None:
             return None
         stamp, image, box = self.pictures[at]
+        # If optical flow failed right on the very first picture after seed.jpg, still allow YOLO to seed words
+        # when a box tightly covers the initial seed box.
+        seed_boot = box is None and not self.words and self.place_s is None and at == 0
         place = box or self.place
-        thing = self.pick(answer, place, box is not None, 0. if self.place_s is None else abs(stamp - self.place_s))
-        if thing is not None and box is not None:
-            self.learn(thing)   # only from a picture in which the points hold the object themselves
+        thing = self.pick(answer, place, box is not None or seed_boot, 0. if self.place_s is None else abs(stamp - self.place_s))
+        if thing is not None and (box is not None or seed_boot):
+            self.learn(thing)   # only from a picture in which the points hold the object or frame 1 tightly matches seed
         self.look_around(answer, thing)
         if thing is None:
             return None
@@ -208,9 +216,11 @@ class TargetTracker:
             self.place, self.place_s = box, stamp
         answer = self.answers.read()
         found = self._confirm(answer) if answer else None
-        if not held and found is None and self.words:   # this picture is worth waiting for
+        if not held and found is None and (self.words or (self.place_s is None and len(self.pictures) == 1)):   # this picture is worth waiting for
             end = self.clock() + WAIT_S
             while found is None and (left := end - self.clock()) > 0:
+                if self.touch is not None:
+                    self.touch()
                 answer = self.answers.read(left)
                 if answer is None:
                     break

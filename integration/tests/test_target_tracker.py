@@ -257,3 +257,80 @@ def test_the_album_keeps_every_picture_and_never_ends_a_walk(tmp_path, monkeypat
     runtime.Album(tmp_path / "full").add(1, 1., b"x")
     time.sleep(.1)
     assert not list((tmp_path / "full").iterdir()) and "not kept" in capfd.readouterr().err
+
+
+def test_three_chairs_in_a_row_missing_target_never_jumps_to_neighbour(monkeypatch):
+    b = moved(BOX, 70)
+    c = moved(BOX, 140)
+    walk = Walk(monkeypatch, [held(BOX)], [held(BOX), lost()])
+    all_three = CHAIR, (.9, b, "chair"), (.9, c, "chair")
+    walk.picture(*all_three), walk.picture(*all_three)
+    # Target A disappears; B and C stay unmoved -> must NOT jump onto B
+    assert walk.picture((.9, b, "chair"), (.9, c, "chair")) == "recovering"
+    # Unrelated lamp at shifted neighbour position also must NOT fool layout check
+    assert walk.picture((.9, b, "chair"), (.9, moved(b, 70), "lamp")) == "recovering"
+    # All three sway +70 px together -> genuine camera sway, recover A at 670
+    assert walk.picture((.8, moved(BOX, 70), "chair"), (.9, moved(b, 70), "chair"), (.9, moved(c, 70), "chair")) == "tracked"
+    assert walk.track["bbox_xyxy_pixels"][0] == 670
+
+
+def test_frame_one_points_loss_still_learns_from_tight_yolo_box(monkeypatch):
+    walk = Walk(monkeypatch, [lost()])
+    assert walk.picture(CHAIR) == "tracked"
+    assert walk.track["source"] == "yolo" and walk.track["yolo_words"] == ["chair"]
+
+
+def test_heartbeat_touch_runs_while_waiting_for_yolo(monkeypatch):
+    touches = []
+    monkeypatch.setattr(rolling_tracker.RollingTracker, "gray", staticmethod(lambda image: image[..., 0]))
+    scripts = [[held(BOX)], [held(BOX), lost()]]
+    yolo = Yolo()
+    tracker = tt.TargetTracker(CONFIG, IMAGE, BOX, None, yolo, lambda c, i, b: Points(b, scripts.pop(0) if scripts else []), touch=lambda: touches.append(1))
+    yolo.sees(10.2, CHAIR)
+    tracker.observe(IMAGE, 10.2, 10.2)
+    yolo.sees(10.4, CHAIR)
+    tracker.observe(IMAGE, 10.4, 10.4)
+    yolo.sees(10.6, CHAIR)
+    tracker.observe(IMAGE, 10.6, 10.6)
+    assert len(touches) >= 1
+
+
+@pytest.mark.skipif(importlib.util.find_spec("cv2") is None, reason="needs cv2")
+def test_corrupt_jpeg_is_skipped_without_crashing_perception(tmp_path, monkeypatch):
+    import struct, types
+    import cv2
+    from experiments.r1_object_grounding.p6_robot_local import runtime
+    from ai_modules.vision import camera_frames, target_tracker as tt_mod
+    from ai_modules.navigation import target_odom
+
+    config = json.loads((ROOT / "assistant/config/approach.json").read_text())
+    seed = tmp_path / "seed.jpg"
+    ok, encoded = cv2.imencode(".jpg", np.full((720, 1280, 3), 120, np.uint8))
+    assert ok
+    seed.write_bytes(encoded.tobytes())
+
+    now = time.monotonic()
+    hdr = json.dumps({"ok": True, "sequence": 1, "local_requested_monotonic_s": now}).encode()
+    bad_packet = struct.pack("!I", len(hdr)) + hdr + b"\xff\xd8not-a-valid-jpeg"
+    calls = [0]
+
+    def read(prev, timeout=0.):
+        calls[0] += 1
+        if calls[0] == 1:
+            return 1, bad_packet
+        cancel.set()
+        return None
+
+    events = []
+    cancel, ready = threading.Event(), threading.Event()
+    seeds = types.SimpleNamespace(read=lambda timeout=0.: (1, b"[100,100,200,200]"))
+    monkeypatch.setattr(tt_mod, "TargetTracker", lambda *_: types.SimpleNamespace(observe=lambda *a: (held(BOX), np.ones((720, 1280), bool))))
+    monkeypatch.setattr(camera_frames, "CameraFrames", lambda *_: types.SimpleNamespace(pose_only=lambda *_: {"status": "unavailable"}))
+    monkeypatch.setattr(target_odom, "TargetOdom", lambda *_: types.SimpleNamespace(pinned=None, register=lambda *_: None))
+
+    runtime.perception(config, types.SimpleNamespace(read=read), types.SimpleNamespace(read=lambda: None),
+                       types.SimpleNamespace(publish=lambda b: events.append(json.loads(b))), cancel, seed, seeds, ready, "task",
+                       heartbeat=types.SimpleNamespace(value=0.))
+    assert len(events) == 1
+    assert "error" not in events[0]
+    assert events[0]["temporal"]["status"] == "corrupt_jpeg_skipped"

@@ -23,6 +23,9 @@ from . import settings
 MARKER = Path("/run/hb/voice_manner")
 SEEN = "/run/hb-approach/seen.sock"   # the watcher of the YOLO process, see arm_room.py
 AGENT_PORT = 5572
+# Temporarily disable camera-based front-room arm blocking for conversational manners
+# (matches assistant/runtime/r1_assistant/backends.py FRONT_ROOM_CHECK_ENABLED = False).
+FRONT_ROOM_CHECK_ENABLED = False
 ARMS_M = .40     # max URDF hand reach across tro_chuyen is 0.374 m (0.24-0.27 m for low agree/decline); matches normal chat distance
 LOOK_S = .5      # how often it asks what stands in front (matches 2 Hz watcher)
 BUSY_S = .25     # how often it checks whether r1_assistant still runs a task
@@ -197,7 +200,7 @@ async def follow(state, path=MARKER, room=room_for_arms, busy=None) -> None:
     """`state()` is asked ten times a second. It never waits for the robot and nothing in the conversation waits for it."""
     global _moved_at, _active_path, _active_word
     _active_path, _active_word = Path(path), ""
-    told, told_at, looked_at, checked_busy, free, running, prev_word = None, 0., -LOOK_S, -BUSY_S, False, False, ""
+    told, told_at, looked_at, checked_busy, free, running, prev_word = None, 0., -LOOK_S, -BUSY_S, not FRONT_ROOM_CHECK_ENABLED, False, ""
     try:
         while True:
             now = time.monotonic()
@@ -214,14 +217,17 @@ async def follow(state, path=MARKER, room=room_for_arms, busy=None) -> None:
                         raw_word = state() if ON else ""
                     prev_word = raw_word
                     word = "" if running else raw_word
-                if word in TALK_WORDS and now - looked_at >= LOOK_S:
-                    looked_at, free = now, await asyncio.to_thread(room)
-                    word = state() if ON else ""
-                    if word and busy is not None and bool(await busy()):
-                        running = True
-                        checked_busy = time.monotonic()
-                        word = ""
-                    now = time.monotonic()
+                if FRONT_ROOM_CHECK_ENABLED:
+                    if word in TALK_WORDS and now - looked_at >= LOOK_S:
+                        looked_at, free = now, await asyncio.to_thread(room)
+                        word = state() if ON else ""
+                        if word and busy is not None and bool(await busy()):
+                            running = True
+                            checked_busy = time.monotonic()
+                            word = ""
+                        now = time.monotonic()
+                else:
+                    free = True
                 word = word + " head" if word and (word not in TALK_WORDS or not free) else word
                 if word != told or word and now - told_at >= FRESH_S:
                     write(word, path)

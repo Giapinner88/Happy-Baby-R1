@@ -162,6 +162,37 @@ def detect_honorific(text: str) -> str | None:
     return None
 
 
+_LINK_HONORIFICS = frozenset(("ông", "bà", "bác", "chú", "cô", "dì", "anh", "chị"))
+
+
+def honorific_from_call_name(call_name: str | None) -> str | None:
+    """Extract leading elder honorific from a stored call_name like 'anh Khánh' or 'cô Lan'."""
+    parts = (call_name or "").strip().split()
+    if len(parts) >= 2 and parts[0].lower() in _LINK_HONORIFICS:
+        return parts[0].lower()
+    return None
+
+
+def addressing_for(call_name: str | None) -> tuple[str, str]:
+    """Return (robot_self, call_user) for a call_name (e.g. 'anh Khánh' -> ('em', 'anh Khánh'))."""
+    hon = honorific_from_call_name(call_name)
+    if hon in ("ông", "bà", "bác", "chú", "cô", "dì"):
+        return "con", (call_name or hon).strip()
+    if hon in ("anh", "chị"):
+        return "em", (call_name or hon).strip()
+    return "mình", (call_name or "bạn").strip()
+
+
+def sync_honorific_from_link(state: DialogueState) -> None:
+    """Keep DialogueState.user_honorific aligned with an active recognized person_link."""
+    link = state.person_link
+    if not link:
+        return
+    hon = honorific_from_call_name(link.get("call_name"))
+    if hon:
+        state.user_honorific = hon
+
+
 def update_honorific(state: DialogueState, text: str) -> None:
     """Update ``state.user_honorific`` cleanly when the speaker sets, changes, or resets their pronoun."""
     raw = (text or "").strip()
@@ -177,6 +208,8 @@ def update_honorific(state: DialogueState, text: str) -> None:
         state.user_honorific = hon
         return
     if _PEER_SELF_SWITCH.search(raw) and not re.search(r"\b(?:ông|bà|bác|chú|cô|dì|anh|chị)\b", raw, re.I):
+        if state.person_link and honorific_from_call_name(state.person_link.get("call_name")):
+            return
         state.user_honorific = None
 
 
@@ -1209,7 +1242,7 @@ _FALLBACK_ROBOT_BODY = (
 )
 _FALLBACK_ACTION_LIMIT = (
     "Việc đó tay chân {self_w} chưa tự làm giúp {call} được, nhưng trò chuyện, tìm đồ chỉ tay hay kể chuyện thì {call} cứ rủ {self_w} nha!",
-    "Cái đó {self_w} chưa tự làm giúp {call} được rồi. {call_cap} muốn {self_w} hỗ trợ cách khác hay mình chơi trò khác nhé?",
+    "Cái đó {self_w} chưa tự làm giúp {call} được đâu. {call_cap} muốn {self_w} hỗ trợ cách khác hay mình chơi trò khác nhé?",
     "Khoan nha, việc đó vượt quá khả năng của tay chân {self_w} rồi, {call} nhờ người lớn hoặc rủ {self_w} làm mấy việc {self_w} biết nha!",
 )
 _FALLBACK_VISION_EYE = (
@@ -1278,11 +1311,14 @@ def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = N
         ), state, fmt, turn)
     if act == "memory_get":
         if user_name:
+            uname = user_name.strip()
+            if call != "bạn" and uname.lower().startswith(call.lower() + " "):
+                uname = uname[len(call):].strip() or uname
             return _pick_fresh_fallback((
                 "{call_cap} nói {call} tên {uname}.",
                 "{self_cap} nhớ mà, {call} là {uname} nè!",
                 "Tên {call} là {uname}, {self_w} vẫn nhớ rõ nha.",
-            ), state, {**fmt, "uname": user_name}, turn)
+            ), state, {**fmt, "uname": uname}, turn)
         return _pick_fresh_fallback((
             "{call_cap} chưa cho {self_w} biết tên mà, {call} tên gì nhỉ?",
             "{self_cap} chưa kịp nhớ tên {call}, {call} giới thiệu lại với {self_w} nhé?",
