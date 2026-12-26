@@ -1765,6 +1765,9 @@
   "Cái đó {self_w} chưa nắm rõ rồi. {call_cap} kể thêm chút xíu hoặc hỏi sang chuyện khác cho {self_w} thử sức nhé!": [
    "Cái nớ {self_w} chưa nắm rõ rồi. {call_cap} kể thêm tí xíu hoặc hỏi sang chuyện khác cho {self_w} thử sức nghe!"
   ],
+  "Chuyện này {self_w} chưa rành lắm đâu. {call_cap} chỉ giáo thêm cho {self_w} mở mang với nhé!": [
+   "Chuyện ni {self_w} chưa rành lắm mô. {call_cap} chỉ giáo thêm cho {self_w} mở mang với nghe!"
+  ],
   "{call_cap} đang phân vân giữa những món nào vậy? Kể cho {self_w} nghe để {self_w} góp ý cùng nha!": [
    "{call_cap} đang phân vân giữa mấy món mô rứa? Kể cho {self_w} nghe để {self_w} góp ý cùng nghe!"
   ],

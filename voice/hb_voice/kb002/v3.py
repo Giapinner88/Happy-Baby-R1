@@ -1259,6 +1259,7 @@ _FALLBACK_UNKNOWN = (
     "Chỗ này {self_w} còn lơ mơ lắm, {call} giải thích thêm cho {self_w} hiểu với được không?",
     "Câu này làm khó {self_w} thiệt đó, {self_w} chưa có đáp án chuẩn. {call_cap} chia sẻ thêm để {self_w} biết với nha!",
     "Cái đó {self_w} chưa nắm rõ rồi. {call_cap} kể thêm chút xíu hoặc hỏi sang chuyện khác cho {self_w} thử sức nhé!",
+    "Chuyện này {self_w} chưa rành lắm đâu. {call_cap} chỉ giáo thêm cho {self_w} mở mang với nhé!",
 )
 
 
