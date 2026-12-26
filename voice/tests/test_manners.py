@@ -175,3 +175,104 @@ def test_manners_stay_off_while_assistant_task_is_busy(tmp_path, monkeypatch):
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     asyncio.run(talk())
+
+
+@pytest.mark.parametrize("why, text, question, elapsed_s, expected", [
+    # Safety / emergency stays completely still
+    ("lost_person", "Mình sẽ gọi nhân viên hỗ trợ tìm gia đình giúp bé ngay.", "", 0.0, ""),
+    ("unsafe_motion", "Nguy hiểm lắm, mình không làm vậy đâu.", "", 0.0, ""),
+    ("stop", "Mình dừng rồi nhé.", "", 0.0, ""),
+    # Agreement: opening -> agree, follow-up short/story after hold
+    ("correction_ack", "Đúng rồi, mình nhớ rồi nha!", "", 0.2, "agree"),
+    ("chat", "Đúng rồi nha!", "Bạn là robot phải không?", 3.2, "agree"),
+    ("chat", "Đúng rồi, để mình giải thích kỹ hơn cho bạn nghe về cách robot giữ thăng bằng nhé!", "Bạn đứng vững được không?", 0.5, "agree"),
+    ("chat", "Đúng rồi, để mình giải thích kỹ hơn cho bạn nghe về cách robot giữ thăng bằng nhé!", "Bạn đứng vững được không?", 3.0, "short"),
+    ("story", "Được chứ, nghe nè. Ngày xửa ngày xưa có một chú thỏ rất thông minh sống ở bìa rừng xanh.", "Kể chuyện đi", 0.5, "agree"),
+    ("story", "Được chứ, nghe nè. Ngày xửa ngày xưa có một chú thỏ rất thông minh sống ở bìa rừng xanh.", "Kể chuyện đi", 3.0, "story"),
+    # Decline / refusal / unknown (both standard & Nghe An)
+    ("refusal", "Cái đó mình chưa tự làm giúp bạn được rồi.", "", 0.2, "decline"),
+    ("no_scene_vision", "Mắt mình vừa nhìn hơi mờ một chút nên chưa thấy rõ món đó.", "", 0.2, "decline"),
+    ("no_gesture", "Tay mình đang hơi vướng chút nên chưa làm động tác đó ngay được.", "", 0.2, "decline"),
+    ("chat", "Mình là robot nên hông ăn uống gì được, hết năng lượng là mình đi nạp điện thôi. Bạn ăn gì chưa nè?", "Bạn ăn cơm chưa?", 0.5, "decline"),
+    ("chat", "Mình là robot nên nỏ ăn uống chi được mô, hết năng lượng là mình đi nạp điện thôi. Bạn ăn chi chưa hè?", "Bạn ăn cơm chưa?", 3.2, "short"),
+    ("chat", "Câu này hơi khó với mình rồi, mình nghĩ mãi chưa ra.", "Vì sao bầu trời màu xanh?", 0.5, "decline"),
+    # Short normal answers stay in short (head + 1 arm only, no 2-arm)
+    ("sum", "5 cộng 3 bằng 8 nè!", "5 cộng 3 bằng mấy?", 0.2, "short"),
+    ("identity", "Mình tên là Hạnh Phúc R1 nha.", "Bạn tên gì?", 0.2, "short"),
+    ("chat", "Nếu bé thích ôm ngủ thì mình nghiêng về mèo bông hơn nha!", "Chọn cái nào?", 0.2, "short"),
+    # Long answers / stories / streaming > 3.5s promote to story
+    ("story", "Nghe nè. Có một chú mèo rất thích ngắm sao vào mỗi buổi tối.", "Kể chuyện đi", 0.2, "story"),
+    ("riddle", "Đố bạn con gì đi bằng bốn chân buổi sáng, hai chân buổi trưa?", "Đố vui đi", 0.2, "story"),
+    ("chat", "Để mình kể cho bạn nghe một câu chuyện ngắn rất vui.", "Nói gì đó đi", 4.0, "story"),
+])
+def test_classify_talk_groups(why, text, question, elapsed_s, expected):
+    assert manners.classify_talk(why=why, text=text, question=question, elapsed_s=elapsed_s) == expected
+
+
+@pytest.mark.parametrize("group, free, expected", [
+    ("agree", True, "agree\n"),
+    ("agree", False, "agree head\n"),
+    ("decline", True, "decline\n"),
+    ("decline", False, "decline head\n"),
+    ("short", True, "short\n"),
+    ("short", False, "short head\n"),
+    ("story", True, "story\n"),
+    ("story", False, "story head\n"),
+])
+def test_grouped_talk_states_respect_room_for_arms(tmp_path, group, free, expected):
+    path = tmp_path / "voice_manner"
+
+    async def run():
+        task = asyncio.create_task(manners.follow(lambda: group, path, lambda: free))
+        await asyncio.sleep(.15)
+        assert path.read_text() == expected
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_turn_wire_manner_uses_groups_and_keeps_tool_guard():
+    turn = Some(
+        thinking=None, stopped=False, lowered=False, called_off=False, taken=False,
+        answer_why="refusal", answer_text="Cái đó mình chưa tự làm được rồi.",
+        text="Cầm cốc giúp mình", local_text=None, talk_started=None,
+    )
+    wire = Some(_running={}, hearing=False, on=True, current=turn, _pressed=None,
+                _asks=[], _still_thinks=lambda _: False, speaking=lambda: True)
+    assert TurnWire.manner(wire) == "decline"
+    # Tool running or order taken must still suppress every talk group completely
+    wire._running = {"search": time.monotonic()}
+    assert TurnWire.manner(wire) == ""
+    wire._running = {}
+    turn.taken = True
+    assert TurnWire.manner(wire) == ""
+
+
+def test_tro_chuyen_assets_have_no_chin_think_and_have_head_fallbacks():
+    import numpy as np
+    from pathlib import Path
+
+    folder = Path(__file__).resolve().parents[2] / "controller/policies/gestures/tro_chuyen"
+    assert folder.is_dir()
+    files = sorted(folder.glob("*.npz"))
+    names = [p.stem for p in files]
+    assert not any(n.startswith("think_nghi_tay_cam") for n in names)
+
+    def_arm = np.array([.35, .18, 0, .87, 0, .35, -.18, 0, .87, 0], dtype=np.float32)
+    head_only_by_prefix = {"listen": 0, "think": 0, "agree": 0, "decline": 0, "talk": 0}
+    total_by_prefix = {k: 0 for k in head_only_by_prefix}
+    for p in files:
+        prefix = p.stem.split("_", 1)[0]
+        assert prefix in total_by_prefix, f"Unexpected manner prefix: {p.name}"
+        total_by_prefix[prefix] += 1
+        data = np.load(p)
+        q = data["joint_pos"]
+        assert float(data["fps"][0]) == pytest.approx(50.0)
+        assert q.ndim == 2 and q.shape[1] == 24 and data["head_pos"].shape == (len(q), 2)
+        if float(np.abs(q[:, 14:24] - def_arm).max()) < 1e-2:
+            head_only_by_prefix[prefix] += 1
+
+    for prefix in ("listen", "think", "agree", "decline", "talk"):
+        assert total_by_prefix[prefix] >= 6, f"Too few clips for {prefix}"
+        assert head_only_by_prefix[prefix] >= 3, f"Missing head-only fallback clips for {prefix}"

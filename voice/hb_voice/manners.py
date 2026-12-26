@@ -1,7 +1,7 @@
 """What the robot is doing in the conversation, for the small motions that run_r1 plays: listening, thinking, talking.
 
 The voice only says what is going on. run_r1 owns the motors: it chooses the clip, and it lets go for a walk, a search, a pointing or a gesture.
-One word in a file, as with /run/hb/voice_speaking: "listen", "think", "talk" or nothing, with " head" behind it when something stands so near
+One word in a file, as with /run/hb/voice_speaking: "listen", "think", "agree", "decline", "short", "story" (or legacy "talk") or nothing, with " head" behind it when something stands so near
 that the arms could touch it. A file that is older than a second counts as nothing, so a voice that has died moves nothing.
 """
 
@@ -11,10 +11,12 @@ import asyncio
 import json
 import math
 import os
+import re
 import socket
 import sys
 import time
 from pathlib import Path
+from unicodedata import normalize
 
 from . import settings
 
@@ -33,6 +35,75 @@ STILL_MAX_S = .85          # hard cap so local_look keeps its 1.8 s budget
 STILL_POLL_S = .04
 STILL_RETRACT_LAG_S = .12  # >= one 100 ms PollVoiceManner tick after clearing MARKER
 ON = True        # cu_chi_khi_noi in giong_noi.conf, see _as_set
+TALK_WORDS = frozenset({"talk", "agree", "decline", "short", "story"})
+AGREE_HOLD_S = 2.8    # let the opening nod + low hand finish before chaining into follow-up speech
+DECLINE_HOLD_S = 3.0  # let the opening head-shake + soft sweep finish before follow-up speech
+STORY_AFTER_S = 3.5   # streaming replies speaking past this promote to varied story motions
+
+_SILENT_WHY = frozenset({"lost_person", "unsafe_motion", "stop"})
+_STORY_WHY = frozenset({"story", "riddle", "about"})
+_AGREE_WHY = frozenset({"correction_ack", "memory", "check_in"})
+_DECLINE_WHY = frozenset({
+    "refusal", "no_scene_vision", "no_gesture", "no_action", "clarify_needed",
+    "it has no such movement", "trouble", "not_found",
+})
+_STORY_ASK = re.compile(
+    r"\b(?:kể|chuyện|truyện|bài thơ|đọc thơ|giải thích|hướng dẫn)\b"
+)
+_DECLINE_OPEN = re.compile(
+    r"^(?:không|hông|nỏ|chưa|chẳng|đâu có|tiếc quá|tiếc ghê|xin lỗi)\b"
+)
+_DECLINE_CUE = re.compile(
+    r"\b(?:không ăn|hông ăn|nỏ ăn|không phải nhân viên|nỏ phải nhân viên|không ăn ngủ|không ăn uống|"
+    r"chưa tự làm|chưa tự mần|chưa làm được|chưa mần|chưa biết rõ|chưa biết chắc|chưa có đáp án|"
+    r"nghĩ mãi chưa ra|chưa kịp ra|chưa hiểu ý|chưa nghe rõ|chưa thấy|chưa chộ|hơi mờ|đang hơi vướng|"
+    r"chưa thực hiện ngay|vượt quá khả năng|hơi khó với|không được đâu|chịu thôi|chưa rõ lắm|"
+    r"không có thông tin|chưa có thông tin|không thể|chưa thể|chưa đi thành vòng|vòng quanh thì mình chịu)\b"
+)
+_AGREE_OPEN = re.compile(
+    r"^(?:đúng rồi|chuẩn luôn|chuẩn rồi|có chứ|được chứ|được luôn|được nha|được nè|được thôi|"
+    r"dạ đúng|dạ vâng|dạ có|dạ được|vâng|ừ đúng|ừm đúng|ừ|ok|tất nhiên|chắc chắn|"
+    r"mình nghe rõ|nghe rõ rồi|mình nhớ rồi|nhất trí|đồng ý|chính xác|rất sẵn lòng|sẵn sàng)\b"
+)
+
+
+def _norm(text: str) -> str:
+    return " ".join(re.sub(r"[^\w ]+", " ", normalize("NFC", text or "").lower()).split())
+
+
+def _sentence_count(text: str) -> int:
+    return len([part for part in re.split(r"[.!?\n]+", text or "") if part.strip()])
+
+
+def classify_talk(why: str = "", text: str = "", question: str = "", elapsed_s: float = 0.0) -> str:
+    """Pick the conversational talking group from KB002 why, reply text, question, and speech duration."""
+    why_base = (why or "").split(",", 1)[0].strip().lower()
+    if why_base in _SILENT_WHY:
+        return ""
+    said = _norm(text)
+    asked = _norm(question)
+    words = said.split()
+    sentences = _sentence_count(text)
+    is_long = why_base in _STORY_WHY or bool(_STORY_ASK.search(asked)) or len(words) >= 26 or sentences >= 3
+
+    is_decline = why_base in _DECLINE_WHY or bool(_DECLINE_OPEN.search(said)) or bool(_DECLINE_CUE.search(said))
+    if is_decline:
+        if elapsed_s >= DECLINE_HOLD_S and (len(words) >= 18 or sentences >= 2):
+            return "story" if is_long and len(words) >= 30 else "short"
+        return "decline"
+
+    is_agree = why_base in _AGREE_WHY or bool(_AGREE_OPEN.search(said))
+    if is_agree:
+        if elapsed_s >= AGREE_HOLD_S:
+            if is_long:
+                return "story"
+            if len(words) >= 12 or sentences >= 2:
+                return "short"
+        return "agree"
+
+    if is_long or elapsed_s >= STORY_AFTER_S:
+        return "story"
+    return "short"
 _moved_at = float("-inf")   # when a word stood last
 _active_path = MARKER
 _active_word = ""
@@ -143,7 +214,7 @@ async def follow(state, path=MARKER, room=room_for_arms, busy=None) -> None:
                         raw_word = state() if ON else ""
                     prev_word = raw_word
                     word = "" if running else raw_word
-                if word == "talk" and now - looked_at >= LOOK_S:
+                if word in TALK_WORDS and now - looked_at >= LOOK_S:
                     looked_at, free = now, await asyncio.to_thread(room)
                     word = state() if ON else ""
                     if word and busy is not None and bool(await busy()):
@@ -151,7 +222,7 @@ async def follow(state, path=MARKER, room=room_for_arms, busy=None) -> None:
                         checked_busy = time.monotonic()
                         word = ""
                     now = time.monotonic()
-                word = word + " head" if word and (word != "talk" or not free) else word
+                word = word + " head" if word and (word not in TALK_WORDS or not free) else word
                 if word != told or word and now - told_at >= FRESH_S:
                     write(word, path)
                     told, told_at = word, now

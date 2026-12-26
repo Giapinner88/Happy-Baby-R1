@@ -44,7 +44,7 @@ from pipecat.services.openai.realtime.events import (
     ResponseProperties,
 )
 
-from . import deeds, inner_text, lines, movement, sayings, waiting
+from . import deeds, inner_text, lines, manners, movement, sayings, waiting
 from .camera_consent import (
     LOOK_TOOLS,
     MOVE_TOOLS,
@@ -154,6 +154,9 @@ class Turn:
     failures: int = 0
     held: list = field(default_factory=list)   # (message, owner) in wire order
     calls: list = field(default_factory=list)  # the same, for finished tool calls
+    answer_why: str = ""
+    answer_text: str = ""
+    talk_started: float | None = None
     _spoken: bool = False
 
     @property
@@ -585,7 +588,7 @@ class TurnWire:
         logger.info("KB002 {} after {:.0f}ms: {}", "answers" if text else "hands over", (time.monotonic() - began) * 1000, why)
         if text:
             beside = self._quick(turn) if turn.text else None
-            await self._local_say(turn, text)
+            await self._local_say(turn, text, why=why)
             if beside and not beside[1]:    # "Chào bạn, hôm nay có gì chơi?": the answer, and a wave with it
                 turn.gesture = beside
                 await self._gesture_now(turn)
@@ -676,7 +679,7 @@ class TurnWire:
         if self.hearing or turn is not self.current and turn is not self._pressed or turn.stopped or turn.lowered:
             return
         said = lines if started else instead
-        await self._local_say(turn, sayings.pick(said) if said else result.get("answer") or sayings.NO_GESTURE, own=True)
+        await self._local_say(turn, sayings.pick(said) if said else result.get("answer") or sayings.NO_GESTURE, own=True, why="" if said else "no_gesture")
         self._asks[-1].ran.add(call_id)  # a promised gesture says its sentence later, see remark()
 
     @staticmethod
@@ -964,7 +967,28 @@ class TurnWire:
         thinking = turn.thinking if turn is not None else None
         if thinking is not None and thinking.began is not None and not thinking.answered and self._still_thinks(turn):
             return "think"  # also while it says that it thinks
-        return "talk" if self.speaking() else ""
+        if not self.speaking():
+            return ""
+        why = getattr(turn, "answer_why", "") if turn is not None else ""
+        reply_text = getattr(turn, "answer_text", "") if turn is not None else ""
+        if not reply_text and turn is not None:
+            for ask in reversed(getattr(self, "_asks", ())):
+                if ask.turn is turn and ask.voiced and not ask.dead and not ask.thinking and ask.text.strip():
+                    reply_text = ask.text
+                    break
+        question = (getattr(turn, "text", None) or getattr(turn, "local_text", None) or "") if turn is not None else ""
+        if not why and not reply_text and not question:
+            return "talk"
+        now = time.monotonic()
+        started = getattr(turn, "talk_started", None) if turn is not None else None
+        if started is None:
+            started = now
+            if turn is not None:
+                try:
+                    turn.talk_started = started
+                except AttributeError:
+                    pass
+        return manners.classify_talk(why=why, text=reply_text, question=question, elapsed_s=max(0.0, now - started))
 
     def order_confirmed(self, call_id: str) -> bool:
         turn = next((ask.turn for ask in self._asks if call_id in ask.ran), self._pressed)
@@ -995,7 +1019,7 @@ class TurnWire:
         waved = any(ask.ran for ask in self._asks if ask.turn is turn)
         await self.withdraw(turn, question=False)
         turn.covered = waved
-        await self._local_say(turn, text)
+        await self._local_say(turn, text, why=why)
 
     async def warm(self) -> None:
         """After a long silence the first answer took up to 4 s. This wakes the server up: outside the conversation, without tools."""
@@ -1021,9 +1045,13 @@ class TurnWire:
         except (ValueError, TypeError, KeyError, AttributeError):
             return False
 
-    async def _local_say(self, turn: Turn, text: str, *, own: bool = False) -> None:
+    async def _local_say(self, turn: Turn, text: str, *, own: bool = False, why: str = "") -> None:
         """An answer of KB002, or with `own` a sentence that belongs behind everything said and done so far."""
         text = lines.out(text)
+        turn.answer_text = text
+        if why:
+            turn.answer_why = why
+        turn.talk_started = None
         after = None if own else next((c.item_id for c in reversed(self._commits) if c.turn is turn and not c.dead), None)
         if not own and self.local.wiped:
             await self._delete(list(self._known))
@@ -1298,7 +1326,7 @@ class TurnWire:
         if self._repeat is not None and all(ask.done for ask in self._asks):
             turn, self._repeat = self._repeat, None
             if turn is self.current and not self.hearing:
-                await self._local_say(turn, NOT_HEARD, own=True)
+                await self._local_say(turn, NOT_HEARD, own=True, why="clarify_needed")
 
     async def _next(self) -> None:
         await self._ask_to_repeat()

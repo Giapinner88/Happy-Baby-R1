@@ -335,7 +335,7 @@ struct Tuning {
     float gesture_head_pitch_max      = 0.5f;  // rad
     float gesture_head_rate_limit_rad_s = 1.5f;
     std::string gesture_voice_folder = "";  // thư mục con của gesture_folder: cử chỉ nhỏ khi trò chuyện; rỗng = tắt
-    std::string gesture_voice_marker = "/run/hb/voice_manner";  // hb_voice ghi: listen, think, talk (+ " head")
+    std::string gesture_voice_marker = "/run/hb/voice_manner";  // hb_voice ghi: listen, think, agree, decline, short, story (+ " head")
     float gesture_voice_stale_s  = 1.0f;   // marker cũ hơn ngưỡng này -> coi voice đã dừng/crash
     bool  gesture_voice_auto_start = false; // false: phải double-click A mới bật
     float gesture_manner_return_min_duration_s = 0.55f;
