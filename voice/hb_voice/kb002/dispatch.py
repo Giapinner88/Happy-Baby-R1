@@ -96,6 +96,7 @@ class Dispatcher:
         self.v3_llm = v3_llm
         self.person_store = person_store
         self.face_capture = face_capture
+        self.body_memory = None  # optional SessionBodyMemory for parallel turned-away appearance fallback
         self.enrolled = None  # who was added by the last answer
         self.met = None  # (who was recognised for the last answer, when they were here before that)
         self.face_lookup_timeout_s = face_lookup_timeout_s
@@ -208,6 +209,8 @@ class Dispatcher:
         """Single reset point for switching speakers (API or spoken)."""
         self._clean()
         self.v3_state.reset()
+        if self.body_memory is not None:
+            self.body_memory.clear()
 
     def _clean(self):
         self.ledger.forget()
@@ -892,11 +895,26 @@ class Dispatcher:
         """The look did not say for certain who it is."""
         return "Chào bạn!"
 
+    def _match_person(self, sample):
+        """Match by face first (always authoritative); refresh/fallback via RAM session body appearance when face is unreadable."""
+        m = self.person_store.match_sample(sample)
+        if m.status == "matched":
+            if self.body_memory is not None:
+                self.body_memory.remember(m.person_id, m.call_name, m.version, sample.body_for_face or sample.body_vector)
+            return m
+        if self.body_memory is not None and not sample.error and (sample.faces == 0 or sample.vector is None):
+            bm = self.body_memory.match_sample(sample)
+            if bm is not None:
+                return bm
+            if sample.body_persons > 1:
+                return person_identity.MatchResult(status="multi_face", source="body")
+        return m
+
     async def _greet_by_face(self, reply, question):
-        """Greet using local face recognition whenever known profiles exist (both 0ms and LLM-classified greetings)."""
+        """Greet using local face+body recognition whenever known profiles exist (both 0ms and LLM-classified greetings)."""
         if self.person_store is not None and self.face_capture is not None and self.person_store.has_active_profiles():
             sample = await self._capture_face(reply, "lookup")
-            m = self.person_store.match_sample(sample)
+            m = self._match_person(sample)
             if m.status == "matched":
                 return await self._rule(reply, sayings.known(m.call_name, self._meet(m)))
             return await self._rule(reply, self._greet_unknown(question))
@@ -974,6 +992,8 @@ class Dispatcher:
         if st in ("created", "duplicate_request", "already_enrolled"):
             if prof := self.person_store.get(out["person_id"]):
                 self._meet(prof)
+                if self.body_memory is not None:
+                    self.body_memory.remember(prof.person_id, prof.call_name, prof.version, sample.body_for_face or sample.body_vector)
             reply.why = "identity_enrolled"
             return await self._rule(reply, sayings.person(sayings.FACE_ALREADY if st == "already_enrolled" else sayings.FACE_KEPT, name))
         if st == "conflict_review":
@@ -1062,12 +1082,16 @@ class Dispatcher:
         if intent == "delete_profile":
             self.v3_state.person_link = None
             self.v3_state.user_honorific = None
+            if self.body_memory is not None:
+                self.body_memory.clear()
             self.memory.forget("name", version=self.memory.version)
             reply.why = "identity_delete_pending"
             return await self._rule(reply, "Mình đã ngừng dùng tên nhận diện của bạn ngay rồi nhé. Để xóa hẳn hồ sơ lưu lâu dài, cần xác minh qua quản trị viên hoặc công cụ quản lý hồ sơ.")
         if intent == "deny_identity":
             self.v3_state.person_link = None
             self.v3_state.user_honorific = None
+            if self.body_memory is not None:
+                self.body_memory.clear()
             self.memory.forget("name", version=self.memory.version)
             reply.why = "identity_denied_link"
             return await self._rule(reply, "Xin lỗi mình nhận nhầm rồi, mình ngừng dùng tên đó ngay nhé. Bạn tên là gì nhỉ?")
@@ -1082,7 +1106,7 @@ class Dispatcher:
             if self._has_chat_llm() and getattr(self, "ahead", False):
                 self._needs_model()
             sample = await self._capture_face(reply, "lookup")
-            m = self.person_store.match_sample(sample)
+            m = self._match_person(sample)
             reply.why = "identity_check"
             if m.status == "matched":
                 self._meet(m)
@@ -1102,7 +1126,7 @@ class Dispatcher:
             unclear = bool(sample.error or sample.faces != 1 or sample.vector is None)
             if unclear:
                 self.v3_state.pending_enrollment = None
-                if sample.faces > 1:
+                if sample.faces > 1 or sample.body_persons > 1:
                     fallback = f"Trước mặt đang có nhiều người quá nên {self_w} chưa chắc ai đang hỏi, từng người đứng gần camera chút rồi hỏi lại {self_w} nha!"
                     note = (
                         f"Kết quả nhận diện khuôn mặt cục bộ vừa quét: CÓ NHIỀU NGƯỜI trước camera nên chưa xác định chắc một người. "
@@ -1485,6 +1509,8 @@ class Dispatcher:
                 if heard.kind == "forgot" and had_link:
                     self.v3_state.person_link = None
                     self.v3_state.user_honorific = None
+                    if self.body_memory is not None:
+                        self.body_memory.clear()
                     return await self._rule(reply, "Mình đã quên tên trong phiên này rồi nhé. Bạn có muốn xóa cả hồ sơ nhận diện lưu lâu dài không?")
                 q_msg = heard.say or f"{self_w.capitalize()} đã quên thông tin đó rồi nhé."
                 if self_w != "mình":
@@ -1886,7 +1912,7 @@ class Dispatcher:
             return []
         if greet_pfx and self.v3_state.person_link is None and self.person_store is not None and self.face_capture is not None and self.person_store.has_active_profiles():
             s_gc = await self._capture_face(reply, "lookup")
-            m_gc = self.person_store.match_sample(s_gc)
+            m_gc = self._match_person(s_gc)
             if m_gc.status == "matched":
                 self._meet(m_gc)
         reply.why = sub
@@ -2089,7 +2115,12 @@ class Dispatcher:
         history = self._chat_history()
         try:
             raw = await self._call_llm(
-                reply, self.v3_llm, self._chat_messages(question, face_note=face_note), step="v3_chat", max_tokens=CHAT_TOKENS
+                reply,
+                self.v3_llm,
+                self._chat_messages(question, face_note=face_note),
+                step="v3_chat",
+                cap=1.8 if (face_note and fallback) else None,
+                max_tokens=CHAT_TOKENS,
             )
         except Exception as error:
             reply.problems.append(("v3_chat", type(error).__name__))

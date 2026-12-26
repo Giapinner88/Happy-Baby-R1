@@ -305,9 +305,10 @@ class VisionToolController:
             recognized_name: str | None = None
             if self.face_memory is not None and self.face_memory.store.has_active_profiles():
                 try:
-                    sample = await asyncio.wait_for(self.face_memory.sample(capture.jpeg, "lookup"), timeout=0.45)
+                    sample = await asyncio.wait_for(self.face_memory.sample(capture.jpeg, "lookup"), timeout=0.60)
                     permit.check()
-                    match = self.face_memory.store.match_sample(sample)
+                    matcher = getattr(self.face_memory, "match_sample", self.face_memory.store.match_sample)
+                    match = matcher(sample)
                     if match.status == "matched" and match.call_name:
                         recognized_name = match.call_name
                         if self.on_person_seen is not None:

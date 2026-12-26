@@ -70,6 +70,10 @@ class FaceSample:
     encoder_version: str = "sface-v1"
     speaker_confirmed_single: bool = True
     error: str | None = None  # e.g. "camera_error" | "timeout"
+    face_box: tuple[float, float, float, float] | None = None
+    body_persons: int = 0
+    body_vector: list[float] | None = None
+    body_for_face: list[float] | None = None
 
 
 @dataclass
@@ -97,6 +101,7 @@ class MatchResult:
     version: int = 0
     score: float = 0.0  # INTERNAL ONLY — never put into LLM prompt/trace/logs!
     margin: float = 0.0
+    source: str = "face"  # "face" | "body"
 
 
 CLOCK_SET = 1_735_689_600  # 2025. Before that the clock of the robot is not set: it starts in 1970 without a battery or network

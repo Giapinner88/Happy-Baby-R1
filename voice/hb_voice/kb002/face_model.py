@@ -47,6 +47,7 @@ class Seen(NamedTuple):
     quality: float  # 0 when the face cannot be used, otherwise the certainty of the detector
     vector: list | None
     why: str  # ok, nobody, several, small, turned, blurred
+    box: tuple | None = None  # x0, y0, x1, y1 of the primary face in image pixels
 
 
 def session(path, threads):
@@ -145,10 +146,10 @@ class FaceModel:
             return Seen(len(near), 0., None, "several")
         face = near[0]
         if face.width < limits.smallest:
-            return Seen(1, 0., None, "small")
+            return Seen(1, 0., None, "small", face.box)
         if turned(face.points) > limits.turned:
-            return Seen(1, 0., None, "turned")
+            return Seen(1, 0., None, "turned", face.box)
         cut = self.cut(image, face)
         if sharpness(cut) < limits.sharp:
-            return Seen(1, 0., None, "blurred")
-        return Seen(1, face.score, self.describe(cut), "ok")
+            return Seen(1, 0., None, "blurred", face.box)
+        return Seen(1, face.score, self.describe(cut), "ok", face.box)

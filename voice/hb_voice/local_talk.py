@@ -381,6 +381,7 @@ class LocalTalk:
     def faces(self, faces) -> None:
         core, self._faces = self._core, faces
         core.face_capture, core.person_store = (faces.capture, faces.store) if faces else (None, None)
+        core.body_memory = getattr(faces, "body_memory", None) if faces else None
         core.face_lookup_timeout_s = LOOKUP_S
 
     def _may_know(self, text: str) -> bool:
@@ -581,6 +582,8 @@ class LocalTalk:
             if pending := core.v3_state.pending_enrollment:
                 pending["turn"] = core.ledger.turn  # the question of the robot is the last thing that was said again
             if core.enrolled:   # "ừ ... à thôi": nobody has heard that the face is kept, and it is not
+                if core.body_memory is not None:
+                    core.body_memory.forget(core.enrolled)
                 core.person_store.delete_profile(core.enrolled, verified=True)
                 core.enrolled = None
             elif core.met:      # the greeting was not heard, and the next one still says that it was a long time

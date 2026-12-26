@@ -8,6 +8,7 @@ Only numbers and names are kept, in the state folder of the service, never a pic
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import functools
 import io
 import os
@@ -16,8 +17,8 @@ from pathlib import Path
 
 from loguru import logger
 
-from .kb002 import face_model
-from .kb002.person_identity import FaceSample, PersonStore
+from .kb002 import body_model, face_model
+from .kb002.person_identity import FaceSample, MatchResult, PersonStore
 from .local_look import MODELS
 
 FOLDER = "faces"
@@ -39,6 +40,15 @@ def store_path() -> Path | None:
     return Path(folder) / NAME if folder else None
 
 
+def _body_model_path() -> Path | None:
+    candidates = (
+        Path(__file__).resolve().parents[2] / "assistant/models/yolo26n/yolo.onnx",
+        Path("/home/unitree/HB/assistant/models/yolo26n/yolo.onnx"),
+        Path("/home/unitree/HB_new/assistant/models/yolo26n/yolo.onnx"),
+    )
+    return next((p for p in candidates if p.is_file()), None)
+
+
 def load_model(models: Path = MODELS) -> face_model.FaceModel:
     """Every file as it was tested, or an error."""
     from .local_words import check
@@ -46,12 +56,57 @@ def load_model(models: Path = MODELS) -> face_model.FaceModel:
     return face_model.FaceModel(models / FOLDER)
 
 
+def load_body_model() -> body_model.BodyModel | None:
+    """Load YOLO26n CPU person detector when installed on the robot; fail-open if absent."""
+    path = _body_model_path()
+    if path is None:
+        return None
+    try:
+        return body_model.BodyModel(path, threads=4)
+    except Exception as error:
+        logger.warning("The body appearance model could not be loaded: {!r}", error)
+        return None
+
+
 def sample_of(model, jpeg: bytes, purpose: str) -> FaceSample:
     from PIL import Image
     with Image.open(io.BytesIO(jpeg)) as image:
         seen = model(image.convert("RGB"), face_model.KEEP if purpose == "enroll" else face_model.KNOW)
     logger.info("A look at faces: {} in front, {}", seen.faces, seen.why)
-    return FaceSample(faces=seen.faces, quality=seen.quality, vector=seen.vector, encoder_version=face_model.VERSION)
+    return FaceSample(
+        faces=seen.faces, quality=seen.quality, vector=seen.vector,
+        encoder_version=face_model.VERSION, face_box=seen.box,
+    )
+
+
+def sample_parallel(model, body_mdl, jpeg: bytes, purpose: str, pool: ThreadPoolExecutor) -> FaceSample:
+    """Run FaceModel (2 threads) and BodyModel (YOLO26n 4 threads) continuously in parallel on one RGB frame."""
+    from PIL import Image
+    with Image.open(io.BytesIO(jpeg)) as raw_im:
+        rgb = raw_im.convert("RGB")
+    limits = face_model.KEEP if purpose == "enroll" else face_model.KNOW
+    f_face = pool.submit(model, rgb, limits)
+    f_body = pool.submit(body_mdl, rgb)
+    seen = f_face.result()
+    try:
+        b_seen = f_body.result()
+    except Exception as error:
+        logger.debug("Parallel body look skipped: {!r}", error)
+        b_seen = None
+    if b_seen is not None:
+        logger.info("A look at faces: {} in front, {}; body: {} in front, {}", seen.faces, seen.why, b_seen.persons_in_front, b_seen.why)
+    else:
+        logger.info("A look at faces: {} in front, {}", seen.faces, seen.why)
+    return FaceSample(
+        faces=seen.faces,
+        quality=seen.quality,
+        vector=seen.vector,
+        encoder_version=face_model.VERSION,
+        face_box=seen.box,
+        body_persons=b_seen.persons_in_front if b_seen is not None else 0,
+        body_vector=b_seen.primary_vector if b_seen is not None else None,
+        body_for_face=body_model.find_for_face(b_seen, seen.box),
+    )
 
 
 def first_run(model) -> None:
@@ -62,26 +117,64 @@ def first_run(model) -> None:
 
 
 class Memory:
-    """The model and the store, one for as long as the service runs. The model loads on first use."""
+    """The face+body models and the store, one for as long as the service runs. Models load on first use or warm()."""
 
-    def __init__(self, store: PersonStore, load=load_model) -> None:
+    def __init__(self, store: PersonStore, load=load_model, *, body_load=None) -> None:
         self.store, self._load, self._model, self._lock = store, load, None, asyncio.Lock()
+        self._body_load = (load_body_model if load is load_model else None) if body_load is None else body_load
+        self._body_model = None
+        self._body_tried = False
+        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hb-face-body")
+        self.body_memory = body_model.SessionBodyMemory()
+
+    def _ensure_body_sync(self):
+        if not self._body_tried:
+            self._body_tried = True
+            if self._body_load is not None:
+                self._body_model = self._body_load()
+        return self._body_model
 
     async def sample(self, jpeg: bytes, purpose: str) -> FaceSample:
         async with self._lock:
             if self._model is None:
                 self._model = await asyncio.to_thread(self._load)
+            body_mdl = await asyncio.to_thread(self._ensure_body_sync)
+            if body_mdl is not None and self._model is not None and isinstance(jpeg, (bytes, bytearray)):
+                return await asyncio.to_thread(sample_parallel, self._model, body_mdl, jpeg, purpose, self._pool)
             return await asyncio.to_thread(sample_of, self._model, jpeg, purpose)
+
+    def match_sample(self, sample: FaceSample) -> MatchResult:
+        """Match by face first (always authoritative); refresh session body cue on match; fallback to body only when face is unreadable."""
+        m = self.store.match_sample(sample)
+        if m.status == "matched":
+            self.body_memory.remember(m.person_id, m.call_name, m.version, sample.body_for_face or sample.body_vector)
+            return m
+        if not sample.error and (sample.faces == 0 or sample.vector is None):
+            bm = self.body_memory.match_sample(sample)
+            if bm is not None:
+                return bm
+            if sample.body_persons > 1:
+                return MatchResult(status="multi_face", source="body")
+        return m
 
     async def warm(self) -> None:
         """Loaded when the service starts and kept, so that no greeting waits for it, also not the first one after somebody is remembered."""
         try:
             async with self._lock:
-                if self._model is None:
-                    model = await asyncio.to_thread(self._load)
-                    if model is not None:
-                        await asyncio.to_thread(first_run, model)
-                    self._model = model
+                def _warm_both():
+                    f_face = self._pool.submit(lambda: self._load() if self._model is None else self._model)
+                    f_body = self._pool.submit(self._ensure_body_sync)
+                    mdl = f_face.result()
+                    bmdl = f_body.result()
+                    w_f = self._pool.submit(first_run, mdl) if (mdl is not None and self._model is None) else None
+                    w_b = self._pool.submit(bmdl.warm) if bmdl is not None else None
+                    if w_f is not None:
+                        w_f.result()
+                    if w_b is not None:
+                        w_b.result()
+                    return mdl
+
+                self._model = await asyncio.to_thread(_warm_both)
         except Exception as error:  # a look at a face tries again and says what is wrong
             logger.warning("The face model could not be loaded ahead: {!r}", error)
 
@@ -92,6 +185,7 @@ class Faces:
     def __init__(self, vision, memory: Memory) -> None:
         self._vision, self._memory = vision, memory
         self.store = memory.store
+        self.body_memory = memory.body_memory
         self.may_look = None  # async () -> bool, set for each turn, see TurnWire._may_look
 
     async def _free(self, wait_s: float) -> bool:
