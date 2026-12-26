@@ -423,8 +423,13 @@ class LocalTalk:
         """Sync a person recognised by inspect_camera into KB002 session state."""
         self._core.sync_external_person(match)
 
+    def note_person_absent(self, sample, match) -> None:
+        """Notify KB002 when inspect_camera saw nobody or a different stranger."""
+        self._core.note_person_not_seen(sample, match)
+
     def current_person(self) -> tuple[str | None, str, str]:
         """Return (linked_call_name, call_user, robot_self) for Realtime vision addressing."""
+        self._core._expire_stale_person(touch=False)
         st = self._core.v3_state
         linked = st.person_link["call_name"] if st.person_link else None
         return linked, st.call_user(), st.robot_self()

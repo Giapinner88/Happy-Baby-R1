@@ -70,6 +70,8 @@ class Reply:
 
 
 CONSENT_S = 30.0  # "ừ" this long after the question whether the face may be kept may be somebody else's
+PERSON_IDLE_S = 90.0    # drop linked person + elder honorific after 90 s with no turn
+PERSON_ABSENT_S = 15.0  # drop linked person + elder honorific if camera sees 0 people >= 15 s after last sighting
 
 
 class Stale(Exception):
@@ -917,6 +919,7 @@ class Dispatcher:
             m = self._match_person(sample)
             if m.status == "matched":
                 return await self._rule(reply, sayings.known(m.call_name, self._meet(m)))
+            self.note_person_not_seen(sample, m)
             return await self._rule(reply, self._greet_unknown(question))
         return await self._rule(reply, v3.safe_chat_fallback("greet", self.v3_state, self.memory.facts().get("name"), turn=self.ledger.turn, question=question))
 
@@ -924,16 +927,56 @@ class Dispatcher:
         """Whether a real conversational LLM is available (subclasses override when v3_llm is a no-op sentinel)."""
         return self.v3_llm is not None
 
+    def _clear_linked_person(self) -> None:
+        """Unlink active person and reset link-derived honorific back to neutral 'mình / bạn'."""
+        if self.v3_state.person_link is not None:
+            self.v3_state.person_link = None
+            self.v3_state.user_honorific = None
+
+    def _expire_stale_person(self, *, touch: bool = True) -> None:
+        """Drop stale person_link + honorific after PERSON_IDLE_S of inactivity."""
+        link = self.v3_state.person_link
+        if not link:
+            return
+        now = self.ledger.clock()
+        last_active = link.get("active_at", link.get("seen_at", now))
+        if now - last_active >= PERSON_IDLE_S:
+            self._clear_linked_person()
+        elif touch:
+            link["active_at"] = now
+
+    def note_person_not_seen(self, sample, match) -> None:
+        """Unlink active person when camera clearly sees a stranger, or confirms 0 people after PERSON_ABSENT_S."""
+        link = self.v3_state.person_link
+        if not link or sample is None or sample.error:
+            return
+        if sample.faces == 1 and sample.vector is not None and match is not None and match.status == "unknown":
+            self._clear_linked_person()
+            return
+        if sample.faces == 0 and sample.body_persons == 0:
+            now = self.ledger.clock()
+            seen_at = link.get("seen_at", 0.0)
+            if now - seen_at >= PERSON_ABSENT_S:
+                self._clear_linked_person()
+
     def _meet(self, m) -> float | None:
         """Somebody was recognised or has just been added: the name is used from now on. Seconds since they were here before, None: not known."""
-        self.v3_state.person_link = {"person_id": m.person_id, "call_name": m.call_name, "version": m.version}
+        now = self.ledger.clock()
+        self.v3_state.person_link = {
+            "person_id": m.person_id, "call_name": m.call_name, "version": m.version,
+            "seen_at": now, "active_at": now,
+        }
         v3.sync_honorific_from_link(self.v3_state)
         self.met = m.person_id, self.person_store.last_met(m.person_id)
         return self.person_store.met(m.person_id)
 
     def sync_external_person(self, m) -> None:
         """Record a person recognised by an external camera tool (e.g. inspect_camera) so dialogue stays aligned."""
-        self.v3_state.person_link = {"person_id": m.person_id, "call_name": m.call_name, "version": m.version}
+        now = self.ledger.clock()
+        self.v3_state.person_link = {
+            "person_id": m.person_id, "call_name": m.call_name, "version": m.version,
+            "seen_at": now, "active_at": now,
+        }
         v3.sync_honorific_from_link(self.v3_state)
         if self.person_store is not None:
             self.person_store.met(m.person_id)
@@ -1122,6 +1165,8 @@ class Dispatcher:
                 return await self._answer_v3_chat(
                     reply, question, face_note=note, fallback=fallback, require_name=m.call_name, why="identity_check"
                 )
+            self.note_person_not_seen(sample, m)
+            call, self_w = self.v3_state.call_user(), self.v3_state.robot_self()
             # Clear single front-facing stranger: may ask name; nobody/blur/turned/several/error must NOT arm await_name!
             unclear = bool(sample.error or sample.faces != 1 or sample.vector is None)
             if unclear:
@@ -1366,6 +1411,7 @@ class Dispatcher:
             reply.trace["handler"] = "safety_hard"
             return await self._rule(reply, msg)
 
+        self._expire_stale_person(touch=True)
         v3.update_honorific(self.v3_state, question)
         call = self.v3_state.call_user()
         self_w = self.v3_state.robot_self()
@@ -1910,11 +1956,13 @@ class Dispatcher:
             reply.owner, reply.end = "local", "answered"
             await self._say(reply, text)
             return []
-        if greet_pfx and self.v3_state.person_link is None and self.person_store is not None and self.face_capture is not None and self.person_store.has_active_profiles():
+        if greet_pfx and self.person_store is not None and self.face_capture is not None and self.person_store.has_active_profiles():
             s_gc = await self._capture_face(reply, "lookup")
             m_gc = self._match_person(s_gc)
             if m_gc.status == "matched":
                 self._meet(m_gc)
+            else:
+                self.note_person_not_seen(s_gc, m_gc)
         reply.why = sub
         return await self._answer_v3_chat(reply, question)
 

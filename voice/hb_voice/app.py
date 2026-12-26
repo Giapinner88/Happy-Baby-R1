@@ -712,6 +712,7 @@ async def run_bot(
             if turns.wire.local is not None:
                 turns.wire.local.faces = Faces(vision_controller, known)
                 vision_controller.on_person_seen = turns.wire.local.note_person
+                vision_controller.on_person_absent = turns.wire.local.note_person_absent
                 vision_controller.current_person = turns.wire.local.current_person
         logger.info("Hands-free turns are decided on the robot: {} model={}", turn_rules, turn_model or "bundled")
     connect_transcripts(llm, user_aggregator, consent, latency_tracker, local_turns=turns is not None)

@@ -141,6 +141,7 @@ class VisionToolController:
         self.reply = None  # the VisionReplyCoordinator; it needs the Realtime service, so run_bot sets it
         self.face_memory = None  # optional faces.Memory for local person recognition on inspect_camera frames
         self.on_person_seen = None  # optional callback(match) to sync recognised person into KB002 session
+        self.on_person_absent = None  # optional callback(sample, match) when camera confirms nobody or stranger
         self.current_person = None  # optional () -> (linked_call_name, call_user, robot_self)
 
     def hold_permit(self) -> None:
@@ -303,6 +304,7 @@ class VisionToolController:
                 # The person has only said where to look, see CameraConsent.open_question.
                 result["guidance"] += f' Ảnh chụp {asked.get("where")}. Câu cần trả lời: "{question}". Chỉ nói về phần nhìn thấy trong ảnh.'
             recognized_name: str | None = None
+            had_linked_before = bool(self.current_person and self.current_person()[0])
             if self.face_memory is not None and self.face_memory.store.has_active_profiles():
                 try:
                     sample = await asyncio.wait_for(self.face_memory.sample(capture.jpeg, "lookup"), timeout=0.60)
@@ -313,6 +315,8 @@ class VisionToolController:
                         recognized_name = match.call_name
                         if self.on_person_seen is not None:
                             self.on_person_seen(match)
+                    elif self.on_person_absent is not None:
+                        self.on_person_absent(sample, match)
                 except CaptureStopped:
                     raise
                 except Exception as face_err:
@@ -334,6 +338,9 @@ class VisionToolController:
                     target = sess_name or sess_call
                     result["addressing"] = {"robot_self": sess_self, "call_user": target}
                     result["guidance"] += f" Giữ xưng hô nhất quán trong phiên: xưng '{sess_self}', gọi '{target}'."
+                elif had_linked_before:
+                    result["addressing"] = {"robot_self": "mình", "call_user": "bạn"}
+                    result["guidance"] += " Không xác nhận được người quen trước camera; hãy quay về xưng hô trung lập 'mình' — gọi 'bạn', không tiếp tục xưng 'em'."
             logger.info(
                 "Vision tool got camera frame bytes={} capture_ms={:.1f} sha256={}",
                 len(capture.jpeg),

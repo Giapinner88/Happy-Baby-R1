@@ -189,3 +189,63 @@ def test_faces_memory_sample_parallel_runs_both_and_matches_turned_away(tmp_path
     assert s2.faces == 0 and s2.body_persons == 1 and s2.body_vector is not None
     m2 = mem.match_sample(s2)
     assert m2.status == "matched" and m2.call_name == "anh Khánh" and m2.source == "body"
+
+
+def test_absence_stranger_and_idle_timeout_reset_em_back_to_minh(tmp_path):
+    store = PersonStore(tmp_path / "people.json", match_threshold=0.65, margin_threshold=0.10)
+    store.import_admin(
+        admin_id="k1",
+        display_name="Khánh",
+        call_name="anh Khánh",
+        samples=[FaceSample(faces=1, quality=0.9, vector=VEC_KHANH)],
+    )
+    now = [1000.0]
+    samples = [
+        FaceSample(faces=1, quality=0.9, vector=VEC_KHANH, body_persons=1),
+        FaceSample(faces=0, quality=0.0, vector=None, body_persons=0),
+        FaceSample(faces=0, quality=0.0, vector=None, body_persons=0),
+        FaceSample(faces=1, quality=0.9, vector=VEC_KHANH, body_persons=1),
+        FaceSample(faces=1, quality=0.9, vector=VEC_STRANGER, body_persons=1),
+        FaceSample(faces=1, quality=0.9, vector=VEC_KHANH, body_persons=1),
+    ]
+    w = World(
+        sees=[],
+        v3_llm=lambda *a, **kw: "social",
+        prefer=lambda g: "local",
+        person_store=store,
+        face_capture=lambda p: samples.pop(0),
+        face_lookup_timeout_s=0.5,
+    )
+    w.ledger.clock = lambda: now[0]
+
+    # 1) Recognized -> em / anh Khánh
+    w.ask("Chào R1")
+    assert w.d.v3_state.person_link is not None and w.d.v3_state.user_honorific == "anh"
+
+    # 2) Brief 3s absence (< 15s grace) -> keeps anh Khánh
+    now[0] += 3.0
+    w.ask("Biết mình là ai không?")
+    assert w.d.v3_state.person_link is not None and w.d.v3_state.user_honorific == "anh"
+
+    # 3) Absent >= 15s and camera sees 0 people -> resets to neutral 'mình / bạn'!
+    now[0] += 20.0
+    w.ask("Biết mình là ai không?")
+    assert w.d.v3_state.person_link is None and w.d.v3_state.user_honorific is None
+    assert w.d.v3_state.robot_self() == "mình"
+
+    # 4) Re-recognized, then clear front-facing stranger immediately resets (0s grace)
+    now[0] += 2.0
+    w.ask("Chào R1")
+    assert w.d.v3_state.user_honorific == "anh"
+    now[0] += 2.0
+    w.ask("Chào R1")
+    assert w.d.v3_state.person_link is None and w.d.v3_state.user_honorific is None
+
+    # 5) Re-recognized, then 95s of pure silence/idle resets even on non-camera turn!
+    now[0] += 2.0
+    w.ask("Chào R1")
+    assert w.d.v3_state.user_honorific == "anh"
+    now[0] += 95.0
+    r_idle = w.ask("Robot giới thiệu bản thân đi")
+    assert w.d.v3_state.person_link is None and w.d.v3_state.user_honorific is None
+    assert any("mình" in s.lower() for s in r_idle.said)
