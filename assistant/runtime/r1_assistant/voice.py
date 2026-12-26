@@ -24,8 +24,7 @@ from hb_voice import own_lines, sayings, waiting
 INSTRUCTIONS = """
 # Tác vụ thống nhất
 - Trò chuyện bình thường bằng tiếng Việt. Chỉ gọi công cụ khi đúng yêu cầu.
-- Tìm/chỉ vật: find_and_point. Đi tới/tiến lại gần vật: approach_object (tự tìm,
-  quay về phía vật rồi đi tới; không gọi find_and_point trước).
+- Tìm/chỉ vật: find_and_point. Đi tới/tiến lại gần vật (kể cả khi người dùng nói "tìm và đi tới/đi đến X" hay "tìm X rồi đi tới"): CHỈ gọi approach_object (tự tìm, quay về phía vật rồi đi tới; không gọi find_and_point).
 - query giữ nguyên tên vật và đặc điểm người dùng nói, không dịch, không đổi sang vật khác.
   Chỉ chọn một vật mỗi tác vụ; không gọi inspect_camera trước hai công cụ này.
 - Người dùng nói vật ở bên nào của bạn ("đi tới cái ghế sau lưng bạn", "chỉ cái ghế bên trái") thì để chỗ đó ở cuối query: "cái ghế sau lưng",
@@ -476,7 +475,7 @@ def install():
             ("turn_circle", "Xoay cả người trọn một vòng tại chỗ. Công cụ tự hỏi lại trước khi quay.", circle, around, []),
             ("turn_view", "Ngoảnh đầu và xoay hông sang trái, sang phải hoặc nhìn thẳng lại. Chân đứng yên.", turn, side, ["side"]),
             ("walk_straight", "Đi thẳng tới hoặc lùi lại một đoạn ngắn, không nhắm vào vật nào. Công cụ tự hỏi lại trước khi đi.", walk, straight, ["direction"]),
-            ("find_and_point", "Tìm và chỉ một vật; có thể hỏi lại nếu nhiều vật phù hợp.", find, query, ["query"]),
+            ("find_and_point", "Chỉ dùng khi người dùng muốn tìm hoặc chỉ vào một vật mà KHÔNG bảo đi tới; nếu người dùng nói 'tìm và đi tới/đi đến' thì gọi approach_object.", find, query, ["query"]),
             ("approach_object", "Tìm vật, quay về phía vật rồi đi tới khi còn cách vật khoảng 1 m; nếu vật bị dời chỗ thì tự tìm lại và đổi hướng; tới nơi thì chỉ tay vào vật. Đích ước lượng chưa xác nhận khoảng cách thực.", approach, query, ["query"]),
             ("cancel_task", "Yêu cầu dừng ngay tác vụ robot đang thực hiện.", cancel, {}, []),
             ("task_status", "Đọc kết quả hoặc tiến độ tác vụ khi người dùng hỏi.", status, {}, []),

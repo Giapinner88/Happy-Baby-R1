@@ -460,6 +460,13 @@ def _wanted_thing(said: str, tool: str) -> str | None:
     return destination(said) if tool == "approach_object" else _thing_behind(said, _SHOW_IT)
 
 
+def _approach_instead(text: str, query: str) -> str | None:
+    """When a single wish asks to both find and go to a thing, return the thing for approach_object."""
+    if not orders(text, "approach_object"):
+        return None
+    return destination(text) or (query if _names_a_thing(query) else None) or _thing_behind(text, _SHOW_IT)
+
+
 def _ordered(clause: str) -> str | None:
     return next((tool for tool in ("approach_object", "find_and_point") if orders(clause, tool) and _wanted_thing(clause, tool)), None)
 
@@ -881,6 +888,8 @@ class CameraConsent:
         whole, text, then = text, counted(text), sequel(text)
         if then:
             text, self._then = then[0], then[1:]
+        if tool == "find_and_point" and _approach_instead(text, query):
+            return UNCLEAR
         if text != whole and (thing := _wanted_thing(text, tool)) and not _same_thing(text, query):
             self._query = query = thing  # the model took the other one
         point, lost, side = tool == "find_and_point", self._open_search(tool), side_of(text)
@@ -1166,11 +1175,20 @@ class CameraConsent:
                 logger.info("Camera tool refused: {}", verdict)
                 status, guidance, answer = _RESULTS[verdict]
                 if task and self._local_turns and verdict == UNCLEAR:
-                    if tool == "approach_object" and (thing := self.perhaps_to(self._text or "")):
-                        query = thing
-                    answer = self._which_thing(tool, query)
-                    guidance = (f"{inner_text.SAY_IT} Không đưa thêm lựa chọn khác. "
-                                "Khi người dùng đồng ý thì gọi lại đúng công cụ này.")
+                    part = counted(self._text or "")
+                    if then := sequel(part):
+                        part = then[0]
+                    if tool == "find_and_point" and (thing := _approach_instead(part, query)):
+                        answer = None
+                        guidance = (
+                            f'Người dùng muốn bạn đi tới vật đó, không phải chỉ tìm và chỉ. Gọi approach_object với query "{thing}" ngay.'
+                        )
+                    else:
+                        if tool == "approach_object" and (thing := self.perhaps_to(self._text or "")):
+                            query = thing
+                        answer = self._which_thing(tool, query)
+                        guidance = (f"{inner_text.SAY_IT} Không đưa thêm lựa chọn khác. "
+                                    "Khi người dùng đồng ý thì gọi lại đúng công cụ này.")
                 await params.result_callback(inner_text.result(status, guidance, answer))
                 return
             if self._look_at and self._turn_view is not None and not await self._turned_there(params):

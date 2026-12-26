@@ -789,3 +789,52 @@ class NamelessTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_walk_never_starts_from_it(self):
         self.hear("trong phòng có mấy cái ghế")
         self.assertIn("đi tới", await self.call("ở đâu", "cái ghế", "approach_object"))
+
+    async def test_find_and_go_prefers_approach_object(self):
+        cases = (
+            ("Ờ bạn hãy tìm và đi đến bình cứu hỏa đi.", "bình cứu hỏa"),
+            ("tìm và đi tới cái ghế đi", "cái ghế"),
+            ("tìm cái ghế rồi đi tới đó nhé", "cái ghế"),
+        )
+        for text, target in cases:
+            with self.subTest(text=text):
+                self.setUp()
+                out, ran = [], []
+
+                async def handler(params):
+                    ran.append(params.arguments["query"])
+                    await params.result_callback({"status": "found", "answer": "."})
+
+                async def result(value, **_):
+                    out.append(value)
+
+                self.hear(text)
+                await self.consent._gated(handler, tool="find_and_point")(
+                    types.SimpleNamespace(arguments={"query": target}, result_callback=result)
+                )
+                self.assertEqual(ran, [])
+                self.assertIsNone(out[0].get("answer"))
+                self.assertIn("approach_object", out[0]["guidance"])
+                self.assertIn(target, out[0]["guidance"])
+                self.assertEqual(
+                    await self.consent.authorize(task=True, tool="approach_object", query=target),
+                    "granted",
+                )
+
+        # Two-object sequel still allows find_and_point on the first object.
+        self.setUp()
+        out, ran = [], []
+
+        async def handler(params):
+            ran.append(params.arguments["query"])
+            await params.result_callback({"status": "found", "answer": "Thấy bàn."})
+
+        async def result(value, **_):
+            out.append(value)
+
+        self.hear("tìm cái bàn rồi đi tới cái ghế")
+        await self.consent._gated(handler, tool="find_and_point")(
+            types.SimpleNamespace(arguments={"query": "cái bàn"}, result_callback=result)
+        )
+        self.assertEqual(ran, ["cái bàn"])
+        self.assertIn("cái ghế", out[0]["answer"])
