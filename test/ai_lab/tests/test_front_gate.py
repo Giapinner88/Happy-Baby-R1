@@ -707,3 +707,20 @@ def test_a_word_outside_the_model_stays_with_qwen(tmp_path, monkeypatch):
                                 grounder=lambda *a, **kw: asked.append(1) or [])
     pipe.evaluate_view(_sharp_image(), "bình cứu hỏa", image_id="i", turn_id="t")
     assert asked == [1]
+
+
+def test_vietnamese_cap_camera_may_quay_and_tren_spatial_use_yolo_gate():
+    for query, expected in (
+        ("cái cặp", "backpack"),
+        ("cái cặp màu đen", "backpack"),
+        ("cặp đi học", "backpack"),
+        ("cái camera", "camera"),
+        ("cái camera trên chân máy", "camera"),
+        ("máy quay", "camera"),
+        ("máy quay phim", "camera"),
+    ):
+        assert fg.vocabulary_word(query) == expected, query
+    assert fg.parse_query("cái camera trên chân máy").needs_context_image is True
+    # "cặp" must not hijack compound phrases like "cặp kính" or "cặp loa" into backpack.
+    assert fg.vocabulary_word("cặp kính") != "backpack"
+    assert fg.vocabulary_word("cặp loa") != "backpack"

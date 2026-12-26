@@ -180,7 +180,7 @@ _PHRASE_TO_ENGLISH = {
     "bình cứu hỏa": "fire extinguisher", "bình cứu hoả": "fire extinguisher", "bình xịt": "spray bottle",
     "bình giữ nhiệt": "thermos", "phích nước": "thermos flask", "ấm nước": "kettle", "ấm đun nước": "kettle", "nồi": "pot",
     "chảo": "frying pan", "thớt": "cutting board", "rổ": "basket", "xô": "bucket",
-    "máy in": "printer", "máy chiếu": "projector", "máy ảnh": "camera", "máy quạt": "fan", "quạt": "fan",
+    "máy in": "printer", "máy chiếu": "projector", "máy ảnh": "camera", "máy quay": "camera", "máy quay phim": "camera", "camera": "camera", "máy quạt": "fan", "quạt": "fan",
     "máy giặt": "washing machine", "máy hút bụi": "vacuum cleaner", "máy điều hòa": "air conditioner",
     "điều hòa": "air conditioner", "máy tính bảng": "tablet computer", "máy tính để bàn": "desktop computer",
     "máy tính cầm tay": "calculator", "máy tính bỏ túi": "calculator",
@@ -223,6 +223,7 @@ _PHRASE_TO_ENGLISH.update({
     "cây nước": "water dispenser", "máy lọc nước": "water dispenser", "hộp khăn giấy": "tissue box", "quạt trần": "ceiling fan",
     # Without these Qwen searched the whole picture: 4 to 8 s per view instead of 0.2 s (robot, 2026-12-24).
     "chân máy": "tripod", "chân máy quay": "tripod", "chân máy quay phim": "tripod", "chân đế máy ảnh": "tripod",
+    "cặp": "backpack", "cặp táp": "backpack", "cặp đi học": "backpack", "cặp đeo": "backpack",
     **{f"{box} {board}": "cardboard box" for box in ("thùng", "hộp", "thùng giấy", "hộp giấy", "thùng bìa", "hộp bìa")
        for board in ("các tông", "cát tông", "cạc tông", "các-tông", "cáctông", "carton")},
     "thùng bìa": "cardboard box", "hộp bìa": "cardboard box",
@@ -253,7 +254,7 @@ _COLOURS = _ATTRIBUTE_TOKENS[:_ATTRIBUTE_TOKENS.index("to")]
 _SPATIAL_PHRASES = (
     "bên trái", "bên phải", "phía trái", "phía phải", "bên cạnh", "phía sau", "đằng sau",
     "phía trước", "ở giữa", "chính giữa", "gần nhất", "xa nhất", "bên trên", "bên dưới",
-    "nằm trên", "nằm dưới", "kế bên", "sát bên", "cạnh", "sau", "dưới", "giữa", "gần", "xa",
+    "nằm trên", "nằm dưới", "ở trên", "kế bên", "sát bên", "cạnh", "sau", "trên", "dưới", "giữa", "gần", "xa",
     "left of", "right of", "on the left", "on the right", "next to", "beside",
     "behind", "in front of", "between", "above", "under", "below", "near", "far", "middle",
 )
