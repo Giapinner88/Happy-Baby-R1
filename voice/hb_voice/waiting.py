@@ -14,7 +14,7 @@ from . import lines, sayings, settings
 
 TAKEN_S = 1.5   # later than this the first sentence would no longer sound like an answer to the order
 RETRY_S = .2    # somebody still speaks, or the turn is not confirmed yet
-SETTLE_S = .3   # many answers are there by then, and a sentence would only hold them back
+SETTLE_S = .7   # many answers are there by then, and a sentence would only hold them back
 # These are set by giong_noi.conf, see _as_set.
 LOOK_S = 2.     # the user, 2026-12-24: a search of more than 2 s must not be silent
 AGAIN_S = 5.    # the user, 2026-12-24: about every 5 s while the search goes on
