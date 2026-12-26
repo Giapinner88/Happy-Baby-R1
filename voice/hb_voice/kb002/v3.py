@@ -1198,7 +1198,7 @@ def _pick_fresh_fallback(pool: tuple[str, ...], state: DialogueState, fmt: dict[
 # Structured, non-overlapping fallback pools by exact cause (no generic "đã hiểu" mask, no cold error tone).
 _FALLBACK_FOOD = (
     "{self_cap} không ăn cơm đâu, bữa chính của {self_w} là sạc cho đầy pin cơ! Còn {call}, hôm nay ăn món gì ngon thế?",
-    "{self_cap} là robot nên hông ăn uống gì được, hết năng lượng là {self_w} đi nạp điện thôi. {call_cap} ăn gì chưa nè?",
+    "Hì, {self_w} là robot nên hông ăn uống gì được, hết năng lượng là {self_w} đi nạp điện thôi. {call_cap} ăn gì chưa nè?",
     "{self_cap} không ăn cơm như người đâu, {self_w} chỉ nạp điện để có sức chơi cùng {call} thôi! Hôm nay {call} thích ăn món gì?",
     "Nghe tới đồ ăn là {self_w} hông ăn được rồi, {self_w} chỉ sạc pin cho khỏe thôi à. {call_cap} kể món {call} thích cho {self_w} nghe với nha!",
 )
@@ -1369,7 +1369,7 @@ _PUSHBACK_GENERAL_POOL = (
     "Ôi chết, {self_w} bắt sóng lệch mất rồi! Đúng ra {call} muốn nói hay hỏi chuyện gì nhỉ?",
     "Cảm ơn {call} nhắc ngay nha! Vậy {call} sửa lại giúp {self_w} ý đúng là sao nhé?",
     "Dạ, {self_w} xin lỗi {call}, chắc {self_w} nghe chưa tới ý. {call_cap} nhắc chậm giúp {self_w} lại câu hỏi nha.",
-    "Bị {call} bắt bài rồi! {self_w} làm lại nha — {call} muốn {self_w} trả lời theo hướng nào đây?",
+    "Hì, bị {call} bắt bài rồi! {self_w} làm lại nha — {call} muốn {self_w} trả lời theo hướng nào đây?",
 )
 _PUSHBACK_REPEAT_POOL = (
     "Ủa vẫn chưa trúng à, {self_w} ngại quá! {call_cap} nói thẳng ý chính hoặc đáp án giúp {self_w} nha, {self_w} theo đúng ý {call} luôn.",
