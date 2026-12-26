@@ -1773,6 +1773,30 @@
   ],
   "Để {self_w} góp ý cho chuẩn, {call} kể các lựa chọn {call} đang nghĩ tới cho {self_w} nghe nha?": [
    "Để {self_w} góp ý cho chuẩn, {call} kể mấy lựa chọn {call} đang nghĩ tới cho {self_w} nghe với hè?"
+  ],
+  "{self_cap} là robot nên hông ăn uống gì được, hết năng lượng là {self_w} đi nạp điện thôi. {call_cap} ăn gì chưa nè?": [
+   "{self_cap} là robot nên nỏ ăn uống chi được mô, hết năng lượng là {self_w} đi nạp điện thôi. {call_cap} ăn chi chưa hè?"
+  ],
+  "{self_cap} là robot đứng trò chuyện cùng {call} thôi, không phải nhân viên quán đâu. {call_cap} muốn hỏi hay chơi gì với {self_w} nè?": [
+   "{self_cap} là robot đứng trò chuyện cùng {call} thôi, nỏ phải nhân viên quán mô. {call_cap} muốn hỏi hay chơi chi với {self_w} hè?"
+  ],
+  "Cái đó {self_w} chưa tự làm giúp {call} được rồi. {call_cap} muốn {self_w} hỗ trợ cách khác hay mình chơi trò khác nhé?": [
+   "Cái nớ {self_w} chưa tự mần giúp {call} được rồi. {call_cap} muốn {self_w} hỗ trợ cách khác hay mình chơi trò khác nghe?"
+  ],
+  "Câu này làm khó {self_w} thiệt đó, {self_w} chưa có đáp án chuẩn. {call_cap} chia sẻ thêm để {self_w} biết với nha!": [
+   "Câu ni mần khó {self_w} thiệt đó, {self_w} chưa có đáp án chuẩn mô. {call_cap} chia sẻ thêm để {self_w} biết với nghe!"
+  ],
+  "{self_cap} không đi dạo được đâu, nhưng rất thích nghe {call} kể chuyện đi chơi nè!": [
+   "{self_cap} nỏ đi dạo được mô, nhưng rất thích nghe {call} kể chuyện đi chơi nghe!"
+  ],
+  "À, {call} trêu {self_w} đúng không? Rồi nha, {self_w} giữ yên ngay đây!": [
+   "À, {call} trêu {self_w} đúng không? Rồi nghe, {self_w} giữ yên ngay đây!"
+  ],
+  "Dạ, {call} nhắc {self_w} dừng là {self_w} cất tay ngay ạ.": [
+   "Dạ, {call} nhắc {self_w} dừng là {self_w} cất tay ngay ạ."
+  ],
+  "Bị {call} bắt bài rồi! {self_w} làm lại nha — {call} muốn {self_w} trả lời theo hướng nào đây?": [
+   "Bị {call} bắt bài rồi! {self_w} mần lại nghe — {call} muốn {self_w} trả lời theo hướng mô đây?"
   ]
  }
 }

@@ -1130,7 +1130,7 @@ def check_v3_reply(
 
 
 _NEG_GESTURE_AFTER_PEER = (
-    "Hì, {call} trêu {self_w} đúng không? Rồi nha, {self_w} giữ yên ngay đây!",
+    "À, {call} trêu {self_w} đúng không? Rồi nha, {self_w} giữ yên ngay đây!",
     "Ơ vừa mới làm xong đã bảo thôi rồi! Được nè, {self_w} cất tay lại nhé.",
     "Hiểu rồi nha, {self_w} ngừng ngay đây — {call} chỉ đùa chút thôi đúng hông?",
     "Ui, {call} đổi ý nhanh ghê! Rồi, {self_w} đứng yên nha.",
@@ -1140,7 +1140,7 @@ _NEG_GESTURE_AFTER_PEER = (
 _NEG_GESTURE_AFTER_ELDER = (
     "Dạ {self_w} nghe rồi ạ, {self_w} dừng ngay nhé {call}!",
     "Dạ vâng, {self_w} giữ yên liền để {call} thoải mái nha!",
-    "Hì, {call} nhắc {self_w} dừng là {self_w} cất tay ngay ạ.",
+    "Dạ, {call} nhắc {self_w} dừng là {self_w} cất tay ngay ạ.",
     "Dạ được rồi ạ, {self_w} không làm nữa đâu {call}.",
 )
 _NEG_GESTURE_CALM = (
@@ -1198,18 +1198,18 @@ def _pick_fresh_fallback(pool: tuple[str, ...], state: DialogueState, fmt: dict[
 # Structured, non-overlapping fallback pools by exact cause (no generic "đã hiểu" mask, no cold error tone).
 _FALLBACK_FOOD = (
     "{self_cap} không ăn cơm đâu, bữa chính của {self_w} là sạc cho đầy pin cơ! Còn {call}, hôm nay ăn món gì ngon thế?",
-    "Hì, {self_w} là robot nên hông ăn uống gì được, hết năng lượng là {self_w} đi nạp điện thôi. {call_cap} ăn gì chưa nè?",
+    "{self_cap} là robot nên hông ăn uống gì được, hết năng lượng là {self_w} đi nạp điện thôi. {call_cap} ăn gì chưa nè?",
     "{self_cap} không ăn cơm như người đâu, {self_w} chỉ nạp điện để có sức chơi cùng {call} thôi! Hôm nay {call} thích ăn món gì?",
     "Nghe tới đồ ăn là {self_w} hông ăn được rồi, {self_w} chỉ sạc pin cho khỏe thôi à. {call_cap} kể món {call} thích cho {self_w} nghe với nha!",
 )
 _FALLBACK_ROBOT_BODY = (
     "{self_cap} là robot R1 nên chỉ cần sạc pin chứ không ăn uống hay nghỉ ngơi như người đâu, {call} kể chuyện tiếp cho {self_w} nghe nha!",
-    "Hì, {self_w} là robot đứng trò chuyện cùng {call} thôi, không phải nhân viên quán đâu. {call_cap} muốn hỏi hay chơi gì với {self_w} nè?",
+    "{self_cap} là robot đứng trò chuyện cùng {call} thôi, không phải nhân viên quán đâu. {call_cap} muốn hỏi hay chơi gì với {self_w} nè?",
     "{self_cap} chạy bằng điện chứ không ăn ngủ như người thật đâu nha, pin đầy là {self_w} sẵn sàng nói chuyện với {call} liền!",
 )
 _FALLBACK_ACTION_LIMIT = (
     "Việc đó tay chân {self_w} chưa tự làm giúp {call} được, nhưng trò chuyện, tìm đồ chỉ tay hay kể chuyện thì {call} cứ rủ {self_w} nha!",
-    "Hì, cái đó {self_w} chưa tự làm giúp {call} được rồi. {call_cap} muốn {self_w} hỗ trợ cách khác hay mình chơi trò khác nhé?",
+    "Cái đó {self_w} chưa tự làm giúp {call} được rồi. {call_cap} muốn {self_w} hỗ trợ cách khác hay mình chơi trò khác nhé?",
     "Khoan nha, việc đó vượt quá khả năng của tay chân {self_w} rồi, {call} nhờ người lớn hoặc rủ {self_w} làm mấy việc {self_w} biết nha!",
 )
 _FALLBACK_VISION_EYE = (
@@ -1227,7 +1227,7 @@ _FALLBACK_UNKNOWN = (
     "Câu này hơi khó với {self_w} rồi, {self_w} nghĩ mãi chưa ra. {call_cap} gợi ý hoặc kể cho {self_w} học thêm nha!",
     "Phần này {self_w} chưa biết chắc nên không dám đoán bừa đâu. {call_cap} biết thì bật mí cho {self_w} nghe với nhé!",
     "Chỗ này {self_w} còn lơ mơ lắm, {call} giải thích thêm cho {self_w} hiểu với được không?",
-    "Hì, câu này làm khó {self_w} thiệt đó, {self_w} chưa có đáp án chuẩn. {call_cap} chia sẻ thêm để {self_w} biết với nha!",
+    "Câu này làm khó {self_w} thiệt đó, {self_w} chưa có đáp án chuẩn. {call_cap} chia sẻ thêm để {self_w} biết với nha!",
     "Cái đó {self_w} chưa nắm rõ rồi. {call_cap} kể thêm chút xíu hoặc hỏi sang chuyện khác cho {self_w} thử sức nhé!",
 )
 
@@ -1248,7 +1248,7 @@ def safe_chat_fallback(act: str, state: DialogueState, user_name: str | None = N
         return _pick_fresh_fallback((
             "{self_cap} không tự đi chơi được. Còn {call}, hôm qua có đi đâu vui không?",
             "{self_cap} chỉ quanh quẩn ở đây thôi, chưa tự đi chơi bao giờ. {call_cap} kể chỗ {call} vừa đi cho {self_w} nghe với nha!",
-            "Hì, {self_w} không đi dạo được đâu, nhưng rất thích nghe {call} kể chuyện đi chơi nè!",
+            "{self_cap} không đi dạo được đâu, nhưng rất thích nghe {call} kể chuyện đi chơi nè!",
         ), state, fmt, turn)
     if act == "posture_check":
         return _pick_fresh_fallback((
@@ -1369,7 +1369,7 @@ _PUSHBACK_GENERAL_POOL = (
     "Ôi chết, {self_w} bắt sóng lệch mất rồi! Đúng ra {call} muốn nói hay hỏi chuyện gì nhỉ?",
     "Cảm ơn {call} nhắc ngay nha! Vậy {call} sửa lại giúp {self_w} ý đúng là sao nhé?",
     "Dạ, {self_w} xin lỗi {call}, chắc {self_w} nghe chưa tới ý. {call_cap} nhắc chậm giúp {self_w} lại câu hỏi nha.",
-    "Hì, bị {call} bắt bài rồi! {self_w} làm lại nha — {call} muốn {self_w} trả lời theo hướng nào đây?",
+    "Bị {call} bắt bài rồi! {self_w} làm lại nha — {call} muốn {self_w} trả lời theo hướng nào đây?",
 )
 _PUSHBACK_REPEAT_POOL = (
     "Ủa vẫn chưa trúng à, {self_w} ngại quá! {call_cap} nói thẳng ý chính hoặc đáp án giúp {self_w} nha, {self_w} theo đúng ý {call} luôn.",
