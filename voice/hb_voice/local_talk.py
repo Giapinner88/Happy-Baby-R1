@@ -27,7 +27,7 @@ from .tales import Tales
 
 BUDGET_S = 6.0      # all model steps of one turn, then a stock sentence
 GESTURE_TOOL = "perform_gesture"
-LOOKUP_S = 0.9      # a greeting waits this long for a name; most of it passes while the server writes down the words
+LOOKUP_S = 1.4      # > manners.STILL_MAX_S (0.85 s) + camera/ONNX (~0.25 s); most passes while words arrive
 GESTURE_S = 1.5     # for the model to say which gesture is meant
 CLOUD_TALK_S = 30.0  # a short reply this long after a question of the Realtime model is for that model
 EVENTS = Path(__file__).resolve().parents[1] / "config/events"  # approved and running events are used, see docs/voice.md

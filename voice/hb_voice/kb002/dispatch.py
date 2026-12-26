@@ -998,7 +998,7 @@ class Dispatcher:
             self.v3_state.pending_enrollment = None
             pe = None
         if pe is not None:
-            if intent in ("deny_identity", "delete_profile", "session_only"):
+            if intent in ("deny_identity", "delete_profile", "session_only", "check_recognition"):
                 self.v3_state.pending_enrollment = None
             elif pe["step"] == "await_consent" and info.get("name") and not person_identity.same_name(info["name"], pe["name"]):
                 # Self-correction of name while confirming (ID04: "Mình là An, à nhầm, Ân")
@@ -1474,7 +1474,8 @@ class Dispatcher:
             self.v3_state.last_speech_act = "memory_get"
             reply.why = "memory"
             reply.trace["handler"] = "memory_get"
-            return await self._rule(reply, v3.safe_chat_fallback("memory_get", self.v3_state, self.memory.facts().get("name")))
+            known_name = self.memory.facts().get("name") or (self.v3_state.person_link["call_name"] if self.v3_state.person_link else None)
+            return await self._rule(reply, v3.safe_chat_fallback("memory_get", self.v3_state, known_name))
 
         # Tier 1C: Grounded observation history / comparison / 'còn bây giờ?' (0 ms, NO camera on past/diff!)
         obs_q = v3.resolve_observation_query(question, self.v3_state.last_count_unit, self.v3_state.last_speech_act)
@@ -1687,7 +1688,8 @@ class Dispatcher:
             if re.search(r"\?|\b(?:gì|chi|ai|đoán|nhớ)\b", said) and not re.search(r"\btên(?: là)? [ABCDEFGHIJKLMNOPQRSTUVWXYZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞĀĂĄĆĈĊČĎĐĒĔĖĘĚĜĞĠĢĤĦĨĪĬĮİĲĴĶĹĻĽĿŁŃŅŇŊŌŎŐŒŔŖŘŚŜŞŠŢŤŦŨŪŬŮŰŲŴŶŸŹŻŽƁƂƄƆƇƉƊƋƎƏƐƑƓƔƖƗƘƜƝƟƠƢƤƦƧƩƬƮƯƱƲƳƵƷƸƼǄǇǊǍǏǑǓǕǗǙǛǞǠǢǤǦǨǪǬǮǱǴǶǷǸǺǼǾȀȂȄȆȈȊȌȎȐȒȔȖȘȚȜȞȠȢȤȦȨȪȬȮȰȲȺȻȽȾɁɃɄɅɆɈɊɌɎͰͲͶͿΆΈΉΊΌΎΏΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΪΫϏϒϓϔϘϚϜϞϠϢϤϦϨϪϬϮϴϷϹϺϽϾϿЀЁЂЃЄЅІЇЈЉЊЋЌЍЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯѠѢѤѦѨѪѬѮѰѲѴѶѸѺѼѾҀҊҌҎҐҒҔҖҘҚҜҞҠҢҤҦҨҪҬҮҰҲҴҶҸҺҼҾӀӁӃӅӇӉӋӍӐӒӔӖӘӚӜӞӠӢӤӦӨӪӬӮӰӲӴӶӸӺӼӾԀԂԄԆԈԊԌԎԐԒԔԖԘԚԜԞԠԢԤԦԨԪԬԮԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔՕՖႠႡႢႣႤႥႦႧႨႩႪႫႬႭႮႯႰႱႲႳႴႵႶႷႸႹႺႻႼႽႾႿჀჁჂჃჄჅჇჍᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩᎪᎫᎬᎭᎮᎯᎰᎱᎲᎳᎴᎵᎶᎷᎸᎹᎺᎻᎼᎽᎾᎿᏀᏁᏂᏃᏄᏅᏆᏇᏈᏉᏊᏋᏌᏍᏎᏏᏐᏑᏒᏓᏔᏕᏖᏗᏘᏙᏚᏛᏜᏝᏞᏟᏠᏡᏢᏣᏤᏥᏦᏧᏨᏩᏪᏫᏬᏭᏮᏯᏰᏱᏲᏳᏴᏵᲐᲑᲒᲓᲔᲕᲖᲗᲘᲙᲚᲛᲜᲝᲞᲟᲠᲡᲢᲣᲤᲥᲦᲧᲨᲩᲪᲫᲬᲭᲮᲯᲰᲱᲲᲳᲴᲵᲶᲷᲸᲹᲺᲽᲾᲿḀḂḄḆḈḊḌḎḐḒḔḖḘḚḜḞḠḢḤḦḨḪḬḮḰḲḴḶḸḺḼḾṀṂṄṆṈṊṌṎṐṒṔṖṘṚṜṞṠṢṤṦṨṪṬṮṰṲṴṶṸṺṼṾẀẂẄẆẈẊẌẎẐẒẔẞẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ]", question):
                 self.v3_state.last_speech_act = "memory_get"
                 reply.why = "memory"
-                return await self._rule(reply, v3.safe_chat_fallback("memory_get", self.v3_state, self.memory.facts().get("name")))
+                known_name = self.memory.facts().get("name") or (self.v3_state.person_link["call_name"] if self.v3_state.person_link else None)
+                return await self._rule(reply, v3.safe_chat_fallback("memory_get", self.v3_state, known_name))
             heard = heard_m
             self._prune()
             name = self.memory.facts().get("name")

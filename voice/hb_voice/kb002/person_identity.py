@@ -554,7 +554,8 @@ _THIRD_PARTY_RE = re.compile(
     re.I,
 )
 _CHECK_REC_RE = re.compile(
-    rf"\b(?:nhận ra|nhớ mặt|nhớ|biết)\s+{_SELF}\s+(?:là ai\s+)?(?:không|hông|chưa|chứ)\b",
+    rf"\b(?:nhận ra|nhớ mặt|nhớ|biết)\s+{_SELF}\s+(?:là ai\s+)?(?:không|hông|chưa|chứ|à|hả|sao|nhỉ)\b"
+    rf"|\bquên(?:\s+mặt)?\s+{_SELF}\s+(?:rồi\s+)?(?:à|hả|không|hông|sao|nhỉ)\b",
     re.I,
 )
 _DENY_IDENTITY_RE = re.compile(

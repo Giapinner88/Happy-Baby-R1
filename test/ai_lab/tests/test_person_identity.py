@@ -354,3 +354,43 @@ def test_llm_classified_greeting_and_compound_greet_call_face_lookup(tmp_path):
     assert lt.only_talk("Bạn biết mình là ai không?") is True
     assert lt.only_talk("Bạn biết mình không?") is True
     assert lt.only_talk("Xin chào robot.") is True
+
+
+def test_repeat_check_recognition_and_negative_question_and_memory_link(tmp_path):
+    from hb_voice.kb002 import person_identity
+
+    # Negative/rhetorical phrasing must trigger check_recognition
+    for q in ("Bạn không biết mình là ai à?", "Không nhận ra mình à?", "Quên mặt mình rồi à?", "Chưa nhận ra tôi à?"):
+        intent, _ = person_identity.classify_identity_intent(q)
+        assert intent == "check_recognition", q
+
+    store = PersonStore(tmp_path / "people.json", match_threshold=0.65, margin_threshold=0.10)
+    store.import_admin(
+        admin_id="k1",
+        display_name="Khánh",
+        call_name="anh Khánh",
+        samples=[FaceSample(faces=1, quality=0.9, vector=VEC_MINH)],
+    )
+
+    # First check fails (timeout) -> asks who (await_name); repeating "Bạn biết mình là ai không?" must retry lookup, NOT decline!
+    attempt = {"n": 0}
+    async def cap(purpose):
+        attempt["n"] += 1
+        if attempt["n"] == 1:
+            return FaceSample(faces=0, quality=0.0, error="timeout")
+        return FaceSample(faces=1, quality=0.92, vector=VEC_MINH_SESSION2)
+
+    w = _world(store, cap)
+    r1 = w.ask("Bạn biết mình là ai không?")
+    assert r1.why == "identity_check"
+    assert w.d.v3_state.pending_enrollment is not None
+    r2 = w.ask("Bạn biết mình là ai không?")
+    assert r2.why == "identity_check"
+    assert "anh Khánh" in r2.said[0]
+
+    # After face recognition sets person_link, memory_get ("tên mình là gì?") knows "anh Khánh"
+    r3 = w.ask("Bạn không biết mình là ai à?")
+    assert r3.why == "identity_check"
+    assert "anh Khánh" in r3.said[0]
+    r4 = w.ask("Mình tên là gì nhỉ?")
+    assert "Khánh" in r4.said[0]
