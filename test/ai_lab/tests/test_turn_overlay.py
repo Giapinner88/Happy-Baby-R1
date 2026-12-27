@@ -1,4 +1,4 @@
-"""Local turns through the real assistant overlay (r1_assistant.voice) and its own consent gate."""
+"""Local turns through the real assistant overlay (r1_assistant.voice)."""
 import sys
 from pathlib import Path
 
@@ -29,9 +29,6 @@ def world(monkeypatch):
     monkeypatch.setattr(gesture_tools.GestureToolController, "_send_owner_request",
                         gesture_tools.GestureToolController._send_owner_request)
     monkeypatch.setattr(vision_tools, "VISION_TOOL_INSTRUCTIONS", vision_tools.VISION_TOOL_INSTRUCTIONS)
-    monkeypatch.setattr(latency.TurnLatencyTracker, "set_transcript", latency.TurnLatencyTracker.set_transcript)
-    monkeypatch.setattr(overlay, "CONSENT", {"text": "", "t": 0.0, "used": True})
-    monkeypatch.setattr(overlay, "CONSENT_WAIT_S", 0.3)
     monkeypatch.setattr(overlay, "install_tts_fallback", lambda: None)
 
     def call(path, payload):
@@ -60,7 +57,7 @@ def test_a_request_answered_by_a_tool_call_alone_starts_once(world, name, tmp_pa
         await rig.quiet(ACT)
         await rig.until(lambda: "xong việc" in rig.said)
         assert len(confirmations(rig)) == 1 and rig.started() == ["approach"] and rig.said == ["xong việc"]
-        assert rig.transcripts == ["đi tới cái ly"] and overlay.CONSENT["used"]  # written late: no second permission
+        assert rig.transcripts == ["đi tới cái ly"]
     run(world(name, tmp_path), story)
 
 
@@ -73,7 +70,6 @@ def test_one_transcript_unlocks_one_action(world, name, tmp_path):
         await rig.quiet(ACT)
         await rig.settle(0.1)
         assert len(confirmations(rig)) == 1 and rig.started() == ["approach"] and rig.transcripts == ["đi tới cái ly"]
-        assert overlay.CONSENT["used"]
     run(world(name, tmp_path), story)
 
 
@@ -86,7 +82,7 @@ def test_a_request_that_is_taken_back_unlocks_nothing(world, name, pause, tmp_pa
         await rig.say("đi tới cái ly")
         await rig.quiet(pause)
         if pause == 0.4 and name == "s3":
-            assert rig.server.asked and overlay.CONSENT["text"] == ""  # prepared, but nobody may know
+            assert rig.server.asked and not rig.started()  # prepared, but nobody may know
         await rig.say("à thôi đừng")
         await rig.quiet(2.5)
         assert rig.started() == []

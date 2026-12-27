@@ -557,7 +557,7 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
 
 
 def connect_transcripts(llm, user_aggregator, consent, tracker, *, local_turns: bool) -> None:
-    """Tell the tracker, and through it the consent gate of the assistant overlay, what the person said.
+    """Tell the consent gate and the tracker what the person said.
 
     Exactly once per utterance, because each transcript unlocks one action. With local turns it comes straight from
     the wire, where only confirmed turns pass: Pipecat writes the user message when the answer starts to speak, so

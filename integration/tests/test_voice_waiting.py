@@ -13,7 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "voice"), str(ROOT / "assistant/runtime")]
 from hb_voice import local_talk, tales, turn_wire  # noqa: E402
-from hb_voice.camera_consent import clear_order  # noqa: E402
+from hb_voice.camera_consent import authorized_call, clear_order  # noqa: E402
 from hb_voice import sayings, waiting  # noqa: E402
 from r1_assistant import backends, service, voice  # noqa: E402
 
@@ -161,8 +161,9 @@ class WaitingTest(unittest.TestCase):
             async def handler(params):
                 done.append("picture")
             params = types.SimpleNamespace(function_name=name, tool_call_id="c", llm=types.SimpleNamespace(aside=aside))
-            voice.note_transcript("bạn thấy gì ở đó")
+            allowed = authorized_call.set("c")
             asyncio.run(voice.gated(handler)(params))
+            authorized_call.reset(allowed)
             self.assertEqual((len(done) - 1, done[-1]), (texts, "picture"))
 
     def test_while_the_person_speaks_it_waits(self):

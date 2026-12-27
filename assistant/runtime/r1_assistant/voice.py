@@ -69,41 +69,16 @@ INSTRUCTIONS = """
 """.strip()
 
 
-# Consent gate: a camera/vision tool (which sends an image to OpenAI) runs only after a fresh, unused
-# user transcript. One spoken request unlocks one capture; noise, filler and model-initiated calls are refused.
-CONSENT = {"text": "", "t": 0.0, "used": True}
-CONSENT_TTL_S = 60.0
-# OpenAI Realtime often calls the tool a few ms BEFORE the user's transcript is delivered (seen 12:18:10: call .133,
-# transcript .145). With no unused transcript yet, wait this long for it before refusing.
-CONSENT_WAIT_S = 3.0
 GATED = ("inspect_camera", "find_and_point", "approach_object")
 
 
-def note_transcript(text):
-    CONSENT.update(text=str(text or ""), t=time.monotonic(), used=False)
-
-
-def consented():
-    from hb_voice.camera_consent import agrees  # one rule: on 2026-12-24 a second list here did not know "đúng"
-    if CONSENT["used"] or time.monotonic() - CONSENT["t"] > CONSENT_TTL_S:
-        return False
-    if len(CONSENT["text"].split()) < 2 and not agrees(CONSENT["text"]):
-        return False
-    CONSENT["used"] = True
-    return True
-
-
 def gated(handler):
+    """Whether the person asked for it is decided in one place, hb_voice.camera_consent. Here is only checked that it was asked there, so a tool
+    that is wired up past it does nothing."""
     async def run(params):
-        from hb_voice import camera_consent
-        authorized = getattr(camera_consent, "authorized_object_call", None)
-        if authorized is not None and authorized.get() == params.tool_call_id:
-            await handler(params)
-            return
-        end = time.monotonic() + CONSENT_WAIT_S
-        while time.monotonic() < end and (CONSENT["used"] or time.monotonic() - CONSENT["t"] > CONSENT_TTL_S):
-            await asyncio.sleep(.05)   # no fresh transcript yet: the spoken request may still be arriving
-        if not consented():
+        from hb_voice.camera_consent import authorized_call
+        if authorized_call.get() != params.tool_call_id:
+            print("r1_assistant: %s did not come through the consent of hb_voice, refused" % getattr(params, "function_name", ""), file=sys.stderr, flush=True)
             await params.result_callback({
                 "ok": False, "status": "not_requested",
                 "answer": "Mình chưa nghe rõ, bạn nói lại giúp mình nhé.",
@@ -549,22 +524,11 @@ def install():
 
     install_tts_fallback()
     own_lines.register(confirm_order, begin_now, task_runs)
-    try:
-        from hb_voice import latency
-        original_transcript = latency.TurnLatencyTracker.set_transcript
-
-        def set_transcript(self, text):
-            note_transcript(text)
-            return original_transcript(self, text)
-        latency.TurnLatencyTracker.set_transcript = set_transcript
-    except ImportError:
-        pass  # hb_voice.latency absent: consented() stays False, so camera tools refuse (fail closed).
-    # A missing TurnLatencyTracker raises AttributeError on purpose: the installer's doctor then aborts instead of
-    # installing a voice stack whose camera gate has no transcript source.
     controller.tools = property(tools)
     controller._capture_serialized = capture
     controller._r1_assistant_installed = VOICE_INTERFACE
     gesture_tools.GestureToolController._send_owner_request = owner
     gesture_tools.GestureToolController.perform_gesture = perform_gesture
+    from hb_voice.camera_consent import authorized_call  # noqa: F401, without it no camera tool would start: the installer has to notice
     from hb_voice.deeds import ABILITIES
     vision_tools.VISION_TOOL_INSTRUCTIONS += "\n\n" + INSTRUCTIONS + "\n- " + ABILITIES

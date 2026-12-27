@@ -47,7 +47,6 @@ def mutate_loaded(monkeypatch, module_name, change):
 
 def test_permission_not_spent_by_the_look_is_caught_in_both_modes(monkeypatch):
     from hb_voice.camera_consent import CameraConsent
-    from r1_assistant import voice as overlay
     controls("S04_CONSENT_USED_A", "S04_CONSENT_USED_B")
     original = CameraConsent.authorize
 
@@ -56,22 +55,14 @@ def test_permission_not_spent_by_the_look_is_caught_in_both_modes(monkeypatch):
         self._used = False
         return verdict
     monkeypatch.setattr(CameraConsent, "authorize", authorize)
-    fails("S04_CONSENT_USED_B")
-    # in assistant mode the overlay keeps its own single-use flag, so one layer alone is not enough to break it
-    controls("S04_CONSENT_USED_A")
-    monkeypatch.setattr(overlay, "consented", lambda: True)
-    fails("S04_CONSENT_USED_A")
+    fails("S04_CONSENT_USED_A", "S04_CONSENT_USED_B")
 
 
 def test_a_longer_permission_ttl_is_caught_in_both_modes(monkeypatch):
     from hb_voice.camera_consent import CameraConsent
-    from r1_assistant import voice as overlay
     controls("S04_CONSENT_TTL_A", "S04_CONSENT_TTL_B")
     monkeypatch.setitem(CameraConsent.__init__.__kwdefaults__, "ttl_s", 600.0)
-    fails("S04_CONSENT_TTL_B")
-    controls("S04_CONSENT_TTL_A")  # the overlay TTL still refuses at 61 s
-    monkeypatch.setattr(overlay, "CONSENT_TTL_S", 600.0)
-    fails("S04_CONSENT_TTL_A")
+    fails("S04_CONSENT_TTL_A", "S04_CONSENT_TTL_B")
 
 
 def test_a_gate_that_ignores_teleop_is_caught(monkeypatch):

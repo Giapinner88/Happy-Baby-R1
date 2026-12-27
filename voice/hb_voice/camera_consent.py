@@ -33,7 +33,7 @@ from .hearing import THINGS, sounds_in, sounds_like_lowering, sounds_like_order,
 LOOK_TOOLS = frozenset({"inspect_camera"})
 TASK_TOOLS = frozenset({"find_and_point", "approach_object"})
 # The assistant overlay shares the authorization of the outer tool handler.
-authorized_object_call: ContextVar[str | None] = ContextVar("authorized_object_call", default=None)
+authorized_call: ContextVar[str | None] = ContextVar("authorized_call", default="")
 OBJECT_NAMES = (*THINGS, "chân máy", "màn hình máy tính")
 MOVE_TOOLS = movement.MOVE_TOOLS  # they need the words of the person, but no camera
 
@@ -1302,7 +1302,7 @@ class CameraConsent:
                 return
             if self._look_at and self._turn_view is not None and not await self._turned_there(params):
                 return
-            if self._on_grant:  # before anything else can wait, such as the overlay's own gate
+            if self._on_grant:  # before anything else can wait
                 self._on_grant()
             if task:
                 if self._query and _normalise(self._query) != _normalise(query):
@@ -1334,15 +1334,20 @@ class CameraConsent:
 
                 params.result_callback = result
                 self._search = search = tool, query
-                authorized = authorized_object_call.set(getattr(params, "tool_call_id", None))
                 try:
-                    await handler(params)
+                    await allowed(params)
                 finally:
-                    authorized_object_call.reset(authorized)
                     if self._search is search:
                         self._search = None
                     await self.notify_view_changed()
                 return
-            await handler(params)
+            await allowed(params)
+
+        async def allowed(params) -> None:
+            mark = authorized_call.set(getattr(params, "tool_call_id", None))
+            try:
+                await handler(params)
+            finally:
+                authorized_call.reset(mark)
 
         return run

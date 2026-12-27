@@ -143,7 +143,6 @@ class AssistantMixin:
                 if flag in vars(owner):
                     delattr(owner, flag)
         self.cleanup.append(undo)
-        overlay.CONSENT.update(text="", t=0.0, used=True)
         self.owner_status = self.scratch / "status.env"
         self.write_owner(0)
         self.backend = FakeBackend()
@@ -377,7 +376,6 @@ class TaskWorld(AssistantMixin, Driver):
 
     async def on_transcript_final(self, event):
         self.consent.observe(event["text"])
-        overlay.note_transcript(event["text"])
 
     async def on_cancel_fails(self, event):
         self.backend.cancel_fails = True

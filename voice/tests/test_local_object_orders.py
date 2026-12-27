@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from hb_voice.camera_consent import CameraConsent, authorized_object_call
+from hb_voice.camera_consent import CameraConsent, authorized_call
 from hb_voice.turn_wire import Turn, TurnWire, _Ask
 
 
@@ -23,7 +23,7 @@ async def test_final_order_uses_the_same_gate_and_ignores_a_late_model_call():
     backend = AsyncMock()
 
     async def handle(params):
-        assert authorized_object_call.get() == params.tool_call_id
+        assert authorized_call.get() == params.tool_call_id
         await backend(params.function_name, params.arguments)
         await params.result_callback({"status": "estimated_goal"})
 
