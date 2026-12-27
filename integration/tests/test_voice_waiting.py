@@ -160,7 +160,7 @@ class WaitingTest(unittest.TestCase):
 
             async def handler(params):
                 done.append("picture")
-            params = types.SimpleNamespace(function_name=name, llm=types.SimpleNamespace(aside=aside))
+            params = types.SimpleNamespace(function_name=name, tool_call_id="c", llm=types.SimpleNamespace(aside=aside))
             voice.note_transcript("bạn thấy gì ở đó")
             asyncio.run(voice.gated(handler)(params))
             self.assertEqual((len(done) - 1, done[-1]), (texts, "picture"))
