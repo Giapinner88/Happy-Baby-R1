@@ -39,8 +39,9 @@ SHORTEST_S = 0.2
 FAILURES = 3        # in a row, then this session goes on without it
 HUNG_S = 15.0       # a reading that takes this long has no end
 WIDTH, BONUS = 4, 1.5   # of the search, and what each piece of an expected phrase is worth
-EXPECTED = ("dừng", "dừng lại", "đứng lại", "đứng yên", "hạ tay xuống", "thu tay lại", "đừng đi nữa",
-            "đi tới", "đi đến", "tìm", "chỉ vào", "quay trái", "quay phải", "lùi lại", "tiến lên", *THINGS)
+STOP_BONUS = 2.5        # of a stop: with more, noise becomes one
+STOPPING = ("dừng", "dừng lại", "đứng lại", "đứng yên", "hạ tay xuống", "thu tay lại", "đừng đi nữa")
+EXPECTED = ("đi tới", "đi đến", "tìm", "chỉ vào", "quay trái", "quay phải", "lùi lại", "tiến lên", *THINGS)
 NICE = 5            # everything else of the voice comes first
 
 _WINDOW, _SHIFT, _SIZE = 400, 160, 512
@@ -112,22 +113,23 @@ class Reader:
         lines = (folder / "tokens.txt").read_text(encoding="utf-8").splitlines()
         self._tokens = {int(number): token for token, number in (line.rsplit(maxsplit=1) for line in lines if line.strip())}
         self._features = Features()
-        self._expected = self._tree(EXPECTED)
+        self._expected = self._tree({**dict.fromkeys(EXPECTED, BONUS), **dict.fromkeys(STOPPING, STOP_BONUS)})
 
-    def _tree(self, phrases) -> dict:
-        """The phrases as pieces of the model, longest piece first; None marks the end of one."""
+    def _tree(self, phrases: dict) -> dict:
+        """The phrases as pieces of the model, longest piece first: piece -> [what it is worth, whether a phrase ends here, what may follow]."""
         number = {token: at for at, token in self._tokens.items()}
         tree: dict = {}
-        for phrase in phrases:
+        for phrase, worth in phrases.items():
             rest, pieces = "▁" + unicodedata.normalize("NFC", phrase).upper().replace(" ", "▁"), []
             while rest and (size := next((size for size in range(len(rest), 0, -1) if rest[:size] in number), 0)):
                 pieces.append(number[rest[:size]])
                 rest = rest[size:]
             if not rest:
-                node = tree
+                follow = tree
                 for piece in pieces:
-                    node = node.setdefault(piece, {})
-                node[None] = {}
+                    node = follow.setdefault(piece, [worth, False, {}])
+                    node[0], follow = max(node[0], worth), node[2]
+                node[1] = True
         return tree
 
     def __call__(self, samples: np.ndarray) -> str:
@@ -149,15 +151,15 @@ class Reader:
             new: dict = {}
             for key, row in zip(keys, scores):
                 score, node, owed = ways[key]
-                for piece in {*np.argpartition(row, -WIDTH)[-WIDTH:].tolist(), *(piece for piece in node or () if piece is not None)}:
+                for piece in {*np.argpartition(row, -WIDTH)[-WIDTH:].tolist(), *(node[2] if node else ())}:
                     if piece in (0, 2):  # blank or unknown
                         to, way = key, (score + float(row[piece]), node, owed)
                     else:
-                        place, back, extra = (node or {}).get(piece), owed, 0.0
+                        place, back, extra = node[2].get(piece) if node else None, owed, 0.0
                         if place is None:
                             place, back, extra = self._expected.get(piece), 0.0, -owed
                         if place is not None:
-                            extra, back = extra + BONUS, 0.0 if None in place else back + BONUS
+                            extra, back = extra + place[0], 0.0 if place[1] else back + place[0]
                         to, way = (*key, piece), (score + float(row[piece]) + extra, place, back)
                     new[to] = (float(np.logaddexp(new[to][0], way[0])), *new[to][1:]) if to in new else way
             ways = dict(sorted(new.items(), key=lambda item: -item[1][0])[:WIDTH])

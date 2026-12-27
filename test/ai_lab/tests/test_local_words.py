@@ -512,7 +512,7 @@ def test_the_word_of_an_order_wins_when_it_is_nearly_as_likely(ahead, said):
     """A loud room makes "rừng" of "dừng". Whoever says "rừng" clearly is still understood."""
     reader = object.__new__(local_words.Reader)
     reader._tokens = {0: "<blk>", 1: "▁DỪNG", 2: "<unk>", 3: "▁RỪNG", 4: "▁CÂY", 5: "▁HOA"}
-    reader._expected = reader._tree(["dừng", "dừng thế này"])  # the second one has pieces that the model does not have
+    reader._expected = reader._tree({"dừng": 1.5, "dừng thế này": 1.5})  # the second one has pieces that the model does not have
     reader._features = lambda samples: np.zeros((4, 80), np.float32)
     scores = np.array([[-9, 5 - ahead, -9, 5, -9, -9], [9, -9, -9, -9, -9, -9]], np.float32)
     reader._encoder = SimpleNamespace(run=lambda *_: (np.arange(2, dtype=np.float32).reshape(1, 2, 1), None))

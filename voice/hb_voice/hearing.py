@@ -140,6 +140,7 @@ _DOWN = tuple(f"{verb} tay {way}" for verb in ("thu", "hạ", "cất", "rút", "
 SHARE = 0.2       # of the sounds of an order may differ
 THING_SHARE = 0.25
 DOWN_SHARE = 0.15
+_STOP, STOP_SHARE = ("dừng lại", "đứng lại", "dừng", "đứng yên"), 0.2
 LONGEST = 14      # words
 CLEAR_NAME = 6    # sounds; a shorter name like "bàn" is found in anything: "xin chào bạn" is nearly "chỉ vào bàn"
 
@@ -206,6 +207,14 @@ def sounds_like_order(text: str, named=()) -> bool:
             if whole <= SHARE * len(verb + name) and whole - alone <= sum(map(_gap, verb)) / 2:
                 return True
     return False
+
+
+def sounds_like_stopping(text: str) -> bool:
+    """A misheard "dừng lại": "dư này", "đừng like", "đường li". Only to be asked while the body moves: then a stop too many costs little."""
+    if not 1 <= len(text.split()) <= 3:
+        return False
+    said, starts = _starts(text)
+    return any(_distance(target, said, starts) <= STOP_SHARE * len(target) for target in map(sound, _STOP))
 
 
 def sounds_like_lowering(text: str) -> bool:

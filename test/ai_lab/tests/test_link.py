@@ -8,7 +8,6 @@ import pytest
 import websockets
 from test_local_words import rig_with
 from test_turn_taking import check
-from turn_rig import realtime_llm
 
 from hb_voice import inner_text, link, sayings, talk_models
 
@@ -62,26 +61,12 @@ class Net:
 @asynccontextmanager
 async def voice(rig, *, up=True):
     net = Net(rig, up)
-    run = rig.run()
-
-    async def connect(**kwargs):
-        return await net.connect(**kwargs)
-    enter = realtime_llm.websocket_connect
+    rig.connect = net.connect
     with patch.multiple(link, FIRST_S=0.05, ACK_S=0.3, RETRY_S=0.02, RETRY_MAX_S=0.05):
-        # Rig.run puts its own server there as it starts.
-        original = rig.until
-
-        async def until(check_, seconds=3.0):
-            realtime_llm.websocket_connect = connect
-            await original(check_, seconds)
-        rig.until = until
-        try:
-            async with run:
-                yield net
-                await rig.settle(0.05)
-                assert rig.errors == [] and not rig.llm._disconnecting
-        finally:
-            realtime_llm.websocket_connect = enter
+        async with rig.run():
+            yield net
+            await rig.settle(0.05)
+            assert rig.errors == [] and not rig.llm._disconnecting
 
 
 def go(rig, story, **kwargs):
@@ -370,3 +355,21 @@ def test_kb002_does_not_wait_for_a_model_that_cannot_be_reached():
     assert models([{"role": "user", "content": "chào"}]) == "openai"
     models.cloud_there = lambda: False
     assert models([{"role": "user", "content": "chào"}]) == "qwen" and asked == ["openai", "qwen"]
+
+
+@pytest.mark.parametrize("words, stops", [("dư này", True), ("đừng like", True), ("đúng rồi", False), ("đường này", False), ("đừng lo", False), ("ghế này", False), ("thùng này", False)])
+def test_what_sounds_like_a_stop_is_one_while_the_robot_walks(tmp_path, words, stops):
+    rig = rig_here(tmp_path)
+
+    async def story(net):
+        rig.tool_wait = asyncio.Event()
+        await says(rig, "đi tới cái bàn")
+        assert rig.ran == ["approach_object"]
+        ran, _ = await says(rig, words)
+        assert ("cancel_task" in ran) is stops
+        rig.tool_wait.set()
+        await rig.quiet(0.5)
+        if stops:
+            ran, _ = await says(rig, "ghế này")
+            assert ran == []
+    go(rig, story, up=False)

@@ -408,11 +408,13 @@ class Rig:
         async def added(_, message):
             self.transcripts.append(message.content)
 
+    async def connect(self, **_):
+        """What stands for websocket_connect."""
+        self.server.emit("session.created", session={})
+        return self.server
+
     @asynccontextmanager
     async def run(self, *, hands_free=True, wait_mode=True):
-        async def connect(**_):
-            self.server.emit("session.created", session={})
-            return self.server
         worker = PipelineWorker(
             Pipeline([self.mic, self.guard, self.user, self.llm, self.tts, *self.first_sound, self.speaker,
                       self.assistant]),
@@ -427,7 +429,7 @@ class Rig:
         self.mic.set_turn_commit_barrier(flush)
         runner = WorkerRunner(handle_sigint=False, handle_sigterm=False)
         gc.disable()  # a pause of 0.1 s is two seconds of this story
-        with patch.object(realtime_llm, "websocket_connect", connect):
+        with patch.object(realtime_llm, "websocket_connect", self.connect):
             await runner.add_workers(worker)
             task = asyncio.create_task(runner.run())
             try:

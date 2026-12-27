@@ -61,6 +61,7 @@ from .camera_consent import (
     other_order,
     sequel,
 )
+from .hearing import sounds_like_stopping
 from .kb002 import numbers_vi
 from .local_words import same_words
 
@@ -224,6 +225,9 @@ class _Ask:
 
 class _Ordered(ResponseProperties):
     tool_choice: dict  # one function by its name; Pipecat's own type knows only the modes
+
+
+_NO_STOP = re.compile(r"\b(?:đúng|đừng (?:lo|sợ|ngại|buồn|dừng)|đường|trứng|thùng)\b")  # near to "dừng" in sound, and clear in meaning
 
 
 class _OrderEvent(ResponseCreateEvent):
@@ -402,6 +406,8 @@ class TurnWire:
         waves = self.acting and self._last_tool == GESTURE_TOOL  # a gesture goes on after its result
         up = self.acting and self._last_tool in TASK_TOOLS and self._nothing_done is None
         if waves and movement.stops(said) or self.consent is not None and self.consent.stops_body(said, goes_on=up):
+            return STOPS, sayings.NOT_STOPPED
+        if self._running and self._last_tool in TASK_TOOLS | MOVE_TOOLS and not _NO_STOP.search(said.lower()) and sounds_like_stopping(said):
             return STOPS, sayings.NOT_STOPPED
         return None
 
