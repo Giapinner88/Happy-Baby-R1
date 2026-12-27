@@ -327,6 +327,35 @@ def test_an_old_service_without_status_wait_is_cancelled_at_once(world, monkeypa
         server.server_close()
 
 
+def test_a_task_that_the_voice_has_left_is_stopped(world, monkeypatch):
+    """The process of the voice died during a walk: nobody can say "dừng lại" any more. A lost network is no such case."""
+    monkeypatch.setattr(service, "FOLLOW_S", 0.1)
+    coordinator, _ = world
+    task_id = start(coordinator)
+    time.sleep(0.15)
+    coordinator.tick()
+    assert coordinator.snapshot(task_id)["status"] == "running"  # nobody has followed it yet: an order from the command line
+    for _ in range(4):
+        coordinator.wait_status(task_id, 50)
+        coordinator.tick()
+    assert not coordinator.active["cancel"].is_set()
+    time.sleep(0.15)
+    coordinator.tick()
+    assert coordinator.active is None or coordinator.active["cancel"].is_set()
+
+
+def test_a_task_that_has_had_its_say_goes_on_alone(world, monkeypatch):
+    monkeypatch.setattr(service, "FOLLOW_S", 0.05)
+    coordinator, _ = world
+    task_id = start(coordinator)
+    with coordinator.lock:
+        coordinator.active["task"]["say"] = {"answer": "Đây nè!"}
+    assert "say" in coordinator.wait_status(task_id, 50)
+    time.sleep(0.1)
+    coordinator.tick()
+    assert not coordinator.active["cancel"].is_set()
+
+
 def test_http_round_trip_through_the_real_server(world, monkeypatch):
     coordinator, backend = world
     server = service.make_server(coordinator)

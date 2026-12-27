@@ -60,6 +60,7 @@ def _known_move(action, query):
 
 
 # How long a new order waits for the replaced task to end: as long as the search service gives a cancelled search.
+FOLLOW_S = 5.          # the voice asks for a task about once a second; when it stops asking it is dead, and nobody can say "dừng lại" any more
 REPLACE_S = 12.
 AFTER_GESTURE_S = 20.  # and for the end of a gesture; a yes to "is the way free?" is not good for longer either
 LOOK_S = 1.5           # a gesture waits this long to know what is in front: the watcher needs up to 1 s for its two pictures after a task
@@ -156,6 +157,7 @@ class Coordinator:
         self.results = OrderedDict()
         self.requests = OrderedDict()
         self.cancelled_requests = OrderedDict()
+        self.followed = OrderedDict()     # task id -> when the voice asked for it last
         self.provenance = {}
         if config.get("release_manifest"):
             self.provenance["release_manifest_sha256"] = hashlib.sha256(Path(config["release_manifest"]).read_bytes()).hexdigest()
@@ -174,7 +176,7 @@ class Coordinator:
                 self.results[old["task_id"]] = old
 
     def _trim(self):
-        for mapping, limit in ((self.requests, 128), (self.results, 64), (self.cancelled_requests, 128)):
+        for mapping, limit in ((self.requests, 128), (self.results, 64), (self.cancelled_requests, 128), (self.followed, 64)):
             while len(mapping) > limit:
                 mapping.popitem(last=False)
 
@@ -242,11 +244,18 @@ class Coordinator:
             return task is None or not self._unfinished(task_id) or task.get("status") == "fault" or "say" in task
         with self.changed:
             end = time.monotonic() + wait_ms / 1000
+            self.followed[task_id] = end
             while not self.changed.wait_for(settled, max(0., min(end - time.monotonic(), STAGE_POLL_S if stage else wait_ms / 1000))):
                 state = self.snapshot(task_id)
                 if time.monotonic() >= end or stage and state.get("stage") != stage:
-                    return state
-            return self.snapshot(task_id)
+                    break
+            else:
+                state = self.snapshot(task_id)
+            if state.get("active") and "say" not in state:
+                self.followed[task_id] = time.monotonic()
+            else:
+                self.followed.pop(task_id, None)    # after "say" the arm comes down without anybody
+            return state
 
     def _start_refusal(self, action, query):
         """(status, answer) while the owner does not allow find/approach, else None."""
@@ -696,7 +705,10 @@ class Coordinator:
                         task["status"] = "expired"
                         self.changed.notify_all()
                 return
-            expired = age > self.config["task_timeout_s"] and not record["cancel"].is_set()
+            left = time.monotonic() - self.followed.get(task["task_id"], time.monotonic()) > FOLLOW_S
+            expired = (left or age > self.config["task_timeout_s"]) and not record["cancel"].is_set()
+            if expired and left:
+                print("r1_assistant: the voice does not ask for %s any more, it is stopped" % task["action"], file=sys.stderr, flush=True)
         if expired:
             self.cancel(task["task_id"])
 
