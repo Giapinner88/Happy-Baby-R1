@@ -74,6 +74,12 @@ class WordsTest(unittest.TestCase):
         for text in ("đúng rồi", "thôi đi", "kể chuyện đi", "thua rồi", "từa", "ngồi", "bình nước đẹp quá"):
             self.assertFalse(may_lower_arm(text), text)
 
+    def test_a_clear_wish_to_do_it_again_is_not_a_misheard_one(self):
+        for text in ("mô tả lại đi", "Mô tả lại xung quanh đi.", "hát lại đi", "hát lại giúp mình", "chỉ tay lại đi", "vỗ tay lại lần nữa"):
+            self.assertFalse(may_lower_arm(text), text)
+        for text in ("thu tai lại", "tu tay lại đi", "thụ tay lại", "hạ thay xuống", "bỏ tai xuống đi"):
+            self.assertTrue(may_lower_arm(text), text)
+
 
 class TranscriberTest(unittest.TestCase):
     def payload(self):

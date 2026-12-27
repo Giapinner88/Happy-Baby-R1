@@ -184,6 +184,10 @@ _LOWER = re.compile(rf"\b(?:thu|hạ|cất|buông|rút)\s+{_HAND}\b|\b{_TAKE_DOW
 _NOT_LOWER = re.compile(rf"\b(?:đừng|không|chớ|khỏi|chưa|cấm|khoan)\s+(?:\w+\s+){{0,2}}{_TAKE_DOWN}\s"
                         rf"|(?<!giúp )(?<!cho )(?<!hộ )\b(?:mình|tôi|tớ|con|bé|mẹ|bố|ba|nó|họ)\s+(?:(?:sẽ|đang|phải|vừa|mới|cũng)\s+)*{_TAKE_DOWN}\s")
 
+# "Hát lại đi", "mô tả lại đi": the words are clear and ask for something once more. Only words without a meaning are guessed by their sound.
+_ONCE_MORE = re.compile(r"\b(?:hát|hò|hô|đọc|ngâm|kể|nói|hỏi|đố|đếm|tính|làm|thử|(?:mô |miêu )?tả|giải thích|giới thiệu|trả lời|nhìn|xem|tìm|chào|múa|nhảy|cười"
+                        r"|(?:chỉ|vẫy|vỗ|giơ|đưa|bắt|nắm) tay|(?:thả|bắn) tim|(?:chụp|mở|bật) \w+)\s+lại\b")
+
 # A direction seen from the robot. "bên phải cái bàn" is a place at the table, and "bên phải mình" is the side of the
 # person, who usually faces the robot: neither says where the robot has to look.
 _TO = r"(?:bên|phía|tay|hướng|mé|góc|sang|qua|quay|xoay|rẽ)\s+(?:(?:về|bên|phía|hướng|tay)\s+)*"
@@ -295,7 +299,7 @@ def lowers_arm(text: str) -> bool:
 def may_lower_arm(text: str) -> bool:
     """It sounds like "thu tay lại": "thu dây lại đi" was written down for it on 2026-12-24. For the time after a task only."""
     said = _normalise(text)
-    return sounds_like_lowering(said) and not (_NOT_LOWER.search(said) or _NOT_AN_ORDER.search(said) or _is_question(said))
+    return sounds_like_lowering(said) and not (_ONCE_MORE.search(said) or _NOT_LOWER.search(said) or _NOT_AN_ORDER.search(said) or _is_question(said))
 
 
 def may_be_order(text: str, named=()) -> bool:
