@@ -17,7 +17,8 @@ robot is doing something, and shortly after, every turn goes straight to the ser
 
 With `ears` (LocalWords) the robot reads the sound itself as well. `Turn.text` stays what the server wrote; `Turn.local_text` is used for the
 end of the turn, after TEXT_S without the server's words for talk, and for a stop, which does not wait for anybody while the robot acts.
-Nothing else may be read out of it.
+Nothing else may be read out of it. When the server cannot be reached at all, link.py puts these words in the place of the server's, and
+then they count like them.
 
 A stop has one owner, _stops_what(): every path asks it (the server's words, the local ones, a faint sound), movement.stops says what the words
 mean, and _lower() carries it out once, before any model answers.
@@ -32,6 +33,7 @@ import time
 from dataclasses import dataclass, field
 
 from loguru import logger
+from pydantic import PrivateAttr
 from pipecat.services.openai.realtime.events import (
     ConversationItem,
     ConversationItemCreateEvent,
@@ -213,6 +215,7 @@ class _Ask:
     noted: bool = False       # KB002 knows this answer
     direct: bool = False      # it answers what the person said, not the result of a tool
     ordered: bool = False     # asked for one tool only: a text beside it is never an answer
+    order: tuple | None = None  # which one, and its arguments as far as the words say them
     waits: list = field(default_factory=list)  # its messages, until it is known whether a tool call follows the text
     claims: bool = False      # held back: it says that the robot stops, and no tool did that
     unsure: bool = False      # it follows a call that did nothing, so it is held back until it is known what it claims
@@ -225,10 +228,17 @@ class _Ordered(ResponseProperties):
 
 class _OrderEvent(ResponseCreateEvent):
     response: _Ordered
+    _order: tuple = PrivateAttr(default=None)  # (tool, arguments): what the instructions say in words, for offline.py
 
 
 def order_event(tool: str, text: str, query: str | None = None, arguments: dict | None = None) -> ResponseCreateEvent:
     """The words are clear, so the model may not listen again and take "tìm" for "vẽ": it only fills in the object."""
+    event = _worded_order(tool, text, query, arguments)
+    event._order = tool, {**(arguments or {}), **({"query": query} if query else {})}
+    return event
+
+
+def _worded_order(tool: str, text: str, query: str | None, arguments: dict | None) -> _OrderEvent:
     if tool in MOVE_TOOLS or tool == GESTURE_TOOL:
         arguments = arguments or (movement.order(text) or (tool, {}))[1]
         return _OrderEvent(response=_Ordered(
@@ -1370,7 +1380,7 @@ class TurnWire:
             return False
         event.event_id = self._id("ask")
         self._asks = [*self._asks[-15:], _Ask(self.current, event.event_id, went_on=self.current.went_on, direct=event is self._own,
-                                              ordered=isinstance(event, _OrderEvent))]
+                                              ordered=isinstance(event, _OrderEvent), order=getattr(event, "_order", None))]
         if event is not self._own and self._nothing_done is not None:
             self._asks[-1].unsure, self._asks[-1].instead = True, self._nothing_done
         self.current.went_on = False
@@ -1834,6 +1844,41 @@ class TurnWire:
                     return
             if current.final or current.refused:
                 await self.allow_actions(current)
+
+    # ------------------------------------------------------------------ for offline.py, which stands in for the model
+    def asked_by(self, event_id: str) -> tuple[Turn | None, tuple | None]:
+        """(the turn that this request answers, the order in it when the words were clear)."""
+        ask = next((ask for ask in self._asks if ask.event_id == event_id), None)
+        if ask is not None:
+            return ask.turn, ask.order
+        return self._pressed or self.current, getattr(self._own, "_order", None)
+
+    def is_stop(self, said: str) -> bool:
+        return self._stops_what(said) is not None
+
+    def order_in(self, said: str) -> tuple[str, dict] | None:
+        return self._order_in(said)
+
+    def needs_look(self, said: str) -> bool:
+        needs = getattr(self.local, "needs_look", None)
+        return bool(needs is not None and needs(said))
+
+    def person(self) -> tuple[str | None, str, str]:
+        current = getattr(self.local, "current_person", None)
+        return current() if current is not None else (None, "bạn", "mình")
+
+    async def ask_alone(self, turn: Turn | None, said: str) -> tuple[str | None, str]:
+        """KB002 once more, and now there is nobody else to leave the words to."""
+        answer = getattr(self.local, "answer_alone", None)
+        if answer is None or turn is None:
+            return None, "no KB002"
+        if turn.noted:
+            turn.noted = False
+            self.local.undo()
+        if turn.over is None:
+            turn.over = asyncio.Event()
+            self._let_out(turn)
+        return await self._put_to_local(turn, said, answer)
 
     def _held_back(self) -> bool:
         return self.checking is not None and self.checking.holds or self.overhearing is not None

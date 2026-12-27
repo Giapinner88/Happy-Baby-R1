@@ -321,6 +321,11 @@ class LocalTalk:
         """Somebody has spoken, the words come soon."""
         getattr(self._core.v3_llm, "ready", lambda: None)()
 
+    def _set_cloud(self, there) -> None:
+        if hasattr(self._core.v3_llm, "cloud_there"):
+            self._core.v3_llm.cloud_there = there
+    cloud_there = property(None, _set_cloud)  # () -> whether a model outside the robot can be reached
+
     @property
     def events(self) -> tuple[str, ...]:
         now = self._wall_clock()
@@ -505,7 +510,11 @@ class LocalTalk:
         """Like answer(), with words that the server has not confirmed: `over` is set once it has. Asks no model; "a model": answer() has to."""
         return await self.answer(text, over, ahead=True)
 
-    async def answer(self, text: str, over, *, ahead: bool = False) -> tuple[str | None, str]:
+    async def answer_alone(self, text: str, over) -> tuple[str | None, str]:
+        """Like answer(), when there is no Realtime model that could take what is left to it: only orders, looks and stops are handed back."""
+        return await self.answer(text, over, alone=True)
+
+    async def answer(self, text: str, over, *, ahead: bool = False, alone: bool = False) -> tuple[str | None, str]:
         """(what to say or None, why). `over` is set once the person has really finished; nothing is remembered before."""
         text = looking.fingers_meant(text)
         core, self._said, self.call = self._core, [], None
@@ -513,6 +522,8 @@ class LocalTalk:
         self._question = text
         self._before = self._snapshot()
         why = self._at_once(text)
+        if alone and why in ("answer to a question", "harm"):
+            why = None
         if not ahead:
             self._offered_look_at = 0.0
         if why in COUNTABLE and core.shown(text):

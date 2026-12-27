@@ -44,6 +44,9 @@ class Slow:
             await over.wait()
         return said, "test"
 
+    def ready(self):
+        pass
+
     def undo(self):
         self.log.append("undo")
 

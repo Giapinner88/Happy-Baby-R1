@@ -8,6 +8,7 @@ Set HB_VOICE_ROOT to run the same rig on another copy of the voice package.
 """
 import asyncio
 import base64
+import gc
 import json
 import os
 import sys
@@ -425,6 +426,7 @@ class Rig:
             return await worker.flush_pipeline(timeout=3.0)
         self.mic.set_turn_commit_barrier(flush)
         runner = WorkerRunner(handle_sigint=False, handle_sigterm=False)
+        gc.disable()  # a pause of 0.1 s is two seconds of this story
         with patch.object(realtime_llm, "websocket_connect", connect):
             await runner.add_workers(worker)
             task = asyncio.create_task(runner.run())
@@ -440,6 +442,7 @@ class Rig:
                 await asyncio.gather(task, return_exceptions=True)
                 if self.turns:
                     self.turns.close()
+                gc.enable()
 
     async def set_gate(self, **changes):
         await self.gate._set_snapshot(replace(self.gate.snapshot, **changes))

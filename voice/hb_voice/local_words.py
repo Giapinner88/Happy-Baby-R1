@@ -1,7 +1,8 @@
 """What was said, read on the robot itself: Zipformer beside the transcript of the server.
 
-The server stays the one whose words count, for KB002, for the tools and for every order. These words come a little sooner and also
-without the server: turn_taking.py uses them to know that a sentence is whole, turn_wire.py when the server's words do not come.
+While the server is there its words count, for KB002, for the tools and for every order. These words come a little sooner and also
+without the server: turn_taking.py uses them to know that a sentence is whole, turn_wire.py when the server's words do not come, and
+link.py puts them in the place of the server's when it cannot be reached.
 
 The files are zzasdf/viet_iter3_pseudo_label on Hugging Face, revision e827965a37aab92a4455566fac49c0e80a23afef (Apache-2.0). Only
 onnxruntime and numpy are needed: the features of Kaldi and the search are written here. The search leans a little towards
@@ -193,6 +194,10 @@ class LocalWords:
         self._failures = 0
         self._running: float | None = None  # since when
         self._next: tuple | None = None
+        self._last: tuple = (b"", None)     # the sound that was read last, and its future
+        self._loaded = asyncio.Event()      # or it never will be
+        if reader:
+            self._loaded.set()
         self.agreed = self.compared = 0
 
     @property
@@ -210,6 +215,27 @@ class LocalWords:
         except Exception as error:
             logger.error("No local words, only the server writes down what is said: {!r}", error)
             self._pool.shutdown(wait=False)
+        finally:
+            self._loaded.set()
+
+    def _reading(self, audio: bytes) -> asyncio.Future:
+        """link.py and turn_wire.py ask for the same sound: it is read once."""
+        known, reading = self._last
+        if reading is None or known != audio or reading.done() and (reading.cancelled() or reading.exception() is not None):
+            reading = asyncio.get_running_loop().run_in_executor(self._pool, self._reader, audio)
+            self._last = audio, reading
+        return reading
+
+    async def words(self, audio: bytes) -> str | None:
+        """The words of this sound, whatever else is asked meanwhile. None: it cannot be read. For link.py, which has no other words."""
+        await self._loaded.wait()
+        if not self.works:
+            return None
+        try:
+            return await asyncio.shield(self._reading(audio))
+        except Exception as error:
+            logger.warning("Local words failed: {!r}", error)
+            return None
 
     def read(self, audio: bytes, wanted, done) -> None:
         """audio: 24 kHz PCM16. done(text, milliseconds) is called on the event loop, once. It is not called when the reading fails, or when
@@ -243,7 +269,7 @@ class LocalWords:
             if self._next is not None and self.works:
                 self._start()
         try:
-            asyncio.get_running_loop().run_in_executor(self._pool, self._reader, audio).add_done_callback(ready)
+            self._reading(audio).add_done_callback(ready)
         except RuntimeError as error:  # closed, or the process has died
             self._running, self._failures = None, FAILURES
             logger.warning("Local words are not used any more: {!r}", error)
@@ -257,7 +283,7 @@ class LocalWords:
 
     def close(self) -> None:
         processes = list((getattr(self._pool, "_processes", None) or {}).values())
-        self._next = None
+        self._next, self._last = None, (b"", None)
         self._pool.shutdown(wait=False, cancel_futures=True)
         for process in processes:  # nobody waits for a reading at the end of the session
             process.kill()

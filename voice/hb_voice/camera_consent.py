@@ -468,6 +468,11 @@ def _wanted_thing(said: str, tool: str) -> str | None:
     return destination(said) if tool == "approach_object" else _thing_behind(said, _SHOW_IT)
 
 
+def thing_for(text: str, tool: str) -> str | None:
+    """The words that stand for the thing of this order, whatever they are."""
+    return _wanted_thing(_last_wish(text), tool) or thing_asked_for(text) or None
+
+
 def _approach_instead(text: str, query: str) -> str | None:
     """When a single wish asks to both find and go to a thing, return the thing for approach_object."""
     if not orders(text, "approach_object"):
@@ -1224,6 +1229,12 @@ class CameraConsent:
             return f"Mình {act} {query} nha, bạn nói ừ là mình làm liền?"
         self._thing_asked = question
         return question
+
+    def ask_back(self, tool: str, thing: str) -> str:
+        """An order whose thing was perhaps misheard: the question about it, and a plain yes starts it."""
+        self.note_lost(tool, thing, ordered=True)
+        self._again = tool, time.monotonic()
+        return self._which_thing(tool, thing)
 
     def _and_then(self, value: object, then: tuple[str, str]) -> object:
         """The first of two orders is over. The second one is not forgotten: a plain yes starts it."""

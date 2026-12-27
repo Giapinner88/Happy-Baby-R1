@@ -34,6 +34,10 @@ class Ears(LocalWords):
         self.asked.append(said)
         asyncio.get_running_loop().call_later(self.wait_s, lambda: wanted() and done(self.reads.get(said, said), 5.0))
 
+    async def words(self, audio):
+        said = self.rig.server.heard(audio)
+        return self.reads.get(said, said)
+
 
 class Talk(Slow):
     """KB002 that knows which words are talk."""

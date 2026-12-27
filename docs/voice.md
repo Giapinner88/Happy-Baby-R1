@@ -105,19 +105,34 @@ Quy tắc nằm trong `voice/hb_voice/turn_taking.py` và `voice/hb_voice/reques
 ### Chữ robot tự nghe (Zipformer)
 
 Sau 0,2 giây im lặng, `voice/hb_voice/local_words.py` đọc âm thanh của lượt nói ngay trên robot, trong một tiến trình riêng, 2 luồng CPU, ưu
-tiên thấp. Chữ của OpenAI vẫn là chữ chính cho KB002, công cụ và mọi mệnh lệnh.
+tiên thấp. Khi có OpenAI, chữ của OpenAI là chữ chính cho KB002, công cụ và mọi mệnh lệnh. Khi không có, chữ này thay vào đúng chỗ đó (mục
+"Khi không tới được OpenAI"). Lúc đọc, robot nghiêng nhẹ về các từ trong lệnh (`EXPECTED` trong `local_words.py`: dừng, đi tới, tên đồ vật).
 
 - Chữ tự nghe chỉ giúp biết câu đã đủ ý chưa, với đúng các mốc chờ ở trên. Khi chữ của OpenAI về và cho thấy câu còn có thể nói tiếp thì
   robot chờ tiếp, miễn là chưa nói gì.
 - Quá 2 giây mà OpenAI chưa trả chữ: KB002 trả lời câu trò chuyện bằng chữ tự nghe. Câu một từ, câu có số, lệnh và câu đáp cho câu hỏi của
   robot thì không dùng chữ này, mà chuyển cho Realtime như trước. Khi robot đang làm việc, lệnh dừng và "hạ tay
-  xuống" đọc được trên robot có tác dụng ngay, không chờ 2 giây. Chữ tự nghe không bao giờ làm robot đi, chỉ hay cử động tay, và không được tính là lời đồng ý. Chữ của OpenAI về sau đó không tạo thêm câu trả lời hay lệnh thứ hai.
+  xuống" đọc được trên robot có tác dụng ngay, không chờ 2 giây. Khi OpenAI vẫn còn đó mà chỉ chậm, chữ tự nghe không làm robot đi, chỉ hay cử động tay, và không được tính là lời đồng ý. Chữ của OpenAI về sau đó không tạo thêm câu trả lời hay lệnh thứ hai.
 - Tiếng rất nhỏ ngay sau một lệnh cử động hoặc trong lúc cử động chỉ được xem có phải lời dừng hay rút lệnh không, mọi lời khác bị bỏ.
   Log: `A faint sound is a stop` hoặc `A faint sound counts for nothing`.
-- Mất hẳn kết nối OpenAI thì phiên giọng nói khởi động lại và micro đóng như trước, nên chữ tự nghe không giúp được lúc đó.
 - Bấm nút để nói thì không dùng chữ tự nghe.
 - Dòng `Turn times` có thêm `local` (lúc có chữ tự nghe) và số lần hai bên cùng ý (`local text agrees, 12 of 14`), không ghi thêm lời nói nào.
 - Thiếu mô hình, sai mã SHA-256 hoặc tiến trình hỏng: log `No local words` hoặc `Local words ... not used any more`, robot chạy như trước.
+
+### Khi không tới được OpenAI
+
+Mất mạng không làm robot dừng việc. Phiên giọng nói, việc đang làm và micro vẫn như cũ, không có gì khởi động lại. Robot cũng khởi động và nghe
+được khi chưa có mạng (chờ OpenAI tối đa 3 giây).
+
+- `voice/hb_voice/link.py` là nơi duy nhất biết OpenAI còn đó hay không. Phần còn lại của giọng nói luôn thấy cùng một loại tin.
+- Trong lúc không có OpenAI: Zipformer chép lời, luật trong code quyết định lệnh, KB002 với Qwen trên robot trả lời câu trò chuyện, Qwen xem hình
+  khi khách hỏi robot thấy gì (`voice/hb_voice/offline.py`).
+- Lệnh đi, tìm, chỉ, quay và cử chỉ vẫn chạy, qua cùng bước xin phép như khi có mạng. Tên đồ vật lạ thì robot hỏi lại, và một tiếng "ừ" là bắt đầu.
+- Câu đang dở lúc mất kết nối được làm nốt trên robot. Câu trả lời đã nói quá 25 chữ thì dừng ở đó.
+- Robot tự nối lại ở phía sau (0,5 giây, chậm dần tới 10 giây). Nối được thì 12 câu gần nhất và phần âm thanh chưa gửi đi theo sang phiên mới.
+- Robot không nói câu nào về mạng.
+- Log: `The connection to OpenAI is lost`, `OpenAI cannot be reached`, `The robot decides by itself`, `OpenAI is there`.
+- Chế độ để server tự ngắt lượt (không dùng `turn_taking`) thì không có phần này.
 
 Mô hình là `zzasdf/viet_iter3_pseudo_label` trên Hugging Face, bản `e827965a37aab92a4455566fac49c0e80a23afef`, giấy phép Apache-2.0. Chỉ cần
 `onnxruntime` và `numpy` đã có sẵn. Đặt bốn tệp ghi trong `voice/config/models.sha256` vào `voice/models/zipformer-vi/` của thư mục dự án
@@ -395,12 +410,13 @@ sudo journalctl -u hb_voice.service -n 120 --no-pager
 Kết quả mong đợi:
 
 - Service là `active (running)`.
-- Status có `openai_ready=1`, `mic_ready=1` và `mic_source=alsa_usb`.
+- Status có `openai_ready=1`, `mic_ready=1` và `mic_source=alsa_usb`. Không có mạng thì là `state=ready_offline`, `openai_ready=0`: robot
+  vẫn nghe và làm việc.
   `mic_source=r1_multicast` nghĩa là đang chạy mic thân robot — vẫn nói chuyện
   được, nhưng phải đi cắm/sạc lại mic ngoài rồi **nhấn `F2`** để chuyển về; nó
   không tự nhảy về.
 - Log có `tts=nano/truc_ly` với giọng mặc định, hoặc `tts=elevenlabs/eleven_flash_v2_5 clone_configured=1` với `happybaby`.
-- Log có `OpenAI Realtime session is ready`.
+- Log có `OpenAI Realtime session is ready`, hoặc `The voice is ready without OpenAI` khi chưa có mạng.
 - Không có lỗi thiếu key, quota, DNS hoặc WebSocket.
 
 Theo dõi trực tiếp trong lúc thử:

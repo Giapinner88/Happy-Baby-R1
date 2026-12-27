@@ -51,6 +51,7 @@ from pipecat.services.openai.realtime.events import (
     TokenDetails,
     Usage,
 )
+from pipecat.services.openai.realtime import llm as realtime_llm
 from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport
@@ -76,7 +77,9 @@ from .latency import (
     TurnLatencyTracker,
 )
 from . import line_switch, lines, own_lines, sayings, settings, waiting
+from .link import PING_S, Link
 from .nano_reader import NanoReader
+from .offline import OfflineAnswers
 from .openai_reader import ANSWER_FOLLOWS, OpenAIReader, OpenAIReaderTTSService
 from .output import UnitreeSpeakerBridge
 from .resilience import (
@@ -156,8 +159,9 @@ class _ServerEventTap:
     only way to see the real commit is on the wire.
     """
 
-    def __init__(self, websocket, observe, wire=None, transcriber=None, again=None, vision_reply=None):
+    def __init__(self, websocket, observe, wire=None, transcriber=None, again=None, vision_reply=None, link=None):
         self._vision_reply = vision_reply
+        self._link = link
         self._websocket = websocket
         self._observe = observe
         self._wire = wire  # local turns: it also holds and drops messages
@@ -169,6 +173,10 @@ class _ServerEventTap:
     async def _messages(self):
         if self._wire is not None:
             async for message in self._wire.messages(self._read(), self._observe):
+                if self._link is not None and (reason := _ends_pipecat(message)):
+                    logger.error("The server will not go on: {}", reason)
+                    self._link.renew(reason)
+                    continue
                 yield message
             return
         async for message in self._read():
@@ -189,6 +197,17 @@ class _ServerEventTap:
 
     def __getattr__(self, name):
         return getattr(self._websocket, name)
+
+
+def _ends_pipecat(message) -> str | None:
+    """Pipecat stops reading at any error but these, and with it the whole voice would end. A new connection is enough."""
+    if not isinstance(message, (str, bytes)) or b'"error"' not in (message if isinstance(message, bytes) else message.encode()):
+        return None
+    event = json.loads(message)
+    code = (event.get("error") or {}).get("code") if event.get("type") == "error" else "response_cancel_not_active"
+    if code in ("response_cancel_not_active", "conversation_already_has_active_response", "item_retrieve_invalid_item_id"):
+        return None
+    return f"{code}: {event['error'].get('message')}"
 
 
 IDLE_S = 120.0  # without a turn for this long, the first answer took 5 to 9 s (2026-12-23): the connections are woken up
@@ -223,6 +242,29 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         self._waking: asyncio.Task | None = None
         self._turns: TurnTaker | None = None  # None: OpenAI's Semantic VAD decides hands-free turns
         self._transcriber = Transcriber()
+        self.connection: Link | None = None  # with local turns: OpenAI may come and go behind it
+
+    @property
+    def cloud_ready(self) -> bool:
+        """Whether OpenAI itself is there. Without it the voice still works, see link.py."""
+        return self.connection.online if self.connection is not None else self.realtime_ready
+
+    async def _connect(self):
+        if self._turns is None:  # the server decides about the turns, so there is no voice without it
+            await super()._connect()
+        elif self._websocket is None:
+            wire = self._turns.wire
+
+            async def words(audio: bytes) -> str | None:
+                return await wire.ears.words(audio) if wire.ears is not None else None
+
+            async def connect():
+                return await realtime_llm.websocket_connect(
+                    uri=self.base_url, additional_headers={"Authorization": f"Bearer {self.api_key}"},
+                    ping_interval=PING_S, ping_timeout=PING_S, close_timeout=1)
+            self.connection = self._websocket = Link(connect, words, OfflineAnswers(self, wire))
+            self.connection.open()
+            self._receive_task = self.create_task(self._receive_task_handler())
 
     def set_turn_taker(self, turns: TurnTaker, context) -> None:
         """context: the one the aggregators write to; Pipecat itself gets it with the first context frame."""
@@ -426,7 +468,7 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         if self._websocket is not None and not isinstance(self._websocket, _ServerEventTap):
             self._websocket = _ServerEventTap(
                 self._websocket, self._observe_server_message, self._turns and self._turns.wire,
-                self._transcriber, self._send_session_update, self.vision_reply)
+                self._transcriber, self._send_session_update, self.vision_reply, self.connection)
         await super()._receive_task_handler()
 
     async def _disconnect(self):
@@ -717,6 +759,8 @@ async def run_bot(
         turns.wire.consent = consent
         if config.tts_provider != "openai":  # the Realtime voice cannot speak a text of somebody else
             turns.wire.local = local_talk_from_env()
+            if turns.wire.local is not None:
+                turns.wire.local.cloud_there = lambda: llm.connection is None or llm.connection.online
         if turns.wire.local is not None and (counter := service_worker()) is not None:
             turns.wire.local.look = LocalLook(vision_controller, consent, counter)
         if (known := service_memory()) is not None:
@@ -1100,7 +1144,7 @@ async def run_bot(
             if await external_tts.recover_connection():
                 runtime_status.update(
                     "running",
-                    openai_ready=True,
+                    openai_ready=llm.cloud_ready,
                     mic_ready=mic_processor.health_ready,
                     attempt=attempt,
                     reason=f"{provider}_recovered",
@@ -1268,15 +1312,15 @@ async def run_bot(
                 return
             if openai_ready:
                 if not ever_ready:
-                    logger.info("OpenAI Realtime session is ready")
+                    logger.info("OpenAI Realtime session is ready" if llm.cloud_ready else "The voice is ready without OpenAI")
                 ever_ready = True
                 if gate.snapshot.conv_mode and (not vad_ready or (turns is not None and not turns.wire.on)):
                     await sync_conversation_mode()
                 if gate.snapshot.gesture_dev_ready != gesture_session_enabled:
                     await sync_gesture_dev_mode()
                 runtime_status.update(
-                    "ready",
-                    openai_ready=True,
+                    "ready" if llm.cloud_ready else "ready_offline",
+                    openai_ready=llm.cloud_ready,
                     mic_ready=mic_ready,
                     attempt=attempt,
                 )

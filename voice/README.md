@@ -50,6 +50,7 @@ F2 đang chọn cái nào.
 ```text
 hb_voice/__main__.py   supervisor và headless transport
 hb_voice/app.py        OpenAI Realtime, KB002 và giọng đọc
+hb_voice/link.py       nối OpenAI vào, và làm thay khi không tới được
 hb_voice/settings.py   đọc giong_noi.conf
 hb_voice/config.py     đọc và kiểm tra tuning/env
 hb_voice/gate.py       PTT và ưu tiên âm thanh high-level
@@ -143,8 +144,9 @@ cd /home/unitree/HB/voice
 ```
 
 Systemd gọi entry point này qua `integration/scripts/run_voice.sh`. Voice
-khởi động song song với high-level; khi Internet đến chậm, supervisor tự tạo
-lại session OpenAI mà không cần SSH/restart thủ công.
+khởi động song song với high-level. Chưa có Internet thì robot vẫn nghe và làm việc
+bằng các mô hình trên robot, rồi tự nối OpenAI khi có mạng (xem mục "Khi không tới
+được OpenAI" trong [docs/voice.md](../docs/voice.md)).
 
 ## Tuning thường dùng
 
@@ -226,8 +228,8 @@ ngay trong file đó. Vài điều file không nói hết:
   **chế độ giữ nút** (chỉ mở mic khi đang giữ Select). Âm báo bám trạng thái THẬT
   sau khi đồng bộ với OpenAI, nên bấm F1 mà bị từ chối thì vẫn kêu đi xuống. Tự im
   khi high-level đang chiếm loa. Đặt `0` nếu sự kiện cần tuyệt đối yên tĩnh.
-- Nhóm `resilience`: giới hạn thời gian kết nối và backoff; mặc định tự phục
-  hồi khi Wi-Fi/DNS/OpenAI đến chậm hoặc WebSocket bị ngắt.
+- Nhóm `resilience`: giới hạn thời gian và backoff khi dựng lại cả phiên giọng nói.
+  Mất Wi-Fi hoặc OpenAI không làm dựng lại phiên: `hb_voice/link.py` lo việc đó.
 
 High-level cũng đọc `am_luong` và `am_luong_canh_bao`; `voice_volume`/`dance_volume` chỉ dùng khi thiếu file.
 Gate chỉ cho một bên phát tại một thời điểm; bên giành quyền loa đặt lại volume trước khi phát.
@@ -435,7 +437,8 @@ mới. Binary và `.venv` luôn được tạo trên robot ARM64; không copy bu
 máy dev.
 
 `./hb status` đọc thêm `/run/hb/voice_status.env`. Voice chỉ thực sự
-sẵn sàng khi cả `openai_ready=1` và `mic_ready=1`; `systemctl active` một mình
+sẵn sàng khi `mic_ready=1` và `openai_ready=1` (hoặc `state=ready_offline` khi
+không có mạng); `systemctl active` một mình
 không còn được coi là đủ.
 
 ## Bridge native

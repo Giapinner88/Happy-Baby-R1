@@ -153,9 +153,14 @@ class Models:
         self._resting = {}
         self._early = {}    # what was asked before its answer is needed
         self._pool = ThreadPoolExecutor(4, "ahead")
+        self.cloud_there = lambda: True     # False: nobody waits for a model that cannot be reached, see link.py
+
+    def _rests(self, name: str) -> bool:
+        away = name == "openai" and len(self._models) > 1 and not self.cloud_there()
+        return away or time.monotonic() < self._resting.get(name, 0.0)
 
     def _awake(self):
-        return next((name for name, _ in self._models if time.monotonic() >= self._resting.get(name, 0.0)), None)
+        return next((name for name, _ in self._models if not self._rests(name)), None)
 
     def ready(self) -> None:
         for _, ask in self._models:
@@ -184,7 +189,7 @@ class Models:
         """(the answer, the models that were asked for it)"""
         failure, asked = None, []
         for name, ask in self._models:
-            if time.monotonic() < self._resting.get(name, 0.0):
+            if self._rests(name):
                 continue
             try:
                 asked.append(name)

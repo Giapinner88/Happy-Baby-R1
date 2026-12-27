@@ -69,7 +69,7 @@ pgrep -af 'python.*-m hb_voice' >/dev/null || {
 if (( WAIT_VOICE > 0 )); then
     for _ in $(seq 1 "$WAIT_VOICE"); do
         if [[ -r /run/hb/voice_status.env ]] && \
-           grep -q '^openai_ready=1$' /run/hb/voice_status.env && \
+           grep -Eq '^(openai_ready=1|state=ready_offline)$' /run/hb/voice_status.env && \
            grep -q '^mic_ready=1$' /run/hb/voice_status.env; then
             break
         fi
@@ -81,9 +81,11 @@ if [[ -r /run/hb/voice_status.env ]]; then
     show "--- voice runtime ---"
     show "$(grep -E '^(state|openai_ready|mic_ready|attempt|last_reason|updated_unix)=' \
         /run/hb/voice_status.env)"
-    grep -q '^openai_ready=1$' /run/hb/voice_status.env || {
-        mark_failed "OpenAI Realtime session is not ready"
-    }
+    if grep -q '^state=ready_offline$' /run/hb/voice_status.env; then
+        show "OpenAI cannot be reached: the robot listens, talks and works by itself"
+    elif ! grep -q '^openai_ready=1$' /run/hb/voice_status.env; then
+        mark_failed "the voice session is not ready"
+    fi
     grep -q '^mic_ready=1$' /run/hb/voice_status.env || {
         mark_failed "microphone stream is not ready"
     }
