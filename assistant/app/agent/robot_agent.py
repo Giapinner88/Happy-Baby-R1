@@ -485,7 +485,7 @@ class Agent:
                 a,b=(end,start) if back else (start,end)
                 limits = self.cfg
                 if desk_point and not back:
-                    limits = dict(self.cfg, arm_max_velocity_rad_s=1.5, arm_max_acceleration_rad_s2=3.5)
+                    limits = dict(self.cfg, arm_max_velocity_rad_s=3.0, arm_max_acceleration_rad_s2=3.5)
                 duration,way=bend(a,[via.get(n,q) for n,q in zip(JOINTS,b)],b,limits)
                 if back:way=lambda t,forth=way:forth(duration-t)
             self.goal=goal=(start,end,begin,duration,arms,way)
