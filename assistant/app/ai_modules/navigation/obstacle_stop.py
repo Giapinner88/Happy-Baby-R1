@@ -463,10 +463,9 @@ class Camera:
             time.sleep(.005)
 
     def look(self, header, jpeg, poses):
-        import cv2
-        import numpy as np
+        from ai_modules.vision.jpeg_inspector import clean_imdecode
         from ai_modules.vision.range_calibration import ground_plane_distance
-        image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        image = clean_imdecode(jpeg)
         if image is None:
             return None
         found = self.detector.everything(image, [MIN_SCORE] * len(self.detector.names))

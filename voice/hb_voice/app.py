@@ -156,7 +156,8 @@ class _ServerEventTap:
     only way to see the real commit is on the wire.
     """
 
-    def __init__(self, websocket, observe, wire=None, transcriber=None, again=None):
+    def __init__(self, websocket, observe, wire=None, transcriber=None, again=None, vision_reply=None):
+        self._vision_reply = vision_reply
         self._websocket = websocket
         self._observe = observe
         self._wire = wire  # local turns: it also holds and drops messages
@@ -181,6 +182,9 @@ class _ServerEventTap:
                 if refused:
                     await self._again()
             if message is not None:
+                # Observe real replies before TurnWire suppresses or synthesizes events.
+                if self._vision_reply is not None:
+                    await self._vision_reply.observe_response(message)
                 yield message
 
     def __getattr__(self, name):
@@ -212,6 +216,7 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         super().__init__(*args, **kwargs)
         self._transcript_observer = None
         self._input_turn_listener = None
+        self.vision_reply = None
         self._tool_responses = None  # call_id -> (function calls in its response, status); None: not tracked
         self._tool_response_waiters = {}
         self._results_only = self._results_sent = False
@@ -418,7 +423,7 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         if self._websocket is not None and not isinstance(self._websocket, _ServerEventTap):
             self._websocket = _ServerEventTap(
                 self._websocket, self._observe_server_message, self._turns and self._turns.wire,
-                self._transcriber, self._send_session_update)
+                self._transcriber, self._send_session_update, self.vision_reply)
         await super()._receive_task_handler()
 
     async def _disconnect(self):
@@ -664,7 +669,7 @@ async def run_bot(
         ),
     )
     consent.attach(llm)
-    vision_controller.reply = VisionReplyCoordinator(
+    llm.vision_reply = vision_controller.reply = VisionReplyCoordinator(
         llm, timeout_ms=config.camera_reply_timeout_ms, latency_tracker=latency_tracker
     )
     # SessionProperties advertises tools to OpenAI, but Pipecat does not bind

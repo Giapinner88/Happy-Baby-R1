@@ -1114,6 +1114,11 @@ class AlsaMicBridge(UnitreeMicBridge):
         if audible:
             self._last_sound_at = now
             return
+        if self._gate is not None and self._gate.snapshot.voice_speaking:
+            # While the robot itself holds the floor (e.g. telling a 90s story), a listener's
+            # hardware noise-gated wireless mic (BOYALINK) legitimately stays below peak 32.
+            self._last_sound_at = now
+            return
         if not self._last_sound_at:
             self._last_sound_at = now
             return

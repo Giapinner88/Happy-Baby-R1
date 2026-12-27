@@ -109,7 +109,7 @@ _GESTURE_CUE = re.compile(
     r"\b(?:vẫy|vẩy|vay\s+tay|vay\s+chao|vẫy\s+chào|"
     r"bắt\s+tay|bat\s+tay|"
     r"thả\s+tim|tha\s+tim|bắn\s+tim|ban\s+tim|làm\s+tim|lam\s+tim|trái\s+tim|trai\s+tim|quả\s+tim|qua\s+tim|"
-    r"tạo\s+(?:một\s+)?dáng|tao\s+(?:mot\s+)?dang|làm\s+(?:một\s+)?dáng|lam\s+(?:mot\s+)?dang|khoanh\s+tay|"
+    r"tạo\s+(?:(?:một|cái)\s+)?dáng|tao\s+(?:mot\s+)?dang|làm\s+(?:(?:một|cái)\s+)?dáng|lam\s+(?:mot\s+)?dang|khoanh\s+tay|"
     r"quyết\s+tâm|quyet\s+tam|giơ\s+nắm\s+(?:tay|đấm)|gio\s+nam\s+(?:tay|dam)|"
     r"tặng\s+(?:món\s+|hộp\s+|phần\s+)?quà|tang\s+(?:mon\s+|hop\s+|phan\s+)?qua|"
     r"đưa\s+(?:món\s+|hộp\s+|phần\s+)?quà|dua\s+(?:mon\s+|hop\s+|phan\s+)?qua|"

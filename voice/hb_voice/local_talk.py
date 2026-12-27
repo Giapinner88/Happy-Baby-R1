@@ -19,7 +19,7 @@ from pathlib import Path
 from loguru import logger
 
 from . import deeds, lines, movement, sayings, social_gesture, talk_models
-from .camera_consent import about_bodies, clear_order, may_be_order, perhaps_to
+from .camera_consent import _OFFER, about_bodies, agrees, clear_order, may_be_order, perhaps_to
 from .kb002 import arithmetic, knowledge as kb, looking, numbers_vi, person_identity, router, stage2, v3
 from .kb002.dispatch import Dispatcher
 from .kb002.evidence import Ledger
@@ -302,6 +302,7 @@ class LocalTalk:
         self._cloud_asked = False   # the last answer was the Realtime model's and ended in a question
         self._cloud_last = False
         self._cloud_at = 0.0
+        self._offered_look_at = 0.0
         self._before = self._question = None
 
         async def speak(text):
@@ -490,6 +491,9 @@ class LocalTalk:
             return "action"
         if _HARM.search(said):
             return "harm"
+        if (self._offered_look_at and time.monotonic() - self._offered_look_at < CLOUD_TALK_S
+                and agrees(text) and not _ASKS.search(said) and not _STORY.search(said)):
+            return "look"
         if (self._cloud_asked and time.monotonic() - self._cloud_at < CLOUD_TALK_S and len(said.split()) <= 6
                 and not _ASKS.search(said) and not _STORY.search(said)):
             return "answer to a question"
@@ -509,6 +513,8 @@ class LocalTalk:
         self._question = text
         self._before = self._snapshot()
         why = self._at_once(text)
+        if not ahead:
+            self._offered_look_at = 0.0
         if why in COUNTABLE and core.shown(text):
             why = None
         running, said = self.events, router.normal(text)
@@ -537,7 +543,10 @@ class LocalTalk:
         if reply.end != "answered" or not self._said:
             return None, reply.end
         self._cloud_asked = self._cloud_last = False
-        return " ".join(self._said), reply.why
+        answer_text = " ".join(self._said)
+        if not ahead and _OFFER.search(lines.back(answer_text).lower()):
+            self._offered_look_at = time.monotonic()
+        return answer_text, reply.why
 
     async def _which_gesture(self, text: str) -> tuple[str, dict] | None:
         """In whatever words: the rules first, then the model of KB002. None: no gesture, or not certain; the Realtime model decides then."""
@@ -581,13 +590,13 @@ class LocalTalk:
 
     def _snapshot(self):
         core = self._core
-        return copy.deepcopy((core.v3_state, core._turns, core._unit, core._offer, core._unseen)), self._cloud_asked, self._cloud_last
+        return copy.deepcopy((core.v3_state, core._turns, core._unit, core._offer, core._unseen)), self._cloud_asked, self._cloud_last, self._offered_look_at
 
     def undo(self) -> None:
         """The person went on speaking before they heard the answer: the last question never came."""
         if self._before is not None:
             core = self._core
-            (core.v3_state, core._turns, core._unit, core._offer, core._unseen), self._cloud_asked, self._cloud_last = self._before
+            (core.v3_state, core._turns, core._unit, core._offer, core._unseen), self._cloud_asked, self._cloud_last, self._offered_look_at = self._before
             self._before = self._question = None
             if pending := core.v3_state.pending_enrollment:
                 pending["turn"] = core.ledger.turn  # the question of the robot is the last thing that was said again

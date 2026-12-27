@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import inspect
 import re
 import time
 import unicodedata
@@ -99,7 +100,7 @@ _LOOK = re.compile(
     r"|(?<!thích )\bmàu gì\b"
     # "bức tranh này đẹp không", but not "chuyện này" or "lúc này".
     rf"|(?<!chuyện )(?<!hát )(?<!hôm )(?<!lúc )(?<!giờ )(?<!năm )\b(?:này|kia)\b[^,.!?…]*\b{_ASK}\b"
-    rf"|\b(?:phía trước|phía sau|bên cạnh|trên bàn|trên tường|trên tay|dưới đất)\b[^,.!?…]*\b{_ASK}\b"
+    rf"|\b(?:phía trước|phía sau|đằng sau|sau lưng|(?:phía\s+)?bên\s+(?:trái|phải)|phía\s+(?:trái|phải)|bên cạnh|trên bàn|trên tường|trên tay|dưới đất)\b(?!\s+(?:dấu|số|chữ|cột|dòng|trang|vế)\b)[^,.!?…]*\b{_ASK}\b"
     rf"|\b(?:có|những)\s+(?:gì|ai)\b[^,.!?…]*\bđây\b"
     r"|\b(?:mình|con|em|bé|cháu|tớ)\s+(?:đang|là)\b[^,.!?…]*\bhay\b"
     r"|\btả\b[^,.!?…]*\b(?:này|đây|xung quanh)\b"
@@ -109,7 +110,7 @@ _LOOK = re.compile(
 
 # Whether somebody or something is here: "có người ở đây không", "ngoài cửa có ai", "phòng này có gì". Only a look answers it.
 _SPOT = (r"(?:(?:ở|trong|ngoài|trên|dưới|trước|sau|quanh|gần|bên|phía|đằng)\s+)+(?:(?:căn|cái|khu|chỗ|gian|bên)\s+)?"
-         r"(?:đây|đó|đấy|kia|này|phòng|sảnh|hội trường|hành lang|cửa|sàn|mặt|lưng|góc|quanh)\b|\b(?:căn\s+)?phòng\s+(?:này|mình|đây)")
+         r"(?:đây|đó|đấy|kia|này|phòng|sảnh|hội trường|hành lang|cửa|sàn|mặt|lưng|góc|quanh|trái|phải)\b(?!\s+(?:dấu|số|chữ|cột|dòng|trang|vế)\b)|\b(?:căn\s+)?phòng\s+(?:này|mình|đây)")
 _WHO = r"(?:ai|gì|người|mấy|bao nhiêu|đồ|vật|cái|con|chiếc|khách|trẻ em|em bé)"
 _PRESENT = re.compile(
     rf"\bcó\s+(?:\w+\s+){{0,2}}?{_WHO}\b[^,.!?…]*\b(?:{_SPOT})[^,.!?…]*(?:\b(?:không|chưa|vậy|thế|nhỉ)\b|$)"
@@ -500,6 +501,7 @@ def clear_order(text: str) -> str | None:
     said = _last_wish(text)
     if then := sequel(said):
         said = then[0]
+    said = re.sub(r"^(?:nhìn|xem|ngó|coi) (?:xung quanh )?(?:một|1) vòng (?:để )?(?=tìm )", "", said)
     if not is_withdrawal(said) and (moves := movement.order(said)):  # before "đi tới": without a thing it is a walk straight on
         return moves[0]
     if _known(thing_asked_for(said)):  # any other thing is for the model: it knows whether that is a thing
@@ -571,12 +573,14 @@ class CameraConsent:
         ttl_s: float = 60.0,
         on_grant: Callable[[], object] | None = None,
         on_stop: Callable[[], object] | None = None,
+        on_view_changed: Callable[[], object] | None = None,
         local_turns: bool = False,
     ) -> None:
         self._wait_s = wait_s
         self._ttl_s = ttl_s
         self._on_grant = on_grant
         self._on_stop = on_stop
+        self._on_view_changed = on_view_changed
         self._local_turns = local_turns
         self._turn = 0
         self._text: str | None = None
@@ -615,8 +619,16 @@ class CameraConsent:
         return cls(
             on_grant=controller.hold_permit,
             on_stop=controller.stop_captures,
+            on_view_changed=getattr(controller, "clear_active_image", None),
             local_turns=local_turns,
         )
+
+    async def notify_view_changed(self) -> None:
+        if self._on_view_changed is None:
+            return
+        res = self._on_view_changed()
+        if inspect.isawaitable(res):
+            await res
 
     def attach(self, llm) -> None:
         """Listen to the Realtime service itself.
@@ -688,6 +700,8 @@ class CameraConsent:
         self._wake()
 
     def _keep_question(self, text: str) -> None:
+        if self._side_to_look(text):
+            return  # A follow-up changes the direction, keeping the original question.
         if requests_look(text):
             self._open = text, time.monotonic()
         elif is_withdrawal(text) or clear_order(text) or requests_task(text):
@@ -706,6 +720,34 @@ class CameraConsent:
         if movement.turn_side(text) or not only_a_side(said, ""):
             return None
         return {"bên trái": "left", "bên phải": "right"}.get(side_of(said), "back")
+
+    def _question_look_side(self, text: str) -> str | None:
+        """Direct side to turn to before looking ('Bên phải có cái gì ấy?', 'Anh ở đằng sau em ấy').
+        Returns None when an object precedes the direction ('cái ghế bên phải màu gì?') or when it refers to the user's/table's side."""
+        if self.in_doubt or self.asked_walk or about_bodies(text) or movement.turn_side(text):
+            return None
+        said = _OTHER_SIDE.sub(" ", _normalise(text))
+        if _NOT_PRESENT.search(said) or re.search(r"\b(?:dấu|số|chữ|cột|dòng|trang|vế)\b", said):
+            return None
+        matches = list(_SEEN_SIDE.finditer(said))
+        if not matches:
+            return None
+        last = matches[-1]
+        if re.match(r"^(?:sang|qua|quay|xoay|rẽ)\b", last.group(0)):
+            return None
+        clause_start = max(said.rfind(sep, 0, last.start()) for sep in (",", ".", "!", "?", "…", ";")) + 1
+        prefix_words = re.findall(r"\w+", said[clause_start:last.start()])
+        allowed_prefix = frozenset(
+            "à ừ ừm ờ ơ dạ vâng này ơi bạn em robot r1 cho hỏi thử xem coi nhìn ngó dòm quan sát chụp "
+            "còn thế vậy giờ bây hiện ở nằm phía bên đằng hướng mình tôi tớ anh chị cô chú bác đang đứng ngồi".split()
+        )
+        if not set(prefix_words) <= allowed_prefix:
+            return None
+        after = said[last.end():]
+        if re.match(r"^\s*(?:dấu|số|chữ|cột|dòng|trang|vế)\b", after):
+            return None
+        found = side_of(last.group(0))
+        return {"bên trái": "left", "bên phải": "right", "sau lưng": "back"}.get(found) if found else None
 
     def _remember(self, text: str) -> None:
         self._talk.append((time.monotonic(), _normalise(text)))
@@ -745,6 +787,15 @@ class CameraConsent:
             self._reply = self._reply or "yes"
         else:
             self._next_reply = self._next_reply or "yes"
+
+    def note_local_assistant(self, user_text: str, assistant_text: str) -> None:
+        """Record a KB002 reply so a look offer ('Bạn muốn mình nhìn thử không?') unlocks 'Có' on the next turn."""
+        plain_offer = _normalise(lines.back(assistant_text))
+        if _OFFER.search(plain_offer) and user_text and user_text.strip():
+            self.note_assistant(assistant_text)
+            norm_user = _normalise(user_text)
+            if not is_refusal(norm_user) and not is_withdrawal(norm_user):
+                self._open = norm_user, time.monotonic()
 
     def cut_off(self, heard: str | None, whole: str = "") -> None:
         """The robot was interrupted: an offer that nobody heard cannot be accepted. None: it says the rest after all."""
@@ -946,12 +997,18 @@ class CameraConsent:
             return GRANTED
         if (requests_task if task else requests_look)(text):
             self._clear = task
+            if not task and (side := self._question_look_side(text)):
+                self._look_at = side
+                if self.open_question is None:
+                    self._open = text, time.monotonic()
             return GRANTED
         if self._reply and _NO.search(text) and len(text.split()) <= 4:
             return REFUSED
         if _taken_back(_clauses(text)):
             return UNCLEAR
         if self._reply == "any" or (self._reply and (_YES.search(text) or agrees(text))):
+            if not task and self._look_at is None and self.open_question:
+                self._look_at = self._question_look_side(self.open_question)
             return GRANTED
         return UNCLEAR
 
@@ -1081,6 +1138,7 @@ class CameraConsent:
                 finally:
                     self._moving -= 1
                     self._moved_at = time.monotonic()
+                    await self.notify_view_changed()
                 return
             status, guidance, answer = _RESULTS[verdict]
             if verdict == UNCLEAR and movement.cannot(text):
@@ -1157,6 +1215,7 @@ class CameraConsent:
             self._moving -= 1
             self._moved_at = time.monotonic()
         value = came[-1] if came and isinstance(came[-1], dict) else {"status": "failed", "answer": inner_text.NOT_HEARD}
+        await self.notify_view_changed()
         if value.get("status") != "completed" or turn != self._turn:  # something else was said meanwhile
             await params.result_callback(value)
             return False
@@ -1230,6 +1289,7 @@ class CameraConsent:
                 finally:
                     if self._search is search:
                         self._search = None
+                    await self.notify_view_changed()
                 return
             await handler(params)
 

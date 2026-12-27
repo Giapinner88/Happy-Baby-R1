@@ -148,6 +148,10 @@ class VisionToolController:
         """Bind the running tool call to the turn that was just allowed to look."""
         _PERMIT.set(self._permit)
 
+    async def clear_active_image(self) -> None:
+        if self.reply is not None:
+            await self.reply.clear_active_image()
+
     def stop_captures(self) -> None:
         """The turn is over: nothing it asked for may still open the camera or send an image."""
         self._permit.revoke()
@@ -305,7 +309,8 @@ class VisionToolController:
                 result["guidance"] += f' Ảnh chụp {asked.get("where")}. Câu cần trả lời: "{question}". Chỉ nói về phần nhìn thấy trong ảnh.'
             recognized_name: str | None = None
             local_looked = False
-            local_people_count = 0
+            faces_count = 0
+            bodies_count = 0
             if self.face_memory is not None and self.face_memory.store.has_active_profiles():
                 try:
                     sample = await asyncio.wait_for(self.face_memory.sample(capture.jpeg, "lookup"), timeout=0.60)
@@ -313,7 +318,8 @@ class VisionToolController:
                     matcher = getattr(self.face_memory, "match_sample", self.face_memory.store.match_sample)
                     match = matcher(sample)
                     local_looked = not sample.error
-                    local_people_count = max(int(getattr(sample, "faces", 0) or 0), int(getattr(sample, "body_persons", 0) or 0))
+                    faces_count = int(getattr(sample, "faces", 0) or 0)
+                    bodies_count = int(getattr(sample, "body_persons", 0) or 0)
                     if match.status == "matched" and match.call_name:
                         recognized_name = match.call_name
                         if self.on_person_seen is not None:
@@ -338,17 +344,26 @@ class VisionToolController:
             else:
                 if local_looked:
                     result["recognized_person"] = None
-                    result["people_detected"] = local_people_count
-                    if local_people_count == 0:
+                    if faces_count == 0 and bodies_count == 0:
+                        result["people_detected"] = 0
                         result["guidance"] += (
                             " Nhận diện cục bộ trong khung hình MỚI NHẤT này: 0 khuôn mặt, 0 người trước camera. "
                             "TUYỆT ĐỐI KHÔNG tự bịa hay khẳng định có người quen (như tên từng nhắc ở lượt trước) trong ảnh mới này; "
                             "chỉ mô tả đúng những gì thật sự nhìn thấy trong ảnh mới."
                         )
-                    else:
+                    elif bodies_count > 0:
+                        result["people_detected"] = bodies_count
                         result["guidance"] += (
                             " Nhận diện cục bộ trong khung hình MỚI NHẤT này: chưa nhận diện được tên người quen nào. "
                             "TUYỆT ĐỐI KHÔNG tự đoán hay lấy lại tên người quen từ các lượt trước để gán cho người trong ảnh mới."
+                        )
+                    else:
+                        # Orphan tiny face box (faces_count > 0, bodies_count == 0) without a matched profile:
+                        # do NOT inject people_detected=1 so a 24px SCRFD background false positive never biases Vision.
+                        result["guidance"] += (
+                            " Nhận diện cục bộ trong khung hình MỚI NHẤT này: 0 thân người trước camera, chưa xác nhận được người quen nào. "
+                            "Chỉ nói có người nếu nhìn thấy rõ người thật trong ảnh mới; không suy đoán từ chi tiết nhỏ/mờ trên nền và "
+                            "TUYỆT ĐỐI KHÔNG lấy lại tên người quen từ các lượt trước."
                         )
                 if self.current_person is not None:
                     sess_name, sess_call, sess_self = self.current_person()

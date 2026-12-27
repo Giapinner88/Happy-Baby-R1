@@ -459,7 +459,7 @@ class Agent:
         dq=s.get('dq')
         dq_max=max((abs(v) for v in dq[:len(ARM_JOINTS)]),default=0.) if dq else 0.
         return q_err<=ARM_REST_TOL_RAD and dq_max<=ARM_REST_SPEED_RAD_S
-    def set_joints(self,joints,head_scan=False,follow=None,via=None,back=False):
+    def set_joints(self,joints,head_scan=False,follow=None,via=None,back=False,*,desk_point=False):
         """Returns the new goal. via: arm joints to bend by; back: the same way backwards. follow: go on from the end of that goal (no step back to the sagged arm), only while it is still the current one."""
         require_walk_search_mode()
         validate_target(joints,self.bounds);s=self.safe_waist()
@@ -483,7 +483,10 @@ class Agent:
             duration,way=ramp_duration(start,end,head_scan_limits(self.cfg) if head_scan else self.cfg),None
             if via:
                 a,b=(end,start) if back else (start,end)
-                duration,way=bend(a,[via.get(n,q) for n,q in zip(JOINTS,b)],b,self.cfg)
+                limits = self.cfg
+                if desk_point and not back:
+                    limits = dict(self.cfg, arm_max_velocity_rad_s=1.5, arm_max_acceleration_rad_s2=3.5)
+                duration,way=bend(a,[via.get(n,q) for n,q in zip(JOINTS,b)],b,limits)
                 if back:way=lambda t,forth=way:forth(duration-t)
             self.goal=goal=(start,end,begin,duration,arms,way)
             self.last_error=None
@@ -738,7 +741,8 @@ class Agent:
         try:
             self.pointing=state;self.point_band=min(low,waist-WAIST_ENVELOPE_DEG),max(high,waist+WAIST_ENVELOPE_DEG)
             self.guard={'joints':[JOINTS.index(n) for n in names],'from':before['q'],'since':None}
-            goal=first=self.set_joints(t['joints_rad'],via=via)
+            desk_point = t.get('kind') == 'arrival_body_point' and bool(t.get('at_desk'))
+            goal=first=self.set_joints(t['joints_rad'],via=via,desk_point=desk_point)
             rows=self.wait_motion_window(goal,.4+goal[3]+ARRIVE_S);arrived=time.monotonic()
             state.update(phase='holding',max_joint_error_deg=math.degrees(off_target(rows[-5:])))
             # The arm hangs a few degrees below its command: correct once from the encoders, as soon as it hangs still.

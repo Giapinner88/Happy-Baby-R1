@@ -12,6 +12,7 @@ for here would then start before the other outputs are in the conversation. The 
 from __future__ import annotations
 
 import asyncio
+import json
 import enum
 
 from loguru import logger
@@ -48,6 +49,8 @@ class VisionReplyCoordinator:
         self._latency_tracker = latency_tracker
         self._lock = asyncio.Lock()
         self._stale_through = 0  # turns up to this id are over
+        self._active_image_id: str | None = None
+        self._image_response_id: str | None = None
         self.stages: dict[str, Stage] = {}
         llm.track_tool_responses()
 
@@ -86,15 +89,23 @@ class VisionReplyCoordinator:
             if reply is None or reply[0] != 1 or self._llm.pending_tool_calls():
                 self._set(call_id, Stage.PIPECAT)
                 logger.info("Vision reply: left to Pipecat for call={} response={}", call_id, reply)
-                permit.check()
-                await self._llm.send_client_event(events.ConversationItemCreateEvent(item=image_item))
+                async with self._lock:
+                    permit.check()
+                    await self._evict_previous_image(image_item.id)
+                    permit.check()
+                    image_on_wire = True
+                    await self._llm.send_client_event(events.ConversationItemCreateEvent(item=image_item))
+                    self._active_image_id = image_item.id
                 self._mark("image_attached")
                 await result_callback(result)
                 return
             async with self._lock:
                 self._step(turn_id, permit)
+                await self._evict_previous_image(image_item.id)
+                self._step(turn_id, permit)
                 image_on_wire = True
                 await self._llm.send_client_event(events.ConversationItemCreateEvent(item=image_item))
+                self._active_image_id = image_item.id
                 stage = Stage.IMAGE_SENT
                 self._set(call_id, stage)
                 self._mark("image_attached")
@@ -131,8 +142,49 @@ class VisionReplyCoordinator:
         if not self._llm.realtime_ready:
             raise _Aborted("realtime connection is down")
 
+    async def _evict_previous_image(self, next_id: str | None = None) -> None:
+        """Keep at most one camera image in the Realtime conversation context."""
+        prev = self._active_image_id
+        if not prev or prev == next_id:
+            return
+        self._active_image_id = self._image_response_id = None
+        if self._llm.realtime_ready:
+            try:
+                await self._llm.send_client_event(events.ConversationItemDeleteEvent(item_id=prev))
+            except Exception as error:
+                logger.debug("Could not delete previous Realtime image item {}: {!r}", prev, error)
+
+    async def clear_active_image(self) -> None:
+        """Drop the last attached image once the robot turns, walks, or resets conversation state."""
+        async with self._lock:
+            await self._evict_previous_image()
+
+    async def observe_response(self, message) -> None:
+        """Only the response started after attachment can retire this image."""
+        if not self._active_image_id or not isinstance(message, (str, bytes)):
+            return
+        if isinstance(message, bytes):
+            message = message.decode(errors="replace")
+        if "response.created" not in message and "response.done" not in message:
+            return
+        try:
+            event = json.loads(message)
+            response_id = event["response"]["id"]
+        except (KeyError, TypeError, ValueError):
+            return
+        if not response_id:
+            return
+        if event.get("type") == "response.created" and not self._image_response_id:
+            self._image_response_id = response_id
+        elif event.get("type") == "response.done":
+            async with self._lock:
+                if response_id == self._image_response_id:
+                    await self._evict_previous_image()
+
     async def _forget_image(self, image_item) -> None:
         """Take the picture back out of the server's conversation so no later turn sees it."""
+        if self._active_image_id == image_item.id:
+            self._active_image_id = self._image_response_id = None
         await self._llm.send_client_event(events.ConversationItemDeleteEvent(item_id=image_item.id))
 
     def _mark(self, metric: str) -> None:

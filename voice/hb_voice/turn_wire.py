@@ -51,6 +51,7 @@ from .camera_consent import (
     TASK_TOOLS,
     clear_order,
     counted,
+    destination,
     is_withdrawal,
     lowers_arm,
     may_lower_arm,
@@ -599,7 +600,7 @@ class TurnWire:
         elif turn is self._pressed or turn is self.current:
             words = self._counted(turn.text or "")
             tool, arguments = place or (clear_order(words) if why == "action" or acting and turn.text else None, {})
-            if acting and not place and tool == "approach_object":
+            if acting and not place and tool == "approach_object" and not destination(words):
                 tool = None
             if tool is None and gesture:
                 tool, arguments = gesture  # KB002 knows which one: the model is not left to guess it again
@@ -842,7 +843,10 @@ class TurnWire:
         """Called when the words of a turn arrive and when the turn ends: with both, the robot can already say something."""
         if self.local is None or not turn.confirmed or turn.listen_in or not (turn.text and turn.text.strip()):
             return
-        tool = self.local.order(turn.text) if self.order_line is not None and not turn.taken else None
+        words = self._counted(turn.text)
+        tool = self.local.order(words) if self.order_line is not None and not turn.taken else None
+        if self.acting and tool == "approach_object" and not (self._place_in(turn.text) or destination(words)):
+            tool = None
         if tool and self._service.has_function(tool):
             work = self._confirm_order(turn, tool)
         elif turn.late and self.on:
@@ -850,6 +854,9 @@ class TurnWire:
             work = self._answer_late(turn)
         else:
             if not turn.trying and any(ask.turn is turn and ask.direct and not ask.done and not ask.ordered for ask in self._asks):
+                gesture = getattr(self.local, "gesture", None)
+                if gesture and gesture(words) and self._service.has_function(GESTURE_TOOL):
+                    return
                 self._think(turn)  # the server was asked at once, because something has just ended
             return
         task = asyncio.create_task(work, name="hb-words-known")
@@ -1094,7 +1101,11 @@ class TurnWire:
         after = None if own else next((c.item_id for c in reversed(self._commits) if c.turn is turn and not c.dead), None)
         if not own and self.local.wiped:
             await self._delete(list(self._known))
+            if self.consent is not None:
+                await self.consent.notify_view_changed()
             after = None
+        if not own and self.consent is not None and hasattr(self.consent, "note_local_assistant"):
+            self.consent.note_local_assistant(turn.text or "", text)
         item_id = self._id("item")
         ask = _Ask(turn, self._id("ask"), response_id=self._id("local"), done=True, whole=True, items={item_id: None},
                    text=text, text_kind="text", after=after, noted=not own)

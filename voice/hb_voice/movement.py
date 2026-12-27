@@ -139,7 +139,11 @@ def _no_order(said: str) -> bool:
     return bool(_NO_ORDER.search(said) or _SOMEBODY.search(said))
 
 
-_CIRCLE = re.compile(r"\b(?:quay|xoay|lượn|đảo)\b(?:\s+(?!tay\b)\w+){0,4}?\s+(?:vòng(?!\s+tay)|360)\b|^(?:\w+\s+)?vòng\s+tròn(?:\s+(?:đi|nha|nhé|nào|bạn|em|robot|ơi))*$")
+_CIRCLE = re.compile(
+    r"\b(?:quay|xoay|lượn|đảo)\b(?:\s+(?!tay\b)\w+){0,4}?\s+(?:vòng(?!\s+tay)|360)\b"
+    r"|\b(?:xem|nhìn|ngó|coi|quan\s+sát)\b(?:\s+(?:xung\s+quanh|quanh\s+đây|quanh\s+phòng|thử|giúp|mình))*\s+(?:một|1)\s+vòng(?!\s+tay)\b"
+    r"|^(?:\w+\s+)?vòng\s+tròn(?:\s+(?:đi|nha|nhé|nào|bạn|em|robot|ơi))*$"
+)
 _LAP = re.compile(r"\b(?:đi|chạy|bước|dạo|lượn|di chuyển)\b(?:\s+(?!qua\b|lại\b)\w+){0,3}?\s+(?:vòng\s+(?:quanh|tròn)|(?:một|1|vài|hai|2|mấy)\s+vòng)\b")
 
 
@@ -150,7 +154,7 @@ def cannot(text: str) -> str | None:
 
 
 # "Quay một vòng tìm cái ghế" is a search, "quay một vòng quanh cái bàn" a lap, "quay phim một vòng" is about something else.
-_OTHER_CIRCLE = re.compile(r"\b(?:phim|video|clip|tìm|kiếm|chỉ|quanh (?!đi|nha|nhé|nào|xem|đây|mình|chỗ|bạn)\w+|tay|đầu|số|xe|bánh|tiền|vốn|thưởng|thi|loại)\b")
+_OTHER_CIRCLE = re.compile(r"\b(?:phim|video|clip|tìm|kiếm|chỉ|(?<!xung )quanh (?!đi|nha|nhé|nào|xem|đây|mình|chỗ|bạn)\w+|tay|đầu|số|xe|bánh|tiền|vốn|thưởng|thi|loại)\b")
 
 
 def circle_order(text: str) -> str | None:

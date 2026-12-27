@@ -12,7 +12,7 @@ _GESTURES = {
     "wave": r"(?:giơ tay )?v[ẫẩ]y (?:v[ẫẩ]y )?(?:(?:cái )?tay|chào)|vay tay(?: chao (?:tui minh|minh|ca nha|moi nguoi|ban|be|em|con|co chu|\w+(?: \w+)?)(?: (?:di|nha|nhe|nao|ne)(?: (?:ban|em|con|nha|nhe|oi|ơi)){0,2})?)?(?=$| (?:chao|chào|di|đi|nha|nhe|nhé|nào|nao|nè|ne)\b)",
     "heart": r"(?:(?:làm|lam) (?:động tác|dong tac) )?(?:thả|tha|bắn|làm) tim|(?:làm|tạo) (?:(?:một|hình|dấu) )?(?:trái|quả) tim(?: bằng tay)?",
     "handshake": r"(?:đưa tay (?:ra )?)?bắt tay",
-    "cool_pose": r"(?:khoanh tay )?(?:tạo|làm) (?:một )?dáng(?: (?:(?:thật|thiệt|cực|siêu) )?(?:ngầu|chất(?: chơi)?))?",
+    "cool_pose": r"(?:khoanh tay )?(?:tạo|làm) (?:(?:một|cái) )?dáng(?: (?:(?:thật|thiệt|cực|siêu) )?(?:ngầu|chất(?: chơi)?))?",
     "determined": r"giơ nắm (?:tay|đấm)(?: lên)?(?: quyết tâm)?|(?:thể hiện|làm động tác) quyết tâm|quyết tâm lên|quyết tâm(?= (?:cùng|(?:để )?chụp (?:ảnh|hình))\b)",
     "give_gift": r"(?:đưa (?:hai )?tay )?(?:làm động tác )?(?:gửi tặng|tặng|đưa|trao) (?:(?:một )?(?:món|hộp|phần) )?quà",
     "choose": r"giơ tay(?: lên)?|đọ tay|làm (?:một )?động tác gì(?: đó)?(?= đi\b)",
