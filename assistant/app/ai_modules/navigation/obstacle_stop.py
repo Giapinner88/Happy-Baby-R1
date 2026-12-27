@@ -17,13 +17,14 @@ import math
 import sys
 import time
 
+from ai_modules.navigation.rolling_approach import STANDOFF_M  # where the walk to the target ends
+
 # Metres from the middle of the pelvis. The camera sees the floor ahead from 0.60 m on.
 FRONT_M = .12           # to the front of the body and the feet, standing (MuJoCo model; 0.18 in the middle of a step)
 CAREFUL_M, CAREFUL_SIDE_M = 1.1, .55   # furniture nearer than this ahead and beside the middle of the way: at most 0.20 m/s
 GAP_M = .20             # what has to be left at standstill
 HALF_WIDTH_M = .32      # half of the way that must be free: 0.26 with the arms, and 0.06 of margin
 STANDING_M = .62        # standing: nothing in the way may be nearer than this, or the walk does not begin
-STANDOFF_M = 1.         # where the walk to the target ends
 KEEP_M = .30            # a thing that the walk would never come nearer to than this is not in the way
 FURNITURE_KEEP_M = .45  # and the desk of the target: hands and forearms hang .1 m before the body at its height, and a walk ends up to .1 m too far
 CARRIES_M, BESIDE_M = 1.6, .6   # furniture whose near edge is up to this far before the target carries a high target, or is, holds or hides a low one

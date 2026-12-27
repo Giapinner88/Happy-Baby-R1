@@ -130,6 +130,14 @@ check() {   # check [--code]
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$APP/app:$APP/app/experiments/r1_object_grounding/p6_robot_local" "$APPROACH_PYTHON" -c \
         'import cv2, numpy; from ai_modules.vision.feature_target import FeatureTarget' \
         || die "perception modules do not import with $APPROACH_PYTHON"
+    for profile in "$APP/config/approach.json" "$ETC/approach.json"; do   # the second one is rewritten by enable
+        [[ -r "$profile" ]] || continue
+        PYTHONDONTWRITEBYTECODE=1 "$APPROACH_PYTHON" -c \
+            'import sys, json; sys.path[:0] = sys.argv[2:]; import runtime; runtime.validate_config(json.load(open(sys.argv[1])))' \
+            "$profile" "$APP/app" "$APP/app/experiments/r1_object_grounding/p6_robot_local" >/dev/null \
+            || { [[ "$profile" == "$ETC/"* ]] && echo "WARNING: $profile is wrong, no walk begins until it is written again" >&2; } \
+            || die "$profile is wrong"
+    done
     pin_policy --verify || die "policy pin out of date"
     # The owner build must contain the approach receiver (HB develop controller has it; an old build does not).
     grep -aq R1_APPROACH_ALLOW_NONZERO "$HB_ROOT/controller/build/run_r1" 2>/dev/null \

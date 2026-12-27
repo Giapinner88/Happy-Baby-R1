@@ -156,6 +156,10 @@ class RobotBackends:
         app = Path(config["app_root"])
         for path in (app, app / "experiments/r1_object_grounding/p6_robot_local"):
             sys.path.insert(0, str(path))
+        try:
+            importlib.import_module("runtime").validate_config(profile)
+        except Exception as exc:  # the rest of the robot works without a walk, but nobody should find out only from a walk that does not begin
+            print("r1_assistant: NO WALK WILL BEGIN, %s is wrong: %r" % (config["approach_config"], exc), file=sys.stderr, flush=True)
         if config["mode"] == "execute":
             try:
                 self._agent("release")  # an arm that a previous, dead assistant left pointing

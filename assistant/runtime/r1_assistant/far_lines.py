@@ -4,12 +4,12 @@ It names what is left as it was measured in the last look, says nothing about a 
 """
 from hb_voice import sayings
 
-STANDOFF_M = 1.   # it stops this far before the object, so that much is no way left
 NUMBERS = ("không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín", "mười")
 
 
 def sentence(state):
     """`state`: the result of the round; its last_look holds the point of the object in front of the body."""
+    from ai_modules.navigation.rolling_approach import STANDOFF_M  # it stops this far before the object: no way left. RobotBackends has set the path
     try:
         x, y = state["last_look"]["point"][:2]
         left = (x * x + y * y) ** .5 - STANDOFF_M
