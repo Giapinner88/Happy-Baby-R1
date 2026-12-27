@@ -237,7 +237,7 @@ class DirectionTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_words_are_awaited_and_name_the_thing_again(self):
         """Within 20 s after a task the server used to answer alone, and lost the direction."""
         for text, tool, query in (("ở sau lưng bạn ấy", "find_and_point", "bình cứu hỏa sau lưng"), ("Thế thì mời chỉ vào ghế đi.", "find_and_point", None),
-                                  ("đi tới ghế đi", None, None), ("kể chuyện đi", None, None)):
+                                  ("đi tới ghế đi", "approach_object", None), ("kể chuyện đi", None, None)):
             with self.subTest(text=text):
                 service = Service()
                 service.has_function = lambda name: True

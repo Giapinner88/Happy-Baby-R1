@@ -1076,8 +1076,11 @@ def test_perception_skips_pre_fence_rpc_and_admits_next(real_runtime, monkeypatc
         monkeypatch.setenv(key, "1")
     monkeypatch.setattr(runtime, "check_calibration", lambda *_: None)
     image = np.zeros((4, 4, 3), dtype=np.uint8)
+    # Do not leave the real FeatureTarget module bound to this fake cv2 in later tests.
+    monkeypatch.setitem(sys.modules, "ai_modules.vision.feature_target", types.SimpleNamespace(FeatureTarget=None))
     monkeypatch.setitem(sys.modules, "cv2", types.SimpleNamespace(
-        setNumThreads=lambda _: None, imread=lambda _: image, imdecode=lambda *_: image, IMREAD_COLOR=1))
+        setNumThreads=lambda _: None, imread=lambda _: image))
+    monkeypatch.setattr("ai_modules.vision.jpeg_inspector.clean_imdecode", lambda *_: image)
     shape = image.shape[:2]
     mask = np.ones(shape, dtype=bool)
     tracked = []

@@ -42,8 +42,11 @@ def test_webrtc_frames_two_view_cycles_and_no_idle_capture():
                 await asyncio.sleep(.1)
                 assert source.sequence==0
                 for _ in range(2):
+                    previous = source.sequence
                     async with session.post(url+'/view',json={'enabled':True}) as response:
                         assert response.status==200
+                    await asyncio.sleep(.1)
+                    assert source.sequence == previous
                     pc=RTCPeerConnection(RTCConfiguration(iceServers=[]))
                     tracks=[]
                     pc.on('track',lambda track: tracks.append(track))
@@ -73,3 +76,20 @@ def test_webrtc_frames_two_view_cycles_and_no_idle_capture():
         finally:
             await runner.cleanup()
     asyncio.run(check())
+
+
+def test_camera_defers_to_walk_and_releases_lease(tmp_path, monkeypatch):
+    fcntl = pytest.importorskip("fcntl")
+    lock = tmp_path / "camera.lock"
+    monkeypatch.setenv("R1_ASSISTANT_CAMERA_LOCK", str(lock))
+    source = CameraSource(SimpleNamespace(capture_hz=0, width=32, height=16))
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 16)).save(buf, format="JPEG")
+    with lock.open("a") as walk:
+        fcntl.flock(walk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert source.read() is None
+        assert source.client is None
+    source.client = SimpleNamespace(GetImageSample=lambda: (0, buf.getvalue()))
+    assert source.read()[0].shape == (16, 32, 3)
+    with lock.open("a") as walk:
+        fcntl.flock(walk, fcntl.LOCK_EX | fcntl.LOCK_NB)

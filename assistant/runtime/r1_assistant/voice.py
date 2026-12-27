@@ -95,6 +95,11 @@ def consented():
 
 def gated(handler):
     async def run(params):
+        from hb_voice import camera_consent
+        authorized = getattr(camera_consent, "authorized_object_call", None)
+        if authorized is not None and authorized.get() == params.tool_call_id:
+            await handler(params)
+            return
         end = time.monotonic() + CONSENT_WAIT_S
         while time.monotonic() < end and (CONSENT["used"] or time.monotonic() - CONSENT["t"] > CONSENT_TTL_S):
             await asyncio.sleep(.05)   # no fresh transcript yet: the spoken request may still be arriving
@@ -297,7 +302,7 @@ async def close_silently(params, value):
     """The call gets its result, but the model is not asked to say anything about it."""
     from pipecat.frames.frames import FunctionCallResultProperties
     send = getattr(getattr(params, "llm", None), "send_tool_output", None)
-    if send is not None:  # otherwise Pipecat sends it with the next message, and asks for an answer to it then
+    if send is not None and not getattr(params, "local_call", False):  # otherwise Pipecat sends it with the next message, and asks for an answer to it then
         params.llm.claim_tool_output(params.tool_call_id)
         await send(params.tool_call_id, value)
     await params.result_callback(value, properties=FunctionCallResultProperties(run_llm=False))
@@ -310,6 +315,9 @@ async def invoke(params, action, move=None):
             "action": action, "query": params.arguments.get("query", "") if move is None else move,
             "replace": move is not None or params.arguments.get("clear_order") is True,
             "request_id": params.tool_call_id})
+        if getattr(params, "local_call", False):
+            from loguru import logger
+            logger.info("Local object admission {} {}: {}", params.tool_call_id, action, admitted.get("status"))
         if admitted.get("status") not in ("accepted", "checking"):
             await params.result_callback(spoken(admitted))
             return

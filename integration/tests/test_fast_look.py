@@ -83,7 +83,7 @@ def look(monkeypatch, tmp_path):
         image, mask = np.zeros((*SHAPE, 3), np.uint8), np.ones(SHAPE, bool)
         monkeypatch.setattr(runtime, "check_calibration", lambda *_: None)
         monkeypatch.setattr(cv2, "imread", lambda *_: image)
-        monkeypatch.setattr(cv2, "imdecode", lambda *_: image)
+        monkeypatch.setattr("ai_modules.vision.jpeg_inspector.clean_imdecode", lambda *_: image)
         observe = lambda *_: ({"status": "tracked", "target_id": "t", "bbox_xyxy_pixels": [300, 200, 340, 330]}, mask)
         pose = {"status": "diagnostic_pose", "T_body_camera": MOUNT, "imu_quaternion_wxyz": [1., 0., 0., 0.]}
         body = types.SimpleNamespace(pose_only=lambda sync: pose if sync else {"status": "unavailable"}, project=lambda point, sync: dict(

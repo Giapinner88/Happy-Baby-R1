@@ -331,13 +331,16 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
         """The same: every check of the tool and of the gesture owner still applies."""
         return await self._run_tool("perform_gesture", call_id, {"gesture_id": gesture_id})
 
+    async def run_object_tool(self, name: str, call_id: str, arguments: dict) -> dict:
+        return await self._run_tool(name, call_id, arguments)
+
     async def _run_tool(self, name: str, call_id: str, arguments: dict) -> dict:
         results = []
 
         async def result(value, **_):
             results.append(value)
         await self._functions[name].handler(types.SimpleNamespace(
-            function_name=name, tool_call_id=call_id, arguments=arguments, llm=self, context=None, result_callback=result))
+            function_name=name, tool_call_id=call_id, arguments=arguments, llm=self, context=None, result_callback=result, local_call=True))
         return results[-1] if results and isinstance(results[-1], dict) else {}
 
     async def interrupted(self) -> None:
@@ -436,6 +439,10 @@ class ServerTurnRealtimeLLMService(GestureResponseGuard, OpenAIRealtimeLLMServic
     async def handle_evt_input_audio_transcription_completed(self, evt):
         if self._transcript_observer:
             self._transcript_observer(evt.transcript, evt.item_id)
+        if self._turns is not None:
+            wire = self._turns.wire
+            if wire.current is not None and wire.current.text == evt.transcript:
+                wire.route_object_order(wire.current)
         await super().handle_evt_input_audio_transcription_completed(evt)
 
     async def _handle_evt_session_updated(self, evt):

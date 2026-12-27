@@ -15,6 +15,7 @@ makes the robot ask "do you want me to look?", and a plain "ừ" then unlocks it
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import copy
 import inspect
 import re
@@ -31,6 +32,9 @@ from .hearing import THINGS, sounds_in, sounds_like_lowering, sounds_like_order,
 
 LOOK_TOOLS = frozenset({"inspect_camera"})
 TASK_TOOLS = frozenset({"find_and_point", "approach_object"})
+# The assistant overlay shares the authorization of the outer tool handler.
+authorized_object_call: ContextVar[str | None] = ContextVar("authorized_object_call", default=None)
+OBJECT_NAMES = (*THINGS, "chân máy", "màn hình máy tính")
 MOVE_TOOLS = movement.MOVE_TOOLS  # they need the words of the person, but no camera
 
 GRANTED, NO_REQUEST, REFUSED, UNCLEAR = "granted", "no_request", "refused", "unclear"
@@ -322,7 +326,7 @@ def thing_asked_for(text: str) -> str:
 def _known(thing: str) -> bool:
     """One of the things in the hall, whatever its colour."""
     words = _plain(re.findall(r"\w+", _normalise(thing))) - _plain(_COLOURS) - {"cai", "chiec", "mau"}
-    return any(words == _plain(name.split()) - {"cai"} for name in THINGS)
+    return any(words == _plain(name.split()) - {"cai"} for name in OBJECT_NAMES)
 
 
 def asks_where(text: str, query: str) -> bool:
@@ -454,7 +458,10 @@ def perhaps_to(text: str, named=()) -> str | None:
     found = _SMALL_WORD.match(said)
     if not found or found[1] in _OTHER_VERB or is_withdrawal(said) or _NOT_AN_ORDER.search(said) or _is_question(said) or destination(said):
         return None
-    return thing_heard(" ".join(_words_behind(said[found.end():])), named)
+    target = " ".join(_words_behind(said[found.end():]))
+    if found[1] == "từ" and _names_a_thing(target):
+        return target  # Keep the named place for clarification, even when it is not an approach order.
+    return thing_heard(target, named)
 
 
 def _wanted_thing(said: str, tool: str) -> str | None:
@@ -506,7 +513,12 @@ def clear_order(text: str) -> str | None:
         return moves[0]
     if _known(thing_asked_for(said)):  # any other thing is for the model: it knows whether that is a thing
         return "find_and_point"
-    if is_withdrawal(said) or not _BEGINS.match(said):
+    if is_withdrawal(said):
+        return None
+    if not _BEGINS.match(said):
+        if (re.search(r"\bđi tìm\b", said) and not _is_question(said)
+                and orders(said, "find_and_point") and not orders(said, "approach_object")):
+            return "find_and_point"
         return None
     if _NO_THING.search(said):
         return "approach_object" if destination(said) else None
@@ -873,6 +885,28 @@ class CameraConsent:
             return "find_and_point", {"query": thing}
         return None
 
+    def object_order(self, text: str) -> tuple[str, dict] | None:
+        """Resolve an exact object command from the final transcript or its pending question."""
+        text = _normalise(text)
+        if self._used or self._text != text or self.in_doubt or is_withdrawal(text):
+            return None
+        if expected := self.expected(text):
+            return expected if expected[0] in TASK_TOOLS else None
+        said = counted(text)
+        if both := sequel(said):
+            said = both[0]
+        tool = clear_order(said)
+        if tool not in TASK_TOOLS:
+            return None
+        if _is_question(said) or side_of(said):
+            return None
+        query = _wanted_thing(said, tool)
+        # A valid sentence can still contain a misheard object. Let the model
+        # propose a target when the words do not match the local vocabulary.
+        if query and _known(query):
+            return tool, {"query": query}
+        return None
+
     def _wake(self) -> None:
         self._changed.set()
         self._changed = asyncio.Event()
@@ -932,7 +966,8 @@ class CameraConsent:
             self._query, self._clear, self._again, self._lost = place[1], True, None, None
             return GRANTED
         if tool == "approach_object" and (thing := self.perhaps_to(text)):
-            if self._talked_of(thing, before=True) and not self.in_doubt:  # it was named in the last minute, so it is clear what is meant
+            marker = _SMALL_WORD.match(text)
+            if marker and marker[1] != "từ" and self._talked_of(thing, before=True) and not self.in_doubt:
                 self._query, self._clear, self._again, self._lost = thing, True, None, None
                 return GRANTED
             query = thing
@@ -1284,9 +1319,11 @@ class CameraConsent:
 
                 params.result_callback = result
                 self._search = search = tool, query
+                authorized = authorized_object_call.set(getattr(params, "tool_call_id", None))
                 try:
                     await handler(params)
                 finally:
+                    authorized_object_call.reset(authorized)
                     if self._search is search:
                         self._search = None
                     await self.notify_view_changed()

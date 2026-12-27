@@ -11,6 +11,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 import hashlib
+import os
 import io
 import json
 import math
@@ -42,6 +43,8 @@ class CameraSource:
     def __init__(self, args):
         self.args = args
         self.active = False
+        self.has_viewer = lambda: False
+        self.camera_lock = Path(os.environ.get("R1_ASSISTANT_CAMERA_LOCK", "/run/hb-approach/camera.lock"))
         self.generation = 0
         self.client = None
         self.latest = None
@@ -60,14 +63,22 @@ class CameraSource:
         self.task = None
 
     def read(self):
-        if self.client is None:
-            from unitree_sdk2py.core.channel import ChannelFactoryInitialize
-            from unitree_sdk2py.go2.video.video_client import VideoClient
-            ChannelFactoryInitialize(0, self.args.interface)
-            self.client = VideoClient()
-            self.client.SetTimeout(0.3)
-            self.client.Init()
-        code, payload = self.client.GetImageSample()
+        import fcntl
+        # Share the robot camera lease with voice and autonomous approach.
+        # The SDK call can outlive cancellation of its asyncio wrapper.
+        with self.camera_lock.open("a") as lease:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return None
+            if self.client is None:
+                from unitree_sdk2py.core.channel import ChannelFactoryInitialize
+                from unitree_sdk2py.go2.video.video_client import VideoClient
+                ChannelFactoryInitialize(0, self.args.interface)
+                self.client = VideoClient()
+                self.client.SetTimeout(0.3)
+                self.client.Init()
+            code, payload = self.client.GetImageSample()
         if int(code) != 0 or not payload:
             raise RuntimeError(f"videohub returned {code}")
         raw = bytes(payload)
@@ -77,13 +88,17 @@ class CameraSource:
     async def capture(self):
         loop = asyncio.get_running_loop()
         while True:
-            if not self.active:
+            if not self.active or not self.has_viewer():
                 await asyncio.sleep(0.05)
                 continue
             generation = self.generation
             started = time.monotonic()
             try:
-                rgb, digest = await loop.run_in_executor(self.executor, self.read)
+                result = await loop.run_in_executor(self.executor, self.read)
+                if result is None:
+                    await asyncio.sleep(0.05)
+                    continue
+                rgb, digest = result
                 elapsed = time.monotonic() - started
                 self.capture_s = 0.8 * self.capture_s + 0.2 * elapsed
                 if self.active and generation == self.generation:
@@ -133,6 +148,7 @@ def make_app(args, source=None):
 
     source = source or CameraSource(args)
     peers = {}  # id -> (peer, track, monitor)
+    source.has_viewer = lambda: any(pc.connectionState == "connected" for pc, _, _ in peers.values())
     log_path = Path(args.log) if args.log else None
 
     def log(event, **values):

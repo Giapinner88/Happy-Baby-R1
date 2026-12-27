@@ -113,6 +113,7 @@ class Turn:
     final: bool = False      # tools may run
     refused: bool = False    # the end was never heard: tools may not run at all
     acted: bool = False      # a tool has run, so this turn cannot be taken back any more
+    object_call: str | None = None
     merged: bool = False     # speech went on after confirm()
     gap: bool = False        # a word may be missing: the robot asks back before it walks
     stopped: bool = False    # a stop tool ran in this turn
@@ -287,6 +288,7 @@ class TurnWire:
         self._ready: asyncio.Queue = asyncio.Queue()
         self._ids = 0
         self._tasks: set[asyncio.Task] = set()
+        self._object_jobs: set[asyncio.Task] = set()
         self._stops: set[asyncio.Task] = set()  # never cancelled, not even by a new connection
         self.reset()
 
@@ -611,12 +613,68 @@ class TurnWire:
                 self._answers(turn)  # a task has sentences of its own
             else:
                 self._think(turn)
+            if self.route_object_order(turn):
+                return
             if tool and self._service.has_function(tool):
                 logger.info("The words order {}: {!r} {}", tool, turn.text, arguments or "")
                 self._own = order_event(tool, words, query, arguments)
             else:
                 self._own = ResponseCreateEvent()
             await self._send(self._own)
+
+    def route_object_order(self, turn: Turn) -> bool:
+        """Reserve the confirmed turn before a late model response can submit a second task."""
+        if turn.object_call is not None:
+            return True
+        resolve = getattr(self.consent, "object_order", None)
+        if (resolve is None or not hasattr(self._service, "run_object_tool") or not self.on or turn is not self.current
+                or not turn.final or turn.refused or turn.acted or turn.await_text or turn.gap or turn.listen_in
+                or turn.gesture or self.hearing or self.speech_pending or self._held_back()):
+            return False
+        order = resolve(turn.text or "")
+        if order is None or not self._service.has_function(order[0]):
+            return False
+        tool, arguments = order
+        call_id = f"hb-object-{time.monotonic_ns()}"
+        turn.object_call = call_id
+        self._answers(turn)
+        self._answer_ready(turn, tool)
+        task = asyncio.create_task(self._run_object_order(turn, call_id, tool, arguments), name="hb-object-order")
+        self._tasks.add(task)
+        self._object_jobs.add(task)
+        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(self._object_jobs.discard)
+        return True
+
+    async def _run_object_order(self, turn: Turn, call_id: str, tool: str, arguments: dict) -> None:
+        result = {}
+        owner = _Ask(turn, self._id("ask"), done=True, whole=True)
+        owner.names[call_id] = tool
+        owner.ran.add(call_id)
+        self._running[call_id] = time.monotonic()
+        self._last_tool = tool
+        self.deeds.began(call_id, tool)
+        try:
+            await self.withdraw(turn, question=False)
+            await self._drop_kept()
+            if turn is not self.current or not turn.final or turn.refused or turn.stopped or self.hearing:
+                return
+            turn.acted = True
+            self._asks = [*self._asks[-15:], owner]
+            logger.info("Local object order {} {}: {}", call_id, tool, arguments)
+            result = await self._service.run_object_tool(tool, call_id, arguments)
+        except Exception:
+            logger.exception("Local object order failed")
+            result = {"status": "unavailable", "answer": sayings.NOT_STOPPED}
+        finally:
+            self._running.pop(call_id, None)
+            self.deeds.ended(call_id, result.get("status"))
+            if turn.acted:
+                self._ran_at = time.monotonic()
+        if (text := result.get("answer")) and turn is self.current and not turn.stopped and not turn.refused and not self.hearing:
+            await self._local_say(turn, text, own=True)
+            self._asks[-1].names[call_id] = tool
+            self._asks[-1].ran.add(call_id)
 
     # ------------------------------------------------------------------ a gesture without a model
     def _quick(self, turn: Turn) -> tuple | None:
@@ -1190,6 +1248,8 @@ class TurnWire:
         if ran & STOP_TOOLS or not alone and ran & (TASK_TOOLS | MOVE_TOOLS):  # the model was faster; its new task must not be stopped
             return
         turn.stopped_here = True
+        for task in self._object_jobs:
+            task.cancel()
         await self._drop_kept()
         logger.info("The words {}: {!r}", "lower the arm" if answers is LOWERS else "stop the movement", said)
         if turn.listen_in:
@@ -1468,6 +1528,8 @@ class TurnWire:
                 turn.trying = False
                 await self._after_refusal(turn)
         await self._gesture_now(turn)
+        if self.route_object_order(turn):
+            return
         calls, turn.calls = turn.calls, []
         if turn.refused and calls:
             for message, ask in calls:
@@ -2010,7 +2072,7 @@ class TurnWire:
     async def _call(self, message, ask: _Ask, call_id: str) -> None:
         """A tool call is complete: run it, keep it, or tell the model that it may not run."""
         turn = ask.turn
-        if ask.dead or ask.cancelled or call_id in ask.ran or (ask.done and not ask.whole):
+        if ask.dead or ask.cancelled or call_id in ask.ran or (ask.done and not ask.whole) or turn.object_call is not None:
             return
         if turn.text is not None and (not turn.text.strip() or is_withdrawal(turn.text)):
             turn.refused, turn.final = True, False
@@ -2018,6 +2080,8 @@ class TurnWire:
             turn.refused, turn.final = False, True  # "không tìm thùng giấy nữa mà tìm cái ghế đi": the stop was only for the first
         if (self.on and turn is self.current and turn.final and ask.whole and turn.text
                 and not turn.await_text and not self.hearing and not self.speech_pending and not self._held_back()):
+            if self.route_object_order(turn):
+                return
             if turn.gap and self.consent is not None:
                 self.consent.in_doubt = True
             if ask.names.get(call_id) == GESTURE_TOOL and self._only_talk(turn.text):

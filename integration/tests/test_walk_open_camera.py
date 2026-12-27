@@ -43,7 +43,7 @@ class VideoClient:
     def GetImageSample(self):
         open(os.environ['FAKE'] + '/pictures', 'a').write('x')
         if os.path.exists(os.environ['FAKE'] + '/no_picture'): return 3104, None
-        return 0, b'\\xff\\xd8picture\\xff\\xd9'
+        return 0, open(os.environ['FAKE'] + '/frame.jpg', 'rb').read()
 """,
     "idl/unitree_hg/msg/dds_.py": "LowState_ = None\n",
 }
@@ -54,6 +54,10 @@ class OpenCamera(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.dir = Path(folder.name)
+        import cv2
+        import numpy as np
+        self.jpeg = cv2.imencode(".jpg", np.zeros((72, 128, 3), "uint8"))[1].tobytes()
+        (self.dir / "frame.jpg").write_bytes(self.jpeg)
         for name, text in SDK.items():
             path = self.dir / "unitree_sdk2py" / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -98,7 +102,7 @@ class OpenCamera(unittest.TestCase):
                 sensor.close()
         self.assertGreaterEqual(header["local_requested_monotonic_s"], began + opened - .01)   # asked after the opening, never an older picture
         self.assertLessEqual(header["local_requested_monotonic_s"], header["remote_requested_monotonic_s"])
-        self.assertEqual(jpeg, b"\xff\xd8picture\xff\xd9")
+        self.assertEqual(jpeg, self.jpeg)
         pose = header["pose_sync"]
         self.assertLessEqual(pose["state_before_rpc"]["received_monotonic_s"], header["remote_requested_monotonic_s"])
         self.assertLess(pose["state_rpc_proxy_gap_s"], .05)
@@ -125,7 +129,7 @@ class OpenCamera(unittest.TestCase):
     def test_the_check_before_the_search_leaves_the_camera_open(self):
         child = self.keep()
         command = runtime.sensor_command(self.config)
-        self.assertEqual(self.spare.look(command), b"\xff\xd8picture\xff\xd9")
+        self.assertEqual(self.spare.look(command), self.jpeg)
         self.assertIs(self.spare.child, child)
         self.assertFalse((self.dir / "state").exists())   # it stays idle
         self.assertIsNone(self.spare.look([*command, "--other"]))
