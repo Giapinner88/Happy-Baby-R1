@@ -500,3 +500,18 @@ def test_the_real_model_in_its_process_and_the_death_of_that_process():
         assert not ears.works
         ears.close()
     asyncio.run(go())
+
+
+# ---------------------------------------------------------------- the search
+@pytest.mark.parametrize("ahead, said", [(1.0, "dừng"), (4.0, "rừng")])
+def test_the_word_of_an_order_wins_when_it_is_nearly_as_likely(ahead, said):
+    """A loud room makes "rừng" of "dừng". Whoever says "rừng" clearly is still understood."""
+    reader = object.__new__(local_words.Reader)
+    reader._tokens = {0: "<blk>", 1: "▁DỪNG", 2: "<unk>", 3: "▁RỪNG", 4: "▁CÂY", 5: "▁HOA"}
+    reader._expected = reader._tree(["dừng", "dừng thế này"])  # the second one has pieces that the model does not have
+    reader._features = lambda samples: np.zeros((4, 80), np.float32)
+    scores = np.array([[-9, 5 - ahead, -9, 5, -9, -9], [9, -9, -9, -9, -9, -9]], np.float32)
+    reader._encoder = SimpleNamespace(run=lambda *_: (np.arange(2, dtype=np.float32).reshape(1, 2, 1), None))
+    reader._decoder = SimpleNamespace(run=lambda _, given: (np.zeros((1, 4), np.float32),))
+    reader._joiner = SimpleNamespace(run=lambda _, given: (scores[given["encoder_out"][:, 0].astype(int)],))
+    assert reader(np.zeros(1600, np.float32)) == said

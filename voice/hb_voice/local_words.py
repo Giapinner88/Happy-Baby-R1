@@ -4,7 +4,8 @@ The server stays the one whose words count, for KB002, for the tools and for eve
 without the server: turn_taking.py uses them to know that a sentence is whole, turn_wire.py when the server's words do not come.
 
 The files are zzasdf/viet_iter3_pseudo_label on Hugging Face, revision e827965a37aab92a4455566fac49c0e80a23afef (Apache-2.0). Only
-onnxruntime and numpy are needed: the features of Kaldi and the search are written here, and give the same text as sherpa-onnx.
+onnxruntime and numpy are needed: the features of Kaldi and the search are written here. The search leans a little towards
+the words of orders: the plain one hears 'dừng' as 'rừng' and 'cái ghế' as 'cái nghế' in a loud room.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from loguru import logger
 
 from . import movement
 from .camera_consent import clear_order, is_withdrawal, lowers_arm
+from .hearing import THINGS
 from .kb002 import numbers_vi
 
 VOICE = Path(__file__).resolve().parents[1]
@@ -35,6 +37,9 @@ LONGEST_S = 15.0    # a longer turn is a story: nobody waits for its end, and re
 SHORTEST_S = 0.2
 FAILURES = 3        # in a row, then this session goes on without it
 HUNG_S = 15.0       # a reading that takes this long has no end
+WIDTH, BONUS = 4, 1.5   # of the search, and what each piece of an expected phrase is worth
+EXPECTED = ("dừng", "dừng lại", "đứng lại", "đứng yên", "hạ tay xuống", "thu tay lại", "đừng đi nữa",
+            "đi tới", "đi đến", "tìm", "chỉ vào", "quay trái", "quay phải", "lùi lại", "tiến lên", *THINGS)
 NICE = 5            # everything else of the voice comes first
 
 _WINDOW, _SHIFT, _SIZE = 400, 160, 512
@@ -106,21 +111,56 @@ class Reader:
         lines = (folder / "tokens.txt").read_text(encoding="utf-8").splitlines()
         self._tokens = {int(number): token for token, number in (line.rsplit(maxsplit=1) for line in lines if line.strip())}
         self._features = Features()
+        self._expected = self._tree(EXPECTED)
+
+    def _tree(self, phrases) -> dict:
+        """The phrases as pieces of the model, longest piece first; None marks the end of one."""
+        number = {token: at for at, token in self._tokens.items()}
+        tree: dict = {}
+        for phrase in phrases:
+            rest, pieces = "▁" + unicodedata.normalize("NFC", phrase).upper().replace(" ", "▁"), []
+            while rest and (size := next((size for size in range(len(rest), 0, -1) if rest[:size] in number), 0)):
+                pieces.append(number[rest[:size]])
+                rest = rest[size:]
+            if not rest:
+                node = tree
+                for piece in pieces:
+                    node = node.setdefault(piece, {})
+                node[None] = {}
+        return tree
 
     def __call__(self, samples: np.ndarray) -> str:
         """The words in samples (float, 16 kHz), in lower case and without marks."""
         x = self._features(samples)[None]
         encoded, _ = self._encoder.run(None, {"x": x, "x_lens": np.array([x.shape[1]], np.int64)})
-        said = [-1, 0]
+        states: dict = {}
 
-        def state():
-            return self._decoder.run(None, {"y": np.array([said[-2:]], np.int64)})[0]
-        before = state()
+        def state(last: tuple):
+            if last not in states:
+                states[last] = self._decoder.run(None, {"y": np.array([last], np.int64)})[0]
+            return states[last]
+        ways = {(-1, 0): (0.0, None, 0.0)}  # pieces -> (score, place in the tree, what an unfinished phrase has to give back)
         for frame in encoded[0]:
-            best = int(self._joiner.run(None, {"encoder_out": frame[None], "decoder_out": before})[0].argmax())
-            if best not in (0, 2):  # neither blank nor unknown
-                said.append(best)
-                before = state()
+            keys = list(ways)
+            scores = self._joiner.run(None, {"encoder_out": np.repeat(frame[None], len(keys), 0),
+                                             "decoder_out": np.concatenate([state(key[-2:]) for key in keys])})[0]
+            scores = scores - np.logaddexp.reduce(scores, axis=1, keepdims=True)
+            new: dict = {}
+            for key, row in zip(keys, scores):
+                score, node, owed = ways[key]
+                for piece in {*np.argpartition(row, -WIDTH)[-WIDTH:].tolist(), *(piece for piece in node or () if piece is not None)}:
+                    if piece in (0, 2):  # blank or unknown
+                        to, way = key, (score + float(row[piece]), node, owed)
+                    else:
+                        place, back, extra = (node or {}).get(piece), owed, 0.0
+                        if place is None:
+                            place, back, extra = self._expected.get(piece), 0.0, -owed
+                        if place is not None:
+                            extra, back = extra + BONUS, 0.0 if None in place else back + BONUS
+                        to, way = (*key, piece), (score + float(row[piece]) + extra, place, back)
+                    new[to] = (float(np.logaddexp(new[to][0], way[0])), *new[to][1:]) if to in new else way
+            ways = dict(sorted(new.items(), key=lambda item: -item[1][0])[:WIDTH])
+        said = max(ways, key=lambda key: ways[key][0] - ways[key][2])
         text = "".join(self._tokens[number] for number in said[2:]).replace("▁", " ")
         return unicodedata.normalize("NFC", " ".join(text.split()).lower())
 
