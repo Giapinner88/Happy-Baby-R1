@@ -89,6 +89,8 @@ def test_parallel_face_body_turned_away_stranger_override_and_llm_cap(tmp_path):
         FaceSample(faces=0, quality=0.0, vector=None, body_persons=1, body_vector=v_outfit_turned),
         # 3) Clear front-facing stranger wearing SAME outfit -> face MUST win and REJECT!
         FaceSample(faces=1, quality=0.9, vector=VEC_STRANGER, body_persons=1, body_vector=v_outfit, body_for_face=v_outfit),
+        #    and the second picture, where they have turned away, does not make anh Khánh of them
+        FaceSample(faces=0, quality=0.0, vector=None, body_persons=1, body_vector=v_outfit),
         # 4) 2 people turned away -> never guess
         FaceSample(faces=0, quality=0.0, vector=None, body_persons=2, body_vector=v_outfit),
         # 5) After deny_identity -> body_memory cleared, turned-away no longer matches
@@ -204,7 +206,9 @@ def test_absence_stranger_and_idle_timeout_reset_em_back_to_minh(tmp_path):
         FaceSample(faces=1, quality=0.9, vector=VEC_KHANH, body_persons=1),
         FaceSample(faces=0, quality=0.0, vector=None, body_persons=0),
         FaceSample(faces=0, quality=0.0, vector=None, body_persons=0),
+        FaceSample(faces=0, quality=0.0, vector=None, body_persons=0),
         FaceSample(faces=1, quality=0.9, vector=VEC_KHANH, body_persons=1),
+        FaceSample(faces=1, quality=0.9, vector=VEC_STRANGER, body_persons=1),
         FaceSample(faces=1, quality=0.9, vector=VEC_STRANGER, body_persons=1),
         FaceSample(faces=1, quality=0.9, vector=VEC_KHANH, body_persons=1),
     ]
@@ -233,7 +237,7 @@ def test_absence_stranger_and_idle_timeout_reset_em_back_to_minh(tmp_path):
     assert w.d.v3_state.person_link is None and w.d.v3_state.user_honorific is None
     assert w.d.v3_state.robot_self() == "mình"
 
-    # 4) Re-recognized, then clear front-facing stranger immediately resets (0s grace)
+    # 4) Re-recognized, then a clear front-facing stranger in two pictures of one turn resets at once
     now[0] += 2.0
     w.ask("Chào R1")
     assert w.d.v3_state.user_honorific == "anh"
@@ -251,6 +255,27 @@ def test_absence_stranger_and_idle_timeout_reset_em_back_to_minh(tmp_path):
     assert any("mình" in s.lower() for s in r_idle.said)
 
 
+def test_one_bad_picture_does_not_forget_the_person(tmp_path):
+    """A blurred or badly lit frame looks like a stranger. The next picture decides; until then the name is not used."""
+    store = PersonStore(tmp_path / "people.json", match_threshold=0.65, margin_threshold=0.10)
+    store.import_admin(admin_id="k1", display_name="Khánh", call_name="anh Khánh", samples=[FaceSample(faces=1, quality=0.9, vector=VEC_KHANH)])
+    khanh = FaceSample(faces=1, quality=0.9, vector=VEC_KHANH, body_persons=1)
+    stranger = FaceSample(faces=1, quality=0.9, vector=VEC_STRANGER, body_persons=1)
+    turned = FaceSample(faces=1, quality=0.2, vector=None, body_persons=1)
+    samples = [khanh, stranger, khanh, stranger, turned]
+    w = World(sees=[], v3_llm=lambda *a, **kw: "social", prefer=lambda g: "local", person_store=store,
+              face_capture=lambda p: samples.pop(0), face_lookup_timeout_s=0.5)
+    w.ask("Chào R1")
+    assert w.d.linked_name == "anh Khánh"
+    w.ask("Biết mình là ai không?")     # the stranger was a bad picture
+    assert w.d.linked_name == "anh Khánh" and w.d.v3_state.user_honorific == "anh" and len(samples) == 2
+    w.ask("Biết mình là ai không?")     # the second picture says nothing
+    assert w.d.linked_name is None and w.d.v3_state.user_honorific == "anh" and samples == []
+    # A look for something else (inspect_camera) brings one picture: with the one before it is certain.
+    w.d.note_person_not_seen(stranger, w.d._match_person(stranger))
+    assert w.d.v3_state.person_link is None and w.d.v3_state.user_honorific is None
+
+
 def test_spoken_honorific_survives_camera_absence_and_idle_person_unlink(tmp_path):
     store = PersonStore(tmp_path / "people.json", match_threshold=0.65, margin_threshold=0.10)
     store.import_admin(
@@ -262,6 +287,7 @@ def test_spoken_honorific_survives_camera_absence_and_idle_person_unlink(tmp_pat
     now = [2000.0]
     samples = [
         FaceSample(faces=1, quality=0.9, vector=VEC_KHANH, body_persons=1),
+        FaceSample(faces=0, quality=0.0, vector=None, body_persons=0),
         FaceSample(faces=0, quality=0.0, vector=None, body_persons=0),
     ]
     w = World(

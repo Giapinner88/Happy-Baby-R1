@@ -915,11 +915,9 @@ class Dispatcher:
     async def _greet_by_face(self, reply, question):
         """Greet using local face+body recognition whenever known profiles exist (both 0ms and LLM-classified greetings)."""
         if self.person_store is not None and self.face_capture is not None and self.person_store.has_active_profiles():
-            sample = await self._capture_face(reply, "lookup")
-            m = self._match_person(sample)
+            _, m = await self._who(reply)
             if m.status == "matched":
                 return await self._rule(reply, sayings.known(m.call_name, self._meet(m)))
-            self.note_person_not_seen(sample, m)
             return await self._rule(reply, self._greet_unknown(question))
         return await self._rule(reply, v3.safe_chat_fallback("greet", self.v3_state, self.memory.facts().get("name"), turn=self.ledger.turn, question=question))
 
@@ -947,19 +945,40 @@ class Dispatcher:
         elif touch:
             link["active_at"] = now
 
-    def note_person_not_seen(self, sample, match) -> None:
-        """Unlink active person when camera clearly sees a stranger, or confirms 0 people after PERSON_ABSENT_S."""
+    @property
+    def linked_name(self) -> str | None:
+        """The name of the person who was recognised. Not while a picture has shown somebody else: the way of addressing stays until that is certain."""
+        link = self.v3_state.person_link
+        return link["call_name"] if link and not link.get("doubt") else None
+
+    async def _who(self, reply):
+        """(picture, whose face it is). Before somebody who was known is forgotten there is a second picture: one can be blurred or badly lit."""
+        sample = await self._capture_face(reply, "lookup")
+        match = self._match_person(sample)
+        if match.status != "matched" and self.note_person_not_seen(sample, match):
+            strange = sample.faces == 1
+            sample = await self._capture_face(reply, "lookup")
+            match = self._match_person(sample)
+            if strange and match.status == "matched" and match.source == "body":
+                match = person_identity.MatchResult(status="unknown", source="body")  # another face in the same shirt
+            if match.status != "matched":
+                self.note_person_not_seen(sample, match)
+        return sample, match
+
+    def note_person_not_seen(self, sample, match) -> bool:
+        """The camera clearly sees a stranger, or nobody after PERSON_ABSENT_S. The second such picture unlinks the person. True: this was the first."""
         link = self.v3_state.person_link
         if not link or sample is None or sample.error:
-            return
-        if sample.faces == 1 and sample.vector is not None and match is not None and match.status == "unknown":
+            return False
+        stranger = sample.faces == 1 and sample.vector is not None and match is not None and match.status == "unknown"
+        gone = sample.faces == 0 and sample.body_persons == 0 and self.ledger.clock() - link.get("seen_at", 0.0) >= PERSON_ABSENT_S
+        if not (stranger or gone):
+            return False
+        if link.get("doubt"):
             self._clear_linked_person()
-            return
-        if sample.faces == 0 and sample.body_persons == 0:
-            now = self.ledger.clock()
-            seen_at = link.get("seen_at", 0.0)
-            if now - seen_at >= PERSON_ABSENT_S:
-                self._clear_linked_person()
+            return False
+        link["doubt"] = True
+        return True
 
     def _link_person(self, m) -> None:
         now = self.ledger.clock()
@@ -1153,8 +1172,7 @@ class Dispatcher:
                 return await self._ask_who(reply)
             if self._has_chat_llm() and getattr(self, "ahead", False):
                 self._needs_model()
-            sample = await self._capture_face(reply, "lookup")
-            m = self._match_person(sample)
+            sample, m = await self._who(reply)
             reply.why = "identity_check"
             if m.status == "matched":
                 self._meet(m)
@@ -1170,7 +1188,6 @@ class Dispatcher:
                 return await self._answer_v3_chat(
                     reply, question, face_note=note, fallback=fallback, require_name=m.call_name, why="identity_check"
                 )
-            self.note_person_not_seen(sample, m)
             call, self_w = self.v3_state.call_user(), self.v3_state.robot_self()
             # Clear single front-facing stranger: may ask name; nobody/blur/turned/several/error must NOT arm await_name!
             unclear = bool(sample.error or sample.faces != 1 or sample.vector is None)
@@ -1497,8 +1514,7 @@ class Dispatcher:
                 if (topics_r or spec_r) and ev_hits_r:
                     g_text = f"Chào {call}!"
                     if self.person_store is not None and self.face_capture is not None and self.person_store.has_active_profiles():
-                        s_g = await self._capture_face(reply, "lookup")
-                        m_g = self.person_store.match_sample(s_g)
+                        _, m_g = await self._who(reply)
                         if m_g.status == "matched":
                             self._meet(m_g)
                             g_text = f"Chào {m_g.call_name}!"
@@ -1608,7 +1624,7 @@ class Dispatcher:
             self.v3_state.last_speech_act = "memory_get"
             reply.why = "memory"
             reply.trace["handler"] = "memory_get"
-            known_name = self.memory.facts().get("name") or (self.v3_state.person_link["call_name"] if self.v3_state.person_link else None)
+            known_name = self.memory.facts().get("name") or self.linked_name
             return await self._rule(reply, v3.safe_chat_fallback("memory_get", self.v3_state, known_name))
 
         # Tier 1C: Grounded observation history / comparison / 'còn bây giờ?' (0 ms, NO camera on past/diff!)
@@ -1822,7 +1838,7 @@ class Dispatcher:
             if re.search(r"\?|\b(?:gì|chi|ai|đoán|nhớ)\b", said) and not re.search(r"\btên(?: là)? [ABCDEFGHIJKLMNOPQRSTUVWXYZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞĀĂĄĆĈĊČĎĐĒĔĖĘĚĜĞĠĢĤĦĨĪĬĮİĲĴĶĹĻĽĿŁŃŅŇŊŌŎŐŒŔŖŘŚŜŞŠŢŤŦŨŪŬŮŰŲŴŶŸŹŻŽƁƂƄƆƇƉƊƋƎƏƐƑƓƔƖƗƘƜƝƟƠƢƤƦƧƩƬƮƯƱƲƳƵƷƸƼǄǇǊǍǏǑǓǕǗǙǛǞǠǢǤǦǨǪǬǮǱǴǶǷǸǺǼǾȀȂȄȆȈȊȌȎȐȒȔȖȘȚȜȞȠȢȤȦȨȪȬȮȰȲȺȻȽȾɁɃɄɅɆɈɊɌɎͰͲͶͿΆΈΉΊΌΎΏΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΪΫϏϒϓϔϘϚϜϞϠϢϤϦϨϪϬϮϴϷϹϺϽϾϿЀЁЂЃЄЅІЇЈЉЊЋЌЍЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯѠѢѤѦѨѪѬѮѰѲѴѶѸѺѼѾҀҊҌҎҐҒҔҖҘҚҜҞҠҢҤҦҨҪҬҮҰҲҴҶҸҺҼҾӀӁӃӅӇӉӋӍӐӒӔӖӘӚӜӞӠӢӤӦӨӪӬӮӰӲӴӶӸӺӼӾԀԂԄԆԈԊԌԎԐԒԔԖԘԚԜԞԠԢԤԦԨԪԬԮԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔՕՖႠႡႢႣႤႥႦႧႨႩႪႫႬႭႮႯႰႱႲႳႴႵႶႷႸႹႺႻႼႽႾႿჀჁჂჃჄჅჇჍᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩᎪᎫᎬᎭᎮᎯᎰᎱᎲᎳᎴᎵᎶᎷᎸᎹᎺᎻᎼᎽᎾᎿᏀᏁᏂᏃᏄᏅᏆᏇᏈᏉᏊᏋᏌᏍᏎᏏᏐᏑᏒᏓᏔᏕᏖᏗᏘᏙᏚᏛᏜᏝᏞᏟᏠᏡᏢᏣᏤᏥᏦᏧᏨᏩᏪᏫᏬᏭᏮᏯᏰᏱᏲᏳᏴᏵᲐᲑᲒᲓᲔᲕᲖᲗᲘᲙᲚᲛᲜᲝᲞᲟᲠᲡᲢᲣᲤᲥᲦᲧᲨᲩᲪᲫᲬᲭᲮᲯᲰᲱᲲᲳᲴᲵᲶᲷᲸᲹᲺᲽᲾᲿḀḂḄḆḈḊḌḎḐḒḔḖḘḚḜḞḠḢḤḦḨḪḬḮḰḲḴḶḸḺḼḾṀṂṄṆṈṊṌṎṐṒṔṖṘṚṜṞṠṢṤṦṨṪṬṮṰṲṴṶṸṺṼṾẀẂẄẆẈẊẌẎẐẒẔẞẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ]", question):
                 self.v3_state.last_speech_act = "memory_get"
                 reply.why = "memory"
-                known_name = self.memory.facts().get("name") or (self.v3_state.person_link["call_name"] if self.v3_state.person_link else None)
+                known_name = self.memory.facts().get("name") or self.linked_name
                 return await self._rule(reply, v3.safe_chat_fallback("memory_get", self.v3_state, known_name))
             heard = heard_m
             self._prune()
@@ -1964,12 +1980,9 @@ class Dispatcher:
             await self._say(reply, text)
             return []
         if greet_pfx and self.person_store is not None and self.face_capture is not None and self.person_store.has_active_profiles():
-            s_gc = await self._capture_face(reply, "lookup")
-            m_gc = self._match_person(s_gc)
+            _, m_gc = await self._who(reply)
             if m_gc.status == "matched":
                 self._meet(m_gc)
-            else:
-                self.note_person_not_seen(s_gc, m_gc)
         reply.why = sub
         return await self._answer_v3_chat(reply, question)
 
@@ -2121,8 +2134,7 @@ class Dispatcher:
         ahead(*asked)
 
     def _chat_messages(self, question, *, face_note: str | None = None):
-        link = self.v3_state.person_link
-        linked_call = link["call_name"] if link else None
+        linked_call = self.linked_name
         user_name = self.memory.facts().get("name") or linked_call
         role_note = f"Khách gọi là '{self.v3_state.call_user()}', robot xưng '{self.v3_state.robot_self()}'."
         if linked_call:
@@ -2165,8 +2177,7 @@ class Dispatcher:
                 reply,
                 f"{self_w.capitalize()} chưa nhìn qua camera trong lượt này nên chưa xác nhận hay đếm được đâu. {call.capitalize()} cho phép {self_w} nhìn lại để đếm chính xác nhé!",
             )
-        link = self.v3_state.person_link
-        user_name = self.memory.facts().get("name") or (link["call_name"] if link else None)
+        user_name = self.memory.facts().get("name") or self.linked_name
         history = self._chat_history()
         try:
             raw = await self._call_llm(

@@ -442,8 +442,7 @@ class LocalTalk:
         """Return (linked_call_name, call_user, robot_self) for Realtime vision addressing."""
         self._core._expire_stale_person(touch=False)
         st = self._core.v3_state
-        linked = st.person_link["call_name"] if st.person_link else None
-        return linked, st.call_user(), st.robot_self()
+        return self._core.linked_name, st.call_user(), st.robot_self()
 
     def thinks(self, text: str, step: str = "") -> str | None:
         """The kind of a sentence that fills the time until a model has its answer to these words ("maths" or "talk"), None for no sentence.
