@@ -18,20 +18,11 @@ import math
 STATE_PERIOD_S = .005
 
 
-# The SDK launches this file directly with /usr/bin/python3.
-if __package__ in (None, ""):
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from ai_modules.vision.jpeg_inspector import clean_imdecode, is_intact_jpeg_bytes
-
-
-def _intact_jpeg(payload):
-    return len(payload) <= 4 * 1024 * 1024 and is_intact_jpeg_bytes(payload)
-
-
 def encode_for_wire(payload, quality):
     if quality is None:return payload
     import cv2
-    image=clean_imdecode(payload)
+    import numpy as np
+    image=cv2.imdecode(np.frombuffer(payload,dtype=np.uint8),cv2.IMREAD_COLOR)
     if image is None:raise ValueError('JPEG decode failed')
     ok,encoded=cv2.imencode('.jpg',image,[cv2.IMWRITE_JPEG_QUALITY,quality])
     if not ok:raise ValueError('JPEG encode failed')
@@ -143,7 +134,7 @@ def main():
             code, data = client.GetImageSample()
             payload = bytes(data) if data is not None else b''
             received = time.monotonic()
-            ok = code == 0 and _intact_jpeg(payload)
+            ok = code == 0 and payload.startswith(b'\xff\xd8') and payload.rstrip(b'\0').endswith(b'\xff\xd9') and len(payload) <= 4*1024*1024
             if not ok:
                 payload = b''
             original_bytes=len(payload);original_sha=hashlib.sha256(payload).hexdigest()

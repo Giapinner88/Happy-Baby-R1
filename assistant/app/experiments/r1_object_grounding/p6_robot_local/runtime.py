@@ -319,8 +319,9 @@ def spare_image_wh(config):
     try:jpeg=SPARE.look(sensor_command(config))
     finally:lease.close()
     if jpeg is None:return None
-    from ai_modules.vision.jpeg_inspector import clean_imdecode
-    image=clean_imdecode(jpeg)
+    import cv2
+    import numpy as np
+    image=cv2.imdecode(np.frombuffer(jpeg,dtype=np.uint8),cv2.IMREAD_COLOR)
     if image is None:raise ValueError('invalid camera JPEG')
     return image.shape[1],image.shape[0]
 
@@ -345,9 +346,10 @@ class InputProbe:
     def is_set(self):return self.cancel.is_set() or self.stop.is_set()
 
     def image_wh(self):
-        from ai_modules.vision.jpeg_inspector import clean_imdecode
+        import cv2
+        import numpy as np
         _,jpeg=wait_seed_frame(self.frames,self,max_age_s=self.config.get('max_input_age_s',self.config['tracker']['max_age_s']))
-        image=clean_imdecode(jpeg)
+        image=cv2.imdecode(np.frombuffer(jpeg,dtype=np.uint8),cv2.IMREAD_COLOR)
         if image is None:raise ValueError('invalid camera JPEG')
         return image.shape[1],image.shape[0]
 
@@ -448,7 +450,6 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
     import cv2
     import numpy as np
     from ai_modules.vision.feature_target import FeatureTarget
-    from ai_modules.vision.jpeg_inspector import clean_imdecode
     from ai_modules.vision.range_window import RangeWindow
     from ai_modules.vision.camera_frames import CameraFrames
     from ai_modules.navigation.target_odom import TargetOdom
@@ -522,7 +523,7 @@ def perception(config,frames,poses,observations,cancel,seed_path,seed_box,ready,
             else:
                 decode_started=time.perf_counter()
                 event['input_age_s']=time.monotonic()-stamp
-                image=clean_imdecode(jpeg)
+                image=cv2.imdecode(np.frombuffer(jpeg,dtype=np.uint8),cv2.IMREAD_COLOR)
                 event['decode_s']=time.perf_counter()-decode_started
                 if image is None:
                     temporal={'status':'corrupt_jpeg_skipped','navigation_ready':False}
@@ -757,10 +758,11 @@ class Manager:
             wait_model_ready(worker,ready,self.cancel,self.config['gpu_ready_timeout_s'],observations)
             atomic(out/'gpu_ready.json',{'ready':True,'warmup_runs':self.config['gpu_warmup_runs'],'startup_s':time.monotonic()-startup,'ready_monotonic_s':time.monotonic()})
             header,jpeg=wait_seed_frame(frames,self.cancel,max_age_s=self.config.get('max_input_age_s',self.config['tracker']['max_age_s']))
-            from ai_modules.vision.jpeg_inspector import clean_imdecode
-            image=clean_imdecode(jpeg)
-            if image is None:raise ValueError('invalid seed')
+            import cv2
+            import numpy as np
             seed=out/'seed.jpg';seed.write_bytes(jpeg)
+            image=cv2.imdecode(np.frombuffer(jpeg,dtype=np.uint8),cv2.IMREAD_COLOR)
+            if image is None:raise ValueError('invalid seed')
             # Explicit test seed is CLI-only, unavailable through voice HTTP.
             box=payload.get('_test_bbox')
             if box is None and 'target' in payload:

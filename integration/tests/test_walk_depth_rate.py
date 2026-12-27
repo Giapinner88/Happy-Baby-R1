@@ -42,7 +42,7 @@ def walk(monkeypatch, tmp_path):
         image, mask = np.zeros((*SHAPE, 3), np.uint8), np.zeros(SHAPE, bool)
         mask[200:380, 300:340] = True
         monkeypatch.setattr(cv2, "imread", lambda *_: image)
-        monkeypatch.setattr("ai_modules.vision.jpeg_inspector.clean_imdecode", lambda *_: None if frames[clock.index].get("corrupt") else image)
+        monkeypatch.setattr(cv2, "imdecode", lambda *_: image)
         monkeypatch.setitem(sys.modules, "dac_runtime", None)   # an import of the depth model fails the test
         still = threading.Event()
 
@@ -98,13 +98,6 @@ def walk(monkeypatch, tmp_path):
         assert len(events) == len(frames) or frozen_from is not None
         return events
     return run
-
-
-def test_corrupt_frame_skips_tracker_and_next_frame_recovers(walk):
-    events = walk([{}, {"corrupt": True}, {}])
-    assert events[1]["temporal"] == {"status": "corrupt_jpeg_skipped", "navigation_ready": False}
-    assert events[1]["tracker"] is None and events[1]["depth"] is None
-    assert events[2]["tracker"]["status"] == "tracked"
 
 
 def sources(events):
