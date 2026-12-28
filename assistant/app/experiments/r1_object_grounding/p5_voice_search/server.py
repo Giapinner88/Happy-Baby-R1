@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import threading
@@ -159,7 +160,11 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
                 transcript, _ = process.communicate(timeout=12)
             except subprocess.TimeoutExpired:
                 process.terminate()
-                transcript, _ = process.communicate(timeout=5)
+                try:
+                    transcript, _ = process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:   # it hangs: with its workers, or it could still move the robot during the next order
+                    os.killpg(process.pid, signal.SIGKILL)
+                    transcript, _ = process.communicate(timeout=5)
         (output_root / (name + '.log')).write_text(transcript[-100000:])
         result_path = output / 'result.json'
         if not result_path.is_file():

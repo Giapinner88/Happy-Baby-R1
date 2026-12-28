@@ -641,6 +641,7 @@ class RobotBackends:
         round, whose fresh grounding and depth either confirm the goal without moving or walk to the object's new place.
         Bounded by relocate_rounds, the shared commanded-distance budget and relocate_time_s (shared by all rounds).
         """
+        self.approach = None  # the walk of an earlier order says nothing about this one, see recover()
         settings = self.config.get("search", {})
         execute = self.config["mode"] == "execute"
         config = json.loads(Path(self.config["approach_config"]).read_text())
@@ -733,6 +734,7 @@ class RobotBackends:
                 return dict(state, status="failed", search_blocked=blocked, answer=sayings.pick(sayings.TROUBLE))
             # The target is lost: search again (head scan, 180 deg turn) and face it; the next round walks only after a fresh look.
             moved = True
+            self.approach = None  # that round has stopped and let go; from here the search moves the robot
             faced = self._face(dict(task, prefer_heading_deg=self._last_heading(state)), cancel, progress)
             if faced.get("status") != "found":
                 # "Not found again" only when it looked and did not see it. A question or a fault keeps its own sentence.
@@ -1058,6 +1060,18 @@ class RobotBackends:
             importlib.import_module("runtime").owner_permits()
         return True
 
+    def _search_over(self):
+        """No search runs, and the agent confirms that nobody commands the arm, the head and the body."""
+        if self.search and self.search.ACTIVE:
+            return False
+        try:
+            if self._agent("pointing").get("phase"):
+                return False  # the arm still goes back over the desk: releasing it there would drop it on the desk
+            self._release_arm()
+        except Exception:
+            return False
+        return True
+
     def recover(self, task):
         """A failed worker must not free motion ownership on an uncertain reply."""
         if task["action"] == "gesture":
@@ -1065,7 +1079,7 @@ class RobotBackends:
             return result.get("ok") is True and result.get("status") == "idle"
         if task["action"] == "approach":
             if self.approach is None:
-                return False
+                return self._search_over()
             if self.pointing:
                 try:
                     self._release_arm()
@@ -1087,4 +1101,4 @@ class RobotBackends:
             except Exception as exc:
                 stop = getattr(exc, "apv_cleanup", None) or {}
             return stop.get("stop_acknowledged") is True and stop.get("release_acknowledged") is not False
-        return False  # Search worker must actually exit before admission resumes.
+        return task["action"] == "find_and_point" and self._search_over()

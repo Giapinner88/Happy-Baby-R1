@@ -134,6 +134,14 @@ def standing(path=OWNER_STATUS):
     return values.get("high_armed") == "1" and values.get("high_teleop") == "0"
 
 
+def teleop_on(path=OWNER_STATUS):
+    """Quest moves the robot. Nobody gives orders then, and the camera and the GPU are for the video of the headset."""
+    try:
+        return "high_teleop=1" in Path(path).read_text().split()
+    except OSError:
+        return False
+
+
 def free_mb():
     try:
         with open("/proc/meminfo") as lines:
@@ -146,11 +154,11 @@ def free_mb():
 
 
 class Watcher:
-    def __init__(self, detector, config, clients=lambda: 0, ask=ask_agent, standing=standing, free_mb=free_mb):
+    def __init__(self, detector, config, clients=lambda: 0, ask=ask_agent, standing=standing, free_mb=free_mb, teleop_on=teleop_on):
         from front_gate import watch_floors
         self.detector, self.config, self.clients = detector, config, clients
         self.watch, self.floors = config["watch"], watch_floors(config, detector.names)
-        self.ask, self.standing, self.free_mb = ask, standing, free_mb
+        self.ask, self.standing, self.free_mb, self.teleop_on = ask, standing, free_mb, teleop_on
         self.memory = Memory(self.watch["remember_s"])
         self.doing, self.follow_until, self.wake = None, 0., threading.Event()
         self.turn, self.learning, self.said = 0, [], None
@@ -240,6 +248,10 @@ class Watcher:
     def step(self):
         """One turn. Returns False when there was nothing to do now."""
         following = self.following()
+        if self.teleop_on():
+            self.memory.forget(time.monotonic())
+            self.say("Quest moves the robot, not looking")
+            return False
         if self.paused() or not following and self.qwen_works():
             return False
         if not self.standing():

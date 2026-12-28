@@ -100,12 +100,12 @@ class Eye:
 
 @pytest.fixture
 def eye(monkeypatch):
-    state = SimpleNamespace(asked=[], glance={}, clients=0, free=2000, standing=True)
+    state = SimpleNamespace(asked=[], glance={}, clients=0, free=2000, standing=True, teleop=False)
 
     def ask(payload):
         state.asked.append(payload["method"])
         return {"jpeg": base64.b64encode(JPEG).decode(), "record": record(time.monotonic()), "body_heading_deg": 0., "stick_s": -1., **state.glance}
-    w = watcher.Watcher(Eye(), CONFIG, clients=lambda: state.clients, ask=ask, standing=lambda: state.standing, free_mb=lambda: state.free)
+    w = watcher.Watcher(Eye(), CONFIG, clients=lambda: state.clients, ask=ask, standing=lambda: state.standing, free_mb=lambda: state.free, teleop_on=lambda: state.teleop)
     monkeypatch.setattr(w, "qwen_works", lambda: getattr(state, "qwen", False))
     return w, state
 
@@ -174,6 +174,19 @@ def test_a_walk_the_stick_and_a_robot_that_can_be_carried_clear_the_memory(eye):
     assert len(seen(w)) == 1        # only what is in front of it right now
 
 
+def test_it_takes_no_picture_while_quest_moves_the_robot(eye, tmp_path):
+    w, state = eye
+    state.glance = {"must": "not be asked"}
+    state.teleop = True
+    asked = len(state.asked)
+    assert w.step() is False and len(state.asked) == asked and not seen(w)
+    status = tmp_path / "status.env"
+    for text, on in (("high_armed=1\nhigh_teleop=1\n", True), ("high_teleop=0\n", False), ("high_teleop=unknown\n", False)):
+        status.write_text(text)
+        assert watcher.teleop_on(status) is on
+    assert watcher.teleop_on(tmp_path / "none") is False
+
+
 def test_the_pictures_of_a_search_are_learned_when_it_is_over(eye, tmp_path, monkeypatch):
     w, state = eye
     monkeypatch.setattr(watcher, "CAPTURE", watcher.re.compile(watcher.re.escape(str(tmp_path)) + "/capture_[0-9]"))
@@ -208,7 +221,7 @@ class Engine:
         return [scores, boxes]
 yolo_engine.EngineSession = Engine
 watcher.SOCKET = yolo_engine.Path(sys.argv[4]); watcher.AGENT = ("127.0.0.1", int(sys.argv[5])); watcher.standing = lambda: True
-watcher.Watcher.__init__.__defaults__ = (*watcher.Watcher.__init__.__defaults__[:2], lambda: True, lambda: 9999)
+watcher.Watcher.__init__.__defaults__ = (*watcher.Watcher.__init__.__defaults__[:2], lambda: True, lambda: 9999, lambda: False)
 yolo_engine.serve(sys.argv[2], sys.argv[3], sys.argv[6])
 """
 
