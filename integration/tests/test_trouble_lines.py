@@ -28,14 +28,14 @@ def test_the_lines_blame_nobody_and_never_repeat():
 
 @pytest.fixture
 def search(monkeypatch, tmp_path):
-    def run(reason, status="failed", cancelled=False):
+    def run(reason, status="failed", cancelled=False, action=None):
         class Search:
             def __init__(self, command, **_):
                 self.out = Path(command[command.index("--output-dir") + 1])
 
             def communicate(self, timeout):
                 self.out.mkdir(parents=True)
-                (self.out / "result.json").write_text(json.dumps({"status": status, "reason": reason}))
+                (self.out / "result.json").write_text(json.dumps({"status": status, "reason": reason, "action": action}))
                 return "", None
         monkeypatch.setenv("OPENAI_API_KEY", "dummy")
         monkeypatch.setattr(server.subprocess, "Popen", Search)
@@ -61,6 +61,15 @@ def test_a_failed_search_asks_for_the_order_again_and_keeps_the_cause_apart(sear
     result = search(reason)
     assert result["status"] == "failed" and result["answer"] in sayings.TROUBLE and result["reason"] == reason
     assert set(voice.spoken(result)) == {"status", "answer"}
+
+
+def test_an_arm_that_was_held_in_a_search_is_named(search):
+    """The hand was under the table top; the robot took it back and said only that it could not point (simulation, 2026-12-28)."""
+    result = search(None, "found", action={"status": "arm_stuck"})
+    narration = backends.Narration(None, None, "/nowhere")
+    narration.stage = "pointing"
+    assert result["status"] == "failed" and narration.correction(None, result)["correction"] in sayings.ARM_STUCK
+    assert search(None, "found", action={"status": "refused"})["action"] is None
 
 
 def test_a_cancel_claims_no_problem(search):

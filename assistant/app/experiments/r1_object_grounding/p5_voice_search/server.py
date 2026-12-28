@@ -179,6 +179,7 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
         ok_actions = ('observed_front',) if current_view_only else (('faced',) if face_only else ('tracking_completed','command_completed'))
         if status == 'found' and result['action'].get('status') not in ok_actions:
             status = 'failed'
+        stuck = isinstance(result.get('action'), dict) and result['action'].get('status') == 'arm_stuck'   # the caller names it
         reason=str(result.get('reason') or '')
         failed_answer=TROUBLE['answer']
         if reason.startswith('stop failed'):failed_answer='Mình gặp xíu vấn đề, chưa chắc đã dừng hẳn, bạn nói dừng lần nữa giúp mình nhé.'
@@ -200,7 +201,7 @@ def run_search(query, *, robot=None, adapter_argv=None, runtime_root=None,
                 'cached_candidates':len(PENDING['candidates']) if status=='needs_clarification' and PENDING else 0,
                 'planned_body_travel_deg': result.get('body_travel_deg', 0),
                 'front_gate': result.get('front_gate'),
-                'action': result.get('action') if status == 'found' else None,
+                'action': result.get('action') if status == 'found' or stuck else None,
                 'target': result.get('target') if status in ('found', 'cancelled', 'target_unreachable') else None}
     finally:
         ACTIVE = None
