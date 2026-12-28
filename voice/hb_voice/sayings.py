@@ -391,7 +391,7 @@ KNOWN_TODAY = {  # after TODAY_S
         "Chào {name}, hôm nay lại gặp bạn, mình vui hết cỡ luôn!",
         "{name} ơi, hôm nay bạn lại ghé chơi với mình, thích quá!",
         "Ơ kìa, {name}! Hôm nay mình lại gặp nhau rồi, vui ghê!",
-        "Ôi, {name}! Hôm nay bạn lại tới, mình mừng quá!",
+        "Trời ơi, {name} đây mà! Hôm nay lại được gặp bạn, mình mừng quá!",
         "Hay quá, hôm nay {name} lại tới! Chào bạn nha!")}
 KNOWN_LONG = {  # after LONG_S
     "elder": (
@@ -402,9 +402,9 @@ KNOWN_LONG = {  # after LONG_S
         "Hay quá, {name} tới rồi! Lâu quá không gặp, {you} khỏe không ạ?",
         "Lâu ngày quá {name} ơi! {Me} chào {you}, dạo này {you} có gì vui không ạ?",
         "Dạ {me} chào {name}! Lâu rồi {you} mới ghé, {me} mừng ghê luôn!",
-        "Ôi vui quá, {name} nè! Lâu ngày không gặp mà {me} vẫn nhớ {you} đó!"),
+        "Vui quá, {name} tới rồi! Lâu không gặp mà {me} vẫn nhớ {you} đó!"),
     "friend": (
-        "Ôi, {name}! Lâu quá mới gặp, mình mừng quá trời luôn!",
+        "Ôi, {name} đây rồi! Lâu quá mới gặp, mình mừng quá trời luôn!",
         "A, {name} đây rồi! Lâu ngày quá, mình nhớ bạn ghê!",
         "Ơ kìa, {name}! Lâu lắm rồi mới gặp, chào bạn nha, vui quá!",
         "Chào {name}! Lâu ngày gặp lại bạn, mình vui hết cỡ luôn!",
@@ -414,7 +414,7 @@ KNOWN_LONG = {  # after LONG_S
         "Ôi vui quá, {name} nè! Lâu ngày không gặp mà mình vẫn nhớ bạn đó!")}
 NAMED = {  # the name was only told in this talk: nothing about knowing the face
     "elder": (
-        "Dạ {me} chào {name} ạ! Nói chuyện với {you} vui quá trời luôn!",
+        "{Me} chào {name} ạ! Nói chuyện với {you} vui quá trời luôn!",
         "A, {name}! {Me} chào {you} ạ, {you} chơi với {me} nha!",
         "{Me} chào {name} ạ! {You} muốn chơi gì cho vui nè?",
         "Dạ {name} ơi, {me} chào {you} ạ, {me} vui ghê luôn!"),
@@ -429,25 +429,24 @@ KNOWN_SHORT = {  # before the answer to a question that came with the greeting
         "Ôi, {me} chào {name} ạ!",
         "Dạ {me} chào {name}, gặp {you} vui ghê!"),
     "friend": (
-        "A, chào {name} nha, vui quá!",
-        "Ôi, {name}! Chào bạn nha!",
+        "A, chào bạn {name} nha, vui quá!",
+        "Ôi, {name} đây rồi! Chào bạn nha!",
         "Chào {name}, gặp bạn vui ghê!")}
 # To "bạn có nhận ra mình không?", as one says it to a friend: never "mình nhận ra {name}", the user found that stiff (2026-12-28).
 YES_KNOWN = (
     "Ui giời, {name} chứ ai!",
-    "Ơ, {name} chứ ai vào đây nữa!",
+    "Ơ kìa, {name} chứ ai vào đây nữa!",
     "Trời ơi, {name} chứ còn ai nữa!",
     "Ôi, {name} đây mà, sao mà quên được!",
     "Nhìn cái biết liền, {name} nè!",
-    "Dễ ợt, {name} chứ ai!",
-    "Úi, {name} mà! Quên ai chứ quên {name} sao được!",
-    "A, {name} nè, nhìn thoáng cái là biết liền!",
+    "Dễ ợt luôn, là {name} chứ ai!",
+    "A, {name} nè! Nhìn thoáng qua là biết ngay mà!",
     "Câu này dễ quá, {name} chứ ai!",
     "Có chứ, {name} đây mà!",
     "Á à, {name} định đố mình hả? Biết liền luôn!",
     "Ui, {name} chứ ai, lẫn đi đâu được!",
     "Ủa, {name} mà cũng phải hỏi hả? Nhớ kỹ lắm luôn!",
-    "Hì hì, {name} chứ ai, đố câu khó hơn đi!")
+    "Hì hì, {name} chứ ai! Hỏi câu nào khó hơn đi!")
 NOT_KNOWN = (
     "Mình nhìn chưa chắc lắm nên không dám đoán đâu. Bạn tên gì nè?", "Ơ, mình chưa nhận ra bạn. Bạn cho mình biết tên nha?", "Mình chưa nhớ ra, bạn tên là gì nhỉ?",
     "Mình thấy chưa rõ lắm, bạn nói tên cho mình biết nha?", "Ui, mình chịu rồi, chưa nhận ra bạn. Bạn tên gì vậy?")
