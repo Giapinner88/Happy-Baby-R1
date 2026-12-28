@@ -356,6 +356,19 @@ def test_llm_classified_greeting_and_compound_greet_call_face_lookup(tmp_path):
     assert lt.only_talk("Xin chào robot.") is True
 
 
+def test_who_is_in_front_is_asked_in_many_ways():
+    from hb_voice.kb002 import person_identity
+
+    def asks(q):
+        return person_identity.classify_identity_intent(q)[0] == "check_recognition"
+    for q in ("Bạn có nhận ra ai không?", "Có nhận ra ai đây không?", "R1 ơi, biết ai đây không?", "Nhìn xem ai đây?", "Ai đây?", "Ai đây nào", "Mình là ai?", "Đố em biết anh là ai",
+              "Bạn biết ai đang đứng đây không?", "Có nhận ra ai đứng trước mặt không?", "Em có nhận ra anh không?"):
+        assert asks(q), q
+    for q in ("Bạn là ai?", "Em là ai?", "Em là ai vậy?", "Con là ai?", "Người trong ảnh là ai?", "Có nhận ra ai trong phòng không?", "Bạn có biết ai là Bác Hồ không?", "Ai đây là người Nghệ An?", "Có ai không?",
+              "Bạn biết ai hát hay không?", "Mình là An"):
+        assert not asks(q), q
+
+
 def test_repeat_check_recognition_and_negative_question_and_memory_link(tmp_path):
     from hb_voice.kb002 import person_identity
 
@@ -437,10 +450,10 @@ def test_recognition_llm_context_honorific_persistence_and_cleanup(tmp_path):
     assert w.d.v3_state.pending_enrollment is None
     assert any("giữa" in s for s in r0.said)
 
-    # 2) Recognized -> LLM gets safe call_name note (never raw vector), syncs user_honorific='anh'
+    # 2) Recognized -> a prepared friendly line without the model, syncs user_honorific='anh'
     r1 = w.ask("Biết mình là ai không?")
     assert r1.why == "identity_check"
-    assert any("anh Khánh" in s and "Em" in s for s in r1.said)
+    assert any("anh Khánh" in s and "nhận ra" not in s for s in r1.said) and not any("ĐÃ NHẬN RA" in p for p in prompts_seen)
     assert w.d.v3_state.user_honorific == "anh"
     assert all("0.88" not in p and "0.9" not in p for p in prompts_seen)
 

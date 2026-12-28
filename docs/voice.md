@@ -300,6 +300,9 @@ trò chuyện trên mạng có thể nhận được tên.
   nói sang chuyện khác thì không chụp và không lưu. Trẻ em phải do người lớn đăng ký bằng ảnh.
 - **Cách chào:** tên gọi có "anh", "chị" thì robot chào "Em chào anh Khánh ạ!", có "cô", "chú", "bác", "ông", "bà" thì xưng "cháu". Chỉ câu chào đổi,
   các câu sau vẫn "mình" và "bạn". Câu nói nằm ở mục `KNOWN` và `FACE_...` trong `voice/hb_voice/sayings.py`.
+- **"Bạn có nhận ra ai không?":** robot đáp như người quen ("Ui giời, anh Khánh chứ ai!"), lấy từ mục `YES_KNOWN`, không nhờ mô hình viết.
+- **Chỉ mới biết tên:** người vừa nói tên trong cuộc trò chuyện mà robot chưa có mặt ai trong danh sách thì được chào bằng tên (mục `NAMED`).
+  Im lặng từ 90 giây thì robot thôi dùng tên đó, vì có thể đã là người khác.
 - **Lâu ngày mới gặp:** robot nhớ lần gần nhất nhận ra mỗi người, không giữ lịch sử các lần trước. Từ 12 giờ đến 1 ngày thì chào "hôm nay lại gặp
   anh", từ 1 ngày trở đi thì "lâu ngày quá". Đổi mốc ở `TODAY_S`, `LONG_S` trong `sayings.py`. Đồng hồ robot chưa đúng giờ thì robot chào như thường.
 - **Tắt máy không mất:** danh sách nằm trên ổ đĩa, còn nguyên khi khởi động lại robot, dịch vụ hoặc cài bản mới.

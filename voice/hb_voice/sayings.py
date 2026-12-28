@@ -341,62 +341,113 @@ FAR_UNKNOWN = (
 # KNOWN says nothing about the last meeting: it is also for the first one, and for when the robot does not know how long ago it was.
 KNOWN = {
     "elder": (
-        "{Me} chào {name} ạ!", "A, {name}! {Me} chào {you} ạ!", "{Me} chào {name}, gặp {you} {me} vui quá!", "Dạ {me} chào {name} ạ, {you} khỏe không ạ?",
-        "{Me} chào {name} nha, hôm nay {you} thế nào ạ?", "Ơ, {name} đây rồi! {Me} chào {you} ạ!", "{Me} chào {name}, {me} nhận ra {you} liền luôn!",
-        "A, {me} chào {name}! Thấy {you} là {me} vui rồi!", "{Me} chào {name} ạ, chúc {you} một ngày thật vui!", "Dạ, {me} chào {name}! {You} ghé chơi với {me} ạ?",
-        "{Me} chào {name} nè, hôm nay trông {you} tươi ghê!", "Dạ {name} ơi, {me} chào {you} ạ!"),
+        "A, {name} đây rồi! {Me} chào {you} ạ, vui quá trời luôn!",
+        "Ôi, {name}! {Me} chào {you} ạ, gặp {you} là {me} vui hết cỡ luôn!",
+        "Dạ {me} chào {name} ạ! Có {you} tới là ở đây vui hẳn lên!",
+        "Ơ kìa, {name}! {Me} chào {you} ạ, {me} nhận ra {you} liền luôn!",
+        "{Me} chào {name} ạ! {You} tới là {me} phấn khởi ghê luôn!",
+        "A, {name} nè! {Me} chào {you} ạ, {you} chơi với {me} nha!",
+        "{Me} chào {name} ạ, hôm nay trông {you} tươi quá trời luôn!",
+        "Dạ {name} ơi, {me} chào {you} ạ! Thấy {you} là {me} vui liền!",
+        "Hay quá, {name} tới rồi! {Me} chào {you} ạ!",
+        "{Me} chào {name} ạ! Gặp {you} mà {me} vui như được sạc đầy pin luôn!",
+        "Ôi vui quá, {name} nè! {Me} chào {you}, {you} khỏe không ạ?",
+        "{Me} chào {name} ạ! {You} ghé chơi là {me} thích nhất luôn!"),
     "friend": (
-        "Chào {name}, rất vui được gặp lại!", "A, {name} nè! Chào {name} nha!", "Chào {name}, gặp bạn mình vui ghê!", "{name} ơi, chào {name} nha!",
-        "Ơ, {name} đây rồi! Chào bạn nha!", "Chào {name}, mình nhận ra bạn liền luôn!", "Chào {name} nè, hôm nay bạn thế nào?", "A, chào {name}! Bạn ghé chơi với mình hả?",
-        "Chào {name} nha, chúc bạn một ngày thật vui!", "{name} đó hả? Chào {name}, vui quá trời luôn!", "Chào {name}, thấy bạn là mình vui rồi!",
-        "Xin chào {name}, hôm nay mình chơi gì nè?")}
+        "A, {name} đây rồi! Chào bạn nha, vui quá trời luôn!",
+        "Ôi, {name}! Gặp bạn là mình vui hết cỡ luôn!",
+        "Chào {name} nha! Có bạn tới là ở đây vui hẳn lên!",
+        "Ơ kìa, {name}! Mình nhận ra bạn liền luôn, chào bạn nha!",
+        "Chào {name}! Bạn tới là mình phấn khởi ghê luôn!",
+        "A, {name} nè! Chào bạn, hôm nay mình chơi gì cho vui đây?",
+        "Chào {name} nha, hôm nay trông bạn tươi quá trời luôn!",
+        "{name} ơi, chào {name} nha! Thấy bạn là mình vui liền!",
+        "Hay quá, {name} tới rồi! Chào bạn nha!",
+        "Chào {name}! Gặp bạn mà mình vui như được sạc đầy pin luôn!",
+        "{name} đó hả? Ôi vui quá, chào {name} nha!",
+        "Chào {name}, bạn ghé chơi là mình thích nhất luôn!")}
 TODAY_S, LONG_S = 12 * 3600, 24 * 3600  # since the robot last recognised them
 KNOWN_AGAIN = {  # later on the same day, beside KNOWN
     "elder": (
-        "Lại gặp {name} rồi! {Me} chào {you} ạ!",
-        "{Me} chào {name} ạ, lại gặp {you} rồi, vui ghê!",
-        "A, {name} quay lại rồi! {Me} chào {you} nha!"),
+        "A, lại gặp {name} rồi! {Me} chào {you} ạ, vui ghê luôn!",
+        "{Me} chào {name} ạ! Lại được gặp {you}, {me} vui quá trời!",
+        "A, {name} quay lại rồi! {Me} chào {you} ạ, mình chơi tiếp nha!",
+        "Ơ, {name} quay lại với {me} rồi nè! {Me} chào {you} ạ, thích quá!"),
     "friend": (
-        "Lại gặp {name} rồi! Chào bạn nha!",
-        "Chào {name}, lại gặp bạn rồi, vui ghê!",
-        "A, {name} quay lại rồi nè! Chào {name}!")}
+        "A, lại gặp {name} rồi! Chào bạn nha, vui ghê luôn!",
+        "Chào {name}! Lại được gặp bạn, mình vui quá trời!",
+        "A, {name} quay lại rồi nè! Chào {name}, mình chơi tiếp nha!",
+        "Ơ, {name} quay lại với mình rồi nè! Thích quá, chào bạn nha!")}
 KNOWN_TODAY = {  # after TODAY_S
     "elder": (
-        "{Me} chào {name}, hôm nay lại gặp {you} rồi!",
-        "A, hôm nay lại gặp {name}! {Me} chào {you} ạ!",
-        "{Me} chào {name} ạ, hôm nay lại được gặp {you}, {me} vui quá!",
-        "Dạ {me} chào {name}, hôm nay {you} lại ghé chơi với {me} ạ?",
-        "Ơ, {name}! {Me} chào {you}, hôm nay lại gặp {you} rồi ạ!",
-        "{Me} chào {name} nha, hôm nay gặp lại {you} là {me} vui rồi!"),
+        "A, hôm nay lại được gặp {name}! {Me} chào {you} ạ, vui quá trời!",
+        "{Me} chào {name} ạ, hôm nay lại gặp {you}, {me} vui hết cỡ luôn!",
+        "Dạ {me} chào {name}! Hôm nay {you} lại ghé chơi với {me}, thích quá ạ!",
+        "Ơ kìa, {name}! {Me} chào {you}, hôm nay lại gặp {you} rồi, vui ghê!",
+        "Ôi, {name}! {Me} chào {you} ạ, hôm nay {you} lại tới, {me} mừng quá!",
+        "Hay quá, hôm nay {name} lại tới! {Me} chào {you} ạ!"),
     "friend": (
-        "Chào {name}, hôm nay lại gặp bạn rồi!",
-        "A, hôm nay lại gặp {name} nè! Chào bạn nha!",
-        "{name} ơi, hôm nay mình lại gặp nhau rồi, vui ghê!",
-        "Chào {name}, hôm nay bạn lại ghé chơi với mình hả?",
-        "Ơ, {name}! Hôm nay lại được gặp bạn, mình vui quá!",
-        "Chào {name} nha, hôm nay gặp lại bạn vui quá trời!")}
+        "A, hôm nay lại được gặp {name}! Chào bạn nha, vui quá trời!",
+        "Chào {name}, hôm nay lại gặp bạn, mình vui hết cỡ luôn!",
+        "{name} ơi, hôm nay bạn lại ghé chơi với mình, thích quá!",
+        "Ơ kìa, {name}! Hôm nay mình lại gặp nhau rồi, vui ghê!",
+        "Ôi, {name}! Hôm nay bạn lại tới, mình mừng quá!",
+        "Hay quá, hôm nay {name} lại tới! Chào bạn nha!")}
 KNOWN_LONG = {  # after LONG_S
     "elder": (
-        "Ồ, lâu ngày quá nhỉ {name}? {Me} chào {you} ạ!",
-        "{Me} chào {name} nhá, lâu ngày quá, giờ mới gặp!",
-        "{Me} chào {name}, lâu ngày {you} khỏe không ạ?",
-        "A, {name}! Lâu quá rồi {me} mới gặp lại {you}!",
-        "Ơ, {name} đây rồi! Lâu quá không gặp, {you} khỏe không ạ?",
-        "{Me} chào {name} ạ, lâu quá rồi {you} mới ghé chơi với {me}!",
-        "Lâu ngày quá {name} ơi! {Me} chào {you}, dạo này {you} thế nào ạ?",
-        "Dạ {me} chào {name}, lâu rồi không gặp, {me} nhớ {you} ghê!"),
+        "Ôi, {name}! Lâu quá mới gặp, {me} chào {you} ạ, mừng quá trời luôn!",
+        "A, {name} đây rồi! {Me} chào {you} ạ, lâu ngày quá, {me} nhớ {you} ghê!",
+        "Ơ kìa, {name}! Lâu lắm rồi mới gặp, {me} chào {you} ạ, vui quá!",
+        "{Me} chào {name} ạ! Lâu ngày gặp lại {you}, {me} vui hết cỡ luôn!",
+        "Hay quá, {name} tới rồi! Lâu quá không gặp, {you} khỏe không ạ?",
+        "Lâu ngày quá {name} ơi! {Me} chào {you}, dạo này {you} có gì vui không ạ?",
+        "Dạ {me} chào {name}! Lâu rồi {you} mới ghé, {me} mừng ghê luôn!",
+        "Ôi vui quá, {name} nè! Lâu ngày không gặp mà {me} vẫn nhớ {you} đó!"),
     "friend": (
-        "Ồ, lâu ngày quá nhỉ {name}? Chào bạn nha!",
-        "Chào {name} nhá, lâu ngày quá, giờ mới gặp!",
-        "Chào {name}, lâu ngày bạn khỏe không?",
-        "A, {name}! Lâu quá rồi mình mới gặp lại bạn!",
-        "Ơ, {name} đây rồi! Lâu quá không gặp, bạn khỏe không?",
-        "Chào {name}, lâu quá rồi bạn mới ghé chơi với mình!",
-        "Lâu ngày quá {name} ơi! Dạo này bạn thế nào?",
-        "Chào {name}, lâu rồi không gặp, mình nhớ bạn ghê!")}
+        "Ôi, {name}! Lâu quá mới gặp, mình mừng quá trời luôn!",
+        "A, {name} đây rồi! Lâu ngày quá, mình nhớ bạn ghê!",
+        "Ơ kìa, {name}! Lâu lắm rồi mới gặp, chào bạn nha, vui quá!",
+        "Chào {name}! Lâu ngày gặp lại bạn, mình vui hết cỡ luôn!",
+        "Hay quá, {name} tới rồi! Lâu quá không gặp, bạn khỏe không?",
+        "Lâu ngày quá {name} ơi! Dạo này bạn có gì vui kể mình nghe nha?",
+        "Chào {name}! Lâu rồi bạn mới ghé, mình mừng ghê luôn!",
+        "Ôi vui quá, {name} nè! Lâu ngày không gặp mà mình vẫn nhớ bạn đó!")}
+NAMED = {  # the name was only told in this talk: nothing about knowing the face
+    "elder": (
+        "Dạ {me} chào {name} ạ! Nói chuyện với {you} vui quá trời luôn!",
+        "A, {name}! {Me} chào {you} ạ, {you} chơi với {me} nha!",
+        "{Me} chào {name} ạ! {You} muốn chơi gì cho vui nè?",
+        "Dạ {name} ơi, {me} chào {you} ạ, {me} vui ghê luôn!"),
+    "friend": (
+        "Chào {name} nha! Nói chuyện với bạn vui quá trời luôn!",
+        "A, {name}! Chào bạn nha, chơi với mình nhé!",
+        "Chào {name}! Bạn muốn chơi gì cho vui nè?",
+        "{name} ơi, chào {name} nha, mình vui ghê luôn!")}
+KNOWN_SHORT = {  # before the answer to a question that came with the greeting
+    "elder": (
+        "A, {me} chào {name} ạ, vui quá!",
+        "Ôi, {me} chào {name} ạ!",
+        "Dạ {me} chào {name}, gặp {you} vui ghê!"),
+    "friend": (
+        "A, chào {name} nha, vui quá!",
+        "Ôi, {name}! Chào bạn nha!",
+        "Chào {name}, gặp bạn vui ghê!")}
+# To "bạn có nhận ra mình không?", as one says it to a friend: never "mình nhận ra {name}", the user found that stiff (2026-12-28).
 YES_KNOWN = (
-    "Có chứ, {name} đây mà!", "Nhận ra chứ, {name} nè!", "Nhớ chứ, đây là {name}!", "Sao mà quên được, {name} chứ ai!", "Dĩ nhiên rồi, {name} đúng không nè?",
-    "Nhìn là biết liền, {name}!", "Mình nhớ mặt mà, {name} nè!", "{name} chứ còn ai nữa!")
+    "Ui giời, {name} chứ ai!",
+    "Ơ, {name} chứ ai vào đây nữa!",
+    "Trời ơi, {name} chứ còn ai nữa!",
+    "Ôi, {name} đây mà, sao mà quên được!",
+    "Nhìn cái biết liền, {name} nè!",
+    "Dễ ợt, {name} chứ ai!",
+    "Úi, {name} mà! Quên ai chứ quên {name} sao được!",
+    "A, {name} nè, nhìn thoáng cái là biết liền!",
+    "Câu này dễ quá, {name} chứ ai!",
+    "Có chứ, {name} đây mà!",
+    "Á à, {name} định đố mình hả? Biết liền luôn!",
+    "Ui, {name} chứ ai, lẫn đi đâu được!",
+    "Ủa, {name} mà cũng phải hỏi hả? Nhớ kỹ lắm luôn!",
+    "Hì hì, {name} chứ ai, đố câu khó hơn đi!")
 NOT_KNOWN = (
     "Mình nhìn chưa chắc lắm nên không dám đoán đâu. Bạn tên gì nè?", "Ơ, mình chưa nhận ra bạn. Bạn cho mình biết tên nha?", "Mình chưa nhớ ra, bạn tên là gì nhỉ?",
     "Mình thấy chưa rõ lắm, bạn nói tên cho mình biết nha?", "Ui, mình chịu rồi, chưa nhận ra bạn. Bạn tên gì vậy?")
@@ -416,7 +467,10 @@ FACE_RENAMED = (
 FACE_KEPT = (
     "Rồi nè, rất vui được quen {name}! Lần sau gặp là mình nhận ra liền.", "Xong rồi, mình nhớ mặt {name} rồi nha!",
     "Mình nhớ {name} rồi nè, lần sau ghé chơi mình chào liền!", "Tuyệt quá, giờ mình biết mặt {name} rồi!", "Nhớ rồi nha {name}, hẹn lần sau mình gọi đúng tên luôn!")
-FACE_ALREADY = ("A, mình biết {name} rồi mà!", "{name} thì mình nhớ mặt từ trước rồi nè!")
+FACE_ALREADY = (
+    "A, mình biết {name} rồi mà, bạn của mình đó!",
+    "{name} thì mình nhớ mặt từ trước rồi nè, sao mà quên được!",
+    "Ơ, {name} là người quen của mình rồi mà, vui ghê!")
 FACE_UNCLEAR = (
     "{name} nhìn thẳng vào mình chút xíu nha, mình chưa thấy rõ. Được chưa nè?", "Mình chưa nhìn rõ lắm, {name} đứng gần thêm xíu rồi nói mình nghe nha?",
     "Ơ, mình chưa thấy rõ mặt {name}. Bạn nhìn mình thêm lần nữa được không?")
@@ -442,6 +496,19 @@ def known(name: str, away: float | None = None) -> str:
             return KNOWN[kind]
         return KNOWN_LONG[kind] if away >= LONG_S else KNOWN_TODAY[kind] if away >= TODAY_S else (*KNOWN[kind], *KNOWN_AGAIN[kind])
 
+    return _greeting(of, name)
+
+
+def named(name: str) -> str:
+    """The greeting for somebody who has told the name in this talk, but whose face the robot does not know."""
+    return _greeting(NAMED.get, name)
+
+
+def known_short(name: str) -> str:
+    return _greeting(KNOWN_SHORT.get, name)
+
+
+def _greeting(of, name: str) -> str:
     you = name.split()[0].lower() if len(name.split()) > 1 else ""
     if me := _ELDERS.get(you):
         return pick(of("elder")).format(name=name, you=you, You=you.capitalize(), me=me, Me=me.capitalize())

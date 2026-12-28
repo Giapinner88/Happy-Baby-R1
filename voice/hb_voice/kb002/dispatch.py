@@ -105,6 +105,7 @@ class Dispatcher:
         self.turn_budget_s = turn_budget_s
         self._turn_deadline = None
         self.v3_state = v3.DialogueState()
+        self._turn_at = self._old_name = None  # of the last turn; the name that was told before a long pause
         self.tools, self.gate, self.prefer, self.voice = tuple(tools), router.Gate(tools), prefer, voice
         self.look_uses = ("capture", "process", "remember", *look_uses)
         self.look_s, self.first_piece_s, self.piece_s, self.confirm_s = look_s, first_piece_s, piece_s, confirm_s
@@ -919,7 +920,17 @@ class Dispatcher:
             if m.status == "matched":
                 return await self._rule(reply, sayings.known(m.call_name, self._meet(m)))
             return await self._rule(reply, self._greet_unknown(question))
-        return await self._rule(reply, v3.safe_chat_fallback("greet", self.v3_state, self.memory.facts().get("name"), turn=self.ledger.turn, question=question))
+        if name := self._told_name():
+            return await self._rule(reply, sayings.named(name))
+        return await self._rule(reply, v3.safe_chat_fallback("greet", self.v3_state, turn=self.ledger.turn, question=question))
+
+    def _told_name(self) -> str | None:
+        """How the speaker is called who has told the name in this talk. After a long pause it may be somebody else."""
+        name = self.memory.facts().get("name")
+        if not name or name == self._old_name:
+            return None
+        hon = self.v3_state.user_honorific
+        return f"{hon} {name}" if hon and name.split()[0].lower() != hon else name
 
     def _has_chat_llm(self) -> bool:
         """Whether a real conversational LLM is available (subclasses override when v3_llm is a no-op sentinel)."""
@@ -935,10 +946,14 @@ class Dispatcher:
 
     def _expire_stale_person(self, *, touch: bool = True) -> None:
         """Drop stale person_link + honorific after PERSON_IDLE_S of inactivity."""
+        now = self.ledger.clock()
+        if touch:
+            if self._turn_at is not None and now - self._turn_at >= PERSON_IDLE_S:
+                self._old_name = self.memory.facts().get("name")
+            self._turn_at = now
         link = self.v3_state.person_link
         if not link:
             return
-        now = self.ledger.clock()
         last_active = link.get("active_at", link.get("seen_at", now))
         if now - last_active >= PERSON_IDLE_S:
             self._clear_linked_person()
@@ -1176,18 +1191,7 @@ class Dispatcher:
             reply.why = "identity_check"
             if m.status == "matched":
                 self._meet(m)
-                fallback = v3._addressed(sayings.person(sayings.YES_KNOWN, m.call_name), self.v3_state)
-                if not self._has_chat_llm():
-                    return await self._rule(reply, fallback)
-                me, you = self.v3_state.robot_self(), m.call_name
-                note = (
-                    f"Kết quả nhận diện khuôn mặt cục bộ vừa quét: ĐÃ NHẬN RA người đứng trước mặt là {you}. "
-                    f"Hãy xưng '{me}', gọi '{you}' và xác nhận tự nhiên trong 1 câu ngắn, nhắc đúng tên {you}, "
-                    f"không chào lại dài dòng nếu khách chỉ hỏi có nhận ra không."
-                )
-                return await self._answer_v3_chat(
-                    reply, question, face_note=note, fallback=fallback, require_name=m.call_name, why="identity_check"
-                )
+                return await self._rule(reply, v3._addressed(sayings.person(sayings.YES_KNOWN, m.call_name), self.v3_state))
             call, self_w = self.v3_state.call_user(), self.v3_state.robot_self()
             # Clear single front-facing stranger: may ask name; nobody/blur/turned/several/error must NOT arm await_name!
             unclear = bool(sample.error or sample.faces != 1 or sample.vector is None)
@@ -1517,7 +1521,7 @@ class Dispatcher:
                         _, m_g = await self._who(reply)
                         if m_g.status == "matched":
                             self._meet(m_g)
-                            g_text = f"Chào {m_g.call_name}!"
+                            g_text = sayings.known_short(m_g.call_name)
                     await self._say(reply, g_text)
                     return await self._answer_v3_event(reply, greet_rest, prev_user, active_ids)
 

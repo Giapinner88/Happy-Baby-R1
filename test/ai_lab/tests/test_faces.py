@@ -360,6 +360,33 @@ def test_the_greeting_fits_how_long_somebody_was_away(name, away, kind):
         assert ("chào" in line.lower() or name == "Nam" or kind == "long") and line[0].isupper()
 
 
+def test_every_greeting_of_a_known_person_is_a_cheerful_one():
+    """The user wanted it livelier (2026-12-28): each of them shows joy or an invitation, none is a bare "Chào Nam!"."""
+    joy = ("vui", "mừng", "thích", "phấn khởi", "nhớ", "hay quá", "tươi", "chơi", "nhận ra", "ôi", "!")
+    for group in (sayings.KNOWN, sayings.KNOWN_AGAIN, sayings.KNOWN_TODAY, sayings.KNOWN_LONG, sayings.NAMED, sayings.KNOWN_SHORT):
+        for kind, lines in group.items():
+            for line in lines:
+                assert any(word in line.lower() for word in joy[:-1]) and "!" in line and "{name}" in line and len(line.split()) <= 18, line
+                assert kind == "friend" or "bạn" not in line and "mình nhớ" not in line and "{you}" in line or "{name}" in line, line
+    assert not any(word in line for lines in sayings.NAMED.values() for line in lines for word in ("nhận ra", "nhớ", "gặp lại"))
+
+
+def test_a_name_that_was_only_told_is_used_but_not_for_the_next_visitor(meet):
+    async def story(rig):
+        core, now = rig.local._core, [1000.]
+        core.ledger.clock = lambda: now[0]
+        core.memory._facts["name"] = "Khánh"
+        first, _ = await rig.local.answer("Chào R1", None)
+        assert "Khánh" in first
+        core.v3_state.user_honorific = "anh"
+        second, _ = await rig.local.answer("Chào R1", None)
+        assert "m chào anh" in second and "bạn" not in second
+        now[0] += 200
+        later, _ = await rig.local.answer("Chào R1", None)
+        assert "Khánh" not in later
+    run(meet(AN), story)
+
+
 def reopened(path, now, tick=0.):
     """The store of a service that has just started."""
     store = faces.open_store(path)

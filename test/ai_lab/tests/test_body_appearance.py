@@ -133,7 +133,7 @@ def test_parallel_face_body_turned_away_stranger_override_and_llm_cap(tmp_path):
     r5 = w.ask("Biết mình là ai không?")
     assert all("anh Khánh" not in s for s in r5.said)
 
-    # 6) Slow LLM on check_recognition is capped (~1.8s) instead of stalling 6s
+    # 6) Somebody who is recognised is named at once: a slow LLM is not even asked
     def slow_llm(messages, **kwargs):
         time.sleep(3.5)
         return "Quá chậm rồi"
@@ -153,8 +153,7 @@ def test_parallel_face_body_turned_away_stranger_override_and_llm_cap(tmp_path):
         return r, time.monotonic() - t0
 
     r_slow, elapsed = asyncio.run(timed_ask())
-    assert elapsed < 2.2, f"Expected ~1.8s cap, took {elapsed:.2f}s"
-    assert r_slow.trace.get("llm_timeouts", 0) >= 1
+    assert elapsed < 1.0 and r_slow.trace["llm_calls"] == 0, f"took {elapsed:.2f}s"
     assert any("anh Khánh" in s for s in r_slow.said)
 
 

@@ -337,7 +337,7 @@ class VisionToolController:
                 result["addressing"] = {"robot_self": self_w, "call_user": call_u}
                 result["guidance"] += (
                     f" Nhận diện cục bộ xác nhận người đứng trước camera là {call_u} (robot xưng '{self_w}', gọi '{call_u}'). "
-                    f"Nếu khách hỏi có biết/nhận ra người trong ảnh hay không thì xác nhận tự nhiên là {call_u}, "
+                    f"Nếu khách hỏi có biết/nhận ra người trong ảnh hay không thì đáp vui như gặp người quen, ví dụ 'Ui giời, {call_u} chứ ai!', không nói cứng kiểu 'mình nhận ra {call_u}', "
                     f"không nói 'không thể biết bạn là ai chỉ từ hình ảnh'. "
                     f"Nếu khách chỉ hỏi đồ vật, màu sắc, số đếm hoặc cảnh vật thì trả lời thẳng câu hỏi đó và giữ xưng '{self_w}' — '{call_u}'."
                 )
