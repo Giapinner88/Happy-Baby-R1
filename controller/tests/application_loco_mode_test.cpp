@@ -280,24 +280,40 @@ struct ApplicationTestAccess {
             return a.arm_gesture_.MannerActive() && a.arm_gesture_.ActiveName().rfind(state + "_", 0) == 0;
         };
         CHECK(a.voice_gesture_auto_enabled_);
-        manner("talk head");   // something stands near: only the head
-        for (int i = 0; i < 6000; ++i) {
-            Step();
-            CHECK(!a.arm_gesture_.MannerActive() || !a.arm_gesture_.MovesArms(a.arm_gesture_.ActiveName()));
+        const auto head = [&](int idl) { return measured_q[idl]; };
+        // Listening, thinking, and talking with something near: the arms stay with the policy and the head looks at the person.
+        for (const std::string word : {"listen", "think", "talk head"}) {
+            manner(word + "\n0.300 -0.100");
+            for (int i = 0; i < 3000; ++i) { Step(); CHECK(a.arm_gesture_.Idle()); }
+            CHECK(std::fabs(head(spec::kHeadYawIdl) - 0.3f) < 0.01f && std::fabs(head(spec::kHeadPitchIdl) + 0.1f) < 0.01f);
         }
-        manner("listen");   // listening moves only the head
-        for (int i = 0; i < 6000; ++i) {
+        manner("listen");   // nobody is seen: straight ahead
+        for (int i = 0; i < 3000; ++i) { Step(); CHECK(a.arm_gesture_.Idle()); }
+        CHECK(head(spec::kHeadYawIdl) == 0.0f && head(spec::kHeadPitchIdl) == 0.0f);
+        manner("\n9 -9");   // after the last sound; never beyond the limits of the head
+        Wait(3000);
+        CHECK(std::fabs(head(spec::kHeadYawIdl) - spec::kHeadYawMax) < 0.01f && std::fabs(head(spec::kHeadPitchIdl) - spec::kHeadPitchMin) < 0.01f);
+        // One nod on top of the look, then the look alone.
+        manner("agree\n0.300 0.000");
+        float low = 0.0f, high = 0.0f, side = 0.0f;
+        for (int i = 0; i < 9000; ++i) {
             Step();
-            CHECK(!a.arm_gesture_.MannerActive() || !a.arm_gesture_.MovesArms(a.arm_gesture_.ActiveName()));
+            if (i > 1000) { side = std::max(side, std::fabs(head(spec::kHeadYawIdl) - 0.3f)); }
+            low = std::min(low, head(spec::kHeadPitchIdl)); high = std::max(high, head(spec::kHeadPitchIdl));
         }
-        manner("think");    // thinking moves only the head (never think_nghi_tay_cam)
-        bool saw_think = false;
-        for (int i = 0; i < 6000; ++i) {
+        CHECK(high > 0.1f && side < 0.12f);
+        CHECK(a.arm_gesture_.Idle() && std::fabs(head(spec::kHeadPitchIdl)) < 0.01f && std::fabs(head(spec::kHeadYawIdl) - 0.3f) < 0.01f);
+        // Talking: the arms move and the head stays on the person.
+        manner("talk\n0.300 -0.100");
+        for (int i = 0; i < 20000 && !(active("talk") && ArmOffset() > 0.05f); ++i) {
             Step();
-            CHECK(!a.arm_gesture_.MannerActive() || !a.arm_gesture_.MovesArms(a.arm_gesture_.ActiveName()));
-            saw_think |= active("think");
+            CHECK(std::fabs(head(spec::kHeadYawIdl) - 0.3f) < 0.01f);
         }
-        CHECK(saw_think);
+        CHECK(active("talk") && ArmOffset() > 0.05f);
+        ly = 0.8f; Wait(1500);   // it walks: the head is straight
+        CHECK(std::fabs(head(spec::kHeadYawIdl)) < 0.01f);
+        ly = 0.0f; manner(""); Wait(600);
+        WaitForGestureIdle();
         manner("talk");
         for (int i = 0; i < 20000 && !(active("talk") && ArmOffset() > 0.05f); ++i) Step();
         CHECK(active("talk") && ArmOffset() > 0.05f);

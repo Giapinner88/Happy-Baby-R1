@@ -2,7 +2,8 @@
 
 The voice only says what is going on. run_r1 owns the motors: it chooses the clip, and it lets go for a walk, a search, a pointing or a gesture.
 One word in a file, as with /run/hb/voice_speaking: "listen", "think", "agree", "decline", "short", "story" (or legacy "talk") or nothing, with " head" behind it when something stands so near
-that the arms could touch it. A file that is older than a second counts as nothing, so a voice that has died moves nothing.
+that the arms could touch it. A second line, when somebody is seen, has the head angles that look at them, see gaze.py. A file that is older than
+a second counts as nothing, so a voice that has died moves nothing.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import time
 from pathlib import Path
 from unicodedata import normalize
 
+from . import gaze as gaze_
 from . import settings
 
 MARKER = Path("/run/hb/voice_manner")
@@ -54,7 +56,7 @@ _STORY_ASK = re.compile(
     r"\b(?:kể|chuyện|truyện|bài thơ|đọc thơ|giải thích|hướng dẫn)\b"
 )
 _DECLINE_OPEN = re.compile(
-    r"^(?:không|hông|nỏ|chưa|chẳng|đâu có|tiếc quá|tiếc ghê|xin lỗi)\b"
+    r"^(?!(?:không|hông|chẳng|nỏ) (?:sao|có gì|vấn đề)\b)(?:không|hông|nỏ|chưa|chẳng|đâu có|tiếc quá|tiếc ghê|xin lỗi)\b"
 )
 _DECLINE_CUE = re.compile(
     r"\b(?:không ăn|hông ăn|nỏ ăn|không phải nhân viên|nỏ phải nhân viên|không ăn ngủ|không ăn uống|"
@@ -62,6 +64,12 @@ _DECLINE_CUE = re.compile(
     r"nghĩ mãi chưa ra|chưa kịp ra|chưa hiểu ý|chưa nghe rõ|chưa thấy|chưa chộ|hơi mờ|đang hơi vướng|"
     r"chưa thực hiện ngay|vượt quá khả năng|hơi khó với|không được đâu|chịu thôi|chưa rõ lắm|"
     r"không có thông tin|chưa có thông tin|không thể|chưa thể|chưa đi thành vòng|vòng quanh thì mình chịu)\b"
+)
+_NOT_KNOWN = re.compile(r"\b(?:không|hông|chưa|nỏ|chẳng|chịu)\b")
+# Only in the first sentence: the shake comes when the robot begins to speak.
+_CANNOT = re.compile(
+    r"\b(?:chưa|không|hông|nỏ) (?:nhận ra|nhớ ra|biết (?:câu|chuyện|cái|điều|việc|món)|dám|(?:\w+ ){1,3}được)\b|"
+    r"\b(?:mình|em|cháu|con|tớ) (?:cũng |thì )?(?:chưa|không|hông|nỏ) (?:biết|làm|phải)\b|\bchịu rồi\b"
 )
 _AGREE_OPEN = re.compile(
     r"^(?:đúng rồi|chuẩn luôn|chuẩn rồi|có chứ|được chứ|được luôn|được nha|được nè|được thôi|"
@@ -89,13 +97,16 @@ def classify_talk(why: str = "", text: str = "", question: str = "", elapsed_s: 
     sentences = _sentence_count(text)
     is_long = why_base in _STORY_WHY or bool(_STORY_ASK.search(asked)) or len(words) >= 26 or sentences >= 3
 
-    is_decline = why_base in _DECLINE_WHY or bool(_DECLINE_OPEN.search(said)) or bool(_DECLINE_CUE.search(said))
+    known = None if why_base != "identity_check" else not _NOT_KNOWN.search(said)   # "có nhận ra mình không?": a nod or a shake
+    is_decline = known is False or known is None and (
+        why_base in _DECLINE_WHY or bool(_DECLINE_OPEN.search(said)) or bool(_DECLINE_CUE.search(said))
+        or bool(_CANNOT.search(_norm(re.split(r"[.!?\n]", text or "", maxsplit=1)[0]))))
     if is_decline:
         if elapsed_s >= DECLINE_HOLD_S and (len(words) >= 18 or sentences >= 2):
             return "story" if is_long and len(words) >= 30 else "short"
         return "decline"
 
-    is_agree = why_base in _AGREE_WHY or bool(_AGREE_OPEN.search(said))
+    is_agree = known is True or why_base in _AGREE_WHY or bool(_AGREE_OPEN.search(said))
     if is_agree:
         if elapsed_s >= AGREE_HOLD_S:
             if is_long:
@@ -110,6 +121,7 @@ def classify_talk(why: str = "", text: str = "", question: str = "", elapsed_s: 
 _moved_at = float("-inf")   # when a word stood last
 _active_path = MARKER
 _active_word = ""
+_active_aim = None         # head angles behind the word, see gaze.py
 
 
 def _as_set() -> None:
@@ -157,7 +169,7 @@ async def still(head=None) -> None:
     global _active_word
     cleared_now = False
     if _active_word:
-        write("", _active_path)
+        write("", _active_path, _active_aim)   # the head stays on the person
         _active_word = ""
         cleared_now = True
     probe = head if head is not None else (head_state if _active_path == MARKER else None)
@@ -187,19 +199,19 @@ async def still(head=None) -> None:
     await asyncio.sleep(max(0., _moved_at + HOME_S - time.monotonic()))
 
 
-def write(word: str, path=MARKER) -> None:
-    if not word:
+def write(word: str, path=MARKER, aim=None) -> None:
+    if not word and aim is None:
         Path(path).unlink(missing_ok=True)
         return
     part = Path(str(path) + ".part")   # run_r1 never reads half a word
-    part.write_text(word + "\n")
+    part.write_text(word + "\n" + ("" if aim is None else "%.3f %.3f\n" % tuple(aim)))
     os.replace(part, path)
 
 
-async def follow(state, path=MARKER, room=room_for_arms, busy=None) -> None:
+async def follow(state, path=MARKER, room=room_for_arms, busy=None, gaze=None) -> None:
     """`state()` is asked ten times a second. It never waits for the robot and nothing in the conversation waits for it."""
-    global _moved_at, _active_path, _active_word
-    _active_path, _active_word = Path(path), ""
+    global _moved_at, _active_path, _active_word, _active_aim
+    _active_path, _active_word, _active_aim, heard_at, sound_at = Path(path), "", None, float("-inf"), float("-inf")
     told, told_at, looked_at, checked_busy, free, running, prev_word = None, 0., -LOOK_S, -BUSY_S, not FRONT_ROOM_CHECK_ENABLED, False, ""
     try:
         while True:
@@ -229,10 +241,18 @@ async def follow(state, path=MARKER, room=room_for_arms, busy=None) -> None:
                 else:
                     free = True
                 word = word + " head" if word and (word not in TALK_WORDS or not free) else word
-                if word != told or word and now - told_at >= FRESH_S:
-                    write(word, path)
-                    told, told_at = word, now
-                _active_word = word
+                if raw_word and not running or gaze is not None and gaze.held() and heard_at > 0:
+                    heard_at = now   # a picture for an answer belongs to the conversation
+                    sound_at = now if raw_word else sound_at
+                elif gaze is not None and not running and now - sound_at < gaze_.ANSWER_S and gaze.due():
+                    heard_at = now   # it does not turn away while it looks for the answer
+                elif running or not ON:
+                    heard_at = float("-inf")
+                aim = None if gaze is None else gaze.look(now - heard_at < gaze_.AFTER_S)
+                if (word, aim) != told or (word or aim) and now - told_at >= FRESH_S:
+                    write(word, path, aim)
+                    told, told_at = (word, aim), now
+                _active_word, _active_aim = word, aim
                 if word:
                     _moved_at = now
             except Exception as exc:   # the conversation goes on without the motions
@@ -241,5 +261,5 @@ async def follow(state, path=MARKER, room=room_for_arms, busy=None) -> None:
                 told = False
             await asyncio.sleep(STEP_S)
     finally:
-        _active_word = ""
+        _active_word, _active_aim = "", None
         write("", path)

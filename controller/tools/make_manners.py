@@ -3,7 +3,7 @@
 
   python3 tools/make_manners.py OUT                  10 động tác chuẩn (npz)
   python3 tools/make_manners.py OUT --bien-the 5     thêm 5 biến thể ngẫu nhiên của mỗi động tác
-  python3 tools/make_manners.py OUT --bo 3           bộ cho robot (policies/gestures/tro_chuyen): 3 bản mỗi động tác, tên listen_, think_, talk_
+  python3 tools/make_manners.py OUT --bo 3           bộ cho robot (policies/gestures/tro_chuyen): 3 bản mỗi động tác tay khi nói, tên talk_
   python3 tools/make_manners.py OUT --noi 20 --seed 3   một chuỗi nói chuyện khoảng 20 giây
 
 Định dạng giống controller/policies/gestures: fps (1,), joint_pos (N, 24), head_pos (N, 2) = lệnh (pitch, yaw), rad.
@@ -199,8 +199,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(); p.add_argument("out", type=Path); p.add_argument("--bien-the", type=int, default=0); p.add_argument("--bo", type=int, default=0); p.add_argument("--noi", type=float); p.add_argument("--seed", type=int, default=1)
     a = p.parse_args(); a.out.mkdir(parents=True, exist_ok=True); rng = np.random.default_rng(a.seed)
     if a.bo:
-        when = {"nghe": "listen", "nghi": "think", "noi": "talk"}
-        use = [(name, when[w]) for _, name, _, w in MOTIONS] + [("gat_nhe", "talk"), ("chu_y", "talk")]   # khi nói cũng có lúc chỉ gật
+        use = [(name, "talk") for _, name, _, w in MOTIONS if w == "noi"]   # nghe và nghĩ thì đầu nhìn người, không cần clip
         for name, state in use:
             for i in range(a.bo):   # bản đầu là bản chuẩn đã được duyệt
                 arm, head, cmd = variant(name, rng) if i else (*build(name), head_command(build(name)[1])[0]); save(a.out / ("%s_%s_%d.npz" % (state, name, i + 1)), arm, cmd)

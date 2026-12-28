@@ -134,6 +134,10 @@ class Memory:
                 self._body_model = self._body_load()
         return self._body_model
 
+    def find(self, image) -> list:
+        """Only where faces are, for gaze.py. Nothing before the model is loaded: the head does not wait for that."""
+        return self._model.find(image) if self._model is not None else []
+
     async def sample(self, jpeg: bytes, purpose: str) -> FaceSample:
         async with self._lock:
             if self._model is None:

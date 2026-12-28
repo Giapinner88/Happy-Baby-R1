@@ -292,7 +292,7 @@ def test_turn_wire_manner_uses_groups_and_keeps_tool_guard():
         assert TurnWire.manner(look_wire) == ""
 
 
-def test_tro_chuyen_assets_have_no_chin_think_and_have_head_fallbacks():
+def test_tro_chuyen_assets_move_the_arms_and_only_a_nod_or_a_shake_is_for_the_head():
     import numpy as np
     from pathlib import Path
 
@@ -300,10 +300,10 @@ def test_tro_chuyen_assets_have_no_chin_think_and_have_head_fallbacks():
     assert folder.is_dir()
     files = sorted(folder.glob("*.npz"))
     names = [p.stem for p in files]
-    assert not any(n.startswith("think_nghi_tay_cam") for n in names)
+    assert not any(n.startswith(("listen_", "think_")) for n in names)   # the head looks at the person then, see gaze.py
 
     def_arm = np.array([.35, .18, 0, .87, 0, .35, -.18, 0, .87, 0], dtype=np.float32)
-    head_only_by_prefix = {"listen": 0, "think": 0, "agree": 0, "decline": 0, "talk": 0}
+    head_only_by_prefix = {"agree": 0, "decline": 0, "talk": 0}
     total_by_prefix = {k: 0 for k in head_only_by_prefix}
     for p in files:
         prefix = p.stem.split("_", 1)[0]
@@ -316,6 +316,5 @@ def test_tro_chuyen_assets_have_no_chin_think_and_have_head_fallbacks():
         if float(np.abs(q[:, 14:24] - def_arm).max()) < 1e-2:
             head_only_by_prefix[prefix] += 1
 
-    for prefix in ("listen", "think", "agree", "decline", "talk"):
-        assert total_by_prefix[prefix] >= 6, f"Too few clips for {prefix}"
-        assert head_only_by_prefix[prefix] >= 3, f"Missing head-only fallback clips for {prefix}"
+    assert all(total >= 6 for total in total_by_prefix.values()), total_by_prefix
+    assert head_only_by_prefix == {"agree": 3, "decline": 3, "talk": 0}

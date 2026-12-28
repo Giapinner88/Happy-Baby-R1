@@ -174,6 +174,29 @@ def test_a_walk_the_stick_and_a_robot_that_can_be_carried_clear_the_memory(eye):
     assert len(seen(w)) == 1        # only what is in front of it right now
 
 
+def test_a_camera_that_is_asked_by_somebody_else_only_costs_this_turn(eye, capsys):
+    w, state = eye
+    state.glance = {"unavailable": "the camera is not free"}
+    assert w.step() is False and capsys.readouterr().err == ""
+    state.glance = {"unavailable": "the camera is not open"}
+    with pytest.raises(RuntimeError):
+        w.step()
+
+
+def test_it_tells_the_voice_where_people_stand(eye):
+    w, state = eye
+    assert w.answer({"op": "people"}) == {}
+    assert w.step()
+    told = w.answer({"op": "people"})
+    assert set(told) == {"captured_at_s", "yaw_rad", "pitch_rad", "people"} and told["people"] == []
+    everything = w.detector.everything
+    w.detector.everything = lambda *a, **k: [*everything(*a, **k), (.8, (12.8, 7.2, 25.6, 72.), "person")]
+    assert w.step()
+    told = w.answer({"op": "people"})
+    (score, box), = told["people"]
+    assert score == .8 and 0 <= min(box) and max(box) <= 1.01 and time.monotonic() - told["captured_at_s"] < 2
+
+
 def test_it_takes_no_picture_while_quest_moves_the_robot(eye, tmp_path):
     w, state = eye
     state.glance = {"must": "not be asked"}

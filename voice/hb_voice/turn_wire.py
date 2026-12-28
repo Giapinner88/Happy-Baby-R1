@@ -1040,6 +1040,12 @@ class TurnWire:
                     or self.speaking() or any(not ask.done for ask in self._asks)
                     or any(time.monotonic() - began < TOOL_LIMIT_S for began in self._running.values()))
 
+    def answer_due(self) -> bool:
+        """An answer is on its way and no tool runs: the robot stays turned to the person, see gaze.py."""
+        turn = self.current if self.on else self._pressed
+        return (turn is not None and not turn.spoken and not turn.stopped and self.has_answer(turn)
+                and not any(time.monotonic() - began < TOOL_LIMIT_S for began in self._running.values()))
+
     def manner(self) -> str:
         """For the small motions, see manners.py. Nothing while a tool runs: it may look through the camera, point, walk or gesture."""
         if any(time.monotonic() - began < TOOL_LIMIT_S for began in self._running.values()):

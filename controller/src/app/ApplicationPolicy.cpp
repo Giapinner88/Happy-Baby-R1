@@ -538,6 +538,10 @@ Application::UpperBodyCommand Application::UpdateUpperBody(
         const bool gesture_can_overlay = loco && gesture_overlay_supported &&
             !use_teleop && !h4_packet_authorized;
         PollVoiceManner();   // mỗi tick, để sau khi đi không còn trạng thái cũ
+        const bool battery_low = tuning_.battery_monitor_enabled &&
+            battery_.Fresh(tuning_.battery_stale_s) && battery_.Soc() <= tuning_.battery_warn_pct;
+        const bool voice_motion_blocked = voice_gesture_movement_blocked_ || autonomous_base_requested ||
+            waist_.Owned() || waist_.Wanted() || battery_low;
         ProcessVoiceGestureOwnerRequest(
             gesture_can_overlay, guard_bad,
             !history_gesture_contract || history_gesture_ready,
@@ -570,10 +574,7 @@ Application::UpperBodyCommand Application::UpdateUpperBody(
         // Sau khi gesture đã bắt đầu, vẫn cho phép nút/voice yêu cầu thu hoặc
         // đổi gesture. Cửa đứng-yên chỉ chặn lần BẮT ĐẦU từ trạng thái idle.
         } else if (!history_gesture_contract || history_gesture_ready || !arm_gesture_.Idle()) {
-            const bool battery_low = tuning_.battery_monitor_enabled &&
-                battery_.Fresh(tuning_.battery_stale_s) && battery_.Soc() <= tuning_.battery_warn_pct;
-            HandleVoiceGesture(voice_gesture_movement_blocked_ || autonomous_base_requested ||
-                               waist_.Owned() || waist_.Wanted() || battery_low);
+            HandleVoiceGesture(voice_motion_blocked);
             HandleGestureTrigger(cmd);
         } else if (cmd.want_gesture) {
             std::cout << "[Gesture] bỏ qua slot " << cmd.want_gesture
@@ -585,6 +586,18 @@ Application::UpperBodyCommand Application::UpdateUpperBody(
         arm_gesture_.SetReturnPaused(
             rs.gyro.norm() > tuning_.gesture_return_pause_gyro_norm);
         arm_gesture_.Update(spec::kLoopDt);
+
+        // Nhìn theo người chỉ khi đứng nói chuyện. Đi, tìm, chỉ, xoay eo, Quest, nghiêng: đầu về thẳng hoặc theo nguồn kia.
+        if (use_teleop) {
+            gaze_head_.Reset();
+        } else {
+            gaze_head_.Update(voice_gaze_ && voice_gesture_auto_enabled_ && gesture_can_overlay && !guard_bad &&
+                                  !voice_motion_blocked && !history_gesture_move_requested &&
+                                  h4_history_release_s_ <= 0.0f && h4_head_release_s_ <= 0.0f,
+                              std::clamp(voice_gaze_yaw_, spec::kHeadYawMin, spec::kHeadYawMax),
+                              std::clamp(voice_gaze_pitch_, spec::kHeadPitchMin, spec::kHeadPitchMax),
+                              spec::kLoopDt);
+        }
 
         if (use_teleop) {
             TeleopReceiver& stream = use_assist ? assist_ : teleop_;
@@ -617,20 +630,25 @@ Application::UpperBodyCommand Application::UpdateUpperBody(
                     ub_slot_vx   = vx_bias * w;
                 }
             }
-            if (arm_gesture_.HeadActive()) {
-                const auto head = arm_gesture_.ReferenceHead();
-                // Các NPZ gesture hiện hữu được record theo thứ tự IDL vật lý
-                // [pitch(29), yaw(30)]. Đổi sang HeadTarget ngữ nghĩa
-                // [yaw, pitch] tại đúng một biên để giữ nguyên chuyển động cũ.
-                head_tgt = {
-                    true,
-                    std::clamp(head[1], -tuning_.gesture_head_yaw_max,
-                               tuning_.gesture_head_yaw_max),
-                    std::clamp(head[0], -tuning_.gesture_head_pitch_max,
-                               tuning_.gesture_head_pitch_max),
-                    tuning_.gesture_head_rate_limit_rad_s,
-                };
-            }
+        }
+        // Cái gật, cái lắc hoặc động tác được ra lệnh cộng thêm vào hướng đang nhìn. Đầu của các clip nói chuyện
+        // thường thì bỏ: chúng quay đầu đi khỏi người đối diện.
+        const bool clip_head = !use_teleop && loco && gesture_overlay_supported && arm_gesture_.HeadActive() &&
+            (!arm_gesture_.MannerActive() || VoiceMannerScheduler::MovesHead(arm_gesture_.ActiveName()));
+        if (!use_teleop && (clip_head || gaze_head_.Active())) {
+            // Các NPZ gesture hiện hữu được record theo thứ tự IDL vật lý
+            // [pitch(29), yaw(30)]. Đổi sang HeadTarget ngữ nghĩa
+            // [yaw, pitch] tại đúng một biên để giữ nguyên chuyển động cũ.
+            const auto head = clip_head ? arm_gesture_.ReferenceHead()
+                                        : std::array<float, ArmGesturePlayer::kNumHead>{};
+            head_tgt = {
+                true,
+                std::clamp(gaze_head_.Yaw() + head[1], -tuning_.gesture_head_yaw_max,
+                           tuning_.gesture_head_yaw_max),
+                std::clamp(gaze_head_.Pitch() + head[0], -tuning_.gesture_head_pitch_max,
+                           tuning_.gesture_head_pitch_max),
+                tuning_.gesture_head_rate_limit_rad_s,
+            };
         }
     }
     return {ub_active, use_teleop, ub_mask_keep, ub_lean, ub_slot_grav, ub_slot_vx, head_tgt,

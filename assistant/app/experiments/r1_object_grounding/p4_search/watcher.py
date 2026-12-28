@@ -163,6 +163,7 @@ class Watcher:
         self.doing, self.follow_until, self.wake = None, 0., threading.Event()
         self.turn, self.learning, self.said = 0, [], None
         self.counts = {"pictures": 0, "work_s": 0.}
+        self.people = {}            # who stands in the newest picture, for the head that follows a person, see hb_voice/gaze.py
         self.front, self.front_lock = None, threading.Lock()   # arm_room.Front: what stands before the robot, for the gestures
 
     # ---- from the assistant and the searches ----
@@ -187,6 +188,8 @@ class Watcher:
                 known = self.front and ("after_s" not in request or self.front.seen_s > float(request["after_s"]))
                 things = self.front.things(now) if known else None
             return {} if things is None else {"things": things}   # an empty list says that it is free
+        if request.get("op") == "people":
+            return self.people
         if request.get("op") == "follow":
             self.follow_until = now + min(FOLLOW_MAX_S, float(request["seconds"]))
             self.wake.set()
@@ -233,6 +236,11 @@ class Watcher:
         self.turn += 1
         height, width = image.shape[:2]
         found = self.detector.everything(image, self.floors, tiles, stop=self.paused)
+        if record is not None:
+            pose = record["state_near_rpc_midpoint_proxy"]["q_rad"]
+            self.people = {"captured_at_s": view["captured_at_s"], "yaw_rad": pose["head_yaw_joint"], "pitch_rad": pose.get("head_pitch_joint", 0.),
+                           "people": [[round(float(score), 3), [round(float(v), 4) for v in (x0 / width, y0 / height, x1 / width, y1 / height)]]
+                                      for score, (x0, y0, x1, y1), word in found if word == "person"]}
         if record is not None and self.front and still:
             try:
                 from ai_modules.navigation import obstacle_stop
@@ -262,6 +270,8 @@ class Watcher:
             self.look((folder / "frame.jpg").read_bytes(), view, all_tiles=True)
             return True
         glance = self.ask({"method": "glance"})
+        if glance.get("unavailable") == "the camera is not free":   # the head that follows a person looks, too; the next turn is soon
+            return False
         if glance.get("unavailable"):
             raise RuntimeError(glance["unavailable"])
         self.memory.forget(glance["stick_s"])

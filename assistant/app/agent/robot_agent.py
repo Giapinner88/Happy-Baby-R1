@@ -248,8 +248,8 @@ class Camera:
                 self._drop()   # our own child; the keeper opens a new one
                 raise
     def glance(self):
-        """The newest picture in the answer, no file. Never waits for a search that uses the camera, never opens it."""
-        if self.up is not True or not self.lock.acquire(blocking=False):raise RuntimeError('the camera is not free')
+        """The newest picture in the answer, no file. Waits only for another glance, not for a search that uses the camera, and never opens it."""
+        if self.up is not True or not self.lock.acquire(timeout=.05):raise RuntimeError('the camera is not free')
         try:
             if self.process is None or self.process.poll() is not None:raise RuntimeError('the camera is not open')
             try:self.process.stdin.write(b'-\n');answer=self._reply(time.monotonic()+self.GLANCE_S)

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "motion/ArmGesturePlayer.hpp"
+#include "motion/GazeHead.hpp"
 #include "motion/VoiceMannerScheduler.hpp"
 
 #define CHECK(cond)                                                              \
@@ -91,37 +92,24 @@ void TestStoryRhythmCadence() {
     }
     CHECK(sequence.size() == 30);
 
-    int two_arm_streak = 0;
-    int head_streak = 0;
-    int one_arm_count = 0;
-    int two_arm_count = 0;
-    int head_count = 0;
+    int two_arm_streak = 0, one_arm_count = 0, two_arm_count = 0;
     for (size_t i = 0; i < sequence.size(); ++i) {
         if (i > 0) {
             CHECK(VoiceMannerScheduler::BaseOf(sequence[i]) !=
                   VoiceMannerScheduler::BaseOf(sequence[i - 1]));
         }
-        const auto style = VoiceMannerScheduler::StyleOf(
-            sequence[i], player.MovesArms(sequence[i]));
-        if (style == VoiceMannerScheduler::StoryStyle::kTwoArm) {
-            ++two_arm_streak;
-            head_streak = 0;
-            ++two_arm_count;
-            CHECK(two_arm_streak <= 2);
-        } else if (style == VoiceMannerScheduler::StoryStyle::kHeadOnly) {
-            ++head_streak;
+        CHECK(player.MovesArms(sequence[i]));   // đầu đang nhìn người: không còn clip chỉ có đầu
+        if (VoiceMannerScheduler::IsOneArm(sequence[i])) {
             two_arm_streak = 0;
-            ++head_count;
-            CHECK(head_streak <= 1);
-        } else {
-            two_arm_streak = 0;
-            head_streak = 0;
             ++one_arm_count;
+        } else {
+            CHECK(++two_arm_streak <= 2);
+            ++two_arm_count;
         }
     }
-    CHECK(two_arm_count > 0 && one_arm_count > 0 && head_count > 0);
+    CHECK(two_arm_count > 0 && one_arm_count > 0);
     std::cout << "[PASS] Story rhythm cadence (30 clips: 2-arm=" << two_arm_count
-              << ", 1-arm=" << one_arm_count << ", head=" << head_count << ")\n";
+              << ", 1-arm=" << one_arm_count << ")\n";
 }
 
 void TestMidClipInterruptions() {
@@ -156,13 +144,9 @@ void TestMidClipInterruptions() {
         }
         CHECK(returned_idle);
 
-        std::string next_clip;
-        for (int t = 0; t < 200 && next_clip.empty(); ++t) {
-            next_clip = Tick(player, sched, "listen head", true, false);
-        }
-        CHECK(next_clip.rfind("listen_", 0) == 0 && !player.MovesArms(next_clip));
+        for (int t = 0; t < 500; ++t) CHECK(Tick(player, sched, "listen head", true, false).empty());
         std::cout << "[PASS] Mid-clip barge-in (" << started << " -> idle in "
-                  << retract_ticks * kDt << "s -> " << next_clip << ")\n";
+                  << retract_ticks * kDt << "s, then only the gaze)\n";
     }
 
     // 2. Người bước lại gần giữa chừng: đang story có tay -> "story head" -> thu tay ngay, nói tiếp chỉ bằng đầu
@@ -196,13 +180,9 @@ void TestMidClipInterruptions() {
         }
         CHECK(returned_idle);
 
-        std::string head_clip;
-        for (int t = 0; t < 100 && head_clip.empty(); ++t) {
-            head_clip = Tick(player, sched, "story head", true, false);
-        }
-        CHECK(!head_clip.empty() && !player.MovesArms(head_clip));
+        for (int t = 0; t < 500; ++t) CHECK(Tick(player, sched, "story head", true, false).empty());
         std::cout << "[PASS] Mid-clip near-person (" << arm_clip << " -> idle in "
-                  << retract_ticks * kDt << "s -> " << head_clip << ")\n";
+                  << retract_ticks * kDt << "s, then only the gaze)\n";
     }
 
     // 3. Lệnh dừng / blocked giữa chừng -> thu tay nhanh và đứng yên hoàn toàn
@@ -325,42 +305,72 @@ void TestNaturalTransitionGap() {
               << " -> " << second_clip << " in " << gap_ticks * kDt << "s)\n";
 }
 
-void TestShortDialogueBalance() {
+void TestShortAnswersUseOneArm() {
     ArmGesturePlayer player;
     VoiceMannerScheduler sched;
     SetupLibrary(player, sched);
     sched.Seed(101);
-    CHECK(sched.Count("short") == 12);
-
-    int head_streak = 0;
-    int arm_count = 0;
-    int head_count = 0;
-    std::vector<std::string> seq;
-    for (int tick = 0; tick < 8000 && seq.size() < 20; ++tick) {
+    CHECK(sched.Count("short") == 6);
+    int clips = 0;
+    for (int tick = 0; tick < 8000 && clips < 20; ++tick) {
         const std::string c = Tick(player, sched, "short", true, false);
-        if (!c.empty()) seq.push_back(c);
+        if (c.empty()) continue;
+        CHECK(VoiceMannerScheduler::IsOneArm(c));
+        ++clips;
     }
-    CHECK(seq.size() == 20);
-    for (const std::string& c : seq) {
-        const auto style = VoiceMannerScheduler::StyleOf(c, player.MovesArms(c));
-        CHECK(style != VoiceMannerScheduler::StoryStyle::kTwoArm);
-        if (style == VoiceMannerScheduler::StoryStyle::kHeadOnly) {
-            ++head_streak;
-            ++head_count;
-            CHECK(head_streak <= 1);
-        } else {
-            head_streak = 0;
-            ++arm_count;
+    CHECK(clips == 20);
+    std::cout << "[PASS] Short answers use one arm\n";
+}
+
+// Nghe và nghĩ: chỉ nhìn. Đồng ý, từ chối: một lần cho mỗi câu.
+void TestOneNodForOneAnswer() {
+    ArmGesturePlayer player;
+    VoiceMannerScheduler sched;
+    SetupLibrary(player, sched);
+    CHECK(sched.Count("listen") == 0 && sched.Count("think") == 0);
+    CHECK(!VoiceMannerScheduler::Uses("talk_chu_y_1") && !VoiceMannerScheduler::Uses("talk_gat_nhe_2"));
+    CHECK(VoiceMannerScheduler::MovesHead("agree_gat_nhe_1") && !VoiceMannerScheduler::MovesHead("talk_giai_thich_1"));
+    for (const std::string state : {"agree", "decline", "agree head", "decline head"}) {
+        for (int answer = 0; answer < 3; ++answer) {
+            int clips = 0;
+            for (int t = 0; t < 600; ++t) clips += !Tick(player, sched, state, true, false).empty();
+            CHECK(clips == 1);
+            for (int t = 0; t < 200; ++t) CHECK(Tick(player, sched, "listen head", true, false).empty());
         }
     }
-    CHECK(arm_count >= 10 && head_count > 0);
-    std::cout << "[PASS] Short dialogue balance (20 clips: 1-arm=" << arm_count
-              << ", head=" << head_count << ", max_head_streak<=1)\n";
+    std::cout << "[PASS] One nod or shake for one answer\n";
+}
+
+void TestGazeIsSmooth() {
+    GazeHead gaze;
+    CHECK(!gaze.Active());
+    float yaw = 0.0f, pitch = 0.0f, speed = 0.0f, reached_s = -1.0f;
+    constexpr float dt = 0.002f;
+    const auto step = [&](bool wanted, float y, float p) {
+        gaze.Update(wanted, y, p, dt);
+        const float now = (gaze.Yaw() - yaw) / dt;
+        CHECK(std::fabs(now) <= GazeHead::kMaxVelocity + 1e-3f);
+        CHECK(std::fabs(now - speed) <= GazeHead::kMaxAcceleration * dt * 2.1f + 1e-3f);
+        CHECK(std::fabs(gaze.Pitch() - pitch) <= GazeHead::kMaxVelocity * dt + 1e-5f);
+        yaw = gaze.Yaw(); pitch = gaze.Pitch(); speed = now;
+    };
+    for (int i = 0; i < 1000; ++i) {
+        step(true, 0.42f, -0.13f);
+        CHECK(yaw <= 0.425f);   // không vọt quá
+        if (reached_s < 0.0f && yaw > 0.41f) reached_s = i * dt;
+    }
+    CHECK(yaw == 0.42f && pitch == -0.13f && reached_s > 0.3f && reached_s < 0.9f);
+    for (int i = 0; i < 100; ++i) step(true, -0.6f, 0.0f);   // người đổi chỗ khi đầu còn đang quay
+    for (int i = 0; i < 1500; ++i) step(true, std::nanf(""), 0.0f);   // góc hỏng: về thẳng
+    CHECK(yaw == 0.0f && !gaze.Active());
+    std::cout << "[PASS] The gaze is smooth (0.42 rad in " << reached_s << "s)\n";
 }
 
 int main() {
     TestStoryRhythmCadence();
-    TestShortDialogueBalance();
+    TestShortAnswersUseOneArm();
+    TestOneNodForOneAnswer();
+    TestGazeIsSmooth();
     TestMidClipInterruptions();
     TestNaturalTransitionGap();
     std::cout << "voice_manner_scheduler_test OK\n";

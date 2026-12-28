@@ -32,6 +32,7 @@
 #include "../logging/MimicTelemetryLogger.hpp"
 #include "../motion/ArmGesturePlayer.hpp"
 #include "../motion/VoiceMannerScheduler.hpp"
+#include "../motion/GazeHead.hpp"
 #include "../motion/ArmOverlayLimiter.hpp"
 #include "../motion/GestureHandoverGuard.hpp"
 #include "../motion/JointTrajectory.hpp"
@@ -332,6 +333,9 @@ private:
     float voice_gesture_poll_accum_s_ = 0.1f;
     // Cử chỉ nhỏ khi trò chuyện: trạng thái do hb_voice ghi (listen, think, agree, decline, short, story; thêm " head" khi gần vật).
     std::string voice_manner_;
+    bool voice_gaze_ = false;          // hb_voice thấy người đang nói chuyện
+    float voice_gaze_yaw_ = 0.0f, voice_gaze_pitch_ = 0.0f;
+    GazeHead gaze_head_;
     VoiceMannerScheduler voice_manner_scheduler_;
     static constexpr float kMannerLongAgoS = 1e3f;
     float manner_ended_s_ = kMannerLongAgoS;   // từ lần cuối một manner còn chạy; robot bước thì coi như đã rất lâu

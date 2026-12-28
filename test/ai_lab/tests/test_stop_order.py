@@ -278,14 +278,16 @@ def late_words(tmp_path, monkeypatch, wait_s):
 def test_a_sentence_about_thinking_comes_on_the_local_words(tmp_path, monkeypatch):
     async def story(rig):
         rig.chunk_wait_s = 0.035
+        assert not rig.turns.wire.answer_due()
         await rig.say(WHY)
         end = rig.now
         await until_said(rig, 1)
+        assert rig.turns.wire.answer_due()        # the head stays on the person, see gaze.py
         assert rig.said[0] in THOUGHTS["talk"] and rig.now - end < 2.0 and rig.turns.wire.current.text is None
         await until_said(rig, 2)
         rig.server.release()
         await rig.robot_done()
-        assert rig.said[1:] == [REPLY] and rig.ran == []
+        assert rig.said[1:] == [REPLY] and rig.ran == [] and not rig.turns.wire.answer_due()
     go(late_words(tmp_path, monkeypatch, 2.5), story)
 
 

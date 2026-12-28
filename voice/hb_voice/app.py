@@ -69,6 +69,7 @@ from .inner_text import InnerTextFilter
 from .input import AlsaMicBridge, RobotMicFallback, UnitreeMicBridge
 from .hearing import Transcriber
 from .faces import Faces, service_memory
+from .gaze import Gaze
 from .local_look import LocalLook, service_worker
 from .local_talk import from_env as local_talk_from_env
 from .local_words import LocalWords
@@ -1352,6 +1353,7 @@ async def run_bot(
     turn_load_task: asyncio.Task | None = None
     lines_task: asyncio.Task | None = None
     manners_task: asyncio.Task | None = None
+    gaze_task: asyncio.Task | None = None
 
     def nothing_said() -> bool:
         now = gate.snapshot
@@ -1385,12 +1387,18 @@ async def run_bot(
         lines_task = asyncio.create_task(line_switch.follow(
             idle=nothing_said, busy=own_lines.busy, sound_missing=external_tts.sound_missing if external_tts else None, changed=new_lines,
             take=new_loudness), name="hb-settings")
+        gaze = Gaze(known.find if known is not None else lambda picture: [], held=lambda: vision_controller.looking,
+                    due=lambda: turns is not None and turns.wire.answer_due())
         manners_task = asyncio.create_task(manners.follow(
             lambda: "" if vision_controller.looking else turns.wire.manner() if turns is not None else "talk" if gate.snapshot.voice_speaking else "",
-            busy=own_lines.busy),
+            busy=own_lines.busy, gaze=gaze),
             name="hb-manners")
+        gaze_task = asyncio.create_task(gaze.run(), name="hb-gaze")
         await runner.run()
     finally:
+        if gaze_task is not None:
+            gaze_task.cancel()
+            await asyncio.gather(gaze_task, return_exceptions=True)
         if manners_task is not None:
             manners_task.cancel()
             await asyncio.gather(manners_task, return_exceptions=True)

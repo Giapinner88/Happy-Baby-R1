@@ -128,7 +128,7 @@ class StaticSafetyTest(unittest.TestCase):
         name = re.search(r"^gesture_voice_folder:\s*(\S+)", tuning, re.MULTILINE)
         self.assertIsNotNone(name, "gesture_voice_folder is missing")
         clips = [p.stem for p in (HB_ROOT / "controller" / "policies" / "gestures" / name.group(1)).glob("*.npz")]
-        for state in ("listen", "think", "talk"):
+        for state in ("agree", "decline", "talk"):
             self.assertGreater(sum(clip.startswith(state + "_") for clip in clips), 1, state)
 
     def test_voice_gesture_uses_high_level_owner_and_existing_safety_gates(self):

@@ -153,10 +153,7 @@ void Application::InitManners() {
     std::sort(files.begin(), files.end());
     for (const auto& path : files) {
         const std::string name = path.stem().string();
-        const std::string state = VoiceMannerScheduler::GroupOf(name);
-        if (state != "listen" && state != "think" && state != "agree" &&
-            state != "decline" && state != "talk")
-            continue;
+        if (!VoiceMannerScheduler::Uses(name)) continue;
         try {
             JointTrajectory traj;
             traj.Load(path.string());
@@ -174,9 +171,7 @@ void Application::InitManners() {
             std::cerr << "[Gesture] loi nap " << path << ": " << e.what() << "\n";
         }
     }
-    std::cout << "[Gesture] cu chi khi tro chuyen: nghe=" << voice_manner_scheduler_.Count("listen")
-              << " nghi=" << voice_manner_scheduler_.Count("think")
-              << " dong_y=" << voice_manner_scheduler_.Count("agree")
+    std::cout << "[Gesture] cu chi khi tro chuyen: dong_y=" << voice_manner_scheduler_.Count("agree")
               << " tu_choi=" << voice_manner_scheduler_.Count("decline")
               << " ngan=" << voice_manner_scheduler_.Count("short")
               << " ke_chuyen=" << voice_manner_scheduler_.Count("story")
@@ -267,6 +262,7 @@ void Application::PollVoiceManner() {
     if (voice_gesture_poll_accum_s_ < 0.1f) return;
     voice_gesture_poll_accum_s_ = 0.0f;
     voice_manner_.clear();
+    voice_gaze_ = false;
 
     struct stat st {};
     struct timespec now {};
@@ -278,6 +274,8 @@ void Application::PollVoiceManner() {
     if (age_s < -0.25 || age_s > std::max(0.1f, tuning_.gesture_voice_stale_s)) return;
     std::ifstream file(tuning_.gesture_voice_marker);
     std::getline(file, voice_manner_);
+    // Dòng hai, khi hb_voice thấy người đối diện: góc đầu "yaw pitch" (rad).
+    voice_gaze_ = static_cast<bool>(file >> voice_gaze_yaw_ >> voice_gaze_pitch_);
 }
 
 // Chọn cử chỉ nhỏ theo trạng thái trò chuyện. Chỉ bắt đầu khi player rảnh; mỗi lần một clip,
