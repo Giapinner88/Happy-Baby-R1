@@ -42,12 +42,15 @@ POINT_FAR_M=1.     # from here on the arm points directly, whatever carries the 
 # pose without a stop. The two values are the shortest way whose hand stays as high over an edge 0.35 to 0.45 m ahead as in the end pose,
 # also with 5 deg of sag and an elbow that lags 0.1 s behind (kinematic simulation, 2026-12-26).
 LIFT_RAD={'right':(-.24,-.3,0.,-1.2,0.),'left':(-.24,.3,0.,-1.2,0.)}
+LIFT_SPEED={'arm_max_velocity_rad_s':3.,'arm_max_acceleration_rad_s2':10.}   # over the lift the way is more than twice as long as the direct one
 LIFT_OVERLAP=.3    # the arm begins to extend at this part of the lift
 TURN_PLAN_S=.3     # time to work out the way back while the arm still moves
 # A raised arm that meets something: the command keeps running, the force grows and the arm jumps free. So the command never leads the
-# measured joint by more than this, and an arm that stays that far behind goes back (simulation, 2026-12-26: a free arm lagged 14 deg at most).
+# measured joint by more than this. An arm that is that far behind and hardly comes nearer goes back. Being behind alone says nothing: a free
+# arm lags with its speed, 14 deg at 1.3 rad/s and more than 15 at 2.2, but it keeps coming nearer (simulation, 2026-12-28).
 STUCK_RAD=math.radians(15.)
-STUCK_S=.3
+STUCK_S=2.
+STUCK_PROGRESS_RAD=math.radians(10.)   # a joint that comes less than this nearer to its command within STUCK_S is held
 STUCK_MOVED_RAD=math.radians(5.)   # an arm that never left its place is one that nobody listens for, not a stuck one
 HOLD_LIMIT_S=12.   # an arm on its target comes back after this long, whatever the caller asked or if it died
 ARM_REST_TOL_RAD=.16       # ~9 deg around default_arm_rad: tolerates gravity sag while catching raised/stuck arms
@@ -459,7 +462,7 @@ class Agent:
         dq=s.get('dq')
         dq_max=max((abs(v) for v in dq[:len(ARM_JOINTS)]),default=0.) if dq else 0.
         return q_err<=ARM_REST_TOL_RAD and dq_max<=ARM_REST_SPEED_RAD_S
-    def set_joints(self,joints,head_scan=False,follow=None,via=None,back=False,*,desk_point=False):
+    def set_joints(self,joints,head_scan=False,follow=None,via=None,back=False):
         """Returns the new goal. via: arm joints to bend by; back: the same way backwards. follow: go on from the end of that goal (no step back to the sagged arm), only while it is still the current one."""
         require_walk_search_mode()
         validate_target(joints,self.bounds);s=self.safe_waist()
@@ -483,10 +486,7 @@ class Agent:
             duration,way=ramp_duration(start,end,head_scan_limits(self.cfg) if head_scan else self.cfg),None
             if via:
                 a,b=(end,start) if back else (start,end)
-                limits = self.cfg
-                if desk_point and not back:
-                    limits = dict(self.cfg, arm_max_velocity_rad_s=3.0, arm_max_acceleration_rad_s2=3.5)
-                duration,way=bend(a,[via.get(n,q) for n,q in zip(JOINTS,b)],b,limits)
+                duration,way=bend(a,[via.get(n,q) for n,q in zip(JOINTS,b)],b,dict(self.cfg,**LIFT_SPEED))
                 if back:way=lambda t,forth=way:forth(duration-t)
             self.goal=goal=(start,end,begin,duration,arms,way)
             self.last_error=None
@@ -643,14 +643,17 @@ class Agent:
                     except OSError:pass
                     self.goal=None;self.enabled_at=None
     def hold_back(self,values,q,now):
-        """Under the lock. The raised arm's command stays within STUCK_RAD of the measured joints; a pointing that stays there is stuck."""
-        guard,values,over=self.guard,list(values),False
+        """Under the lock. The raised arm's command stays within STUCK_RAD of the measured joints; a pointing that stays there and gets no farther is stuck."""
+        guard,values=self.guard,list(values)
+        outward=self.pointing and self.pointing['phase']!='returning' and max(abs(q[i]-guard['from'][i]) for i in guard['joints'])>STUCK_MOVED_RAD
         for i in guard['joints']:
-            if abs(values[i]-q[i])>STUCK_RAD:values[i]=q[i]+math.copysign(STUCK_RAD,values[i]-q[i]);over=True
-        if not over:guard['since']=None
-        elif self.pointing and self.pointing['phase']!='returning' and max(abs(q[i]-guard['from'][i]) for i in guard['joints'])>STUCK_MOVED_RAD:
-            guard['since']=guard['since'] or now
-            if now-guard['since']>=STUCK_S:self.pointing['stuck']=True
+            ahead=values[i]-q[i]
+            if abs(ahead)<=STUCK_RAD or not outward:guard['behind'].pop(i,None)
+            else:
+                past=guard['behind'].setdefault(i,[]);past.append((now,q[i]))   # where the joint was since it fell behind
+                while len(past)>1 and now-past[1][0]>=STUCK_S:past.pop(0)
+                if now-past[0][0]>=STUCK_S and math.copysign(1.,ahead)*(q[i]-past[0][1])<STUCK_PROGRESS_RAD:self.pointing['stuck']=True
+            if abs(ahead)>STUCK_RAD:values[i]=q[i]+math.copysign(STUCK_RAD,ahead)
         guard['sent']=values
         return values
     def back_out(self,goal,first):
@@ -709,7 +712,7 @@ class Agent:
         start,_,begin,duration,arms,way=goal;turning=time.monotonic()+TURN_PLAN_S;reached=turning-begin
         if way and reached<duration:
             if reached<=TURN_PLAN_S:return goal   # it has not moved yet
-            back,at=turn_back(way,reached,self.cfg)   # the arm goes on meanwhile
+            back,at=turn_back(way,reached,dict(self.cfg,**LIFT_SPEED))   # the arm goes on meanwhile
             self.wait_motion_window(goal,max(0.,turning-time.monotonic()))
             with self.lock:
                 self.require(goal);self.goal=goal=(at(0.),start,turning,back,arms,at)
@@ -740,10 +743,13 @@ class Agent:
         state={'phase':'moving','since_s':since_s,'until_s':0.,'max_joint_error_deg':None,'lifted':via is not None};goal=None
         try:
             self.pointing=state;self.point_band=min(low,waist-WAIST_ENVELOPE_DEG),max(high,waist+WAIST_ENVELOPE_DEG)
-            self.guard={'joints':[JOINTS.index(n) for n in names],'from':before['q'],'since':None}
-            desk_point = t.get('kind') == 'arrival_body_point' and bool(t.get('at_desk'))
-            goal=first=self.set_joints(t['joints_rad'],via=via,desk_point=desk_point)
-            rows=self.wait_motion_window(goal,.4+goal[3]+ARRIVE_S);arrived=time.monotonic()
+            self.guard={'joints':[JOINTS.index(n) for n in names],'from':before['q'],'behind':{}}
+            goal=first=self.set_joints(t['joints_rad'],via=via)
+            rows=self.wait_motion_window(goal,.4+goal[3]+ARRIVE_S)
+            # An arm that is still far behind either catches up or is stuck, and then goes back the way it came. Reported as holding it would
+            # be released on the spot, over the desk.
+            while self.guard['behind']:rows=self.wait_motion_window(goal,.15)
+            arrived=time.monotonic()
             state.update(phase='holding',max_joint_error_deg=math.degrees(off_target(rows[-5:])))
             # The arm hangs a few degrees below its command: correct once from the encoders, as soon as it hangs still.
             while True:

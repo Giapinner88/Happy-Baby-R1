@@ -561,7 +561,8 @@ def agent(geometry, monkeypatch, tmp_path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     control = geometry[0]
-    packets, mode = [], {"error": None, "sag": SAG, "stick": False, "lean": (0., 0., 0.), "sway": 0., "rest_yaw": 0., "wall": None}
+    packets, mode = [], {"error": None, "sag": SAG, "stick": False, "lean": (0., 0., 0.), "sway": 0., "rest_yaw": 0., "wall": None, "lag_s": 0., "gives": 0.}
+    arm = {}   # where the shoulder really is, for an arm that follows late or is held
     index = control.JOINTS.index("right_elbow_joint")
 
     class State:
@@ -576,7 +577,13 @@ def agent(geometry, monkeypatch, tmp_path):
             up = bool(packets and packets[-1][0])
             q[index] -= mode["sag"] + mode["sway"] * math.sin(20 * time.monotonic()) if up else 0.
             if up and mode["wall"] is not None:   # something holds the shoulder: it cannot go further forward
-                q[index - 3] = max(q[index - 3], mode["wall"])
+                now = time.monotonic()
+                q[index - 3] = max(q[index - 3], mode["wall"] - mode["gives"] * (now - arm.setdefault("met", now) if q[index - 3] < mode["wall"] else 0.))
+            if mode["lag_s"]:   # every joint follows the command late, as a real arm does
+                now, was = time.monotonic(), arm.get("q", CONTROL["default_arm_rad"])
+                part = 1 - math.exp(-(now - arm.get("at", now)) / mode["lag_s"])
+                arm.update(at=now, q=[a + (b - a) * part for a, b in zip(was, q)])
+                q[:10] = arm["q"]
             roll, yaw, heading = mode["lean"] if up else (0., mode["rest_yaw"], 0.)   # what gives way under the raised arm
             return {"q": q, "waist_yaw_rad": yaw, "waist_roll_rad": roll, "body_heading_deg": math.degrees(heading)}
 
@@ -761,6 +768,20 @@ def test_a_held_arm_is_never_commanded_far_ahead_and_goes_back(agent, desk):
     assert min(q[shoulder] for q in held) >= -.2 - agent.module.STUCK_RAD - 1e-4 and agent.packets[-1][0] == 0
     assert held[-1][:10] == pytest.approx(CONTROL["default_arm_rad"], abs=.05)
     assert max(abs(b - a) for p, q in zip(held, held[1:]) for a, b in zip(p[:10], q[:10])) < .3
+
+
+def test_a_free_arm_that_only_follows_late_is_not_called_stuck(agent):
+    """At 2.2 rad/s the free arm was more than STUCK_RAD behind for 0.3 s: it went back and the robot said that its arm was caught (2026-12-28)."""
+    slow_desk(agent)
+    agent.mode.update(lag_s=.2, sag=0.)
+    reply = agent.agent.request("execute_target", {"target": agent.agent.target})
+    assert reply["status"] == "command_completed" and reply["max_joint_error_deg"] < 5
+
+
+def test_an_arm_that_is_pushed_away_slowly_is_still_stuck(agent):
+    slow_desk(agent)
+    agent.mode.update(wall=-.2, gives=math.radians(4.))
+    assert agent.agent.request("execute_target", {"target": agent.agent.target})["status"] == "arm_stuck"
 
 
 def test_an_arm_that_never_moved_is_not_called_stuck(agent):
