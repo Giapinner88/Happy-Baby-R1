@@ -561,9 +561,9 @@ def agent(geometry, monkeypatch, tmp_path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     control = geometry[0]
-    packets, mode = [], {"error": None, "sag": SAG, "stick": False, "lean": (0., 0., 0.), "sway": 0., "rest_yaw": 0., "wall": None, "lag_s": 0., "gives": 0.}
+    packets, mode = [], {"error": None, "sag": SAG, "stick": False, "lean": (0., 0., 0.), "sway": 0., "rest_yaw": 0., "wall": None, "lag_s": 0., "gives": 0., "weight": 0.}
     arm = {}   # where the shoulder really is, for an arm that follows late or is held
-    index = control.JOINTS.index("right_elbow_joint")
+    index, real = control.JOINTS.index("right_elbow_joint"), module.droop
 
     class State:
         require_safe_waist = module.RobotState.require_safe_waist
@@ -575,6 +575,8 @@ def agent(geometry, monkeypatch, tmp_path):
             self.motion.add(time.monotonic(), 0., mode["stick"])
             q = list(packets[-1][1]) if packets and packets[-1][0] else CONTROL["default_arm_rad"] + [0., 0.]
             up = bool(packets and packets[-1][0])
+            if up and mode["weight"]:   # the real arm hangs by its weight, more the further it is stretched
+                q[5:10] = [a - mode["weight"] * b for a, b in zip(q[5:10], real(URDF, "right", q[5:10]))]
             q[index] -= mode["sag"] + mode["sway"] * math.sin(20 * time.monotonic()) if up else 0.
             if up and mode["wall"] is not None:   # something holds the shoulder: it cannot go further forward
                 now = time.monotonic()
@@ -600,6 +602,7 @@ def agent(geometry, monkeypatch, tmp_path):
         if mode["error"]:
             raise RuntimeError(mode["error"])
     monkeypatch.setattr(module, "RobotState", State)
+    monkeypatch.setattr(module, "droop", lambda *a: real(*a) if mode["weight"] else [0.] * 5)   # most tests have an arm without weight
     monkeypatch.setattr(module, "require_walk_search_mode", permitted)
     monkeypatch.setattr(module, "runtime_info", lambda root, cfg: {"urdf": str(URDF), "policy_sha256": CONTROL["policy_sha256"]})
     monkeypatch.setattr(module, "open", lambda name, how: open(tmp_path / "sender.lock", how), raising=False)
@@ -626,6 +629,36 @@ def test_the_product_sender_corrects_the_hanging_arm_once_and_returns_to_neutral
     assert agent.packets[-1][0] == 0 and agent.agent.goal is None   # released by the agent itself, without a release request
     steps = [abs(b - a) for a, b in zip(elbow, elbow[1:])]
     assert all(b >= .9 - 1e-4 for b in elbow[elbow.index(max(elbow)) - 5:elbow.index(max(elbow))]) and max(steps) < .1
+
+
+# target joints and how far the arm of the robot hung below them, 2026-12-23 and 24 (pitch, roll, yaw, elbow, wrist)
+HUNG = [("right", [-.86, -.27, -.04, 1.16, 0.], [-5.6, -1.9, -1.1, -1.7, .6]), ("left", [-1.04, .5, .19, .99, 0.], [-6.2, 2.4, 1.7, -2.2, .5]),
+        ("right", [-1.05, -.68, -.32, .98, 0.], [-6.2, -3.3, -1.1, -2.3, .5]), ("right", [-.12, -.5, -.33, .41, -.01], [-1.9, -3., -1.7, -2.8, 0.]),
+        ("left", [-1.08, .28, .07, .97, 0.], [-6.4, 2.2, .7, -2.4, .5]), ("right", [.12, -.02, .16, .59, -.01], [-.9, .5, .5, -2.3, -.1])]
+
+
+@pytest.mark.parametrize("side,joints,hung", HUNG)
+def test_the_droop_of_the_real_arm_is_predicted(geometry, side, joints, hung):
+    module = agent_module()
+    ended = [q - math.radians(h) for q, h in zip(joints, hung)]
+    assert module.finger_angle_deg(URDF, side, joints, ended) > 3
+    aimed = [q + d for q, d in zip(ended, module.droop(URDF, side, joints))]
+    assert module.finger_angle_deg(URDF, side, joints, aimed) < 1.6
+
+
+@pytest.mark.parametrize("weight,second", [(1., False), (.8, False), (1.25, False), (2., True)])
+def test_an_arm_with_weight_points_in_one_go(agent, weight, second):
+    """It rose, stopped about 7 deg low for a second or two and rose again in 18 of 19 pointings of the robot."""
+    agent.mode.update(weight=weight, sag=0.)
+    reply = agent.agent.request("execute_target", {"target": agent.agent.target})
+    assert reply["status"] == "command_completed" and reply["compensation"]["applied"] is second
+    sent = [q[agent.elbow - 3] for on, q, _ in agent.packets if on]
+    first, halts = sent.index(min(sent)), 0
+    for a, b, c in zip(sent, sent[1:], sent[2:first + 1]):
+        halts += abs(a - b) > 1e-6 and abs(b - c) < 1e-6 and b < 0
+    assert halts == second
+    if not second:
+        assert reply["compensation"].get("finger_off_deg", 0.) <= 3 and reply["max_joint_error_deg"] < 3
 
 
 def test_the_arm_aims_again_from_the_body_that_leaned_under_it(agent, geometry):
@@ -1281,6 +1314,7 @@ def test_the_installer_checks_what_the_agent_imports(tmp_path):
 
 
 @pytest.mark.parametrize("name", ["agent/robot_agent.py", "agent/feedback.py", "agent/capture_observation.py", "agent/target_control/control.py",
+                                  "agent/target_control/droop.py",
                                   "experiments/r1_target_control/vision_geometry.py"])
 def test_the_agent_parses_on_the_python_of_the_robot(name):
     ast.parse((APP / name).read_text(), feature_version=(3, 8))

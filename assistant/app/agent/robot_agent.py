@@ -30,10 +30,12 @@ POINTING=HERE.parent/'experiments/r1_target_control'
 sys.path.insert(0,str(HERE.parent));sys.path.insert(0,str(HERE/'target_control'));sys.path.append(str(POINTING))
 from control import (JOINTS,HEAD_JOINTS,ARM_JOINTS,IDL,packet,limits,validate_target,
                      runtime_info,ramp_duration,interpolate,load_chain,chain_fk)
+from droop import droop,finger_angle_deg
 from feedback import unwrap,yaw_rate
 
 ARRIVE_S=.4        # from the end of the ramp until the arm counts as on the target
-SAG_GAIN=1.        # the arm is corrected once, so by all it hangs below the command: with .8 it still pointed 2 to 3 deg low (2026-12-23)
+AIM_OK_DEG=3.      # the weight of the arm is in the command from the start; only a finger that is still further off moves a second time
+SAG_GAIN=1.        # that arm is corrected once, so by all it hangs below the command: with .8 it still pointed 2 to 3 deg low (2026-12-23)
 SWAY_MAX_RAD=.05   # an arm that moves more than this in the hold is not hanging still enough to be corrected
 REAIM_MAX_RAD=.2   # a bigger change of a joint is another pose of the arm, not the same aim from a body that leaned
 RAISED_M=-.38      # an object higher than this in the pelvis frame (0.35 m above the floor) stands on something with an edge
@@ -725,7 +727,9 @@ class Agent:
         self.wait_motion_window(goal,goal[3]+.55)   # .4s begin delay + .15s settle margin so final neutral packet lands before release
         return goal
     def point(self,t,since_s):
-        """Ramp to the target, hold, aim again and correct the sag once from the measured pose, back to neutral. Every way out releases the arm.
+        """Ramp to the target in one go with the droop of the arm already in the command, hold, back to neutral. Every way out releases the arm.
+
+        Only when the finger is still more than AIM_OK_DEG off, because the body leaned or the arm hangs otherwise, it is corrected once.
 
         While the arm is on the target (phase 'holding') a 'hold' request keeps it there longer or lowers it, up to HOLD_LIMIT_S.
         Near something raised the arm goes and returns over the lift; there a 'lower' request ends the pointing the same way back."""
@@ -744,14 +748,17 @@ class Agent:
         try:
             self.pointing=state;self.point_band=min(low,waist-WAIST_ENVELOPE_DEG),max(high,waist+WAIST_ENVELOPE_DEG)
             self.guard={'joints':[JOINTS.index(n) for n in names],'from':before['q'],'behind':{}}
-            goal=first=self.set_joints(t['joints_rad'],via=via)
+            hangs=dict(zip(names,droop(self.info['urdf'],side,[t['joints_rad'][n] for n in names])))
+            def command(joints):   # what is sent so that the arm ends at these joints
+                return {**joints,**{n:min(max(joints[n]+hangs[n],self.bounds[n][0]),self.bounds[n][1]) for n in names}}
+            goal=first=self.set_joints(command(t['joints_rad']),via=via)
             rows=self.wait_motion_window(goal,.4+goal[3]+ARRIVE_S)
             # An arm that is still far behind either catches up or is stuck, and then goes back the way it came. Reported as holding it would
             # be released on the spot, over the desk.
             while self.guard['behind']:rows=self.wait_motion_window(goal,.15)
             arrived=time.monotonic()
             state.update(phase='holding',max_joint_error_deg=math.degrees(off_target(rows[-5:])))
-            # The arm hangs a few degrees below its command: correct once from the encoders, as soon as it hangs still.
+            # Where the arm ended, from the encoders, as soon as it hangs still.
             while True:
                 rows=self.wait_motion_window(goal,.5);fix=compensate_point(t['joints_rad'],rows,side,self.bounds,vision)
                 if fix['reason']!='unstable_feedback' or time.monotonic()-arrived>self.cfg['hold_s']:break
@@ -767,7 +774,12 @@ class Agent:
                     if again['applied'] or again['reason']=='error_small' and max(abs(aimed[n]-t['joints_rad'][n]) for n in names)>math.radians(1):
                         t=dict(t,joints_rad=aimed);fix=again if again['applied'] else {**again,'applied':True,'joints_rad':aimed}
             if fix['applied']:
-                goal=self.set_joints(fix['joints_rad'],follow=goal)
+                measured=[statistics.median(r[n] for r in rows) for n in names]
+                off=finger_angle_deg(self.info['urdf'],side,measured,[t['joints_rad'][n] for n in names])
+                if off<=AIM_OK_DEG:fix={'applied':False,'reason':'finger_on_target','joints_rad':None}
+                fix['finger_off_deg']=round(off,2)
+            if fix['applied']:
+                goal=self.set_joints(command(fix['joints_rad']),follow=goal)
                 self.wait_motion_window(goal,goal[3]+.9);rows=self.wait_motion_window(goal,.5)
             error=off_target(rows)
             while time.monotonic()<max(arrived+self.cfg['hold_s']-ARRIVE_S,min(state['until_s'],arrived+HOLD_LIMIT_S)):self.wait_motion_window(goal,.05)
