@@ -47,8 +47,10 @@
     0.87,
     0
   ],
-  "arm_max_velocity_rad_s": 1.3,
-  "arm_max_acceleration_rad_s2": 3.0,
+  "arm_max_velocity_rad_s": 3.0,
+  "arm_return_max_velocity_rad_s": 2.5,
+  "arm_max_acceleration_rad_s2": 10.0,
+  "arm_ramp_min_s": 0.6,
   "head_scan_max_velocity_rad_s": 1.0,
   "head_scan_max_acceleration_rad_s2": 2.0
 }

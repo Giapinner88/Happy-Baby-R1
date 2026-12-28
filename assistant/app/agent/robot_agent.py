@@ -44,7 +44,7 @@ POINT_FAR_M=1.     # from here on the arm points directly, whatever carries the 
 # pose without a stop. The two values are the shortest way whose hand stays as high over an edge 0.35 to 0.45 m ahead as in the end pose,
 # also with 5 deg of sag and an elbow that lags 0.1 s behind (kinematic simulation, 2026-12-26).
 LIFT_RAD={'right':(-.24,-.3,0.,-1.2,0.),'left':(-.24,.3,0.,-1.2,0.)}
-LIFT_SPEED={'arm_max_velocity_rad_s':3.,'arm_max_acceleration_rad_s2':10.}   # over the lift the way is more than twice as long as the direct one
+BACK_OUT_SPEED={'arm_max_velocity_rad_s':1.3,'arm_max_acceleration_rad_s2':3.}   # an arm that something held comes back slowly
 LIFT_OVERLAP=.3    # the arm begins to extend at this part of the lift
 TURN_PLAN_S=.3     # time to work out the way back while the arm still moves
 # A raised arm that meets something: the command keeps running, the force grows and the arm jumps free. So the command never leads the
@@ -342,12 +342,13 @@ def stretch(way,total,cfg,steps=150):
 
 def turn_back(way,reached,cfg):
     """(duration, at): from the running way(t) at t=reached smoothly back to its start on the same path. The arm goes on a little first."""
-    turn=1.
+    turn=1.;pace=min(1.,cfg['arm_return_max_velocity_rad_s']/cfg['arm_max_velocity_rad_s'])   # of the way back, 1 on the way out
     while True:
         def at(t,turn=turn):
-            u=min(1.,t/turn)   # the pace falls from +1 to -1 as a quintic; this is its integral
-            return way(max(0.,reached+turn*(u-2*u**4*(2.5+u*(u-3)))-max(0.,t-turn)))
-        if turn>=4. or stretch(at,turn+reached,cfg)<=1.02:return turn+reached,at
+            u=min(1.,t/turn)   # the pace falls from +1 to -pace as a quintic; this is its integral
+            return way(max(0.,reached+turn*(u-(1+pace)*u**4*(2.5+u*(u-3)))-pace*max(0.,t-turn)))
+        total=turn+(reached+turn*(1-pace)/2)/pace
+        if turn>=4. or stretch(at,total,cfg)<=1.02:return total,at
         turn+=.25
 
 
@@ -465,7 +466,7 @@ class Agent:
         dq_max=max((abs(v) for v in dq[:len(ARM_JOINTS)]),default=0.) if dq else 0.
         return q_err<=ARM_REST_TOL_RAD and dq_max<=ARM_REST_SPEED_RAD_S
     def set_joints(self,joints,head_scan=False,follow=None,via=None,back=False):
-        """Returns the new goal. via: arm joints to bend by; back: the same way backwards. follow: go on from the end of that goal (no step back to the sagged arm), only while it is still the current one."""
+        """Returns the new goal. via: arm joints to bend by; back: the arm returns, over via the same way backwards. follow: go on from the end of that goal (no step back to the sagged arm), only while it is still the current one."""
         require_walk_search_mode()
         validate_target(joints,self.bounds);s=self.safe_waist()
         arms=any(n in ARM_JOINTS for n in joints)
@@ -485,10 +486,12 @@ class Agent:
             if self.enabled_at is None:self.enabled_at=now+.4
             # A head search turn starts at once, but never before this sender has upper-body authority.
             begin=max(now,self.enabled_at) if head_scan else now+.4
-            duration,way=ramp_duration(start,end,head_scan_limits(self.cfg) if head_scan else self.cfg),None
+            limits=dict(self.cfg,arm_max_velocity_rad_s=self.cfg['arm_return_max_velocity_rad_s']) if back else self.cfg
+            own=head_scan_limits(limits) if head_scan else dict(limits,ramp_min_s=limits['arm_ramp_min_s']) if arms and (back or not follow) else limits   # a correction stays slow
+            duration,way=ramp_duration(start,end,own),None
             if via:
                 a,b=(end,start) if back else (start,end)
-                duration,way=bend(a,[via.get(n,q) for n,q in zip(JOINTS,b)],b,dict(self.cfg,**LIFT_SPEED))
+                duration,way=bend(a,[via.get(n,q) for n,q in zip(JOINTS,b)],b,limits)
                 if back:way=lambda t,forth=way:forth(duration-t)
             self.goal=goal=(start,end,begin,duration,arms,way)
             self.last_error=None
@@ -668,7 +671,7 @@ class Agent:
         def at(t):   # it begins with the last command that was sent, so that nothing steps
             left=1.-interpolate([0.],[1.],t,turn)[0]
             return [a+(s-c)*left for a,s,c in zip(way(reached*left),sent,way(reached))]
-        scale=max(stretch(at,turn,self.cfg),self.cfg['ramp_min_s']/turn)
+        scale=max(stretch(at,turn,dict(self.cfg,**BACK_OUT_SPEED)),self.cfg['ramp_min_s']/turn)
         with self.lock:
             self.require(goal);self.goal=goal=(at(0.),start,time.monotonic(),turn*scale,arms,lambda t:at(t/scale))
         self.wait_motion_window(goal,goal[3]+.4)
@@ -714,7 +717,7 @@ class Agent:
         start,_,begin,duration,arms,way=goal;turning=time.monotonic()+TURN_PLAN_S;reached=turning-begin
         if way and reached<duration:
             if reached<=TURN_PLAN_S:return goal   # it has not moved yet
-            back,at=turn_back(way,reached,dict(self.cfg,**LIFT_SPEED))   # the arm goes on meanwhile
+            back,at=turn_back(way,reached,self.cfg)   # the arm goes on meanwhile
             self.wait_motion_window(goal,max(0.,turning-time.monotonic()))
             with self.lock:
                 self.require(goal);self.goal=goal=(at(0.),start,turning,back,arms,at)

@@ -602,13 +602,14 @@ def agent(geometry, monkeypatch, tmp_path):
         if mode["error"]:
             raise RuntimeError(mode["error"])
     monkeypatch.setattr(module, "RobotState", State)
+    monkeypatch.setattr(module, "BACK_OUT_SPEED", {})   # as fast as the rest here: this arm sinks for as long as it hangs far below its command
     monkeypatch.setattr(module, "droop", lambda *a: real(*a) if mode["weight"] else [0.] * 5)   # most tests have an arm without weight
     monkeypatch.setattr(module, "require_walk_search_mode", permitted)
     monkeypatch.setattr(module, "runtime_info", lambda root, cfg: {"urdf": str(URDF), "policy_sha256": CONTROL["policy_sha256"]})
     monkeypatch.setattr(module, "open", lambda name, how: open(tmp_path / "sender.lock", how), raising=False)
     monkeypatch.setattr(module, "socket", SimpleNamespace(socket=lambda *_: Wire(), AF_INET=None, SOCK_DGRAM=None))   # only the agent's
     made = module.Agent(SimpleNamespace(runtime_root=str(ROOT), interface="lo", yaw_port=5571))
-    made.cfg.update(hold_s=.6, ramp_min_s=.2, arm_max_velocity_rad_s=20., arm_max_acceleration_rad_s2=200., max_velocity_rad_s=20.,
+    made.cfg.update(hold_s=.6, ramp_min_s=.2, arm_ramp_min_s=.2, arm_max_velocity_rad_s=20., arm_return_max_velocity_rad_s=20., arm_max_acceleration_rad_s2=200., max_velocity_rad_s=20.,
                     max_acceleration_rad_s2=200.)
     joints = dict(zip(control.ARM_JOINTS[5:], [-1.1, -.2, 0., .9, 0.]), head_yaw_joint=0., head_pitch_joint=.2)
     made.target = {"joints_rad": joints, "selected_arm": "right", "policy_sha256": CONTROL["policy_sha256"]}
@@ -764,24 +765,44 @@ def test_the_lifted_way_has_no_stop_and_no_step_and_keeps_the_limits(geometry, s
     end[first:first + 5], end[10:] = [-.95, -.2 if first else .2, 0., 1.05, 0.], [.3, .2]
     via[first:first + 5], via[10:] = module.LIFT_RAD[side], end[10:]
     duration, at = module.bend(start, via, end, control)
-    assert duration < 4.2 and at(0.) == pytest.approx(start) and at(duration) == pytest.approx(end) and at(99.) == pytest.approx(end)
+    assert duration < 2.1 and at(0.) == pytest.approx(start) and at(duration) == pytest.approx(end) and at(99.) == pytest.approx(end)
 
     def check(way, total):
         h = total / 2000
         speed = np.diff([way(i * h) for i in range(2001)], axis=0) / h
         change = np.diff(speed, axis=0) / h
-        assert abs(speed[:, :10]).max() <= 1.31 and abs(change[:, :10]).max() <= 3.05
+        assert abs(speed[:, :10]).max() <= 3.01 and abs(change[:, :10]).max() <= 10.1
         assert abs(speed[:, 10:]).max() <= .71 and abs(change[:, 10:]).max() <= 1.45
-        assert abs(np.diff(change, axis=0)).max() < .2 and max(abs(speed[0]).max(), abs(speed[-1]).max()) < .02
+        assert abs(np.diff(change, axis=0)).max() < .4 and max(abs(speed[0]).max(), abs(speed[-1]).max()) < .02
         return abs(speed).max(axis=1)
     assert check(at, duration)[200:1800].min() > .15   # it never comes to rest on the way
-    for reached in (.3, 1.2, 2.5, 3.4):
+    for reached in (part * duration for part in (.1, .3, .6, .85)):
         back, returning = module.turn_back(at, reached, control)
         assert returning(0.) == pytest.approx(at(reached)) and returning(back) == pytest.approx(start) and back < reached + 2.5
         h = 1e-3
-        assert np.subtract(returning(h), returning(0.)) / h == pytest.approx(np.subtract(at(reached + h), at(reached)) / h, abs=.02)
+        assert np.subtract(returning(h), returning(0.)) / h == pytest.approx(np.subtract(at(reached + h), at(reached)) / h, abs=.05)
         speeds = np.diff([returning(i * back / 2000) for i in range(2001)], axis=0) / (back / 2000)
-        assert abs(speeds[:, :10]).max() <= 1.31 and abs(np.diff(speeds, axis=0)[:, :10]).max() / (back / 2000) <= 3.1
+        assert abs(speeds[:, :10]).max() <= 3.07 and abs(np.diff(speeds, axis=0)[:, :10]).max() / (back / 2000) <= 10.5
+        assert abs(speeds[int(2000 * (back - reached * .8) / back):, :10]).max() <= 2.51   # on the way back
+
+
+@pytest.mark.parametrize("lifted", [False, True])
+def test_the_arm_rises_at_3_and_returns_at_2_5_rad_s_with_and_without_the_lift(agent, lifted):
+    limits = json.loads((APP / "agent/target_control/config.json").read_text())
+    agent.agent.cfg.update({key: limits[key] for key in limits if key.startswith(("arm_", "max_", "ramp_"))})   # the limits of the robot
+    names = list(agent.module.ARM_JOINTS[5:])
+    via = dict(zip(names, agent.module.LIFT_RAD["right"])) if lifted else None
+    far = dict(zip(names, [-1.7, -.2, 0., .9, 0.]))   # long enough to reach the speed limit
+
+    def peak(goal):
+        start, end, _, duration, _, way = goal
+        rows = [way(i * duration / 2000) if way else agent.module.interpolate(start, end, i * duration / 2000, duration) for i in range(2001)]
+        assert abs(np.diff(rows, n=2, axis=0)[:, :10]).max() / (duration / 2000) ** 2 <= 10.1
+        return abs(np.diff(rows, axis=0)[:, :10]).max() / (duration / 2000)
+    up = agent.agent.set_joints(far, via=via)
+    down = agent.agent.set_joints(dict(zip(agent.module.ARM_JOINTS, CONTROL["default_arm_rad"])), follow=up, via=via, back=True)
+    assert 2.4 < peak(up) <= 3.01 and 2.2 < peak(down) <= 2.51
+    agent.agent.release()
 
 
 def slow_desk(agent):
