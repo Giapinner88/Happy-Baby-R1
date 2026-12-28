@@ -373,3 +373,19 @@ def test_what_sounds_like_a_stop_is_one_while_the_robot_walks(tmp_path, words, s
             ran, _ = await says(rig, "ghế này")
             assert ran == []
     go(rig, story, up=False)
+
+
+def test_a_thing_that_is_asked_back_is_heard_with_kb002_too(tmp_path):
+    """KB002 hands the order over and asks for the one tool. The robot asks back instead, and that is the answer, not a text beside a tool."""
+    rig = rig_here(tmp_path)
+
+    async def hands_over(text, over):
+        return None, "action"
+    rig.local.answer = hands_over
+
+    async def story(net):
+        ran, said = await says(rig, "đi tới thay thế")
+        assert ran == [] and len(said) == 1 and "thay thế" in said[0] and "?" in said[0]
+        ran, _ = await says(rig, "đi tới cái ghế")
+        assert ran == ["approach_object"]
+    go(rig, story, up=False)

@@ -1856,6 +1856,7 @@ class TurnWire:
         """(the turn that this request answers, the order in it when the words were clear)."""
         ask = next((ask for ask in self._asks if ask.event_id == event_id), None)
         if ask is not None:
+            ask.ordered = False     # the robot may ask back which thing instead of calling the tool, and that has to be heard
             return ask.turn, ask.order
         return self._pressed or self.current, getattr(self._own, "_order", None)
 
