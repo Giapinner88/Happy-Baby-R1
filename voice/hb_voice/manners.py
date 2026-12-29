@@ -40,6 +40,7 @@ STILL_MAX_S = .85          # hard cap so local_look keeps its 1.8 s budget
 STILL_POLL_S = .04
 STILL_RETRACT_LAG_S = .12  # >= one 100 ms PollVoiceManner tick after clearing MARKER
 ON = True        # cu_chi_khi_noi in giong_noi.conf, see _as_set
+LOOK = True      # nhin_theo_nguoi: without it the head stays straight, no camera is asked, and only a nod or a shake moves it
 TALK_WORDS = frozenset({"talk", "agree", "decline", "short", "story"})
 AGREE_HOLD_S = 2.8    # let the opening nod + low hand finish before chaining into follow-up speech
 DECLINE_HOLD_S = 3.0  # let the opening head-shake + soft sweep finish before follow-up speech
@@ -126,8 +127,9 @@ _active_aim = None         # head angles behind the word, see gaze.py
 
 def _as_set() -> None:
     """Called again when the file of the settings changes."""
-    global ON
+    global ON, LOOK
     ON = settings.number("cu_chi_khi_noi") > 0
+    LOOK = settings.number("nhin_theo_nguoi") > 0
 
 
 _as_set()
@@ -248,7 +250,7 @@ async def follow(state, path=MARKER, room=room_for_arms, busy=None, gaze=None) -
                     heard_at = now   # it does not turn away while it looks for the answer
                 elif running or not ON:
                     heard_at = float("-inf")
-                aim = None if gaze is None else gaze.look(now - heard_at < gaze_.AFTER_S)
+                aim = None if gaze is None else gaze.look(LOOK and now - heard_at < gaze_.AFTER_S)
                 if (word, aim) != told or (word or aim) and now - told_at >= FRESH_S:
                     write(word, path, aim)
                     told, told_at = (word, aim), now

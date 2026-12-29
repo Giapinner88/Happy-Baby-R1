@@ -76,6 +76,7 @@ GROUPS = {
     },
     "Cử chỉ": {
         "cu_chi_khi_noi": Setting("HB_MANNERS", (0, 1), "1", "Cử chỉ nhỏ khi nghe, nghĩ và nói: 1 có, 0 không", live=True),
+        "nhin_theo_nguoi": Setting("HB_LOOK", (0, 1), "1", "Đầu quay nhìn theo người đang nói chuyện: 1 có, 0 không", live=True),
     },
 }
 SETTINGS = {name: setting for group in GROUPS.values() for name, setting in group.items()}

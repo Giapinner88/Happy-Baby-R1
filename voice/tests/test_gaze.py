@@ -7,7 +7,7 @@ import time
 from types import SimpleNamespace as Some
 
 import pytest
-from hb_voice import gaze, manners
+from hb_voice import gaze, manners, settings
 from hb_voice.gaze import PITCH, YAW, Gaze, Lens, Person
 
 LENS = Lens()
@@ -326,3 +326,38 @@ def test_every_answer_to_do_you_know_me_nods_or_shakes():
         assert manners.classify_talk(why="identity_check", text=text.format(name="chị Hoa")) == "agree", text
     for text in sayings.NOT_KNOWN:
         assert manners.classify_talk(why="identity_check", text=text) == "decline", text
+
+
+def test_one_line_switches_the_look_off_while_it_runs(tmp_path, monkeypatch):
+    conf, path = tmp_path / "giong_noi.conf", tmp_path / "voice_manner"
+    monkeypatch.setenv("HB_VOICE_SETTINGS", str(conf))
+    asked = []
+
+    class Aim:
+        held = due = staticmethod(lambda: False)
+
+        def look(self, on):
+            asked.append(on)
+            return (.2, .1) if on else None
+
+    def set_to(value):
+        conf.write_text(f"nhin_theo_nguoi = {value}\n", encoding="utf-8")
+        for tell in settings.TOLD:
+            tell()
+
+    async def talk():
+        task = asyncio.create_task(manners.follow(lambda: "short", path, lambda: True, gaze=Aim()))
+        await asyncio.sleep(.25)
+        assert path.read_text().split() == ["short", "0.200", "0.100"]   # on without a line about it
+        for value, words in ((0, ["short"]), (1, ["short", "0.200", "0.100"])):
+            set_to(value)
+            await asyncio.sleep(.25)
+            assert path.read_text().split() == words and asked[-1] is bool(value)   # off: nobody asks the camera, the motions stay
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    try:
+        asyncio.run(talk())
+    finally:
+        monkeypatch.undo()
+        for tell in settings.TOLD:
+            tell()
