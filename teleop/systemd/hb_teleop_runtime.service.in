@@ -26,7 +26,6 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=-/run/hb-approach
 ReadWritePaths=/run/hb @HB_ROOT@/teleop/logs @HB_ROOT@/teleop/third_party/xr_teleoperate_r1_a5_845b25b/teleop/robot_control /etc/hb/teleop
 
 [Install]

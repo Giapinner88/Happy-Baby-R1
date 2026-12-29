@@ -42,11 +42,8 @@ def test_webrtc_frames_two_view_cycles_and_no_idle_capture():
                 await asyncio.sleep(.1)
                 assert source.sequence==0
                 for _ in range(2):
-                    previous = source.sequence
                     async with session.post(url+'/view',json={'enabled':True}) as response:
                         assert response.status==200
-                    await asyncio.sleep(.1)
-                    assert source.sequence == previous
                     pc=RTCPeerConnection(RTCConfiguration(iceServers=[]))
                     tracks=[]
                     pc.on('track',lambda track: tracks.append(track))
@@ -89,7 +86,54 @@ def test_camera_defers_to_walk_and_releases_lease(tmp_path, monkeypatch):
         fcntl.flock(walk, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert source.read() is None
         assert source.client is None
+    asked = []
+
+    def picture():
+        with lock.open("a") as walk:   # an order of the assistant finds the camera free while the video reads
+            fcntl.flock(walk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        asked.append(True)
+        return 0, buf.getvalue()
+    source.client = SimpleNamespace(GetImageSample=picture)
+    assert source.read()[0].shape == (16, 32, 3) and asked
+    lock.unlink()                      # no assistant on this robot
     source.client = SimpleNamespace(GetImageSample=lambda: (0, buf.getvalue()))
-    assert source.read()[0].shape == (16, 32, 3)
-    with lock.open("a") as walk:
-        fcntl.flock(walk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert source.read()[0].shape == (16, 32, 3) and not lock.exists()
+
+
+def test_button_a_gets_a_picture_before_the_quest_opens_the_video(tmp_path, monkeypatch):
+    """quest_bridge.py shows the robot camera only after a fresh frame. A server that waited for the viewer never had one (2026-12-29)."""
+    pytest.importorskip("aiortc")
+    from aiohttp import web
+    from quest_camera_webrtc import WebRTCCameraClient
+    monkeypatch.setenv("R1_ASSISTANT_CAMERA_LOCK", str(tmp_path / "camera.lock"))
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 16)).save(buf, format="JPEG")
+
+    async def check():
+        args = SimpleNamespace(width=32, height=16, capture_hz=0, stale_s=1, interface="unused", log=None)
+        source = CameraSource(args)
+        source.client = SimpleNamespace(GetImageSample=lambda: (0, buf.getvalue()))
+        runner = web.AppRunner(make_app(args, source))
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        client = WebRTCCameraClient(SimpleNamespace(media_port=site._server.sockets[0].getsockname()[1]))
+        client.start()
+        try:
+            for _ in range(2):
+                client.set_capture_requested(True)
+                for _ in range(150):
+                    fresh, _, age, error = client.snapshot()
+                    if fresh:
+                        break
+                    await asyncio.sleep(.02)
+                assert fresh and age <= .5 and error is None
+                client.set_capture_requested(False)
+                await asyncio.sleep(.4)
+                sequence = source.sequence
+                await asyncio.sleep(.2)
+                assert source.sequence == sequence   # nothing is read in passthrough
+        finally:
+            await asyncio.to_thread(client.close)
+            await runner.cleanup()
+    asyncio.run(check())

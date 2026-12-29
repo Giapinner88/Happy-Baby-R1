@@ -11,10 +11,10 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 import hashlib
-import os
 import io
 import json
 import math
+import os
 from pathlib import Path
 import time
 import uuid
@@ -43,7 +43,6 @@ class CameraSource:
     def __init__(self, args):
         self.args = args
         self.active = False
-        self.has_viewer = lambda: False
         self.camera_lock = Path(os.environ.get("R1_ASSISTANT_CAMERA_LOCK", "/run/hb-approach/camera.lock"))
         self.generation = 0
         self.client = None
@@ -62,23 +61,30 @@ class CameraSource:
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camera-capture")
         self.task = None
 
-    def read(self):
+    def camera_taken(self):
+        """A walk or a picture of the assistant holds the camera. Only looked at, never held: the video reads nearly all the
+        time, and the assistant asks for the lock once. Without the assistant there is no file, and the video runs."""
         import fcntl
-        # Share the robot camera lease with voice and autonomous approach.
-        # The SDK call can outlive cancellation of its asyncio wrapper.
-        with self.camera_lock.open("a") as lease:
-            try:
+        try:
+            with self.camera_lock.open("rb") as lease:
                 fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return None
-            if self.client is None:
-                from unitree_sdk2py.core.channel import ChannelFactoryInitialize
-                from unitree_sdk2py.go2.video.video_client import VideoClient
-                ChannelFactoryInitialize(0, self.args.interface)
-                self.client = VideoClient()
-                self.client.SetTimeout(0.3)
-                self.client.Init()
-            code, payload = self.client.GetImageSample()
+        except BlockingIOError:
+            return True
+        except OSError:
+            pass
+        return False
+
+    def read(self):
+        if self.camera_taken():
+            return None
+        if self.client is None:
+            from unitree_sdk2py.core.channel import ChannelFactoryInitialize
+            from unitree_sdk2py.go2.video.video_client import VideoClient
+            ChannelFactoryInitialize(0, self.args.interface)
+            self.client = VideoClient()
+            self.client.SetTimeout(0.3)
+            self.client.Init()
+        code, payload = self.client.GetImageSample()
         if int(code) != 0 or not payload:
             raise RuntimeError(f"videohub returned {code}")
         raw = bytes(payload)
@@ -88,7 +94,7 @@ class CameraSource:
     async def capture(self):
         loop = asyncio.get_running_loop()
         while True:
-            if not self.active or not self.has_viewer():
+            if not self.active:   # the Quest shows the picture only after it has a fresh one, so no viewer is asked for
                 await asyncio.sleep(0.05)
                 continue
             generation = self.generation
@@ -148,7 +154,6 @@ def make_app(args, source=None):
 
     source = source or CameraSource(args)
     peers = {}  # id -> (peer, track, monitor)
-    source.has_viewer = lambda: any(pc.connectionState == "connected" for pc, _, _ in peers.values())
     log_path = Path(args.log) if args.log else None
 
     def log(event, **values):
