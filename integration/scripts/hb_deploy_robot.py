@@ -82,6 +82,7 @@ def robot_only(path):
     """Made on the robot or private: never sent, never deleted."""
     parts = path.split("/")
     return (any(part in ("build", ".venv", "logs", "__pycache__", ".git") for part in parts[:-1]) or parts[-1].endswith((".pyc", ".env"))
+            or parts[-1] == "r1_a5_model_cache.pkl"     # the Quest runtime writes it anew at every start
             or path.startswith(("assistant/models/", "tools/", "object_search/data/runs/")) or ".." in parts or path.startswith("/"))
 
 

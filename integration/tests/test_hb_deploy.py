@@ -581,6 +581,18 @@ class PartTest(Fake):
         self.deploy()
         self.assertEqual(self.on_robot(APP), "print(1)\n")
 
+    def test_the_cache_that_quest_writes_at_its_start_is_no_change(self):
+        cache = "teleop/third_party/x/teleop/robot_control/r1_a5_model_cache.pkl"
+        self.edit(cache, b"from git")
+        self.commit("cache")
+        self.first()
+        (self.new / cache).parent.mkdir(parents=True, exist_ok=True)
+        (self.new / cache).write_bytes(b"made on the robot")
+        self.edit("voice/hb_voice/new.py", "x = 1\n")
+        for deploy in (self.deploy, self.full):
+            self.assertNotIn("r1_a5_model_cache", deploy())
+            self.assertEqual((self.new / cache).read_bytes(), b"made on the robot")
+
     def test_dry_run_changes_nothing(self):
         self.edit(APP, "print(7)\n")
         self.edit(TUNING, "a: 7\n")
@@ -881,7 +893,8 @@ class RuleTest(unittest.TestCase):
 
     def test_no_secret_test_or_robot_file_is_sent(self):
         for name in ("voice/.env", "voice/a.env", "teleop/cert.pem", "teleop/key.pem", "voice/tests/a.py", "controller/build/run_r1", "voice/.venv/bin/python",
-                     "assistant/models/x", "voice/a.pyc", "controller/policies/x/model_1.pt", "teleop/logs/a.txt"):
+                     "assistant/models/x", "voice/a.pyc", "controller/policies/x/model_1.pt", "teleop/logs/a.txt",
+                     "teleop/third_party/x/teleop/robot_control/r1_a5_model_cache.pkl"):
             self.assertTrue(hb_deploy.Folder.skipped(name), name)
         for name in ("integration/scripts/build_on_robot.sh", "integration/config/stack.env.example", "controller/policies/x/policy.onnx",
                      "controller/thirdparty/onnxruntime_aarch64/lib/libonnxruntime.so.1.22.0"):
