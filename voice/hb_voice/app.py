@@ -1216,6 +1216,10 @@ async def run_bot(
         if not new.interrupt or old.interrupt:
             return
         logger.warning("Double-tap Select: ngắt lượt hiện tại (interrupt)")
+        await stop_answer()
+
+    async def stop_answer() -> None:
+        """The operator cuts the turn: no answer to it, no order from it. A walk or search that runs already goes on."""
         consent.revoke()
         try:
             if turns is not None:
@@ -1234,6 +1238,8 @@ async def run_bot(
         if old.conv_mode == new.conv_mode:
             return
         logger.info("Conversation mode requested={}", new.conv_mode)
+        if not new.conv_mode and new.remote_alive:  # by the button: the speaker is muted already, see output.py
+            await stop_answer()
         applied = await sync_conversation_mode()
         # Âm báo phát theo trạng thái THẬT sau khi đồng bộ, không theo yêu cầu:
         # nếu OpenAI từ chối bật chế độ auto thì người vận hành phải nghe tiếng

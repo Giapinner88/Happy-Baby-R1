@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 import numpy as np
-from pipecat.frames.frames import OutputAudioRawFrame, TTSStartedFrame, TTSStoppedFrame
+from pipecat.frames.frames import InterruptionFrame, OutputAudioRawFrame, TTSStartedFrame, TTSStoppedFrame
 from pipecat.processors.frame_processor import FrameDirection
 
 HB_ROOT = Path(__file__).resolve().parents[2]
@@ -276,6 +276,73 @@ class PlaybackTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(seconds)
         old, self.gate.snapshot = self.gate.snapshot, GateSnapshot(coordinator_speaker=True)
         await self.speaker._on_gate_change(old, self.gate.snapshot)
+
+    async def gate_to(self, **values):
+        old, self.gate.snapshot = self.gate.snapshot, GateSnapshot(coordinator_speaker=True, **values)
+        await self.speaker._on_gate_change(old, self.gate.snapshot)
+
+    def loud(self, since=0):
+        return {int(value) for value in np.frombuffer(b"".join(audio for _, audio in self.written[since:]), np.int16)}
+
+    async def answer(self, level, count=16000):
+        await self.frame(TTSStartedFrame())
+        await self.sound([level] * count)
+        await self.frame(TTSStoppedFrame())
+        await asyncio.sleep(.1)
+
+    async def test_hands_free_switched_off_by_f1_silences_the_robot(self):
+        """2026-12-29 13:15:05: F1 closed only the microphone, and the answer went on for five seconds."""
+        await self.gate_to(conv_mode=True, remote_alive=True)
+        await self.answer(5000, 64000)
+        self.assertEqual(self.loud(), {5000})
+        await self.gate_to(remote_alive=True)
+        self.assertIs(self.gate.speaking, False)
+        self.assertTrue(await self.speaker.play_mode_cue(False))
+        before = len(self.written)
+        await self.frame(InterruptionFrame())  # comes after the cue was queued
+        await self.sound([5000] * 3200)  # the rest of that answer
+        await self.answer(6000)  # the result of a search that still ran
+        await asyncio.sleep(.8)
+        cue = b"".join(audio for _, audio in self.written[before:])
+        self.assertEqual(len(cue), len(mode_cue_pcm(False, sample_rate=16000)))
+        self.assertFalse({5000, 6000} & self.loud(before))
+
+        await self.frame(TTSStartedFrame())  # still an answer from before the button
+        before = len(self.written)
+        await self.gate_to(remote_alive=True, ptt=True)
+        await self.sound([6000] * 3200)
+        await self.gate_to(remote_alive=True)
+        await self.answer(7000)
+        self.assertEqual(self.loud(before), {7000})
+        await self.answer(8000)  # what comes later is heard as before
+        await asyncio.sleep(1.2)
+        self.assertEqual(self.loud(before), {7000, 8000})
+
+    async def test_hands_free_again_brings_the_voice_back(self):
+        await self.gate_to(conv_mode=True, remote_alive=True)
+        await self.gate_to(remote_alive=True)
+        await self.gate_to(conv_mode=True, remote_alive=True)
+        await self.answer(5000)
+        self.assertEqual(self.loud(), {5000})
+
+    async def test_a_lost_remote_does_not_cut_the_answer(self):
+        await self.gate_to(conv_mode=True, remote_alive=True)
+        await self.answer(5000, 32000)
+        before = len(self.written)
+        await self.gate_to()
+        await asyncio.sleep(.5)
+        self.assertGreater(len(self.written), before)
+        await self.answer(6000)
+        self.assertFalse(self.speaker._muted)
+
+    async def test_a_long_reservation_of_the_speaker_does_not_end_the_silence(self):
+        await self.gate_to(conv_mode=True, remote_alive=True)
+        await self.gate_to(remote_alive=True)
+        with patch("hb_voice.output.RESUME_LIMIT_S", .05):
+            await self.take(.1)
+        await self.sound([5000] * 3200)
+        await self.answer(6000)
+        self.assertEqual(self.written, [])
 
     async def test_after_the_battery_warning_it_begins_the_clause_again(self):
         """Clauses of 0.6 s, each with a loudness of its own, with 0.12 s of silence between them."""

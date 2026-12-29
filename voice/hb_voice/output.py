@@ -194,6 +194,9 @@ class UnitreeSpeakerBridge(FrameProcessor):
         # Chốt cờ này lúc bị ngắt và chỉ nhả ở TTSStartedFrame kế tiếp (mốc mở đầu
         # của lượt MỚI), để đuôi lượt cũ bị vứt thay vì phát đè.
         self._drop_until_next_tts = False
+        # Double-click F1 ended hands-free: no word is heard until the person holds Select or turns hands-free on again. Only the cues
+        # still sound. A remote that is lost ends hands-free too, but nobody asked for silence then.
+        self._muted = False
         # A high-level action may temporarily own the speaker.  Keep the TTS
         # frames in a bounded turn-local queue instead of killing the bridge or
         # dropping the response.  A real interruption (double-tap Select) clears
@@ -236,6 +239,12 @@ class UnitreeSpeakerBridge(FrameProcessor):
             self._gate.add_callback(self._on_gate_change)
 
     async def _on_gate_change(self, old: GateSnapshot, new: GateSnapshot):
+        if new.ptt or new.conv_mode:
+            self._muted = False
+        elif old.conv_mode and new.remote_alive:
+            logger.info("Hands-free was switched off: the robot is silent until Select is held or F1 is double-clicked")
+            self._muted = self._whole = True
+            await self.stop_now()
         if new.interrupt and not old.interrupt:
             # Double Select is an unconditional emergency stop for the voice
             # channel.  Killing the local speaker bridge flushes PCM that was
@@ -251,7 +260,7 @@ class UnitreeSpeakerBridge(FrameProcessor):
                 logger.info("The speaker was taken for {:.1f}s: the rest of the answer is dropped", time.monotonic() - taken_at)
                 self._clear_deferred_audio()
                 self._drop_queue()
-                self._drop_until_next_tts = not self._whole
+                self._drop_until_next_tts = self._muted or not self._whole
             self._start_pump()
             await self._flush_deferred_audio()
 
@@ -791,13 +800,14 @@ class UnitreeSpeakerBridge(FrameProcessor):
             # thẳng vào tiến trình bridge mới và phát đè lên câu trả lời mới.
             self._drop_until_next_tts = self._whole = True
             self._clear_deferred_audio()
-            self._drop_queue()
+            if not self._muted:  # then only the cue of F1 can be in there
+                self._drop_queue()
             # Trạng thái bộ lọc thuộc về luồng vừa bị bỏ; mang sang lượt sau là méo.
             # Tráo dưới khoá: cue F1/F2 có thể đang resample ngay lúc này.
             async with self._write_lock:
                 self._resampler = create_stream_resampler(quality="QQ")
         elif isinstance(frame, TTSStartedFrame):
-            self._drop_until_next_tts = self._whole = False
+            self._drop_until_next_tts = self._whole = self._muted  # words of a muted answer stay unheard, also when Select is held in its middle
             if self._gate and not self._gate.snapshot.speaker_allowed:
                 self._drop_queue()
             # A new response supersedes any old response that was waiting for

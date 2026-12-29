@@ -44,6 +44,12 @@ class StaticSafetyTest(unittest.TestCase):
         self.assertIn("new.interrupt and not old.interrupt", speaker)
         self.assertIn("not snapshot.speaker_allowed or snapshot.interrupt", speaker)
 
+    def test_f1_off_stops_the_answer_before_the_mode_changes(self):
+        app = (HB_ROOT / "voice" / "hb_voice" / "app.py").read_text()
+        handler = app.split("async def on_conversation_gate_change", 1)[1].split("@gate.add_callback", 1)[0]
+        self.assertIn("if not new.conv_mode and new.remote_alive:", handler)
+        self.assertLess(handler.index("await stop_answer()"), handler.index("await sync_conversation_mode()"))
+
     def test_f1_disable_fallback_restores_local_ptt_path(self):
         app = (HB_ROOT / "voice" / "hb_voice" / "app.py").read_text()
         failure_path = app[app.index("except Exception as error:", app.index("sync_conversation_mode")):]

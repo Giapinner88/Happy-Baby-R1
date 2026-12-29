@@ -24,6 +24,11 @@ controller BUSY -> khóa mic + cắt loa/response voice ngay lập tức
 độ giữ nút, còn **double-tap `Select`** là cắt lời robot (dùng được ở cả hai chế
 độ). Ở chế độ auto, giữ `Select` là thừa vì mic đã mở sẵn.
 
+**Tắt chế độ auto là robot im.** Double-click F1 để tắt thì robot ngừng nói ngay giữa
+câu, chỉ còn âm báo đi xuống, và không nói gì thêm cho tới khi giữ `Select` để hỏi
+hoặc double-click F1 lần nữa. Việc đang làm (đi, tìm đồ) vẫn làm tiếp trong im lặng;
+cảnh báo pin và an toàn của bộ điều khiển vẫn kêu.
+
 Remote mất kết nối quá 3 giây luôn tắt chế độ auto (fail-closed) — lúc đó sẽ nghe
 âm báo đi xuống dù không ai bấm gì. Sau khi high-level ngắt voice, phải nhả rồi
 giữ lại `Select` để bắt đầu lượt mới.
